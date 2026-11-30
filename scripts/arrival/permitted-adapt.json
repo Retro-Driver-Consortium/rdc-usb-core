@@ -1,0 +1,2498 @@
+{
+  "about": "The code changes made to files that arrived whole in candidate/xhci98 (now in src/ and tests/xhci98: src-xhci98.json with src/ARRIVAL-xhci98.tsv, tests-xhci98.json with tests/xhci98/ARRIVAL.tsv) after their arrival, as Phase 4 adapts the xHCI core in place (docs/roadmap.md, tasks 4.2 and 4.3; record 0030, section 2): regions and entries in the form of permitted-differences.json, each with its reason and the design record that decided it ('record'). The former comparison applied them with the arrival's permitted differences as one list. Record 0087 retired that comparison. A region here may not overlap a region there.",
+  "entries": [
+    {
+      "file": "src/usb4/cm_dsd.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/cm_live.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/cm_netr.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/cm_osc.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/cm_rirq.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/cm_vals.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/tbt_hw.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/tbt_icm.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/tbt_ring.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/tbt_topo.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/tbt_u4cm.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/net_frame.h",
+      "source": "#include \"../xhci_compat.h\"",
+      "arrived": "#include \"rdcutypes.h\"",
+      "count": 1,
+      "reason": "Tiers A and P take their types from src/include/rdcutypes.h, which holds since record 0051 the two names they took from xhci_compat.h beyond it (WCHAR and PCWSTR), so the header includes it by bare name, a file the rule check lets src/usb4 include, and no longer reaches the candidate's xhci_compat.h (record 0051, section 4.1, step 1; question 392).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "src/usb4/cm_rirq.h",
+      "source": "#include \"cm_query.h\"",
+      "arrived": "#include \"cm_rirqw.h\"",
+      "count": 1,
+      "reason": "The ring interrupt word's encoding, the one part of the tools' answer layouts that cm_rirq.c and its suite use, comes from src/usb4/cm_rirqw.h, made from that block of cm_query.h by scripts/arrival/cm-ranges.json, so that cm_query.h can leave the core for rdc-usb-windows (record 0051, section 3, step 1; question 391).",
+      "record": "record 0051, step 1"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "call :run test_msi \"test_msi.c ..\\..\\src\\xhci\\xhci_msi.c ..\\..\\src\\xhci\\xhci_hlpr.c\"",
+      "arrived": "",
+      "count": 1,
+      "reason": "The suite test_msi and the files it tests, xhci_msi.c and xhci_hlpr.c, left the candidate for rdc-usb-windows, which runs it (question 6; record 0048, sections 3 and 4, step 1): the runner's line for it is taken out. An empty arrived deletes a script's line (question 291).",
+      "record": "record 0048, step 1"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "call :run test_cm_oscp \"test_cm_oscp.c ..\\..\\src\\usb4\\cm_oscp.c\"",
+      "arrived": "",
+      "count": 1,
+      "reason": "The suite test_cm_oscp and the file it tests, cm_oscp.c, left the candidate for rdc-usb-windows, which runs it twice as this runner did, as test_cm_oscp and with CM_OSCP_RELEASE as test_cm_oscp_rel (record 0051, sections 2 and 6, step 4): the runner's line for the first build is taken out. An empty arrived deletes a script's line (question 291).",
+      "record": "record 0051, step 4"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "set \"XHCI_HOST_TEST_DEFINES=/DCM_OSCP_RELEASE\"",
+      "arrived": "",
+      "count": 1,
+      "reason": "The suite test_cm_oscp and the file it tests, cm_oscp.c, left the candidate for rdc-usb-windows, which runs it twice as this runner did, as test_cm_oscp and with CM_OSCP_RELEASE as test_cm_oscp_rel (record 0051, sections 2 and 6, step 4): the runner's line that set CM_OSCP_RELEASE for the second build, the one ordinary run that set XHCI_HOST_TEST_DEFINES, is taken out with it. An empty arrived deletes a script's line (question 291).",
+      "record": "record 0051, step 4"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "call :run test_cm_oscp_rel \"test_cm_oscp.c ..\\..\\src\\usb4\\cm_oscp.c\"",
+      "arrived": "",
+      "count": 1,
+      "reason": "The suite test_cm_oscp and the file it tests, cm_oscp.c, left the candidate for rdc-usb-windows, which runs it twice as this runner did, as test_cm_oscp and with CM_OSCP_RELEASE as test_cm_oscp_rel (record 0051, sections 2 and 6, step 4): the runner's line for the second build is taken out. An empty arrived deletes a script's line (question 291).",
+      "record": "record 0051, step 4"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "set INCLUDE=%MSVC6%\\VC98\\INCLUDE",
+      "arrived": "set INCLUDE=%MSVC6%\\VC98\\INCLUDE;%REPO%\\..\\src\\xhci;%REPO%\\..\\src\\usb4;%REPO%\\..\\src\\include;%REPO%\\..\\src\\common",
+      "count": 1,
+      "reason": "The suites include the files they test by bare name (question 286; record 0048, section 8), and one that includes an adapted file reaches src/include/rdcuhost.h, so the include path names src/xhci, src/usb4, src/include and src/common (record 0048, section 7). While the files moved out of candidate/xhci98 it named that folder and its cm and net too.",
+      "record": "record 0030; record 0048, steps 0 and 6; record 0051, steps 0 and 3"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "set INCLUDE=%WDK71%\\inc\\crt;%WDK71%\\inc\\api",
+      "arrived": "set INCLUDE=%WDK71%\\inc\\crt;%WDK71%\\inc\\api;%REPO%\\..\\src\\xhci;%REPO%\\..\\src\\usb4;%REPO%\\..\\src\\include;%REPO%\\..\\src\\common",
+      "count": 1,
+      "reason": "The suites include the files they test by bare name (question 286; record 0048, section 8), and one that includes an adapted file reaches src/include/rdcuhost.h, so the include path names src/xhci, src/usb4, src/include and src/common (record 0048, section 7). While the files moved out of candidate/xhci98 it named that folder and its cm and net too.",
+      "record": "record 0030; record 0048, steps 0 and 6; record 0051, steps 0 and 3"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "call :run test_cmd \"test_cmd.c ..\\..\\src\\xhci\\xhci_ring.c ..\\..\\src\\xhci\\xhci_xfer.c ..\\..\\src\\xhci\\xhci_tol.c ..\\..\\src\\xhci\\xhci_log.c ..\\..\\src\\xhci\\xhci_xpipe.c ..\\..\\src\\xhci\\xhci_caps.c ..\\..\\src\\xhci\\xhci_mem.c ..\\..\\src\\xhci\\xhci_port.c ..\\..\\src\\xhci\\xhci_quirk.c ..\\..\\src\\xhci\\xhci_stage.c\"",
+      "arrived": "call :run test_cmd \"test_cmd.c ..\\..\\src\\xhci\\xhci_ring.c ..\\..\\src\\xhci\\xhci_xfer.c ..\\..\\src\\xhci\\xhci_tol.c ..\\..\\src\\xhci\\xhci_log.c ..\\..\\src\\xhci\\xhci_xpipe.c ..\\..\\src\\xhci\\xhci_caps.c ..\\..\\src\\xhci\\xhci_mem.c ..\\..\\src\\xhci\\xhci_port.c ..\\..\\src\\xhci\\xhci_quirk.c ..\\..\\src\\xhci\\xhci_stage.c ..\\..\\src\\xhci\\xhci_cmdtimer.c ..\\..\\src\\xhci\\xhci_frameax.c\"",
+      "count": 1,
+      "reason": "The suite links xhci_cmdtimer.c, the watchdog's order of arms, which the engine names (record 0034, step 1), and xhci_frameax.c, the frame axis's lap guard, which xhci_init.c's frame reads call (record 0063, step 2x).",
+      "record": "record 0034; record 0063, step 2x"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_bot.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_counters.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_dbg.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_desc.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_enum.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_func.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_hub.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_inj.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_link.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_log.c",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_log.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_own.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_pirq.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_poll.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_probe.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_psw.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_quirk.c",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_quirk.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_regsrc.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_retry.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_sshub.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_stage.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_strict.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_susp.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_topo.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_usbport.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_xport.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_xstat.h",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "tests/xhci98/test_log.c",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "#include \"xhci_compat.h\"",
+      "arrived": "#include \"xhci_types.h\"",
+      "count": 1,
+      "reason": "The xHCI files take their types from src/xhci/xhci_types.h (record 0048, section 6.1, step 3; question 282 (a)), a header of this repository's own, in place of the candidate's xhci_compat.h, which no file of src/ may include.",
+      "record": "record 0048, step 3"
+    },
+    {
+      "file": "src/xhci/xhci_pirq.c",
+      "source": "interrupt",
+      "arrived": "irqOn",
+      "count": 4,
+      "reason": "The local that holds the PCI interrupt register is renamed because interrupt is a keyword of Open Watcom 2, so that XhciPirqRun compiles with it and test_pirq builds there; a mechanical rename of one local with no change of behaviour (roadmap task 4.9).",
+      "record": "roadmap task 4.9"
+    },
+    {
+      "source": "cl /nologo /W3 /WX /Za /DXHCI_HOST_TEST %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC%",
+      "arrived": "cl /nologo /W3 /WX /Za /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC% ..\\host\\testmain.c",
+      "reason": "Every host suite enters through tests/host/testmain.c to set the process-local Windows and CRT error policy before running its test body.",
+      "record": "record 0048, section 8 (host suite runner); maintainer direction for host-test crash-dialog suppression",
+      "count": 1,
+      "file": "tests/xhci98/run-host-tests.cmd"
+    },
+    {
+      "source": "cl /nologo /W3 /WX /DXHCI_HOST_TEST %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC%",
+      "arrived": "cl /nologo /W3 /WX /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC% ..\\host\\testmain.c",
+      "reason": "Every host suite enters through tests/host/testmain.c to set the process-local Windows and CRT error policy before running its test body.",
+      "record": "record 0048, section 8 (host suite runner); maintainer direction for host-test crash-dialog suppression",
+      "count": 1,
+      "file": "tests/xhci98/run-host-tests.cmd"
+    }
+  ],
+  "regions": [
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        47,
+        47
+      ],
+      "source_sha1": "4d03c2fcd6e4123e47bbe790179c2cc1c7441442",
+      "source_first_line": "#include \"hcd_svc.h\"",
+      "arrived": "#include \"hcd_svc.h\"\n#include \"xhci_testctl.h\"\n#include \"rdcuhost.h\"",
+      "reason": "Use the core-owned test hooks without an interim host service.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1115,
+        1115
+      ],
+      "source_sha1": "4ab97ca8c723ade6262589b1b11f1e87ef948feb",
+      "source_first_line": "    KeStallExecutionProcessor(1000);",
+      "arrived": "    RdcuSvcStall(1000);",
+      "reason": "A busy-wait of the same length through the contract's stall, RdcuSvcStall (any context, never gives up the processor), in place of the kit's KeStallExecutionProcessor: one of the 17 direct calls of record 0002, section 2.3.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        3771,
+        3771
+      ],
+      "source_sha1": "f413d63b52d230aeb8d0a3457ea4f2938d722f69",
+      "source_first_line": "        KeStallExecutionProcessor(XHCI_HALT_DELAY_US);",
+      "arrived": "        RdcuSvcStall(XHCI_HALT_DELAY_US);",
+      "reason": "A busy-wait of the same length through the contract's stall, RdcuSvcStall (any context, never gives up the processor), in place of the kit's KeStallExecutionProcessor: one of the 17 direct calls of record 0002, section 2.3.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        32,
+        32
+      ],
+      "source_sha1": "4d03c2fcd6e4123e47bbe790179c2cc1c7441442",
+      "source_first_line": "#include \"hcd_svc.h\"",
+      "arrived": "#include \"hcd_svc.h\"\n#include \"xhci_testctl.h\"\n#include \"rdcuhost.h\"",
+      "reason": "Use the core-owned test hooks without an interim host service.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        41,
+        41
+      ],
+      "source_sha1": "02cfbec8d88217c80360f2db73b360e579505ea7",
+      "source_first_line": "    return READ_REGISTER_ULONG((PULONG)(ext->ResourceBase + barOffset));",
+      "arrived": "    return RdcuSvcRegRead32((volatile void *)ext->ResourceBase, barOffset);",
+      "reason": "The controller's register read through the contract's accessor, RdcuSvcRegRead32, on the BAR's mapping (the register window) at the same offset, in place of the kit's READ_REGISTER_ULONG; the Windows host gives the accessor as a function whose body is the kit's, so its ordering and imports stay.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        47,
+        47
+      ],
+      "source_sha1": "cfc53fe413c6cb7c4cdf1a6993d31e8d3c9a068e",
+      "source_first_line": "    WRITE_REGISTER_ULONG((PULONG)(ext->ResourceBase + barOffset), value);",
+      "arrived": "    RdcuSvcRegWrite32((volatile void *)ext->ResourceBase, barOffset, value);",
+      "reason": "The controller's register write through the contract's accessor, RdcuSvcRegWrite32, in place of the kit's WRITE_REGISTER_ULONG, as the read.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        331,
+        331
+      ],
+      "source_sha1": "07945792cb0721083ba36d2f3aed79add6de7b7b",
+      "source_first_line": "        KeStallExecutionProcessor(XHCI_STALL_STEP_US);",
+      "arrived": "        RdcuSvcStall(XHCI_STALL_STEP_US);",
+      "reason": "A busy-wait of the same length through the contract's stall, RdcuSvcStall (any context, never gives up the processor), in place of the kit's KeStallExecutionProcessor: one of the 17 direct calls of record 0002, section 2.3.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        419,
+        419
+      ],
+      "source_sha1": "07945792cb0721083ba36d2f3aed79add6de7b7b",
+      "source_first_line": "        KeStallExecutionProcessor(XHCI_STALL_STEP_US);",
+      "arrived": "        RdcuSvcStall(XHCI_STALL_STEP_US);",
+      "reason": "A busy-wait of the same length through the contract's stall, RdcuSvcStall (any context, never gives up the processor), in place of the kit's KeStallExecutionProcessor: one of the 17 direct calls of record 0002, section 2.3.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        71,
+        71
+      ],
+      "source_sha1": "4d03c2fcd6e4123e47bbe790179c2cc1c7441442",
+      "source_first_line": "#include \"hcd_svc.h\"",
+      "arrived": "#include \"hcd_svc.h\"\n#include \"rdcuhost.h\"\n#include \"xhci_core.h\"",
+      "reason": "The adapted file calls services of the contract (src/include/rdcuhost.h), which it includes; with the controller lock it also reaches the core's state, XHCI_CORE (xhci_core.h), to keep the lock's token.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        109,
+        109
+      ],
+      "source_sha1": "4e6117cefbbb889f041f81ef45de6db684333d2c",
+      "source_first_line": "static LONG xhciStartEpoch;",
+      "arrived": "static RDCU_U32 xhciStartEpoch;",
+      "reason": "The start epoch's counter is a 32-bit word of the core's memory, the type the contract's atomic add takes (RDCU_U32).",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        439,
+        439
+      ],
+      "source_sha1": "e7aa3d8c66b4210ecf7a4b573a6965b1542c1296",
+      "source_first_line": "    LONG epoch;",
+      "arrived": "    RDCU_U32 epoch;",
+      "reason": "The epoch as the contract's atomic add returns it (RDCU_U32), still stored as ULONG.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        477,
+        477
+      ],
+      "source_sha1": "599200f68be138a61ea04e367a0de7ba7fb09f3a",
+      "source_first_line": "    epoch = InterlockedIncrement(&xhciStartEpoch);",
+      "arrived": "    epoch = RdcuSvcAtomicAdd(&xhciStartEpoch, 1);",
+      "reason": "The increment through the contract's atomic add of +1, RdcuSvcAtomicAdd, which returns the new value as InterlockedIncrement did (record 0025, section 6).",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        481,
+        481
+      ],
+      "source_sha1": "b8b29130089251b4e254d01d3836c04ce503e61c",
+      "source_first_line": "        epoch = InterlockedIncrement(&xhciStartEpoch);",
+      "arrived": "        epoch = RdcuSvcAtomicAdd(&xhciStartEpoch, 1);",
+      "reason": "The increment through the contract's atomic add of +1, RdcuSvcAtomicAdd, which returns the new value as InterlockedIncrement did (record 0025, section 6).",
+      "record": "record 0030"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        87,
+        96
+      ],
+      "source_sha1": "681970b7517c182c8e42329a36cd355e29cef678",
+      "source_first_line": "static LONG InterlockedIncrement(LONG *value)",
+      "arrived": "#include \"rdcuhost.h\"\n\nRDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)\n{\n    *p = *p + (RDCU_U32)delta;\n    return *p;\n}\n\nvoid RdcuSvcStall(RDCU_U32 us)\n{\n    (void)us;\n}\n\nRDCU_TOKEN RdcuSvcCtlLock(RDCU_HOST *host)\n{\n    (void)host;\n    lockAcquires++;\n    if (lockDepth != 0) {\n        lockNested++;\n    }\n    lockDepth++;\n    return 0;\n}\n\nvoid RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)\n{\n    (void)host;\n    (void)token;\n    if (lockDepth != 0) {\n        lockDepth--;\n    }\n}\n\nstatic RDCU_U32 hwClockMs;     /* the host's clock, 0 but in test_frame_axis */\n\nRDCU_U32 RdcuSvcClockMs(void)\n{\n    return hwClockMs;\n}\n\nRDCU_U32 RdcuSvcWaitCancelled(RDCU_HOST *host)\n{\n    (void)host;\n    return RDCU_CANCEL_NONE;\n}",
+      "reason": "The suite's stand-ins answer the services the adapted xhci_cmd.c and xhci_init.c now call, the contract's atomic add and stall, in place of the kit's increment and stall; it includes rdcuhost.h for their declarations. The suite's stand-ins answer the contract's controller lock, which the adapted xhci_cmd.c now takes (record 0030, section 8), counting acquires and nesting as the kit's spin lock's stand-ins did; they follow rdcuhost.h's inclusion. With record 0034's waiter: the contract's clock, which the watchdog's published rung reads, a stand-in at 0. With record 0063's step 2x the clock is a variable, 0 but in test_frame_axis, which moves it to drive the frame axis's lap guard. With record 0071's section 5 the contract's cancel word, which the start's wait for the firmware reads, a stand-in answering none.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        134,
+        134
+      ],
+      "source_sha1": "25ae7b66c201896133ab5e6f24ed438c276e48c0",
+      "source_first_line": "    KeAcquireSpinLock(HcdSvcControllerLock(ext), oldIrql);",
+      "arrived": "    PXHCI_CORE core = XhciCoreFromExt(ext);\n\n    core->CtlLockToken = RdcuSvcCtlLock((RDCU_HOST *)core->Host);\n    *oldIrql = 0;",
+      "reason": "The controller lock through the contract (question 57 (a)): RdcuSvcCtlLock on the core's host handle, found from the extension embedded in XHCI_CORE; the token kept in the core's state while the lock is held, and the caller's KIRQL, still passed by value to the release, written 0 so it is never left unset (section 8).",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        139,
+        139
+      ],
+      "source_sha1": "e4741e508096e0190bc0168535c35660cbc0238d",
+      "source_first_line": "    KeReleaseSpinLock(HcdSvcControllerLock(ext), oldIrql);",
+      "arrived": "    PXHCI_CORE core = XhciCoreFromExt(ext);\n\n    UNREFERENCED_PARAMETER(oldIrql);\n    RdcuSvcCtlUnlock((RDCU_HOST *)core->Host, core->CtlLockToken);",
+      "reason": "The controller lock's release through the contract (question 57 (a)): RdcuSvcCtlUnlock with the token the acquire kept in the core's state; the caller's KIRQL placeholder is not used (section 8).",
+      "record": "record 0030"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        67,
+        85
+      ],
+      "source_sha1": "8ab49d7f67ffd305a2bfa92120c5160d5d11a23b",
+      "source_first_line": "static VOID KeAcquireSpinLock(PKSPIN_LOCK lock, PKIRQL oldIrql)",
+      "arrived": "",
+      "reason": "The suite's stand-ins answer the contract's controller lock, which the adapted xhci_cmd.c now takes (record 0030, section 8), counting acquires and nesting as the kit's spin lock's stand-ins did; they follow rdcuhost.h's inclusion.",
+      "record": "record 0030"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        132,
+        132
+      ],
+      "source_sha1": "c3a5abc3bf29e687fcc8af345c85d281ff5d653b",
+      "source_first_line": "static XHCI_EXTENSION gExt;",
+      "arrived": "static XHCI_CORE gCore;\n#define gExt (gCore.Hc)",
+      "reason": "The modelled controller's extension sits inside an XHCI_CORE, as every extension the controller lock is taken for does, so the lock finds the core's state from it (record 0030, section 8); the suite's name for it is kept.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_dbg.c",
+      "kind": "code",
+      "lines": [
+        89,
+        283
+      ],
+      "source_sha1": "8a400a26e728a8cad04b8f14ef40540cd30f1265",
+      "source_first_line": "#ifdef XHCI_DBG_E9_NOEXEC",
+      "arrived": "",
+      "reason": "The live channel's emission moves to the host (question 58 (a), record 0030, section 8): the port 0xE9 machinery whole (XHCI_DBG_E9_NOEXEC's gate, the line flag with its mask, exchange and increment on x86 and amd64, the port byte and line writers) is the Windows host's now, in rdc-usb-windows's rdcu_hcd_log.c; the two #error checks of the defines stay.",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_dbg.c",
+      "kind": "code",
+      "lines": [
+        294,
+        302
+      ],
+      "source_sha1": "58071909956e9b95476ed228a67338ce43bf67e5",
+      "source_first_line": "#ifdef XHCI_DBG_E9",
+      "arrived": "#ifdef XHCI_HOST_TEST\n    XhciDbgHostSink(line, len);\n#else\n    HcdDbgEmit(line, len);\n#endif",
+      "reason": "A finished line goes to the host's sink, HcdDbgEmit (the port line and the debugger print on the Windows host, in that order), or to the build host's suite's sink as before (question 58 (a)).",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_dbg.c",
+      "kind": "code",
+      "lines": [
+        366,
+        366
+      ],
+      "source_sha1": "741222d88aac2f3bd53ff89ef510c19c50729955",
+      "source_first_line": "    return (ULONG)KeGetCurrentIrql();",
+      "arrived": "    return HcdDbgContext();",
+      "reason": "The line's context word is the host's, HcdDbgContext (the current IRQL on the Windows host), in place of the kit's KeGetCurrentIrql (question 58 (a)).",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_dbg.h",
+      "kind": "code",
+      "lines": [
+        139,
+        139
+      ],
+      "source_sha1": "ab593ced4395fa8d8777e1dea3f6246f295b3cff",
+      "source_first_line": "#ifdef XHCI_DBG_TRACE",
+      "arrived": "#ifdef XHCI_DBG_TRACE\n\n/* The host's side of the channel: one finished line, NUL-terminated, len\n * bytes with its newline, to the host's sink; and the word a line shows as\n * its context (the IRQL on the Windows host). Context: any; any lock or\n * none held; neither waits. */\nVOID HcdDbgEmit(const char *line, ULONG len);\nULONG HcdDbgContext(VOID);",
+      "reason": "The two calls the live channel makes to the host, its line sink and its context word, declared beside the channel's entries (question 58 (a), record 0030, section 8).",
+      "record": "record 0030"
+    },
+    {
+      "file": "src/xhci/xhci_usbport.h",
+      "kind": "code",
+      "lines": [
+        1247,
+        1317
+      ],
+      "source_sha1": "bf177ba8b0e7fa21d63dbb6c5bbd82e0ce7c6d64",
+      "source_first_line": "#ifndef XHCI_HOST_TEST",
+      "arrived": "",
+      "reason": "usbport's two exports and the type of its NT 6.x registration, which nothing in either repository calls (the bus driver does not register with usbport) and which name kit types (NTSTATUS, PDRIVER_OBJECT, PUNICODE_STRING), removed with their guard (record 0031, section 3, item 3).",
+      "record": "record 0031"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        151,
+        151
+      ],
+      "source_sha1": "bbc27ea385ed37bce9941f514be9648d2529d35e",
+      "source_first_line": "PKSPIN_LOCK HcdSvcControllerLock(PXHCI_EXTENSION ext);",
+      "arrived": "",
+      "reason": "The controller lock's word: nothing in the core calls it since the lock is the contract's (record 0030, section 8), and its declaration was the core's one use of KSPIN_LOCK, which goes from xhci_compat.h with it (record 0032, item 2).",
+      "record": "record 0032"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        459,
+        463
+      ],
+      "source_sha1": "4d7b1ce0b93e5ee08fd3d120d188379c1229cc36",
+      "source_first_line": "PKSPIN_LOCK HcdSvcControllerLock(PXHCI_EXTENSION ext)",
+      "arrived": "",
+      "reason": "The suite's stand-in for the controller lock's word, which the engine no longer asks for (record 0032, item 2).",
+      "record": "record 0032"
+    },
+    {
+      "file": "src/xhci/xhci_hw.h",
+      "kind": "code",
+      "lines": [
+        1164,
+        1164
+      ],
+      "source_sha1": "bfedf9e1d4f5b982a3fb01a9d272355ef96902ad",
+      "source_first_line": "#define XHCI_COMMAND_AGE_MS      32000UL",
+      "arrived": "#define XHCI_COMMAND_AGE_MS      32000UL\n#define XHCI_COMMAND_TIMEOUT_MIN_MS 1000UL\n#define XHCI_COMMAND_TIMEOUT_MAX_MS 60000UL\n#define XHCI_COMMAND_AGE_MARGIN_MS  12000UL\n\nULONG XhciCommandTimeoutSet(PXHCI_EXTENSION ext, ULONG milliseconds);\nULONG XhciCommandTimeoutMs(PXHCI_EXTENSION ext);\nULONG XhciCommandAgeMs(PXHCI_EXTENSION ext);",
+      "reason": "The command timeout a setting (record 0033; questions 60 and 61): its range, 1,000 to 60,000 ms, the backstop's margin beyond the watchdog ladder, and the core's entries that set it at a start and read it and the backstop computed from it; XHCI_COMMAND_TIMEOUT_MS and XHCI_COMMAND_AGE_MS stay as the default and the backstop at the default.",
+      "record": "record 0033"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        566,
+        569
+      ],
+      "source_sha1": "b218cd38bf6ae76aad765cea71cc73031ecc9249",
+      "source_first_line": "XHCI_C_ASSERT(command_age_clears_the_watchdog_ladder,",
+      "arrived": "XHCI_C_ASSERT(command_age_clears_the_watchdog_ladder,\n              XHCI_COMMAND_AGE_MARGIN_MS > 0UL &&\n                  XHCI_COMMAND_AGE_MS == XHCI_COMMAND_TIMEOUT_MS +\n                                             (XHCI_COMMAND_ABORT_WAITS + 1UL) *\n                                                 XHCI_COMMAND_ABORT_MS +\n                                             XHCI_COMMAND_AGE_MARGIN_MS);\nXHCI_C_ASSERT(command_timeout_default_is_the_contract_s,\n              XHCI_COMMAND_TIMEOUT_MS == RDCU_SET_XHCI_COMMAND_TIMEOUT_DEFAULT &&\n                  XHCI_COMMAND_TIMEOUT_MS >= XHCI_COMMAND_TIMEOUT_MIN_MS &&\n                  XHCI_COMMAND_TIMEOUT_MS <= XHCI_COMMAND_TIMEOUT_MAX_MS);\n\nULONG XhciCommandTimeoutSet(PXHCI_EXTENSION ext, ULONG milliseconds)\n{\n    PXHCI_CORE core = XhciCoreFromExt(ext);\n    ULONG taken;\n\n    taken = (milliseconds >= XHCI_COMMAND_TIMEOUT_MIN_MS &&\n             milliseconds <= XHCI_COMMAND_TIMEOUT_MAX_MS) ? 1UL : 0UL;\n    if (!taken) {\n        milliseconds = XHCI_COMMAND_TIMEOUT_MS;\n    }\n    core->CommandTimeoutMs = milliseconds;\n    core->CommandAgeMs = milliseconds +\n                         (XHCI_COMMAND_ABORT_WAITS + 1UL) * XHCI_COMMAND_ABORT_MS +\n                         XHCI_COMMAND_AGE_MARGIN_MS;\n    return taken;\n}\n\nULONG XhciCommandTimeoutMs(PXHCI_EXTENSION ext)\n{\n    PXHCI_CORE core = XhciCoreFromExt(ext);\n\n    return core->CommandTimeoutMs != 0 ? core->CommandTimeoutMs : XHCI_COMMAND_TIMEOUT_MS;\n}\n\nULONG XhciCommandAgeMs(PXHCI_EXTENSION ext)\n{\n    PXHCI_CORE core = XhciCoreFromExt(ext);\n\n    return core->CommandAgeMs != 0 ? core->CommandAgeMs : XHCI_COMMAND_AGE_MS;\n}",
+      "reason": "The command timeout a setting (record 0033; questions 60 and 61): the sizing rule checked as the margin's own, which holds for every timeout, and the default as the contract's and inside the range; the entries that set the timeout at a start (a value outside 1,000 to 60,000 ms gives the default) and read it and the backstop, timeout + 3 x abort + margin, from the core's state, a field never set reading as the default.",
+      "record": "record 0033"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        795,
+        795
+      ],
+      "source_sha1": "1e703fec91d2b1ee54adf8dc2f96d6a2ca250708",
+      "source_first_line": "        if ((ext->PollClockMs - ext->CommandAgeStamp) >= XHCI_COMMAND_AGE_MS) {",
+      "arrived": "        if ((ext->PollClockMs - ext->CommandAgeStamp) >= XhciCommandAgeMs(ext)) {",
+      "reason": "The health poll's backstop compares a command's age with the backstop computed from the start's timeout (record 0033, question 61 and the review's addition), not the constant sized for the default.",
+      "record": "record 0033"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        1014,
+        1014
+      ],
+      "source_sha1": "dd166e30dd8ead08cb536d61fa70a80d6c18b5fe",
+      "source_first_line": "    xhciArmCommandTimer(ext, armMode, XHCI_COMMAND_TIMEOUT_MS, &armed);",
+      "arrived": "    xhciArmCommandTimer(ext, armMode, XhciCommandTimeoutMs(ext), &armed);",
+      "reason": "The command watchdog is armed for the start's timeout (record 0033), the default when the host set none.",
+      "record": "record 0033"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        158,
+        158
+      ],
+      "source_sha1": "2c18fd957e0aa7a167e9060ff9ec182ad7332258",
+      "source_first_line": "static ULONG timerCount;",
+      "arrived": "static ULONG timerCount;\nstatic ULONG timerLastMs;",
+      "reason": "The modelled timer keeps the interval of its last arm, so the suite can check the watchdog is armed for the start's timeout (record 0033).",
+      "record": "record 0033"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        656,
+        656
+      ],
+      "source_sha1": "3d7a7ec75eb3ed8b26bbfedb4e13606df1c7d22d",
+      "source_first_line": "    memset(&gExt, 0, sizeof(gExt));",
+      "arrived": "    memset(&gExt, 0, sizeof(gExt));\n    gCore.CommandTimeoutMs = 0;\n    gCore.CommandAgeMs = 0;\n    timerLastMs = 0;",
+      "reason": "Each test starts with no timeout set, the default, as a start that read no setting (record 0033).",
+      "record": "record 0033"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        1476,
+        1476
+      ],
+      "source_sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+      "source_first_line": "int main(void)",
+      "arrived": "/* The command timeout a setting (record 0033): the range, the watchdog armed\n * for it, the backstop computed beyond the ladder whatever it is. */\nstatic void test_timeout_setting(void)\n{\n    static const ULONG given[] = { 1000UL, 5000UL, 60000UL, 999UL, 60001UL, 0UL };\n    static const ULONG taken[] = { 1UL, 1UL, 1UL, 0UL, 0UL, 0UL };\n    static const ULONG used[] = { 1000UL, 5000UL, 60000UL, 5000UL, 5000UL, 5000UL };\n    ULONG i;\n\n    reset();\n    CHECK_EQ(XhciCommandTimeoutMs(&gExt), 5000UL, \"timeout: none set reads the default\");\n    CHECK_EQ(XhciCommandAgeMs(&gExt), 32000UL, \"timeout: none set, the backstop as before\");\n    for (i = 0; i < sizeof(given) / sizeof(given[0]); i++) {\n        reset();\n        CHECK_EQ(XhciCommandTimeoutSet(&gExt, given[i]), taken[i], \"timeout: taken as given or not\");\n        CHECK_EQ(XhciCommandTimeoutMs(&gExt), used[i], \"timeout: the value used\");\n        CHECK_EQ(XhciCommandAgeMs(&gExt), used[i] + 3UL * 5000UL + 12000UL,\n                 \"timeout: the backstop computed from it\");\n        CHECK(XhciCommandAgeMs(&gExt) > used[i] + 3UL * 5000UL,\n              \"timeout: the backstop beyond the ladder's worst case\");\n        timerLastMs = 0;\n        (void)submit(T_ENABLE_SLOT);\n        CHECK_EQ(timerLastMs, used[i], \"timeout: the watchdog armed for it\");\n    }\n    reset();\n}\n\n/* The frame axis's lap guard (design record 0063, step 2x) through the\n * real XhciFrameRead, XhciFrameSample and XhciFrameIdNow, on a modelled\n * MFINDEX and host clock: the first reading resyncs, the next advances by\n * the delta, a sampling stalled for a lap and more with no reading between\n * (as a publication delayed after the admission's reading) is answered the\n * frame now by the sample and the Frame ID's reconstruction, the same\n * through XhciFrameRead, its microframe from the same reading, none on the\n * stall path. */\nstatic void test_frame_axis(void)\n{\n    ULONG uf;\n    ULONG f0;\n    ULONG id;\n\n    reset();\n    gExt.Signature = XHCI_EXTENSION_SIGNATURE;\n    gExt.HcInfoStatus = XHCI_HC_OK;\n    gExt.Flags |= XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING;\n    hwClockMs = 1000;\n    hwMfindex = (100UL << 3) | 5UL;\n    f0 = XhciFrameRead(&gExt, &uf);\n    CHECK_EQ(f0 & XHCI_MFINDEX_FRAME_MASK, 100UL, \"frame axis: the first reading congruent\");\n    CHECK_EQ(uf, 5UL, \"frame axis: the microframe of the same reading\");\n    CHECK_EQ(gCore.FrameClockMs, 1000UL, \"frame axis: the clock kept beside it\");\n    hwClockMs += 10;\n    hwMfindex = (110UL << 3) | 2UL;\n    CHECK_EQ(XhciFrameNumber(&gExt), f0 + 10UL, \"frame axis: the counter's delta\");\n    /* 5,000 ms with no reading: the delta alone would answer 904 */\n    hwClockMs += 5000;\n    hwMfindex = ((110UL + 5000UL) & XHCI_MFINDEX_FRAME_MASK) << 3;\n    XhciFrameSample(&gExt);\n    CHECK_EQ(gExt.FrameNumber, f0 + 5010UL, \"frame axis: the sample after a stalled lap\");\n    id = 0;\n    CHECK_EQ(XhciFrameIdNow(&gExt, &id), 1UL, \"frame axis: a Frame ID claimable\");\n    CHECK_EQ(id, f0 + 5010UL, \"frame axis: the publication sees the frame now\");\n    hwClockMs += 3000;\n    hwMfindex = (((110UL + 8000UL) & XHCI_MFINDEX_FRAME_MASK) << 3) | 7UL;\n    CHECK_EQ(XhciFrameRead(&gExt, &uf), f0 + 8010UL, \"frame axis: a read after a stalled lap\");\n    CHECK_EQ(uf, 7UL, \"frame axis: its microframe\");\n    gExt.Flags &= ~XHCI_EXT_FLAG_RUNNING;\n    CHECK_EQ(XhciFrameRead(&gExt, &uf), f0 + 8011UL, \"frame axis: stopped, one more\");\n    CHECK_EQ(uf, XHCI_FRAMEAX_NO_MICROFRAME, \"frame axis: no microframe on the stall path\");\n    hwClockMs = 0;\n    hwMfindex = 0;\n    reset();\n}\n\nint main(void)",
+      "reason": "The command timeout's cases (record 0033): 1,000, 5,000 and 60,000 ms taken, 999, 60,001 and 0 refused for the default, the backstop and the watchdog's arm following the value used. With record 0063's step 2x, test_frame_axis: the frame axis's lap guard through the real XhciFrameRead, XhciFrameSample and XhciFrameIdNow on a modelled MFINDEX and clock.",
+      "record": "record 0033"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        1493,
+        1493
+      ],
+      "source_sha1": "2bc8e0f5a60f07ded5f6a3fe5e1b8520986c0d6b",
+      "source_first_line": "    test_wrap();",
+      "arrived": "    test_wrap();\n    test_timeout_setting();\n    test_frame_axis();",
+      "reason": "The command timeout's cases run (record 0033).",
+      "record": "record 0033"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        74,
+        74
+      ],
+      "source_sha1": "89be6022c25c37c3d7954dd4dbfdb0d33a8e1fef",
+      "source_first_line": "static VOID NTAPI xhciCommandTimeout(PVOID miniPortExtension, PVOID context);",
+      "arrived": "static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context);",
+      "reason": "The watchdog's callback is the core's own timer callback (XHCI_TIMER_FIRE), called from the core's deferred run, no longer a kernel timer's: the calling convention of the usbport ABI (NTAPI) goes with it (record 0032, section 3; record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        1675,
+        1675
+      ],
+      "source_sha1": "dd0078c02e6cd6fef3f05e8c4f73d45d980e596a",
+      "source_first_line": "static VOID NTAPI xhciCommandTimeout(PVOID miniPortExtension, PVOID context)",
+      "arrived": "static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)",
+      "reason": "The watchdog's callback is the core's own timer callback (XHCI_TIMER_FIRE), called from the core's deferred run, no longer a kernel timer's: the calling convention of the usbport ABI (NTAPI) goes with it (record 0032, section 3; record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        240,
+        240
+      ],
+      "source_sha1": "bf2d1f947659bc1f50e5e7dff96b739a4e90105b",
+      "source_first_line": "                        XHCI_ASYNC_TIMER_CALLBACK *callback)",
+      "arrived": "                        XHCI_TIMER_FIRE *callback)",
+      "reason": "The watchdog's arm takes the core's timer callback (record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        254,
+        255
+      ],
+      "source_sha1": "e71d102d3d7e4fd1f7986b8a6fb25367c1f87c0c",
+      "source_first_line": "    answer = HcdSvcArmTimer(ext, milliseconds, context, contextLength,",
+      "arrived": "    answer = XhciTimerArm(&XhciCoreFromExt(ext)->Timers, XHCI_TIMER_WATCHDOG,\n                          milliseconds, context, contextLength, callback,\n                          XhciCmdTimerOlder, &armed);\n    if (answer == XHCI_TIMER_ARM_STALE) {\n        return XHCI_ARM_STALE;\n    }\n    if (answer == XHCI_TIMER_ARM_MADE) {\n        /* The rung, for the host's synchronous waiter, published after\n         * the arm under the controller lock: never over a newer arm's\n         * (a later arm can publish first), with the armed deadline. */\n        if (contextLength == sizeof(XHCI_COMMAND_TIMEOUT)) {\n            what = (const XHCI_COMMAND_TIMEOUT *)context;\n            XhciControllerLockAcquire(ext, &oldIrql);\n            (VOID)XhciTimerRungPublish(&XhciCoreFromExt(ext)->CmdRung, &armed,\n                                       what->Epoch, what->Generation,\n                                       what->Phase, what->Attempt);\n            XhciControllerLockRelease(ext, oldIrql);\n        }\n        return XHCI_ARM_MADE;\n    }",
+      "reason": "The watchdog is the core's logical timer XHCI_TIMER_WATCHDOG (record 0034, step 1): the arm goes to the core's timer table with xHCI98's order of arms (XhciCmdTimerOlder), in place of the host's timer slots; an arm older than the one armed is answered as such and is not a refusal, as the slots answered it. A made arm publishes its rung under the controller lock (the watchdog's epoch, generation, phase and attempt, the arm's number in the table and its armed deadline), which the host's synchronous waiter reads to tell a ladder still moving from a missing verdict, never replacing a newer arm's rung (XhciTimerRungPublish; record 0034, its waiter; rdc-usb-windows issue 0012).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        312,
+        312
+      ],
+      "source_sha1": "24652e5503036945cabb99d43ed1f8c65e9a27ca",
+      "source_first_line": "    if (answer == XHCI_ARM_MADE) {",
+      "arrived": "    if (answer == XHCI_ARM_MADE || answer == XHCI_ARM_STALE) {",
+      "reason": "An arm older than the one armed leaves the newer one watching: not a failure to time the command (record 0034, step 1). The rung is published by the arm itself (XhciAsyncTimerArm).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_hw.h",
+      "kind": "code",
+      "lines": [
+        1518,
+        1518
+      ],
+      "source_sha1": "182feaa57cb2aa50dcfec1020bd8aacee55a25d9",
+      "source_first_line": "#define XHCI_ARM_REFUSED    2UL   /* no service, or Ex answered an error     */",
+      "arrived": "#define XHCI_ARM_REFUSED    2UL   /* no service, or Ex answered an error     */\n#define XHCI_ARM_STALE      3UL   /* older than the arm pending: nothing owed */\n#include \"xhci_timers.h\"",
+      "reason": "What the watchdog's arm answers for an arm older than the one armed (record 0034, step 1). With the core's timer types the watchdog's arm names (xhci_timers.h).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_hw.h",
+      "kind": "code",
+      "lines": [
+        1534,
+        1534
+      ],
+      "source_sha1": "1b191cef7528e65e5f0c39bd98fd1d8b7c90cd97",
+      "source_first_line": "                        XHCI_ASYNC_TIMER_CALLBACK *callback);",
+      "arrived": "                        XHCI_TIMER_FIRE *callback);",
+      "reason": "The watchdog's arm takes the core's timer callback (record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        101,
+        101
+      ],
+      "source_sha1": "8486990c09f074bf9a3205fca6d011807d0bc597",
+      "source_first_line": "#define HCD_TIMER_CONTEXT_BYTES 32UL",
+      "arrived": "",
+      "reason": "The host's timer slots' context size goes with them; the core's table has its own (XHCI_TIMER_CONTEXT_BYTES, record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        118,
+        119
+      ],
+      "source_sha1": "e384e3448c94065cb53198ad3727477ddd475724",
+      "source_first_line": "ULONG HcdSvcArmTimer(PXHCI_EXTENSION ext, ULONG milliseconds, PVOID context,",
+      "arrived": "",
+      "reason": "The host's timer service is no longer the core's: the watchdog is the core's logical timer (record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_counters.h",
+      "kind": "code",
+      "lines": [
+        632,
+        632
+      ],
+      "source_sha1": "5ec05574b06b210d64be78d88ceab90d6e766600",
+      "source_first_line": "    ULONG QuirkStreamDequeueAvoid;} XHCIHC_COUNTERS, *PXHCIHC_COUNTERS;",
+      "arrived": "    ULONG QuirkStreamDequeueAvoid;\n    ULONG TimerLateMax[8];\n    ULONG TimerLate[32];\n    /* At word 366, appended (design record 0072, section 8): the root\n     * ports' enumeration note bursts their budget refused\n     * (XhciEnumNoteCharge, XHCI_ENUM_NOTE_BUDGET), summed over the ports,\n     * so that a port fallen quiet still shows what it dropped. Thread. */\n    ULONG PortNotesSuppressed;} XHCIHC_COUNTERS, *PXHCIHC_COUNTERS;",
+      "reason": "The logical timers' lateness (record 0034, section 4.7; question 67): for each of eight timers (the table's room, XHCI_TIMER_COUNT_MAX) the largest lateness and four bins, appended after the last field, no offset moved: an explicit append to the block, which the snapshot carries by its size. Since design record 0072, section 8, word 366 appended: the root ports' note bursts their budget refused.",
+      "record": "record 0034; record 0072, section 8"
+    },
+    {
+      "file": "src/xhci/xhci_counters.h",
+      "kind": "code",
+      "lines": [
+        635,
+        635
+      ],
+      "source_sha1": "7045ded704f7b436e678f076ffb4b0da19b4f775",
+      "source_first_line": "              sizeof(XHCIHC_COUNTERS) == 326 * sizeof(ULONG));",
+      "arrived": "              sizeof(XHCIHC_COUNTERS) == 367 * sizeof(ULONG));",
+      "reason": "The block's size with the lateness words (record 0034, section 4.7). Since design record 0072, section 8, 367: word 366 appended.",
+      "record": "record 0034; record 0072, section 8"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        9679,
+        9679
+      ],
+      "source_sha1": "4bd57b893a7ba511076a61fc937f7f09bb1804fa",
+      "source_first_line": "#define XHCI_SNAPSHOT_HCD_COUNTER_WORDS 326UL",
+      "arrived": "#define XHCI_SNAPSHOT_HCD_COUNTER_WORDS 367UL",
+      "reason": "The snapshot carries the counter block with the lateness words (record 0034, section 4.7). Since design record 0072, section 8, 367: word 366 appended.",
+      "record": "record 0034; record 0072, section 8"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        465,
+        480
+      ],
+      "source_sha1": "3d89abc637c9f76d48d2c80d8d9956fbf6f1708d",
+      "source_first_line": "ULONG HcdSvcArmTimer(PXHCI_EXTENSION ext, ULONG milliseconds, PVOID context,",
+      "arrived": "ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,\n                   const VOID *context, ULONG contextLength,\n                   XHCI_TIMER_FIRE *fire, XHCI_TIMER_OLDER *older,\n                   XHCI_TIMER_ARMED *armed)\n{\n    (void)t;\n    (void)older;\n    timerLastMs = milliseconds;\n    CHECK(index == XHCI_TIMER_WATCHDOG, \"the engine arms the watchdog\");\n    CHECK(contextLength == sizeof(XHCI_COMMAND_TIMEOUT),\n          \"the engine arms with its own context\");\n    if (timerCount >= TIMER_MAX) {\n        CHECK(0, \"timer list overflow\");\n        return XHCI_TIMER_ARM_REFUSED;\n    }\n    timerCb[timerCount] = fire;\n    memcpy(&timerCtx[timerCount], context, sizeof(XHCI_COMMAND_TIMEOUT));\n    timerCount++;\n    if (armed != NULL) {\n        armed->Sequence = timerCount;\n        armed->Deadline = milliseconds;\n    }\n    return XHCI_TIMER_ARM_MADE;\n}\n\nULONG XhciTimerRungPublish(XHCI_TIMER_RUNG *rung, const XHCI_TIMER_ARMED *armed,\n                           ULONG epoch, ULONG generation, ULONG phase,\n                           ULONG attempt)\n{\n    CHECK(lockDepth != 0, \"the rung published under the controller lock\");\n    CHECK(armed->Sequence == timerCount && armed->Deadline == timerLastMs,\n          \"the rung published with what the arm just made was given\");\n    rung->Epoch = epoch;\n    rung->Generation = generation;\n    rung->Phase = phase;\n    rung->Attempt = attempt;\n    rung->Sequence = armed->Sequence;\n    rung->Deadline = armed->Deadline;\n    rung->Valid = 1;\n    return 1;\n}",
+      "reason": "The suite's stand-ins answer the core's timer table, which the engine's watchdog now arms (record 0034, step 1), keeping the arm's interval (record 0033) and each arm's callback and context for the suite to fire, and the rung's publication (record 0034, its waiter), checked to be under the controller lock.",
+      "record": "record 0034"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        156,
+        156
+      ],
+      "source_sha1": "6c30c80c7903e2c0e79f13af768176f78da3e982",
+      "source_first_line": "static XHCI_ASYNC_TIMER_CALLBACK *timerCb[TIMER_MAX];",
+      "arrived": "static XHCI_TIMER_FIRE *timerCb[TIMER_MAX];",
+      "reason": "The callbacks the suite keeps are the core's timer callbacks (record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        284,
+        284
+      ],
+      "source_sha1": "b0684f794363a29d97eca19f9666c5b16fae4c13",
+      "source_first_line": "    XHCI_ASYNC_TIMER_CALLBACK *cb;",
+      "arrived": "    XHCI_TIMER_FIRE *cb;",
+      "reason": "The callbacks the suite keeps are the core's timer callbacks (record 0034, step 1).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        243,
+        243
+      ],
+      "source_sha1": "ce8f6cb1e75defcf809b2e304e3f2a76d7be524f",
+      "source_first_line": "    ULONG answer;",
+      "arrived": "    ULONG answer;\n    XHCI_TIMER_ARMED armed;\n    const XHCI_COMMAND_TIMEOUT *what;",
+      "reason": "The arm's number and deadline as the timer table made it, and the watchdog's context it publishes as the rung (record 0034, its waiter).",
+      "record": "record 0034"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        132,
+        132
+      ],
+      "source_sha1": "63bc86882744fef2a123f08093a3c162dd3f1d33",
+      "source_first_line": "VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, PKIRQL oldIrql)",
+      "arrived": "VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, XHCI_LOCK_WORD *oldIrql)",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        137,
+        137
+      ],
+      "source_sha1": "60f2f68ec1a0149811fffe7660a3c140e482afb0",
+      "source_first_line": "VOID XhciControllerLockRelease(PXHCI_EXTENSION ext, KIRQL oldIrql)",
+      "arrived": "VOID XhciControllerLockRelease(PXHCI_EXTENSION ext, XHCI_LOCK_WORD oldIrql)",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        147,
+        147
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        193,
+        193
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        207,
+        207
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        242,
+        242
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        288,
+        288
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        438,
+        438
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        529,
+        529
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        574,
+        574
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        859,
+        859
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        1680,
+        1680
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        823,
+        823
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        1159,
+        1159
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        1260,
+        1260
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_hw.h",
+      "kind": "code",
+      "lines": [
+        1358,
+        1358
+      ],
+      "source_sha1": "f3089c91c7f144db7930acdaf5f01c41defde790",
+      "source_first_line": "VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, PKIRQL oldIrql);",
+      "arrived": "VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, XHCI_LOCK_WORD *oldIrql);",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_hw.h",
+      "kind": "code",
+      "lines": [
+        1359,
+        1359
+      ],
+      "source_sha1": "ab6f282fccf9bc095acff839f329d73bb55bc19a",
+      "source_first_line": "VOID XhciControllerLockRelease(PXHCI_EXTENSION ext, KIRQL oldIrql);",
+      "arrived": "VOID XhciControllerLockRelease(PXHCI_EXTENSION ext, XHCI_LOCK_WORD oldIrql);",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        2714,
+        2714
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        3987,
+        3987
+      ],
+      "source_sha1": "73b85a26420a3723fdf63b62cc4c432d7188eed6",
+      "source_first_line": "        KIRQL oldIrql;",
+      "arrived": "        XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4125,
+        4125
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4148,
+        4148
+      ],
+      "source_sha1": "237844d898b6644dd4395e02dc4ad9eedd3858a0",
+      "source_first_line": "    KIRQL oldIrql;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4717,
+        4717
+      ],
+      "source_sha1": "73b85a26420a3723fdf63b62cc4c432d7188eed6",
+      "source_first_line": "        KIRQL oldIrql;",
+      "arrived": "        XHCI_LOCK_WORD oldIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        5173,
+        5173
+      ],
+      "source_sha1": "ee72f38fbf861586eebf46d2cbca04c11bdf8bb5",
+      "source_first_line": "        KIRQL retireIrql;",
+      "arrived": "        XHCI_LOCK_WORD retireIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        5258,
+        5258
+      ],
+      "source_sha1": "d6086bca97cc65d9cc1671d008c5fcf2b79f62e0",
+      "source_first_line": "        KIRQL failedIrql;",
+      "arrived": "        XHCI_LOCK_WORD failedIrql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        268,
+        268
+      ],
+      "source_sha1": "c045a75e561f40be11ae20319397c5ff097be701",
+      "source_first_line": "    KIRQL irql;",
+      "arrived": "    XHCI_LOCK_WORD irql;",
+      "reason": "The controller lock's saved word is the core's own XHCI_LOCK_WORD, a UCHAR as both kits' KIRQL is (record 0048, section 6.3; question 283 (a)).",
+      "record": "record 0048, step 2"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        96,
+        96
+      ],
+      "source_sha1": "d384acf235c83c3ca9d1b19770540d50c7f16b86",
+      "source_first_line": "        e[i].Reserved1 = 0;",
+      "arrived": "#ifdef _WIN64\n        e[i].Reserved1Lo = 0;\n        e[i].Reserved1Hi = 0;\n#else\n        e[i].Reserved1 = 0;\n#endif",
+      "reason": "USBPORT_SCATTER_GATHER_ELEMENT names its two reserved words Reserved1 and Reserved2 on x86 only; src/xhci/xhci_usbport.h names the 64-bit layout's reserved eight bytes Reserved1Lo and Reserved1Hi, so the suite clears the fields of whichever layout is compiled, and the amd64 build of the suite compiles (roadmap task 4.9).",
+      "record": "roadmap task 4.9"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        99,
+        99
+      ],
+      "source_sha1": "788df8af859d2a55579a9c89365a9c9c33e8c4c6",
+      "source_first_line": "        e[i].Reserved2 = 0;",
+      "arrived": "#ifndef _WIN64\n        e[i].Reserved2 = 0;\n#endif",
+      "reason": "USBPORT_SCATTER_GATHER_ELEMENT names its two reserved words Reserved1 and Reserved2 on x86 only; src/xhci/xhci_usbport.h names the 64-bit layout's reserved eight bytes Reserved1Lo and Reserved1Hi, so the suite clears the fields of whichever layout is compiled, and the amd64 build of the suite compiles (roadmap task 4.9).",
+      "record": "roadmap task 4.9"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "kind": "code",
+      "lines": [
+        213,
+        213
+      ],
+      "source_sha1": "d384acf235c83c3ca9d1b19770540d50c7f16b86",
+      "source_first_line": "        e[i].Reserved1 = 0;",
+      "arrived": "#ifdef _WIN64\n        e[i].Reserved1Lo = 0;\n        e[i].Reserved1Hi = 0;\n#else\n        e[i].Reserved1 = 0;\n#endif",
+      "reason": "USBPORT_SCATTER_GATHER_ELEMENT names its two reserved words Reserved1 and Reserved2 on x86 only; src/xhci/xhci_usbport.h names the 64-bit layout's reserved eight bytes Reserved1Lo and Reserved1Hi, so the suite clears the fields of whichever layout is compiled, and the amd64 build of the suite compiles (roadmap task 4.9).",
+      "record": "roadmap task 4.9"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "kind": "code",
+      "lines": [
+        216,
+        216
+      ],
+      "source_sha1": "788df8af859d2a55579a9c89365a9c9c33e8c4c6",
+      "source_first_line": "        e[i].Reserved2 = 0;",
+      "arrived": "#ifndef _WIN64\n        e[i].Reserved2 = 0;\n#endif",
+      "reason": "USBPORT_SCATTER_GATHER_ELEMENT names its two reserved words Reserved1 and Reserved2 on x86 only; src/xhci/xhci_usbport.h names the 64-bit layout's reserved eight bytes Reserved1Lo and Reserved1Hi, so the suite clears the fields of whichever layout is compiled, and the amd64 build of the suite compiles (roadmap task 4.9).",
+      "record": "roadmap task 4.9"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        48,
+        48
+      ],
+      "source_sha1": "22aece7f102f02f24780cbe51a3c17fd78afd087",
+      "source_first_line": "#include \"xhci_stage.h\"",
+      "arrived": "#include \"xhci_stage.h\"\n#include \"xhci_frameax.h\"",
+      "reason": "The frame reads call the frame axis's lap guard and declare the read with its microframe, both in xhci_frameax.h, written new.",
+      "record": "record 0063, step 2x"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        2712,
+        2713
+      ],
+      "source_sha1": "3e6e261fa984af3001ad392e7e1a8be40131c502",
+      "source_first_line": "ULONG XhciFrameNumber(PXHCI_EXTENSION ext)",
+      "arrived": "ULONG XhciFrameRead(PXHCI_EXTENSION ext, PULONG microframe)\n{",
+      "reason": "XhciFrameNumber becomes XhciFrameRead, which also answers the microframe of the same reading of MFINDEX (its bits 2:0; XHCI_FRAMEAX_NO_MICROFRAME on the stall path), for the contract's RdcuCtlFrame and RdcuPipeIsoInfo (question 1309), and XhciFrameNumber is that read with no microframe; the synced branch's masked delta takes the lap's guard of rule 5, XhciFrameaxAdvance, with the host's clock (RdcuSvcClockMs) read at each reading of the counter and kept in XHCI_CORE.FrameClockMs, so that a gap of a lap or more between two readings by the clock is not lost. The stall path, the resync and the counters are unchanged.",
+      "record": "record 0063, section 4.1 and step 2x"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        2715,
+        2829
+      ],
+      "source_sha1": "7379100c22d3501adb20b0b588bf9b6c4df5979b",
+      "source_first_line": "    ULONG mfindex;",
+      "arrived": "    ULONG mfindex;\n    ULONG frame;\n    ULONG value;\n    ULONG ms;\n\n    if (microframe != NULL) {\n        *microframe = XHCI_FRAMEAX_NO_MICROFRAME;\n    }\n    if (ext == NULL || ext->Signature != XHCI_EXTENSION_SIGNATURE) {\n        return 0;\n    }\n\n    XhciControllerLockAcquire(ext, &oldIrql);\n\n    /*\n     * The same admission the ISR and the health poll use, and for the same\n     * reason: MFINDEX is a runtime register reached through HcInfo's decoded\n     * base, and a controller that is halted, re-deriving those bases, or failed\n     * has no frame to report. It is not an error case - see the stall path\n     * below, which is the *ordinary* answer on Win98.\n     */\n    if (ext->HcInfoStatus == XHCI_HC_OK && !ext->ControllerFailed &&\n        (ext->Flags & (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) ==\n            (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) {\n        mfindex = XhciReadRt(ext, XHCI_RT_MFINDEX);\n        if (mfindex != 0xFFFFFFFFUL) {\n            frame = (mfindex & XHCI_MFINDEX_MASK) >> XHCI_MFINDEX_FRAME_SHIFT;\n            ms = (ULONG)RdcuSvcClockMs();\n\n            if (ext->FrameSynced) {\n                /*\n                 * A **delta**, not an absolute. MFINDEX carries eleven bits of\n                 * frame and wraps every 2,048 of them, so an absolute reading\n                 * goes backwards twice a second - and usbport compares this\n                 * number against a stamp taken earlier, which a backwards step\n                 * makes unreachable for good. Masking the subtraction is what makes the\n                 * wrap invisible: the difference is correct modulo 2,048\n                 * whichever side of a wrap the two readings are on.\n                 */\n                /* With the lap's guard (record 0063, rule 5): from half a\n                 * lap by the host's clock since the last reading, the\n                 * clock's elapsed time put back on these frame bits. */\n                ext->FrameNumber += XhciFrameaxAdvance(\n                    ext->FrameNumber, frame, ext->FrameLast,\n                    ms - XhciCoreFromExt(ext)->FrameClockMs);\n            } else {\n                ULONG skew;\n\n                /*\n                 * The first read after a stall. MFINDEX restarts at zero after\n                 * HCRST and simply stops while the controller is halted, so the\n                 * previous FrameLast describes a different run of the counter\n                 * and no delta can be taken from it.\n                 *\n                 * **The resync also re-establishes congruence**, a second job\n                 * beside discarding the stale FrameLast. Left where the stall\n                 * path had put it, the published number's low 11 bits would\n                 * stand in no relation to MFINDEX's Frame Index, and an\n                 * isochronous Frame ID derived from a usbport frame stamp\n                 * would name an arbitrary frame. Advancing to the next\n                 * congruent value is the smallest change that fixes it, and it\n                 * is **forward only**: the masked difference is 0..2047, so the\n                 * resync never subtracts, which is the one property usbport's\n                 * uncapped post-open wait rests on. A skew of zero is the\n                 * ordinary case for the very first sync of a start, where\n                 * nothing has stalled yet.\n                 *\n                 * \"Forward only\" is a statement about this addition and not\n                 * about the published number, which is 32 bits wide and\n                 * therefore wraps. At the wrap a stamp taken just\n                 * below `0xFFFFFFFF` is not passed again for a full lap, and\n                 * that is a property of a 32-bit frame number rather than of the\n                 * resync: the synced branch above adds a masked delta to the\n                 * same field and crosses the same boundary. 2^32 is a multiple\n                 * of 2,048, so congruence itself survives the wrap intact.\n                 */\n                skew = (frame - ext->FrameNumber) & XHCI_MFINDEX_FRAME_MASK;\n                ext->FrameNumber += skew;\n                ext->FrameResyncSkew += skew;\n                ext->FrameSynced = 1;\n                ext->FrameCongruent = 1;\n            }\n            ext->FrameLast = frame;\n            XhciCoreFromExt(ext)->FrameClockMs = ms;\n            /* This *is* a reading of MFINDEX, so it refreshes the axis exactly\n             * as the health poll's own sample does - usbport's frequent calls\n             * are the common case and the poll is the backstop, rather than the\n             * poll being the only thing that counts. */\n            ext->FrameSampleStale = 0;\n            value = ext->FrameNumber;\n            if (microframe != NULL) {\n                *microframe = mfindex & 7UL;\n            }\n            XhciControllerLockRelease(ext, oldIrql);\n            return value;\n        }\n        ext->FrameReadFailures++;\n    }\n\n    /*\n     * **The stall path, and it increments rather than repeats.** usbport's\n     * post-open wait is an uncapped loop that ends only when this number passes\n     * a frame it stamped earlier, and Win98 idle-suspends the\n     * controller within about half a second of every start - so a reader that\n     * answered the same value while halted would hang the enumerating thread at\n     * PASSIVE_LEVEL for good.\n     *\n     * Answering with the call count rather than with time is a departure from\n     * what this number means, and it is the safe direction: no USB traffic can\n     * be in flight on a halted controller, so the only thing this advancement\n     * can release is a software state transition that was waiting on nothing.\n     * The counter beside it is what says how often that happened.\n     */\n    ext->FrameStalls++;\n    ext->FrameSynced = 0;\n    /* The number about to be published counts *calls*, not frames,\n     * so it stops being MFINDEX's Frame Index in its low 11 bits - and an\n     * isochronous submission taken from here on must use SIA rather than a Frame\n     * ID derived from a usbport stamp. Cleared before the increment rather than\n     * after, so no reader can see the new value under the old claim. */\n    ext->FrameCongruent = 0;\n    ext->FrameNumber++;\n    value = ext->FrameNumber;\n\n    XhciControllerLockRelease(ext, oldIrql);\n    return value;\n}\n\n/* IRQL: <= DISPATCH_LEVEL. See the contract in xhci_hw.h. */\nULONG XhciFrameNumber(PXHCI_EXTENSION ext)\n{\n    return XhciFrameRead(ext, NULL);\n}",
+      "reason": "XhciFrameNumber becomes XhciFrameRead, which also answers the microframe of the same reading of MFINDEX (its bits 2:0; XHCI_FRAMEAX_NO_MICROFRAME on the stall path), for the contract's RdcuCtlFrame and RdcuPipeIsoInfo (question 1309), and XhciFrameNumber is that read with no microframe; the synced branch's masked delta takes the lap's guard of rule 5, XhciFrameaxAdvance, with the host's clock (RdcuSvcClockMs) read at each reading of the counter and kept in XHCI_CORE.FrameClockMs, so that a gap of a lap or more between two readings by the clock is not lost. The stall path, the resync and the counters are unchanged.",
+      "record": "record 0063, section 4.1 and step 2x"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        2928,
+        2969
+      ],
+      "source_sha1": "009c32730f02ea59eedb22d1be039ad60093dc14",
+      "source_first_line": "VOID XhciFrameSample(PXHCI_EXTENSION ext)",
+      "arrived": "VOID XhciFrameSample(PXHCI_EXTENSION ext)\n{\n    ULONG mfindex;\n    ULONG frame;\n    ULONG ms;\n\n    if (ext == NULL) {\n        return;\n    }\n    /*\n     * **Marked stale first and cleared only by a reading**, so the flag means\n     * \"the most recent poll actually sampled the axis\" rather than \"a poll ran\".\n     * A poll that reaches a controller it cannot read therefore refuses Frame IDs\n     * instead of letting the reconstruction answer from an axis nothing\n     * refreshed. What it does *not* cover is the poll never running at all: that\n     * is the same condition the poll's progress detector and age detector\n     * already rest on, and it is named rather than defended against twice.\n     */\n    ext->FrameSampleStale = 1;\n    if (!ext->FrameSynced || ext->HcInfoStatus != XHCI_HC_OK ||\n        ext->ControllerFailed ||\n        (ext->Flags & (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) !=\n            (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) {\n        /*\n         * Nothing to sample. The axis is not congruent anyway - the stall path\n         * clears that - so a Frame ID is already refused; the staleness flag is\n         * left where it is rather than being cleared by a poll that read\n         * nothing.\n         */\n        return;\n    }\n    mfindex = XhciReadRt(ext, XHCI_RT_MFINDEX);\n    if (mfindex == 0xFFFFFFFFUL) {\n        ext->FrameReadFailures++;\n        return;\n    }\n    frame = (mfindex & XHCI_MFINDEX_MASK) >> XHCI_MFINDEX_FRAME_SHIFT;\n    ms = (ULONG)RdcuSvcClockMs();\n    /* With the lap's guard (record 0063, rule 5), as XhciFrameRead. */\n    ext->FrameNumber += XhciFrameaxAdvance(ext->FrameNumber, frame,\n                                           ext->FrameLast,\n                                           ms - XhciCoreFromExt(ext)->FrameClockMs);\n    ext->FrameLast = frame;\n    XhciCoreFromExt(ext)->FrameClockMs = ms;\n    ext->FrameSamples++;\n    ext->FrameSampleStale = 0;\n}",
+      "reason": "XhciFrameSample takes the same lap's guard as XhciFrameRead (rule 5), the host's clock read and kept beside the frame, so that the health poll's sample and the publication's sample in its hold see the frame now after a stalled sampling.",
+      "record": "record 0063, section 4.1 and step 2x"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        360,
+        365
+      ],
+      "source_sha1": "16a14867ff267825256a36356f09c57ed54664c2",
+      "source_first_line": "ULONG XhciReadRt(PXHCI_EXTENSION ext, ULONG rtOffset)",
+      "arrived": "static ULONG hwMfindex;         /* MFINDEX, 0 but in test_frame_axis */\n\nULONG XhciReadRt(PXHCI_EXTENSION ext, ULONG rtOffset)\n{\n    (void)ext;\n    return (rtOffset == XHCI_RT_MFINDEX) ? hwMfindex : 0;\n}",
+      "reason": "The runtime registers' stand-in answers MFINDEX from a variable, 0 but in test_frame_axis, which drives the frame axis's lap guard through the real frame reads; every other register 0 as before.",
+      "record": "record 0063, step 2x"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "kind": "code",
+      "lines": [
+        2011,
+        2012
+      ],
+      "source_sha1": "34bd81dc3567ed6283790bbb39f7f7f102428803",
+      "source_first_line": "    ULONG terminal;",
+      "arrived": "    ULONG terminal;\n    ULONG retired;\n    ULONG endCode;",
+      "reason": "A Success event that left bytes on a data TRB of a transfer (a residue measured inside the data range) is read as Short Packet for the retire decision alone: XhciXferEvent's mid-TD deferral and its end-of-transfer test take the effective code endCode, every counter keeping the code as it came.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "kind": "code",
+      "lines": [
+        2326,
+        2328
+      ],
+      "source_sha1": "f121c98e9d0553963f2f8a6d9f82a934148a7dc3",
+      "source_first_line": "            queue->IntermediateEvents++;",
+      "arrived": "            queue->IntermediateEvents++;\n        }\n    }\n    /*\n     * **The code the retire decision reads** (design record 0070). A Success\n     * that left bytes on a data TRB is the short packet such a controller\n     * reports, and the TD ends there as after code 13: the deferral below and\n     * the end-of-transfer test read Short Packet for it. Without that, a\n     * whole-data TD answered so on a TRB before its last, with no event for\n     * its last TRB, would wait for usbport's timeout - WINUSB 1.4 records a\n     * controller that did, and Linux takes the same event as a short packet.\n     * Only a residue measured inside the data range counts (`haveBytes`): one\n     * the arithmetic rejected fails the transfer above but does not decide\n     * when it ends, and one on a Setup or Status TRB measures nothing. Every\n     * counter above and below keeps the code as it came.\n     */\n    endCode = completionCode;\n    if (haveBytes && completionCode == XHCI_CC_SUCCESS && residual != 0) {\n        endCode = XHCI_CC_SHORT_PACKET;\n    }",
+      "reason": "A Success event that left bytes on a data TRB of a transfer (a residue measured inside the data range) is read as Short Packet for the retire decision alone: XhciXferEvent's mid-TD deferral and its end-of-transfer test take the effective code endCode, every counter keeping the code as it came.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "kind": "code",
+      "lines": [
+        2493,
+        2493
+      ],
+      "source_sha1": "ec811545db9d3aef1c1b8cf000f82d4487c3b6f6",
+      "source_first_line": "        completionCode == XHCI_CC_SHORT_PACKET &&",
+      "arrived": "        endCode == XHCI_CC_SHORT_PACKET &&",
+      "reason": "A Success event that left bytes on a data TRB of a transfer (a residue measured inside the data range) is read as Short Packet for the retire decision alone: XhciXferEvent's mid-TD deferral and its end-of-transfer test take the effective code endCode, every counter keeping the code as it came.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "kind": "code",
+      "lines": [
+        2549,
+        2549
+      ],
+      "source_sha1": "0ecedf9ad3edb86f0279b076402991874f82bc9b",
+      "source_first_line": "                (wholeTdIsData && code.Class == XHCI_XFER_CC_SHORT)) ? 1 : 0;",
+      "arrived": "                (wholeTdIsData && endCode == XHCI_CC_SHORT_PACKET)) ? 1 : 0;",
+      "reason": "A Success event that left bytes on a data TRB of a transfer (a residue measured inside the data range) is read as Short Packet for the retire decision alone: XhciXferEvent's mid-TD deferral and its end-of-transfer test take the effective code endCode, every counter keeping the code as it came.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        2469,
+        2469
+      ],
+      "source_sha1": "e8d4dfa940253da0bb9cb23082dc878f019adcad",
+      "source_first_line": "             \"not terminal - Success is not the short-packet departure\");",
+      "arrived": "             \"not terminal - deferred for its tail (design record 0070)\");",
+      "reason": "The vectors of a Success with bytes left read as a short packet: deferred mid-TD and ended by its tail (Success, Short Packet, Success repeating the residue) or by the settle or a later TD's sweep, ended at once on the last TRB, and left as before on a control transfer's Data Stage, a rejected residue, a partial data range and a ring that disagrees with the record; the zero-residue intermediate event not deferred; a check label that no longer held reworded.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        2472,
+        2472
+      ],
+      "source_sha1": "a2e6a477148ce09e8757fd3bf4df91ab27206ca1",
+      "source_first_line": "    CHECK_EQ(fix.queue.MidTdShortRetires, 0, \"and not as a short packet\");",
+      "arrived": "    CHECK_EQ(fix.queue.MidTdShortRetires, 0, \"and nothing retired early\");",
+      "reason": "The vectors of a Success with bytes left read as a short packet: deferred mid-TD and ended by its tail (Success, Short Packet, Success repeating the residue) or by the settle or a later TD's sweep, ended at once on the last TRB, and left as before on a control transfer's Data Stage, a rejected residue, a partial data range and a ring that disagrees with the record; the zero-residue intermediate event not deferred; a check label that no longer held reworded.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        2523,
+        2523
+      ],
+      "source_sha1": "521e692a3071ab04501fbb774f7aff24976a6658",
+      "source_first_line": "             \"and still fixes the length at what it measured\");",
+      "arrived": "             \"and still fixes the length at what it measured\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 0,\n             \"a zero residue is no short packet, so nothing is deferred \"\n             \"(design record 0070)\");\n}\n\n/*\n * Design record 0070: a Success that leaves bytes on a data TRB is a short\n * packet for the retire decision, its raw code kept for the counters. Some\n * controllers (WINUSB 1.4 names the Fresco Logic FL1100) report a short packet\n * this way; a whole-data TD that ends so on a TRB before its last, with no\n * event for its last TRB, would otherwise wait for usbport's timeout.\n *\n * The partition `XhciSlotDrainSettled` checks, asserted after each vector.\n */\nstatic void check_partition(XFER_FIXTURE *fix, const char *what)\n{\n    CHECK_EQ(fix->queue.MidTdDeferrals,\n             fix->queue.MidTdDeferralsTailed +\n             fix->queue.MidTdDeferralsTailedSpurious +\n             fix->queue.MidTdShortRetires +\n             fix->queue.MidTdDeferralsLost + XhciXferDeferralsArmed(&fix->queue),\n             what);\n}\n\n/* Not the TD's last TRB: deferred as a Short Packet is, and the tail the\n * controller then sends ends it, whichever code that tail carries. */\nstatic void test_event_success_residue_mid_td(void)\n{\n    XFER_FIXTURE fix;\n    XHCI_XFER_EVENT_RESULT result;\n    PXHCI_TRANSFER t;\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"submitted\");\n    t = &fix.transfers[0];\n    CHECK_EQ(deliver(&fix, 0, XHCI_CC_SUCCESS, 32, &result), XHCI_XFER_OK,\n             \"Success with 32 bytes left on the first of three TRBs\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE,\n             \"deferred, as a mid-TD Short Packet is\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 1, \"one deferral armed\");\n    CHECK_EQ(XhciXferDeferralsArmed(&fix.queue), 1, \"and still armed\");\n    CHECK(t->Flags & XHCI_XFER_FLAG_SHORT_DEFERRED, \"on this transfer\");\n    CHECK_EQ(t->ShortTrbPA, XhciRingTrbPA(&fix.ring, 0),\n             \"naming the TRB the event named, for the settle\");\n    CHECK_EQ(t->BytesTransferred, 32, \"64 - 32\");\n    CHECK_EQ(fix.queue.ShortSuccesses, 1, \"the raw code counted as the quirk\");\n    CHECK_EQ(fix.queue.ShortPackets, 0, \"and not as a Short Packet\");\n    CHECK_EQ(fix.queue.IntermediateEvents, 0, \"nor as an intermediate event\");\n    CHECK_EQ(fix.ring.Dequeue, 0, \"the dequeue pointer has not moved\");\n\n    /* The tail with Success: the quirk's own form of the second event. */\n    CHECK_EQ(deliver(&fix, 2, XHCI_CC_SUCCESS, 0, &result), XHCI_XFER_OK,\n             \"a Success tail on the TD's last TRB\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"which completes it\");\n    CHECK_EQ(result.Completed, t, \"ours\");\n    CHECK_EQ((ULONG)t->UsbdStatus, WANT_USBD_SUCCESS, \"a success\");\n    CHECK_EQ(t->BytesTransferred, 32, \"the first measurement kept\");\n    CHECK_EQ(fix.queue.MidTdDeferralsTailedSpurious, 1,\n             \"answered by a tail with the raw code Success\");\n    CHECK_EQ(fix.queue.MidTdDeferralsTailed, 0, \"not the strict reading\");\n    CHECK_EQ(fix.queue.MidTdShortRetires, 0, \"nothing retired early\");\n    CHECK_EQ(XhciRingFree(&fix.ring), XhciRingCapacity(&fix.ring),\n             \"every TRB back\");\n    check_partition(&fix, \"the partition holds (Success tail)\");\n\n    /* The tail with Short Packet, carrying the same residue (p.175). */\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"submitted\");\n    t = &fix.transfers[0];\n    CHECK_EQ(deliver(&fix, 1, XHCI_CC_SUCCESS, 16, &result), XHCI_XFER_OK,\n             \"Success with 16 bytes left on the second TRB\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"deferred\");\n    CHECK_EQ(t->BytesTransferred, 112, \"(64 + 64) - 16\");\n    CHECK_EQ(deliver(&fix, 2, XHCI_CC_SHORT_PACKET, 16, &result), XHCI_XFER_OK,\n             \"a Short Packet tail\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"completes it\");\n    CHECK_EQ(t->BytesTransferred, 112, \"not the tail's 144\");\n    CHECK_EQ(fix.queue.MidTdDeferralsTailed, 1, \"the strict reading\");\n    CHECK_EQ(fix.queue.MidTdDeferralsTailedSpurious, 0, \"and only that\");\n    CHECK_EQ(fix.queue.ShortPackets, 0,\n             \"the length was already fixed, so the tail is no new short\");\n    CHECK_EQ(fix.queue.ShortSuccesses, 1, \"one quirk event\");\n    check_partition(&fix, \"the partition holds (Short Packet tail)\");\n\n    /* The tail with Success and the same residue: the resolution reads the\n     * raw code, so it is the quirk's tail, not the strict one. */\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"submitted\");\n    t = &fix.transfers[0];\n    CHECK_EQ(deliver(&fix, 0, XHCI_CC_SUCCESS, 32, &result), XHCI_XFER_OK,\n             \"Success with 32 bytes left on the first TRB\");\n    CHECK_EQ(deliver(&fix, 2, XHCI_CC_SUCCESS, 32, &result), XHCI_XFER_OK,\n             \"a Success tail repeating the residue\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"completes it\");\n    CHECK_EQ(t->BytesTransferred, 32, \"the first measurement kept\");\n    CHECK_EQ(fix.queue.MidTdDeferralsTailedSpurious, 1,\n             \"counted by the code as it came\");\n    CHECK_EQ(fix.queue.MidTdDeferralsTailed, 0, \"not as the strict tail\");\n    CHECK_EQ(fix.queue.ShortSuccesses, 2, \"two quirk events\");\n    check_partition(&fix, \"the partition holds (repeated residue)\");\n}\n\n/* No tail: the settle at the end of an empty pass ends it, as for a one-event\n * controller's Short Packet, and a tail written after the settle is counted as\n * one. */\nstatic void test_event_success_residue_settled(void)\n{\n    XFER_FIXTURE fix;\n    XHCI_XFER_EVENT_RESULT result;\n    PXHCI_TRANSFER t;\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"submitted\");\n    t = &fix.transfers[0];\n    CHECK_EQ(deliver(&fix, 0, XHCI_CC_SUCCESS, 40, &result), XHCI_XFER_OK,\n             \"the only event this TD produces\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"deferred\");\n    CHECK_EQ(settle(&fix, &result), XHCI_XFER_OK, \"the pass empties\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE,\n             \"and the settle completes it, where before it waited for \"\n             \"usbport's timeout\");\n    CHECK_EQ(result.Completed, t, \"ours\");\n    CHECK_EQ(result.NeedsRecovery, 0, \"with no recovery\");\n    CHECK_EQ((ULONG)t->UsbdStatus, WANT_USBD_SUCCESS, \"a success\");\n    CHECK_EQ(t->BytesTransferred, 24, \"64 - 40\");\n    CHECK_EQ(fix.queue.MidTdShortRetires, 1, \"an early retire\");\n    CHECK_EQ(fix.queue.Count, 0, \"the queue empty\");\n    CHECK_EQ(XhciRingFree(&fix.ring), XhciRingCapacity(&fix.ring),\n             \"every TRB back\");\n    check_partition(&fix, \"the partition holds (settled)\");\n\n    CHECK_EQ(deliver(&fix, 2, XHCI_CC_SUCCESS, 0, &result), XHCI_XFER_OK,\n             \"a tail after the settle\");\n    CHECK_EQ(result.Unattributed, 1, \"owns nothing\");\n    CHECK_EQ(fix.queue.MidTdShortTails, 1, \"and is counted as the late tail\");\n\n    /* Two receives posted: the second's completion sweeps the first. */\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"first\");\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 1), XHCI_XFER_OK, \"second\");\n    CHECK_EQ(deliver(&fix, fix.transfers[0].FirstIndex, XHCI_CC_SUCCESS, 40,\n                     &result), XHCI_XFER_OK, \"the first ends short by Success\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"deferred\");\n    CHECK_EQ(deliver(&fix, fix.transfers[1].LastIndex, XHCI_CC_SUCCESS, 0,\n                     &result), XHCI_XFER_OK, \"the second completes\");\n    CHECK_EQ(result.CompletedCount, 2, \"sweeping the first\");\n    CHECK_EQ((ULONG)fix.transfers[0].UsbdStatus, WANT_USBD_SUCCESS,\n             \"a success with its measured length, not a dropped event\");\n    CHECK_EQ(fix.transfers[0].BytesTransferred, 24, \"64 - 40\");\n    CHECK_EQ(fix.queue.SweptTransfers, 0, \"not counted as swept\");\n    check_partition(&fix, \"the partition holds (swept)\");\n}\n\n/* On the TD's last TRB it ends the TD by position, as it did before. */\nstatic void test_event_success_residue_terminal(void)\n{\n    XFER_FIXTURE fix;\n    XHCI_XFER_EVENT_RESULT result;\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"submitted\");\n    CHECK_EQ(deliver(&fix, 2, XHCI_CC_SUCCESS, 16, &result), XHCI_XFER_OK,\n             \"Success with 16 bytes left on the last TRB\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"completed at once\");\n    CHECK_EQ(fix.transfers[0].BytesTransferred, 144, \"160 - 16\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 0, \"nothing deferred\");\n    CHECK_EQ(fix.queue.ShortSuccesses, 1, \"the quirk counted\");\n    CHECK_EQ(fix.queue.ShortPackets, 0, \"not as a Short Packet\");\n    CHECK_EQ(XhciRingFree(&fix.ring), XhciRingCapacity(&fix.ring),\n             \"every TRB back\");\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt(&fix, 0, 8), XHCI_XFER_OK, \"submitted\");\n    CHECK_EQ(deliver(&fix, 0, XHCI_CC_SUCCESS, 3, &result), XHCI_XFER_OK,\n             \"a one-TRB TD, Success with 3 bytes left\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"completed\");\n    CHECK_EQ(fix.transfers[0].BytesTransferred, 5, \"8 - 3\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 0, \"nothing deferred\");\n}\n\n/*\n * What does not change: a control transfer's Data Stage (its Status Stage is\n * still to run), a residue the arithmetic rejects (it fails the transfer but\n * does not decide when it ends), a TD whose data range is not the whole\n * placement, and a ring whose Chain bits disagree with the record (refused,\n * the endpoint to be stopped, as for a Short Packet).\n */\nstatic void test_event_success_residue_not_taken(void)\n{\n    XFER_FIXTURE fix;\n    XHCI_XFER_EVENT_RESULT result;\n    PXHCI_TRANSFER t;\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_in(&fix, 0, 18), XHCI_XFER_OK, \"a control IN\");\n    CHECK_EQ(deliver(&fix, 1, XHCI_CC_SUCCESS, 10, &result), XHCI_XFER_OK,\n             \"Success with 10 bytes left on the Data Stage\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"the Status Stage ends it\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 0, \"nothing deferred\");\n    CHECK_EQ(settle(&fix, &result), XHCI_XFER_OK, \"a settle pass\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"finds nothing\");\n    CHECK_EQ(deliver(&fix, 2, XHCI_CC_SUCCESS, 0, &result), XHCI_XFER_OK,\n             \"the Status Stage event\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"completes it\");\n    CHECK_EQ(result.Completed->BytesTransferred, 8, \"18 - 10\");\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"submitted\");\n    t = &fix.transfers[0];\n    CHECK_EQ(deliver(&fix, 0, XHCI_CC_SUCCESS, 65, &result), XHCI_XFER_OK,\n             \"a residue larger than the TRB\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE,\n             \"an impossible residue does not decide when the TD ends\");\n    CHECK_EQ(fix.queue.ResidualRejects, 1, \"it is rejected\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 0, \"and nothing deferred\");\n    CHECK(t->Flags & XHCI_XFER_FLAG_FAILED, \"the transfer failed\");\n    CHECK_EQ(settle(&fix, &result), XHCI_XFER_OK, \"a settle pass\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"finds nothing\");\n    CHECK_EQ(deliver(&fix, 2, XHCI_CC_SUCCESS, 0, &result), XHCI_XFER_OK,\n             \"the tail\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"ends it\");\n    CHECK_EQ((ULONG)t->UsbdStatus, WANT_USBD_INTERNAL_HC_ERROR,\n             \"as a controller error\");\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"submitted\");\n    t = &fix.transfers[0];\n    t->DataTrbCount = t->TrbCount - 1;\n    CHECK_EQ(deliver(&fix, 0, XHCI_CC_SUCCESS, 32, &result), XHCI_XFER_OK,\n             \"data that does not reach the end of the placement\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"not terminal\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 0, \"nothing deferred\");\n    CHECK_EQ(fix.queue.OrphanedGroups, 0, \"nothing orphaned\");\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 0), XHCI_XFER_OK, \"first\");\n    CHECK_EQ(fixture_submit_interrupt_multi(&fix, 1), XHCI_XFER_OK, \"second\");\n    fix.mem[2].Control |= XHCI_TRB_CH;\n    CHECK_EQ(deliver(&fix, 1, XHCI_CC_SUCCESS, 32, &result), XHCI_XFER_OK,\n             \"Success with bytes left, the ring and the record disagreeing\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"nothing completed\");\n    CHECK_EQ(fix.queue.MidTdDeferrals, 0, \"nothing deferred\");\n    CHECK_EQ(fix.queue.MidTdShortRetires, 0, \"nothing retired\");\n    CHECK_EQ(result.RefusedRetire, 1, \"a refused retire, as for Short Packet\");\n    CHECK_EQ(result.NeedsRecovery, 1, \"the endpoint to be stopped\");\n    CHECK_EQ(fix.queue.OrphanedGroups, 1, \"counted\");\n    CHECK_EQ(fix.queue.Count, 2, \"both still queued\");\n    CHECK_EQ(fix.ring.Dequeue, 0, \"the dequeue pointer unmoved\");",
+      "reason": "The vectors of a Success with bytes left read as a short packet: deferred mid-TD and ended by its tail (Success, Short Packet, Success repeating the residue) or by the settle or a later TD's sweep, ended at once on the last TRB, and left as before on a control transfer's Data Stage, a rejected residue, a partial data range and a ring that disagrees with the record; the zero-residue intermediate event not deferred; a check label that no longer held reworded.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        5777,
+        5777
+      ],
+      "source_sha1": "afd5914a774272a5b8c993c766daa4e58d09579c",
+      "source_first_line": "    test_event_normal_is_not_intermediate();",
+      "arrived": "    test_event_normal_is_not_intermediate();\n    test_event_success_residue_mid_td();\n    test_event_success_residue_settled();\n    test_event_success_residue_terminal();\n    test_event_success_residue_not_taken();",
+      "reason": "The vectors of a Success with bytes left read as a short packet: deferred mid-TD and ended by its tail (Success, Short Packet, Success repeating the residue) or by the settle or a later TD's sweep, ended at once on the last TRB, and left as before on a control transfer's Data Stage, a rejected residue, a partial data range and a ring that disagrees with the record; the zero-residue intermediate event not deferred; a check label that no longer held reworded.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "kind": "code",
+      "lines": [
+        824,
+        824
+      ],
+      "source_sha1": "a8363bd9c2e3e95c36969b3f3c6ad217cd47f4cc",
+      "source_first_line": "    CHECK_EQ(transfer.BytesTransferred, chunk, \"every byte of the chunk\");",
+      "arrived": "    CHECK_EQ(transfer.BytesTransferred, chunk, \"every byte of the chunk\");\n}\n\n/*\n * The same chunk, the short packet reported as Success with bytes left (design\n * record 0070): on any TRB before the last it defers the TD as a Short Packet\n * does, and either the tail (Success, as such a controller sends it) or, with\n * no tail, the settle at the end of an empty pass ends it with the bytes before\n * it plus its own; on the last TRB it ends it at once.\n */\nstatic void test_submit_and_success_short(void)\n{\n    static XHCI_TRB mem[XHCI_POOL_RING_TRBS];\n    XHCI_RING ring;\n    XHCI_TRANSFER_QUEUE queue;\n    XHCI_TRANSFER transfer;\n    XHCI_NORMAL_REQUEST req;\n    XHCI_XFER_EVENT_RESULT result;\n    XHCI_TRB scratch[XHCI_XFER_MAX_CONTROL_TRBS];\n    TD_SG sg;\n    ULONG chunk;\n    ULONG mapCount;\n    ULONG before;\n    ULONG len;\n    ULONG bad;\n    ULONG tail;\n    ULONG k;\n    ULONG i;\n\n    layout_scattered();\n    CHECK_EQ(plan_chunk(KIND_NORMAL, 0x300, 1000000, 32, 512, &chunk,\n                        &mapCount), 1, \"a full chunk planned\");\n    CHECK_EQ(map_chunk(0x300, chunk, &sg), 1, \"and mapped\");\n    req.TransferLength = chunk;\n    req.DirectionIn = 1;\n    req.MaxPacketSize = 512;\n    req.SgList = &sg.List;\n    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 0;\n\n    bad = 0;\n    for (tail = 0; tail < 2; tail++) {\n        for (k = 0; k < 32; k++) {\n            for (i = 0; i < XHCI_POOL_RING_TRBS; i++) {\n                mem[i].Param0 = 0;\n                mem[i].Param1 = 0;\n                mem[i].Status = 0;\n                mem[i].Control = 0;\n            }\n            if (XhciRingInit(&ring, mem, RING_PA, XHCI_POOL_RING_TRBS,\n                             XHCI_RING_KIND_ENDPOINT) != XHCI_RING_OK) {\n                bad++;\n                continue;\n            }\n            XhciXferQueueInit(&queue);\n            if (XhciXferSubmitNormal(&queue, &ring, &req, 1, &transfer,\n                                     (PVOID)0x1234, scratch,\n                                     XHCI_XFER_MAX_CONTROL_TRBS) !=\n                    XHCI_XFER_OK ||\n                transfer.TrbCount != 32) {\n                bad++;\n                continue;\n            }\n            len = XHCI_TRB_GET_LENGTH(mem[k].Status);\n            before = 0;\n            for (i = 0; i < k; i++) {\n                before += XHCI_TRB_GET_LENGTH(mem[i].Status);\n            }\n            (VOID)XhciXferEvent(&queue, &ring, EV_SLOT, EV_DCI,\n                                XhciRingTrbPA(&ring, k),\n                                event_dw2(XHCI_CC_SUCCESS, len / 2),\n                                event_dw3(), &result);\n            if (k + 1 < 32) {\n                if (result.Action != XHCI_XFER_ACTION_NONE ||\n                    queue.MidTdDeferrals != 1) {\n                    printf(\"  Success short on TRB %lu: action %lu, \"\n                           \"deferrals %lu\\n\", k, result.Action,\n                           queue.MidTdDeferrals);\n                    bad++;\n                    continue;\n                }\n                if (tail) {\n                    (VOID)XhciXferEvent(&queue, &ring, EV_SLOT, EV_DCI,\n                                        XhciRingTrbPA(&ring, 31),\n                                        event_dw2(XHCI_CC_SUCCESS, 0),\n                                        event_dw3(), &result);\n                } else {\n                    (VOID)XhciXferDrainSettled(&queue, &ring, &result);\n                }\n            }\n            if (result.Action != XHCI_XFER_ACTION_COMPLETE ||\n                result.Completed != &transfer ||\n                transfer.BytesTransferred != before + (len - len / 2) ||\n                XhciRingFree(&ring) != XhciRingCapacity(&ring) ||\n                queue.ShortSuccesses != 1 || queue.ShortPackets != 0) {\n                printf(\"  Success short on TRB %lu (%s): action %lu, bytes \"\n                       \"%lu, want %lu\\n\", k, tail ? \"tail\" : \"settle\",\n                       result.Action, transfer.BytesTransferred,\n                       before + (len - len / 2));\n                bad++;\n            }\n        }\n    }\n    CHECK_EQ(bad, 0, \"a Success with bytes left on any of 32 page TRBs ends \"\n                     \"the TD by its tail or by the settle, with the bytes \"\n                     \"before it plus its own, and frees the TD\");",
+      "reason": "A Success with bytes left on each of 32 page-sized TRBs of a published chunk: deferred and ended by a Success tail or by the settle, or at once on the last TRB, with the bytes before it plus its own and the TD freed.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "kind": "code",
+      "lines": [
+        1750,
+        1750
+      ],
+      "source_sha1": "89120e6f0e7ea8edf84fc2cd1966e98a38ed7f1e",
+      "source_first_line": "    test_submit_and_short();",
+      "arrived": "    test_submit_and_short();\n    test_submit_and_success_short();",
+      "reason": "A Success with bytes left on each of 32 page-sized TRBs of a published chunk: deferred and ended by a Success tail or by the settle, or at once on the last TRB, with the bytes before it plus its own and the TD freed.",
+      "record": "record 0070, section 2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        2654,
+        2654
+      ],
+      "source_sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "source_first_line": "}",
+      "arrived": "}\n\n/* The time a firmware that polls its own event ring from the PC's timer\n * interrupt (SeaBIOS) is given to see the halt before the reset (design\n * record 0071, section 5, record 0013's figure): four\n * periods of the timer's tick, 54.9 ms, an empirical allowance, in sleeps\n * of 10 ms. */\n#define XHCI_FW_HALT_WAIT_MS        220UL\n#define XHCI_FW_HALT_STEP_MS        10UL\n\n/*\n * After the start's halt, the firmware's time (design record 0071, section\n * 5; record 0013): a firmware that polls the controller from its timer\n * interrupt keeps an event of its own ring pending, and a reset made before\n * it has seen the halt leaves every command of this driver timed out. So the\n * start sleeps XHCI_FW_HALT_WAIT_MS in XHCI_FW_HALT_STEP_MS sleeps, found\n * running or found halted, then reads USBCMD and USBSTS again: either all\n * ones is a controller gone; Run/Stop set or HCHalted clear is one started\n * again meanwhile, which is not reset: the halt's proof is withdrawn\n * (XHCI_EXT_FLAG_HW_RUNNING published again), so the failed start's stop\n * halts and fences it as any controller that may be running. A sleep the\n * cancel word ends early is not the firmware's time: a cancel seen before\n * or after any sleep refuses the start, before the zeroing and the reset,\n * the controller published as possibly running too (the firmware may have\n * started it during the sleeps).\n * Returns 1 to go on to the reset, 0 to refuse the start. Only on a start\n * (XhciInitController given resources), never on a resume's or a\n * recovery's reinitialization, which find a controller this driver ran.\n * IRQL: PASSIVE_LEVEL.\n */\nstatic ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)\n{\n    RDCU_HOST *host;\n    ULONG slept;\n    ULONG usbcmd;\n    ULONG usbsts;\n\n    host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n    for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS;\n         slept += XHCI_FW_HALT_STEP_MS) {\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n            (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n            XhciLogNote(ext, \"fwwait.cancelled\", slept);\n            return 0;\n        }\n        XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);\n    }\n    if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n        (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n        XhciLogNote(ext, \"fwwait.cancelled\", slept);\n        return 0;\n    }\n    usbcmd = XhciReadOp(ext, XHCI_OP_USBCMD);\n    usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);\n    if (usbcmd == 0xFFFFFFFFUL || usbsts == 0xFFFFFFFFUL) {\n        XhciLogNote(ext, \"fwwait.gone\", slept);\n        return 0;\n    }\n    if ((usbcmd & XHCI_USBCMD_RS) != 0 || (usbsts & XHCI_USBSTS_HCH) == 0) {\n        (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n        XhciLogNote(ext, \"fwwait.running\", usbsts);\n        return 0;\n    }\n    XhciLogNote(ext, \"fwwait.done\", slept);\n    return 1;\n}\n\n/* xhciZeroStaleBases's answer: which high half read non-zero, and what was\n * done about it (design record 0069). */\n#define XHCI_ZERO64_DCBAAP      0x00000001UL\n#define XHCI_ZERO64_CRCR        0x00000002UL\n#define XHCI_ZERO64_ERSTBA      0x00000004UL\n#define XHCI_ZERO64_ERDP        0x00000008UL\n#define XHCI_ZERO64_ZEROED      0x00000100UL\n#define XHCI_ZERO64_NO_FENCE    0x00000200UL\n#define XHCI_ZERO64_UNREAD      0x00000400UL\n#define XHCI_ZERO64_PARTIAL     0x00000800UL\n#define XHCI_ZERO64_NOT_READY   0x00001000UL\n\n/*\n * The fence of xhciZeroStaleBases: Bus Master Enable cleared, then **read\n * back clear**. xhciClearBusMaster's own answer is not enough here: it takes\n * a Command register that reads all ones as a function off the bus, which is\n * the quiesce's proof that nothing is mastered, not a reading of the bit.\n * What is wanted before a write that may provoke an access is the bit itself\n * read 0 in a Command register that answers.\n *\n * `BusMasterCleared` is set on success whatever cleared the bit: this start's\n * gate accepted the controller with bus mastering on (or as this driver's to\n * put back), so the restore step puts back what the start found.\n *\n * IRQL: PASSIVE_LEVEL.\n */\nstatic ULONG xhciZeroFence(PXHCI_EXTENSION ext)\n{\n    USHORT command;\n\n    if (!xhciClearBusMaster(ext)) {\n        return 0;\n    }\n    command = 0xFFFFU;\n    if (XhciReadPciConfig(ext, XHCI_PCI_COMMAND, &command,\n                          sizeof(USHORT)) != MP_STATUS_SUCCESS ||\n        command == 0xFFFFU || (command & XHCI_PCI_COMMAND_BME) != 0) {\n        return 0;\n    }\n    ext->BusMasterCleared = 1;\n    return 1;\n}\n\n/*\n * The high halves of the 64-bit base registers a firmware (or an earlier\n * driver) left, zeroed before the reset (design record 0069; WINUSB 1.4 does\n * the same). By WINUSB 1.4's\n * account the Renesas uPD720201 and uPD720202 keep the high half of DCBAAP,\n * CRCR, ERSTBA and ERDP through HCRST and pair it with the low half written\n * after: the start's writes of a zero high half (XhciWrite64) do not reach\n * what they kept, and the controller then reads its structures at an address\n * of the firmware's. Zeroing them while the controller is halted, before the\n * reset, is what clears it.\n *\n * Only when a high half reads non-zero: nothing is written on a controller\n * whose firmware kept every base below 4 GB. CRCR's pointer reads as zero on\n * a conforming controller (5.4.5), so its half alone rarely says anything;\n * once any of the four reads non-zero, all four are zeroed. Interrupter 0's\n * alone: it is the only one this driver programs.\n *\n * **Not during a reset.** A reset firmware or a power transition left\n * running forbids every Operational write while CNR is 1 and every write\n * while HCRST is 1 (5.4.1, 5.4.2), and HCHalted, which the halt step reads,\n * says neither. Both are waited for, bounded as xhciReset waits for them;\n * when either stays set nothing is written here, and xhciReset's own waits\n * refuse the start a moment later.\n *\n * **Bus mastering is turned off first, and read back off** (xhciZeroFence).\n * A controller that pairs a kept high half with a new low half may make an\n * access at that address as the low half is written, halted or not, and a\n * firmware's high half may name memory that is now the system's. With Bus\n * Master Enable clear nothing it makes reaches memory; the bit is put back\n * by XHCI_INIT_STEP_BUS_MASTER_RESTORE, after the reset and the programming,\n * as after a quiesce that cleared it (`BusMasterCleared`). When the fence\n * is not proven nothing is written, the start going on as it did before\n * this record. USBCMD is written with every control off first, so that a\n * Host System Error the access may raise asserts nothing; HCRST clears it.\n *\n * The low halves of CRCR and ERSTBA are read before anything is written,\n * since their reserved bits are carried back: one that reads all ones\n * leaves everything unwritten. A write helper that still refuses is\n * answered PARTIAL, not ZEROED.\n *\n * The answer is logged (`start.zero64`) and returned for the tests.\n *\n * IRQL: PASSIVE_LEVEL. With `ext->InitBelowPassive` set (the in-place\n * recovery, where configuration space is out of reach) it reads nothing and\n * answers 0: the registers it would read are this driver's own there.\n */\nstatic ULONG xhciZeroStaleBases(PXHCI_EXTENSION ext)\n{\n    ULONG ops;\n    ULONG ir0;\n    ULONG high[4];\n    ULONG found;\n    ULONG answer;\n    ULONG value;\n    ULONG i;\n\n    if (ext->InitBelowPassive) {\n        return 0;\n    }\n    ops = ext->HcInfo.OperationalOffset;\n    ir0 = ext->HcInfo.RuntimeOffset + XHCI_RT_IR0;\n    high[0] = XhciRead32(ext, ops + XHCI_OP_DCBAAP + 4UL);\n    high[1] = XhciRead32(ext, ops + XHCI_OP_CRCR + 4UL);\n    high[2] = XhciRead32(ext, ir0 + XHCI_IR_ERSTBA + 4UL);\n    high[3] = XhciRead32(ext, ir0 + XHCI_IR_ERDP + 4UL);\n    found = 0;\n    for (i = 0; i < 4; i++) {\n        if (high[i] == 0xFFFFFFFFUL) {\n            /* A window that is not decoding says nothing about the halves,\n             * and nothing is written into it. */\n            XhciLogNote(ext, \"start.zero64\", XHCI_ZERO64_UNREAD);\n            return XHCI_ZERO64_UNREAD;\n        }\n        if (high[i] != 0) {\n            found |= 1UL << i;\n        }\n    }\n    if (found == 0) {\n        return 0;\n    }\n    if (!XhciWaitForBits(ext, ops + XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,\n                         XHCI_RESET_TIMEOUT_MS, &value) ||\n        !XhciWaitForBits(ext, ops + XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,\n                         XHCI_RESET_TIMEOUT_MS, &value)) {\n        XhciLogNote(ext, \"start.zero64\", found | XHCI_ZERO64_NOT_READY);\n        return found | XHCI_ZERO64_NOT_READY;\n    }\n    if (XhciRead32(ext, ops + XHCI_OP_CRCR) == 0xFFFFFFFFUL ||\n        XhciRead32(ext, ir0 + XHCI_IR_ERSTBA) == 0xFFFFFFFFUL) {\n        XhciLogNote(ext, \"start.zero64\", found | XHCI_ZERO64_UNREAD);\n        return found | XHCI_ZERO64_UNREAD;\n    }\n    if (!xhciZeroFence(ext)) {\n        XhciLogNote(ext, \"start.zero64\", found | XHCI_ZERO64_NO_FENCE);\n        return found | XHCI_ZERO64_NO_FENCE;\n    }\n    if (!xhciWriteUsbCmd(ext, 0)) {\n        XhciLogNote(ext, \"start.zero64\", found | XHCI_ZERO64_UNREAD);\n        return found | XHCI_ZERO64_UNREAD;\n    }\n    answer = found | XHCI_ZERO64_ZEROED;\n    XhciWrite64(ext, ops + XHCI_OP_DCBAAP, 0);\n    if (!XhciWriteCrcr(ext, 0, 0, NULL)) {\n        answer = found | XHCI_ZERO64_PARTIAL;\n    }\n    if (!xhciWriteErstba(ext, 0)) {\n        answer = found | XHCI_ZERO64_PARTIAL;\n    }\n    XhciWrite64(ext, ir0 + XHCI_IR_ERDP, 0);\n    /* The access the zeroing may provoke is the controller's to make before\n     * the reset, not during it. */\n    XhciDelayMs(ext, 1);\n    XhciLogNote(ext, \"start.zero64\", answer);\n    return answer;\n}",
+      "reason": "xhciZeroStaleBases and its fence xhciZeroFence, written new: the high halves of DCBAAP, CRCR and interrupter 0's ERSTBA and ERDP read at the start and, when one is not zero, CNR and HCRST waited for clear, the low halves of CRCR and ERSTBA read, Bus Master Enable cleared and read back clear in a Command register that answers, USBCMD written with every control off and the four registers zeroed, low half first and the reserved bits of CRCR and ERSTBA carried back, then a wait of 1 ms; nothing written when a reset still runs, the fence is not proven or a register reads all ones, nothing read below PASSIVE_LEVEL; the answer logged as start.zero64. Bus Master Enable is put back by the start's existing restore step (BusMasterCleared). Before them, xhciFirmwareWait and its two constants, written new (record 0071, section 5): after the start's halt, 220 ms in sleeps of 10 ms, then USBCMD and USBSTS read again, the start refused when either reads all ones, Run/Stop is set or HCHalted is clear (the controller then published as possibly running again, XHCI_EXT_FLAG_HW_RUNNING, for the failed start's stop), and refused when the contract's cancel word is set before or after any sleep, each outcome logged (fwwait.done, fwwait.gone, fwwait.running, fwwait.cancelled).",
+      "record": "record 0069, section 2; record 0071, section 5; task 4.10 (the comment's interim-core words reworded)"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        5158,
+        5158
+      ],
+      "source_sha1": "53c549e9b48a7fda4641668dce0b7dab6ffcb0d2",
+      "source_first_line": "    /* Step 3. */",
+      "arrived": "    /* The firmware's time after the halt, on a start alone (design record\n     * 0071, section 5): a resume or a recovery passes no resources. */\n    if (resources != NULL && !xhciFirmwareWait(ext)) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT,\n                              XhciReadOp(ext, XHCI_OP_USBSTS),\n                              MP_STATUS_HW_ERROR);\n    }\n\n    /* The stale high halves, between the halt and the reset (design record\n     * 0069). It refuses nothing: a start that could not zero them goes on\n     * as it did before. */\n    (VOID)xhciZeroStaleBases(ext);\n\n    /* Step 3. */",
+      "reason": "The start gives the firmware its time after the halt, on a start alone (xhciFirmwareWait, its refusal failing the start at the halt's step), then zeroes the stale high halves of the 64-bit base registers between the halt (step 2) and the reset (step 3), the zeroing refusing nothing.",
+      "record": "record 0069, section 2; record 0071, section 5"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1696,
+        1696
+      ],
+      "source_sha1": "31177a6d1e4d8f6168e6eac84b78a3e82df71eb6",
+      "source_first_line": "    if ((command & XHCI_PCI_COMMAND_BME) == 0) {",
+      "arrived": "    /* All ones at the read-back is a function that stopped answering, not\n     * the bit set (design record 0069): the restore stays owed. */\n    if (command == 0xFFFFU || (command & XHCI_PCI_COMMAND_BME) == 0) {",
+      "reason": "The restore step refuses a Command register that reads all ones after its write, as it already refuses one at its first read, so that the restore stays owed (BusMasterCleared) and Run/Stop is not written: the zeroing makes that step run on every start that zeroes.",
+      "record": "record 0069, section 2"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        6137,
+        6137
+      ],
+      "source_sha1": "b424fdd1fac91cfaa31f2e1b553410a67e662c52",
+      "source_first_line": "    volatile ULONG ControllerFailed;",
+      "arrived": "    volatile ULONG ControllerFailed;\n\n    volatile ULONG RemovedLatch;\n    ULONG RemovedDoorbells;\n    ULONG RemovedErdp;",
+      "reason": "A controller the host has recorded removed (design record 0070, section 5, questions 1445 to 1447): the adapter sets the extension's RemovedLatch under the controller lock from the stop told gone and the cancel word's RDCU_CANCEL_GONE, and the start's zeroing of the extension clears it; RemovedDoorbells and RemovedErdp count the stores it withheld.",
+      "record": "record 0070, section 5"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        185,
+        185
+      ],
+      "source_sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "source_first_line": "    }",
+      "arrived": "    }\n    if (ext->RemovedLatch) {\n        ext->RemovedDoorbells++;\n        return;\n    }",
+      "reason": "A controller the host has recorded removed (design record 0070, section 5, questions 1445 to 1447): the adapter sets the extension's RemovedLatch under the controller lock from the stop told gone and the cancel word's RDCU_CANCEL_GONE, and XhciWriteDoorbell, whose callers all hold that lock, writes no doorbell while it is set, so that no doorbell of the core reaches the controller after the mark and none is left half made across it.",
+      "record": "record 0070, section 5"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        82,
+        82
+      ],
+      "source_sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "source_first_line": "{",
+      "arrived": "{\n    if (ext->RemovedLatch) {\n        ext->RemovedErdp++;\n        return;\n    }",
+      "reason": "A controller the host has recorded removed (design record 0070, section 5, questions 1445 to 1447): the adapter sets the extension's RemovedLatch under the controller lock from the stop told gone and the cancel word's RDCU_CANCEL_GONE, and xhciPublishErdp, called under that lock by the DPC, stores no ERDP while it is set: the events already written are still consumed from memory.",
+      "record": "record 0070, section 5"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        1016,
+        1016
+      ],
+      "source_sha1": "8d25167d3dc34e1736e3c5a183b7cea79cfec241",
+      "source_first_line": "        !ext->IntrBarred) {",
+      "arrived": "        !ext->IntrBarred && !ext->RemovedLatch) {",
+      "reason": "A controller the host has recorded removed (design record 0070, section 5, questions 1445 to 1447): the adapter sets the extension's RemovedLatch under the controller lock from the stop told gone and the cancel word's RDCU_CANCEL_GONE, and the DPC re-arms no interrupter while it is set: IMAN is not written again, and a re-arm refused by its all-ones read asks no reset of a controller that is gone.",
+      "record": "record 0070, section 5"
+    },
+    {
+      "file": "src/xhci/xhci_log.h",
+      "kind": "code",
+      "lines": [
+        385,
+        385
+      ],
+      "source_sha1": "f3b5424a9ed5a571851381c51a02c28f8e5c5076",
+      "source_first_line": "#define XHCI_LOG_VERBOSITY_DEFAULT  XHCI_LOG_VERBOSITY_RING",
+      "arrived": "/* Since design record 0072 (section 8, question 1473) the default is the\n * PORTSC rung, 3: the scale's level 1, the default every driver of the\n * project writes, so that a host that sets nothing records as they do; it\n * carries no address, as rung 2 did not. */\n#define XHCI_LOG_VERBOSITY_DEFAULT  XHCI_LOG_VERBOSITY_PORTSC",
+      "reason": "The xHCI core's default verbosity the PORTSC rung, 3, the scale's level 1 that every driver of the project writes, so that a host that sets nothing records as they do; no address at it, as at rung 2 (design record 0072, section 8, question 1473).",
+      "record": "record 0072, section 8"
+    },
+    {
+      "file": "tests/xhci98/test_log.c",
+      "kind": "code",
+      "lines": [
+        875,
+        879
+      ],
+      "source_sha1": "6b2724469716d3e5122c40e85673b5bf503f6e80",
+      "source_first_line": "    /* Amended 2026-10-16 (the owner): the default is the ring rung, so an",
+      "arrived": "    /* The default is the PORTSC rung (design record 0072, question 1473),\n     * so an install records with no addresses before anyone asks. */\n    CHECK_EQ(XHCI_LOG_VERBOSITY_DEFAULT, XHCI_LOG_VERBOSITY_PORTSC,\n             \"the default is 3, the PORTSC rung\");\n    CHECK_EQ(XHCI_LOG_VERBOSITY_DEFAULT, 3, \"and it is the number 3\");",
+      "reason": "The xHCI core's default verbosity the PORTSC rung, 3, the scale's level 1 that every driver of the project writes, so that a host that sets nothing records as they do; no address at it, as at rung 2 (design record 0072, section 8, question 1473).",
+      "record": "record 0072, section 8"
+    },
+    {
+      "file": "tests/xhci98/test_log.c",
+      "kind": "code",
+      "lines": [
+        906,
+        907
+      ],
+      "source_sha1": "63d3c1d5cb9cb41192614d2bde42aeb3aa9c8c53",
+      "source_first_line": "    CHECK_EQ(log.Verbosity, XHCI_LOG_VERBOSITY_RING,",
+      "arrived": "    CHECK_EQ(log.Verbosity, XHCI_LOG_VERBOSITY_PORTSC,\n             \"a refused level falls to the PORTSC rung, never to addresses\");",
+      "reason": "The xHCI core's default verbosity the PORTSC rung, 3, the scale's level 1 that every driver of the project writes, so that a host that sets nothing records as they do; no address at it, as at rung 2 (design record 0072, section 8, question 1473).",
+      "record": "record 0072, section 8"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1008,
+        1008
+      ],
+      "source_sha1": "8cc04cb2277b1737797ac23c86506ae705f3c780",
+      "source_first_line": "static ULONG xhciReset(PXHCI_EXTENSION ext)",
+      "arrived": "/*\n * 1 when `vendorDevice` (PCI offset 0: device 31:16, vendor 15:0) is a\n * Renesas uPD720201 (1912:0014) or uPD720202 (1912:0015). Those cards run\n * from a firmware that a ROM on the card or a loader supplies; one with\n * neither never lowers Controller Not Ready at a start, and xhciReset's log\n * line for that uses this (design record 0025, section 8). It is no quirk:\n * nothing is switched by it, it only words a log line.\n */\nstatic ULONG xhciRenesasNoRomId(ULONG vendorDevice)\n{\n    return (vendorDevice == 0x00141912UL || vendorDevice == 0x00151912UL)\n               ? 1UL : 0UL;\n}\n\nstatic ULONG xhciReset(PXHCI_EXTENSION ext)",
+      "reason": "The identity test of the Renesas log line, written new: 1912:0014 and 1912:0015, the uPD720201 and uPD720202, whose firmware a ROM or a loader supplies (design record 0025, section 8).",
+      "record": "record 0025, section 8"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1072,
+        1072
+      ],
+      "source_sha1": "8f6eb9e36e8b07379b3767c8cd88ba5341e34193",
+      "source_first_line": "        XHCI_DBG_VALUE(\"reset: CNR still set before HCRST, USBSTS\", value);",
+      "arrived": "        XHCI_DBG_VALUE(\"reset: CNR still set before HCRST, USBSTS\", value);\n        /*\n         * A Renesas uPD720201 or uPD720202 whose Controller Not Ready never\n         * clears at a start most likely has no firmware (no ROM on the card\n         * and no loader here); WINUSB logs it. A card with its firmware and\n         * another fault makes the same note. Only at a start, not on the\n         * recovery, whose waits are not this one; the value is the identity.\n         * A USBSTS that reads all ones is a controller that does not answer,\n         * which says nothing about its firmware.\n         */\n        if (!ext->InitBelowPassive && value != 0xFFFFFFFFUL &&\n            xhciRenesasNoRomId(ext->PciVendorDevice)) {\n            XhciLogNote(ext, \"start.renesas.nofirmware\", ext->PciVendorDevice);\n        }",
+      "reason": "A start whose wait for Controller Not Ready runs out, on a Renesas uPD720201 or uPD720202, notes that the card has no firmware, as WINUSB logs it; the start is refused as before (design record 0025, section 8).",
+      "record": "record 0025, section 8"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        714,
+        714
+      ],
+      "source_sha1": "2c79d4a21170b99265147d46f2d2db6552fac5a7",
+      "source_first_line": "                (dw1 & XHCI_USBLEGCTLSTS_RSVDP) |",
+      "arrived": "                (dw1 & (XHCI_USBLEGCTLSTS_RSVDP | 0x00002000UL)) |",
+      "reason": "Keep SMI on OS Ownership Enable as freshly read after the ownership write, so the firmware chooses whether a hand-back notifies it (design record 0073, section 5).",
+      "record": "record 0073"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "kind": "code",
+      "lines": [
+        1497,
+        1497
+      ],
+      "source_sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "source_first_line": "}",
+      "arrived": "}\n\n/* Synthetic retry clock; context: any, no lock acquired. */\nRDCU_U32 RdcuSvcClockUnits(void) { return 0; }\n/* Retry disabled model; context: work/deferred, controller lock held. */\nvoid RdcuSvcRetryFacts(RDCU_HOST *host, RDCU_RETRY_FACTS *out)\n{\n    (void)host;\n    out->MessageLost = 0;\n    out->MessageBarred = 0;\n    out->MessageQueryReleased = 0;\n    out->MessageRemoval = 0;\n    out->Powered = 0;\n    out->SuspendedWhilePowered = 0;\n    out->Started = 0;\n    out->WindowLive = 0;\n    out->LifetimeAdmitted = 0;\n}\n",
+      "reason": "Design record 0078 step 1: controlled compile providers for the retry services; retry orchestration is not linked in this unit suite.",
+      "record": "record 0078, step 1"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        171,
+        173
+      ],
+      "source_sha1": "ba809cf717386290edcac4130d4aa43e4f1e47da",
+      "source_first_line": "ULONG HcdInjPortscRead(PXHCI_EXTENSION ext, ULONG port, ULONG value);",
+      "arrived": "",
+      "reason": "The two PORTSC filters and USBSTS test answer are internal to the core.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        194,
+        195
+      ],
+      "source_sha1": "d39e54fcb91ccc69005beba89973fcd984a41d99",
+      "source_first_line": "VOID HcdInjResetWritten(PXHCI_EXTENSION ext);",
+      "arrived": "",
+      "reason": "The slow reset hooks are internal to the core.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        199,
+        199
+      ],
+      "source_sha1": "cfaa102ac011dcb1ccdb93a891b0f3145c4684e1",
+      "source_first_line": "ULONG HcdInjDecodeAnswer(PXHCI_EXTENSION ext, ULONG value);",
+      "arrived": "",
+      "reason": "The decode answer is internal to the core.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        622,
+        622
+      ],
+      "source_sha1": "3a0c19d8698d3418cc69b1b9d7026748a1102432",
+      "source_first_line": "    usbsts = HcdInjHealthUsbsts(ext, usbsts);",
+      "arrived": "    usbsts = XhciTestUsbsts(XhciCoreFromExt(ext), usbsts);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1032,
+        1032
+      ],
+      "source_sha1": "cf51e290c99d04402a3be35066f605b2b6d461a5",
+      "source_first_line": "        value = HcdInjResetAnswer(ext, XHCI_OP_USBCMD, value);",
+      "arrived": "        value = XhciTestResetAnswer(ext, XHCI_OP_USBCMD, value);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1033,
+        1033
+      ],
+      "source_sha1": "636c6e9903b5d4bc14cf3c172b5e2589d78c88bb",
+      "source_first_line": "        usbsts = HcdInjResetAnswer(ext, XHCI_OP_USBSTS, usbsts);",
+      "arrived": "        usbsts = XhciTestResetAnswer(ext, XHCI_OP_USBSTS, usbsts);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1105,
+        1105
+      ],
+      "source_sha1": "e0582827aa8677284251ed03be9da3c9f47ac786",
+      "source_first_line": "    HcdInjResetWritten(ext);",
+      "arrived": "    XhciTestResetWritten(ext);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4214,
+        4214
+      ],
+      "source_sha1": "ad0441dbed7bd8acb07be9eaea170c6e9db111af",
+      "source_first_line": "    usbsts = HcdInjResetAnswer(ext, XHCI_OP_USBSTS, usbsts);",
+      "arrived": "    usbsts = XhciTestResetAnswer(ext, XHCI_OP_USBSTS, usbsts);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4215,
+        4215
+      ],
+      "source_sha1": "7ebcf5fb8d73d6336a15e977b6af5fbd09c4eb13",
+      "source_first_line": "    usbcmd = HcdInjResetAnswer(ext, XHCI_OP_USBCMD, usbcmd);",
+      "arrived": "    usbcmd = XhciTestResetAnswer(ext, XHCI_OP_USBCMD, usbcmd);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4299,
+        4299
+      ],
+      "source_sha1": "f0c72b14f4b25cc2b5a39af3cbf7624da6d9825a",
+      "source_first_line": "            usbsts = HcdInjResetAnswer(ext, XHCI_OP_USBSTS, usbsts);",
+      "arrived": "            usbsts = XhciTestResetAnswer(ext, XHCI_OP_USBSTS, usbsts);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4300,
+        4300
+      ],
+      "source_sha1": "1f95dafb171bb59869cb151a3ce04bb8505fa073",
+      "source_first_line": "            usbcmd = HcdInjResetAnswer(ext, XHCI_OP_USBCMD, usbcmd);",
+      "arrived": "            usbcmd = XhciTestResetAnswer(ext, XHCI_OP_USBCMD, usbcmd);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        4766,
+        4766
+      ],
+      "source_sha1": "832856633717c1280bdc4191e99b60054e5dff34",
+      "source_first_line": "    value = HcdInjDecodeAnswer(ext, value);",
+      "arrived": "    value = XhciTestDecodeAnswer(ext, value);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        136,
+        136
+      ],
+      "source_sha1": "dcdbba2e7da78430c658cd8bc877ecee8bbdabe4",
+      "source_first_line": "    return HcdInjPortscRead(ext, port,",
+      "arrived": "    return XhciTestPortscRead(ext, port,",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        154,
+        154
+      ],
+      "source_sha1": "fe0eab43dd088ca066e4405ccad5c7fb3d71fb70",
+      "source_first_line": "    value = HcdInjPortscWrite(ext, port, value);",
+      "arrived": "    value = XhciTestPortscWrite(ext, port, value);",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        303,
+        303
+      ],
+      "source_sha1": "2b25731034d4bcda08920d5c1c0b9caae2499a26",
+      "source_first_line": "        value = HcdInjResetAnswer(ext,",
+      "arrived": "        value = XhciTestResetAnswer(ext,",
+      "reason": "Call the internal register or reset hook with its core record.",
+      "record": "record 0082, T2"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        174,
+        174
+      ],
+      "source_sha1": "aef97ed2157edcf50709160aaeddc93dbea0ec68",
+      "source_first_line": "ULONG HcdInjDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value);",
+      "arrived": "",
+      "reason": "Retire the former host declaration of the moved test hook.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        175,
+        175
+      ],
+      "source_sha1": "3af2d0591ae4e3068829dc0dd64a73e23af05f1b",
+      "source_first_line": "ULONG HcdInjEventSwallow(PXHCI_EXTENSION ext, const XHCI_TRB *ev);",
+      "arrived": "",
+      "reason": "Retire the former host declaration of the moved test hook.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        176,
+        176
+      ],
+      "source_sha1": "3aa74eadce092983cfc9a2dad3769a9c6fe10f87",
+      "source_first_line": "ULONG HcdInjEventTake(PXHCI_EXTENSION ext, XHCI_TRB *ev);",
+      "arrived": "",
+      "reason": "Retire the former host declaration of the moved test hook.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        177,
+        177
+      ],
+      "source_sha1": "2e6f4467fd927771d4a35e724e7dd3c422564519",
+      "source_first_line": "VOID HcdInjEventDone(PXHCI_EXTENSION ext);",
+      "arrived": "",
+      "reason": "Retire the former host declaration of the moved test hook.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        181,
+        181
+      ],
+      "source_sha1": "1e50c1c52fdcef7121e31b5fe4393285ff989010",
+      "source_first_line": "ULONG HcdInjCmdDoorbell(PXHCI_EXTENSION ext);",
+      "arrived": "",
+      "reason": "Retire the former host declaration of the moved test hook.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        182,
+        182
+      ],
+      "source_sha1": "97d46716bc7ebaba282d46b253129521327743d3",
+      "source_first_line": "VOID HcdInjCmdAbortWritten(PXHCI_EXTENSION ext);",
+      "arrived": "",
+      "reason": "Retire the former host declaration of the moved test hook.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/hcd_svc.h",
+      "kind": "code",
+      "lines": [
+        187,
+        187
+      ],
+      "source_sha1": "b055cd181e2cdbc9f455d92dd50ab4720d0df5f5",
+      "source_first_line": "VOID HcdInjCmdRingReset(PXHCI_EXTENSION ext);",
+      "arrived": "",
+      "reason": "Retire the former host declaration of the moved test hook.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        63,
+        63
+      ],
+      "source_sha1": "0d7a0d203e615385e9733f3fc6d8bf7743982e66",
+      "source_first_line": "#include \"xhci.h\"",
+      "arrived": "#include \"xhci.h\"\n#include \"xhci_testctl.h\"",
+      "reason": "Declare the core-owned test event and command hooks.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        513,
+        513
+      ],
+      "source_sha1": "82cc88ce0389c2acacbc766854eae935bd061287",
+      "source_first_line": "    HcdInjCmdRingReset(ext);",
+      "arrived": "    XhciTestCmdRingReset(ext);",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "kind": "code",
+      "lines": [
+        1802,
+        1802
+      ],
+      "source_sha1": "34a5cbb38ee7ea060a6286dcf5ede0e66707a015",
+      "source_first_line": "        HcdInjCmdAbortWritten(ext);",
+      "arrived": "        XhciTestCmdAbortWritten(ext);",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        42,
+        42
+      ],
+      "source_sha1": "0d7a0d203e615385e9733f3fc6d8bf7743982e66",
+      "source_first_line": "#include \"xhci.h\"",
+      "arrived": "#include \"xhci.h\"\n#include \"xhci_testctl.h\"",
+      "reason": "Declare the core-owned test event and command hooks.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        874,
+        874
+      ],
+      "source_sha1": "75e4931c2126bdf8d20eacf237b7c1c8e62315a6",
+      "source_first_line": "    if (HcdInjEventTake(ext, &trb)) {",
+      "arrived": "    if (XhciTestEventTake(ext, &trb)) {",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        876,
+        876
+      ],
+      "source_sha1": "01848f85569f9ba6700c646870e09b8ee8253b68",
+      "source_first_line": "        HcdInjEventDone(ext);",
+      "arrived": "        XhciTestEventDone(ext);",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "kind": "code",
+      "lines": [
+        893,
+        893
+      ],
+      "source_sha1": "4e1b5e999712d29c6d1c9a50440a6981003aff54",
+      "source_first_line": "        if (!HcdInjEventSwallow(ext, &trb)) {",
+      "arrived": "        if (!XhciTestEventSwallow(ext, &trb)) {",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        1244,
+        1244
+      ],
+      "source_sha1": "82cc88ce0389c2acacbc766854eae935bd061287",
+      "source_first_line": "    HcdInjCmdRingReset(ext);",
+      "arrived": "    XhciTestCmdRingReset(ext);",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        3603,
+        3603
+      ],
+      "source_sha1": "82cc88ce0389c2acacbc766854eae935bd061287",
+      "source_first_line": "    HcdInjCmdRingReset(ext);",
+      "arrived": "    XhciTestCmdRingReset(ext);",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        188,
+        188
+      ],
+      "source_sha1": "53e282cff20314fabe6c0281e385a8c655cbce33",
+      "source_first_line": "    if (slot != 0 && HcdInjDoorbell(ext, slot, value)) {",
+      "arrived": "    if (slot != 0 && XhciTestDoorbell(ext, slot, value)) {",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "kind": "code",
+      "lines": [
+        192,
+        192
+      ],
+      "source_sha1": "568dab7db31d3335572a393a18e29856364c94d3",
+      "source_first_line": "    if (slot == 0 && HcdInjCmdDoorbell(ext)) {",
+      "arrived": "    if (slot == 0 && XhciTestCmdDoorbell(ext)) {",
+      "reason": "Call the core-owned test hook on the same path.",
+      "record": "record 0082, T3"
+    },
+    {
+      "file": "src/xhci/xhci_counters.h",
+      "kind": "code",
+      "lines": [
+        637,
+        637
+      ],
+      "source_sha1": "4a92a8620da551d41b2877bb4587304598970e2a",
+      "source_first_line": "#endif /* XHCI_COUNTERS_H */",
+      "arrived": "struct _XHCI_CORE;\nVOID HcdCountersStartBegin(struct _XHCI_CORE *core);\nVOID XhciCountersPoll(struct _XHCI_CORE *core);\n#endif /* XHCI_COUNTERS_H */",
+      "reason": "Record 0082 Q2 declares the portable per-attempt reset before settlement and on unprepared contract startup.",
+      "record": "record 0082, Q2"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        1035,
+        1035
+      ],
+      "source_sha1": "ee49c5c231b4e992aefdc008f149f01e928abb8f",
+      "arrived": "/* Size of the adapter's grant, for a validated scratchpad count. */\n#define XHCI_HC_BYTES_FOR_SCRATCHPADS(count) \\\n    (XHCI_REGION_SCRATCHPAD_PAGES + (count) * XHCI_PAGE_SIZE)\n\n/* Offsets within the packed regions */",
+      "reason": "Share the DMA sizing formula between allocation and carve.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        1464,
+        1464
+      ],
+      "source_sha1": "f554f89dc1d9c8536c84e0d94b72541e6cf6cae7",
+      "arrived": "ULONG XhciCheckResourceRange(ULONG_PTR startVA, ULONG startPA, ULONG bytes);\nULONG XhciCheckResourceBase(ULONG_PTR startVA, ULONG startPA);",
+      "reason": "Declare the exact-length range check while keeping the fixed-length check.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_mem.c",
+      "kind": "code",
+      "lines": [
+        142,
+        142
+      ],
+      "source_sha1": "6f436a8177fa6be20da138b0f85d5c787d0d8c21",
+      "arrived": "    layout->TotalBytes = XHCI_HC_BYTES_FOR_SCRATCHPADS(scratchpadCount);",
+      "reason": "Include only the number of scratchpad pages the hardware requests.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_mem.c",
+      "kind": "code",
+      "lines": [
+        195,
+        197
+      ],
+      "source_sha1": "60ca62d7e4b5151d6d87d53cddd5abb861df3e82",
+      "arrived": "            layout->ScratchpadPageOffset ||\n        layout->TotalBytes > XHCI_HC_RESOURCES_SIZE) {",
+      "reason": "Bound the sized carve by the maximum supported extent.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_mem.c",
+      "kind": "code",
+      "lines": [
+        641,
+        641
+      ],
+      "source_sha1": "5d0f318e359ca5a62bdeffcf9f2f7b6e1116fcf6",
+      "arrived": "ULONG XhciCheckResourceRange(ULONG_PTR startVA, ULONG startPA, ULONG bytes)",
+      "reason": "Give the range check the allocated length.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_mem.c",
+      "kind": "code",
+      "lines": [
+        663,
+        664
+      ],
+      "source_sha1": "aefafc60225698e8a08a332f2f2b01e2abc5a24e",
+      "arrived": "    if (bytes == 0 || startPA > 0xFFFFFFFFUL - (bytes - 1UL)) {",
+      "reason": "Check the actual extent against the 32-bit DMA ceiling.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_mem.c",
+      "kind": "code",
+      "lines": [
+        670,
+        670
+      ],
+      "source_sha1": "2661ad5468cdd351aa2d553b5aa46912d28c9811",
+      "arrived": "/* Context: any. The historical fixed-buffer check. */\nULONG XhciCheckResourceBase(ULONG_PTR startVA, ULONG startPA)\n{\n    return XhciCheckResourceRange(startVA, startPA, XHCI_HC_RESOURCES_SIZE);\n}\n\nULONG XhciCommonBufferAllocationBytes(ULONG resourcesSize)",
+      "reason": "Preserve the fixed-size range check for its callers.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        5080,
+        5080
+      ],
+      "source_sha1": "5b46a93f1c3cfab668617cabf764d07c569b202b",
+      "arrived": "    ext->QuietDecoded = 0;\n    /* The adapter seeds TotalBytes before the first carve. A later\n     * initialization must still fit the very same grant. */\n    if (ext->Layout.TotalBytes != 0 &&\n        (ext->HcInfo.ScratchpadCount > XHCI_MAX_SCRATCHPAD ||\n         ext->Layout.TotalBytes !=\n             XHCI_HC_BYTES_FOR_SCRATCHPADS(ext->HcInfo.ScratchpadCount))) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_LAYOUT,\n                              XHCI_LAYOUT_OVERFLOW, MP_STATUS_NO_RESOURCES);\n    }",
+      "reason": "Check the decode against the grant before any hardware mutation.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        5323,
+        5327
+      ],
+      "source_sha1": "8a1bbf017e40fc910ac193e1ee066598f6a68bbd",
+      "arrived": "",
+      "reason": "Defer the range check until the layout supplies the exact length.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "kind": "code",
+      "lines": [
+        5341,
+        5354
+      ],
+      "source_sha1": "f5594d5b2bca3624d4a07c78d3d8763431b8605a",
+      "arrived": "    status = XhciCheckResourceRange(ext->StartVA, ext->StartPA,\n                                   ext->Layout.TotalBytes);\n    if (status != XHCI_LAYOUT_OK) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_LAYOUT, status,\n                              MP_STATUS_NO_RESOURCES);\n    }",
+      "reason": "Check the size and alignment of the actual extent before carving.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "tests/xhci98/test_membuf.c",
+      "kind": "code",
+      "lines": [
+        180,
+        180
+      ],
+      "source_sha1": "2ab0d82bdc4db11a63ecbc7b78f7d4d9691533b9",
+      "arrived": "    CHECK_EQ(l.TotalBytes, 70UL * XHCI_PAGE_SIZE, \"36 fixed pages and 34 scratchpads\");",
+      "reason": "Verify mixed scratchpad demand uses only the pages requested.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "tests/xhci98/test_membuf.c",
+      "kind": "code",
+      "lines": [
+        351,
+        351
+      ],
+      "source_sha1": "bcc932373ac9b04a2d0ded1a9dc075c680090454",
+      "arrived": "    CHECK_EQ(l.TotalBytes, 100UL * XHCI_PAGE_SIZE, \"100 pages at the supported maximum\");\n    check_layout_rules(&l, \"worst-case layout obeys Table 6-1\");",
+      "reason": "Verify the maximum still occupies the full extent.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "tests/xhci98/test_membuf.c",
+      "kind": "code",
+      "lines": [
+        358,
+        358
+      ],
+      "source_sha1": "60bf35e15f0b69e2d2586193f0a9fcc493930dcc",
+      "arrived": "    CHECK_EQ(l.TotalBytes, 36UL * XHCI_PAGE_SIZE, \"36 fixed pages at zero scratchpads\");\n    check_layout_rules(&l, \"minimal layout obeys Table 6-1\");",
+      "reason": "Verify zero demand reserves only the fixed pages.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "tests/xhci98/test_membuf.c",
+      "kind": "code",
+      "lines": [
+        840,
+        840
+      ],
+      "source_sha1": "ae1276906efa4d6b5cac3eb71565ce1eeefd6179",
+      "arrived": "             XHCI_LAYOUT_OVERFLOW, \"block one page too high refused\");\n    CHECK_EQ(XhciCheckResourceRange(0x81000000UL, 0xFFFDC000UL,\n                                   36UL * XHCI_PAGE_SIZE),\n             XHCI_LAYOUT_OK, \"smaller block ending at 4 GB accepted\");",
+      "reason": "Verify a reduced extent can end at the 32-bit DMA ceiling.",
+      "record": "record 0061, scratchpad sizing amendment"
+    },
+    {
+      "file": "src/xhci/xhci_enum.c",
+      "kind": "code",
+      "lines": [
+        137,
+        430
+      ],
+      "source_sha1": "cff528f646155bd4be256a780eae991d0c7b63c7",
+      "source_first_line": "    case XHCI_ENUM_CONFIG9:",
+      "arrived": "    case XHCI_ENUM_CONFIG9:\n    case XHCI_ENUM_CONFIG_FULL:\n    case XHCI_ENUM_FAILED:\n        return 1;\n    default:\n        return 0;\n    }\n}\n\nULONG XhciEnumWantsBos(ULONG speed, ULONG bcdUsb, ULONG on, ULONG skip)\n{\n    if (speed == XHCI_ENUM_SPEED_SUPER) {\n        return 1;\n    }\n    if (speed != XHCI_ENUM_SPEED_HIGH && speed != XHCI_ENUM_SPEED_FULL) {\n        return 0;\n    }\n    return (bcdUsb >= XHCI_ENUM_USB2_BOS_BCD && on && !skip) ? 1UL : 0UL;\n}\n\n/* bMaxPacketSize0 as a size: at SuperSpeed the field is an exponent, and 9\n * (512) is the one value USB 3.2 9.6.1 allows; 0 for anything else. */\nstatic ULONG xhciEnumMps0Of(ULONG speed, ULONG value)\n{\n    if (speed == XHCI_ENUM_SPEED_SUPER) {\n        return value == 9UL ? 512UL : 0UL;\n    }\n    return value;\n}\n\nstatic ULONG xhciEnumMps0Valid(ULONG speed, ULONG mps)\n{\n    if (speed == XHCI_ENUM_SPEED_SUPER) {\n        return mps == 512UL;\n    }\n    if (speed == XHCI_ENUM_SPEED_LOW) {\n        return mps == 8UL;\n    }\n    if (speed == XHCI_ENUM_SPEED_HIGH) {\n        return mps == 64UL;\n    }\n    return mps == 8UL || mps == 16UL || mps == 32UL || mps == 64UL;\n}\n\nstatic VOID xhciEnumAct(PXHCI_ENUM_ACTION action, ULONG kind, ULONG length,\n                        ULONG mps0)\n{\n    action->Kind = kind;\n    action->Length = length;\n    action->Mps0 = mps0;\n}\n\n/* A failed step: Failed, with the slot the step owned given back. */\nstatic ULONG xhciEnumFail(PXHCI_ENUM_PORT port, ULONG cause,\n                          PXHCI_ENUM_ACTION action)\n{\n    if (port->Usb2BosTried) {\n        port->Usb2BosSkip = 1;\n    }\n    port->FailCause = cause;\n    port->State = XHCI_ENUM_FAILED;\n    if (port->SlotId != 0) {\n        port->SlotId = 0;\n        xhciEnumAct(action, XHCI_ENUM_ACT_DISABLE_SLOT, 0, 0);\n    }\n    return port->State;\n}\n\n/* A disconnect: everything the port owns goes, in one action. */\nstatic ULONG xhciEnumGone(PXHCI_ENUM_PORT port, PXHCI_ENUM_ACTION action)\n{\n    if (port->PdoExists) {\n        port->SlotId = 0;\n        port->State = XHCI_ENUM_GONE;\n        xhciEnumAct(action, XHCI_ENUM_ACT_REPORT_GONE, 0, 0);\n        return port->State;\n    }\n    if (port->SlotId != 0) {\n        port->SlotId = 0;\n        xhciEnumAct(action, XHCI_ENUM_ACT_DISABLE_SLOT, 0, 0);\n    }\n    port->State = XHCI_ENUM_EMPTY;\n    port->Retries = 0;\n    port->Speed = 0;\n    port->Mps0 = 0;\n    return port->State;\n}\n\nULONG XhciEnumStep(PXHCI_ENUM_PORT port, const XHCI_ENUM_EVENT *event,\n                   PXHCI_ENUM_ACTION action)\n{\n    ULONG ok;\n\n    xhciEnumAct(action, XHCI_ENUM_ACT_NONE, 0, 0);\n    if (port == NULL || event == NULL) {\n        return XHCI_ENUM_EMPTY;\n    }\n    ok = event->Ok;\n\n    if (event->Kind == XHCI_ENUM_EV_DISCONNECT ||\n        event->Kind == XHCI_ENUM_EV_ABANDONED) {\n        if (port->State == XHCI_ENUM_EMPTY || port->State == XHCI_ENUM_GONE) {\n            return port->State;\n        }\n        /* An abandoned attempt leaves no cause behind: it did not fail. */\n        if (event->Kind == XHCI_ENUM_EV_ABANDONED) {\n            port->FailCause = XHCI_ENUM_FAIL_NONE;\n            port->BosLength = 0;\n            port->BosMissing = 0;\n        }\n        return xhciEnumGone(port, action);\n    }\n\n    switch (port->State) {\n    case XHCI_ENUM_EMPTY:\n    case XHCI_ENUM_FAILED:\n        if (event->Kind == XHCI_ENUM_EV_CONNECT) {\n            port->Retries = 0;\n            port->FailCause = XHCI_ENUM_FAIL_NONE;\n            port->BosLength = 0;\n            port->BosMissing = 0;\n            port->Usb2BosTried = 0;\n            port->Usb2BosSkip = 0;\n            port->State = XHCI_ENUM_DEBOUNCE;\n            xhciEnumAct(action, XHCI_ENUM_ACT_DEBOUNCE, 0, 0);\n        } else if (event->Kind == XHCI_ENUM_EV_RETRY_INTERNAL &&\n                   port->State == XHCI_ENUM_FAILED &&\n                   port->Retries < event->Value) {\n            port->Retries++;\n            port->BosLength = 0;\n            port->BosMissing = 0;\n            port->Usb2BosTried = 0;\n            port->State = XHCI_ENUM_RESET;\n            xhciEnumAct(action, XHCI_ENUM_ACT_RESET, 0, 0);\n        }\n        break;\n\n    case XHCI_ENUM_DEBOUNCE:\n        if (event->Kind == XHCI_ENUM_EV_DEBOUNCED) {\n            if (ok) {\n                port->State = XHCI_ENUM_RESET;\n                xhciEnumAct(action, XHCI_ENUM_ACT_RESET, 0, 0);\n            } else {\n                port->State = XHCI_ENUM_EMPTY;\n            }\n        }\n        break;\n\n    case XHCI_ENUM_RESET:\n        if (event->Kind == XHCI_ENUM_EV_RESET_DONE) {\n            if (!ok) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_RESET, action);\n            }\n            if (XhciEnumInitialMps0(event->Speed) == 0) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_SPEED, action);\n            }\n            port->Speed = event->Speed;\n            port->Mps0 = XhciEnumInitialMps0(event->Speed);\n            port->State = XHCI_ENUM_ENABLE_SLOT;\n            xhciEnumAct(action, XHCI_ENUM_ACT_ENABLE_SLOT, 0, 0);\n        }\n        break;\n\n    case XHCI_ENUM_ENABLE_SLOT:\n        if (event->Kind == XHCI_ENUM_EV_COMMAND_DONE) {\n            if (!ok && event->Value == XHCI_ENUM_SLOT_NOT_ADMITTED) {\n                /* Refused by a debt or the Enable Slot hold: a deferred\n                 * enumeration, owed and resumed when admission opens\n                 * again, not a failure to retry. */\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_DEFERRED, action);\n            }\n            if (!ok || event->SlotId == 0) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_NO_SLOT, action);\n            }\n            port->SlotId = event->SlotId;\n            port->State = XHCI_ENUM_ADDRESS;\n            xhciEnumAct(action, XHCI_ENUM_ACT_ADDRESS, 0, port->Mps0);\n        }\n        break;\n\n    case XHCI_ENUM_ADDRESS:\n        if (event->Kind == XHCI_ENUM_EV_COMMAND_DONE) {\n            if (!ok) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_ADDRESS, action);\n            }\n            port->State = XHCI_ENUM_DESC8;\n            xhciEnumAct(action, XHCI_ENUM_ACT_GET_DEVICE, 8UL, 0);\n        }\n        break;\n\n    case XHCI_ENUM_DESC8:\n        if (event->Kind == XHCI_ENUM_EV_TRANSFER_DONE) {\n            if (!ok || event->Bytes < 8UL ||\n                !xhciEnumMps0Valid(port->Speed,\n                                   xhciEnumMps0Of(port->Speed,\n                                                  event->Value))) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_DESCRIPTOR, action);\n            }\n            if (xhciEnumMps0Of(port->Speed, event->Value) != port->Mps0) {\n                port->Mps0 = xhciEnumMps0Of(port->Speed, event->Value);\n                port->State = XHCI_ENUM_EVALUATE;\n                xhciEnumAct(action, XHCI_ENUM_ACT_EVALUATE, 0, port->Mps0);\n            } else {\n                port->State = XHCI_ENUM_DESC18;\n                xhciEnumAct(action, XHCI_ENUM_ACT_GET_DEVICE,\n                            XHCI_ENUM_DEVICE_DESC_BYTES, 0);\n            }\n        }\n        break;\n\n    case XHCI_ENUM_EVALUATE:\n        if (event->Kind == XHCI_ENUM_EV_COMMAND_DONE) {\n            if (!ok) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_ADDRESS, action);\n            }\n            port->State = XHCI_ENUM_DESC18;\n            xhciEnumAct(action, XHCI_ENUM_ACT_GET_DEVICE,\n                        XHCI_ENUM_DEVICE_DESC_BYTES, 0);\n        }\n        break;\n\n    case XHCI_ENUM_DESC18:\n        if (event->Kind == XHCI_ENUM_EV_TRANSFER_DONE) {\n            if (!ok || event->Bytes != XHCI_ENUM_DEVICE_DESC_BYTES) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_DESCRIPTOR, action);\n            }\n            if (XhciEnumWantsBos(port->Speed, event->Value, port->Usb2Bos,\n                                 port->Usb2BosSkip)) {\n                port->Usb2BosTried = port->Speed != XHCI_ENUM_SPEED_SUPER;\n                port->State = XHCI_ENUM_BOS5;\n                xhciEnumAct(action, XHCI_ENUM_ACT_GET_BOS,\n                            XHCI_ENUM_BOS_HEAD_BYTES, 0);\n                break;\n            }\n            port->State = XHCI_ENUM_CONFIG9;\n            xhciEnumAct(action, XHCI_ENUM_ACT_GET_CONFIG,\n                        XHCI_ENUM_CONFIG_HEAD_BYTES, 0);\n        }\n        break;\n\n    case XHCI_ENUM_BOS5:\n        if (event->Kind == XHCI_ENUM_EV_TRANSFER_DONE) {\n            if (ok && event->Bytes >= XHCI_ENUM_BOS_HEAD_BYTES &&\n                event->Value >= XHCI_ENUM_BOS_HEAD_BYTES) {\n                port->BosLength = event->Value;\n                port->State = XHCI_ENUM_BOS_FULL;\n                xhciEnumAct(action, XHCI_ENUM_ACT_GET_BOS, port->BosLength,\n                            0);\n                break;\n            }\n            port->BosMissing = 1;\n            port->State = XHCI_ENUM_CONFIG9;\n            xhciEnumAct(action, XHCI_ENUM_ACT_GET_CONFIG,\n                        XHCI_ENUM_CONFIG_HEAD_BYTES, 0);\n        }\n        break;\n\n    case XHCI_ENUM_BOS_FULL:\n        if (event->Kind == XHCI_ENUM_EV_TRANSFER_DONE) {\n            if (!ok || event->Bytes != port->BosLength) {\n                port->BosMissing = 1;\n            }\n            port->State = XHCI_ENUM_CONFIG9;\n            xhciEnumAct(action, XHCI_ENUM_ACT_GET_CONFIG,\n                        XHCI_ENUM_CONFIG_HEAD_BYTES, 0);\n        }\n        break;\n\n    case XHCI_ENUM_CONFIG9:\n        if (event->Kind == XHCI_ENUM_EV_TRANSFER_DONE) {\n            if (!ok || event->Bytes < XHCI_ENUM_CONFIG_HEAD_BYTES ||\n                event->Value > 0xFFFFUL) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_CONFIG, action);\n            }\n            port->ConfigLength = event->Value < XHCI_ENUM_CONFIG_HEAD_BYTES ?\n                XHCI_ENUM_CONFIG_HEAD_BYTES : event->Value;\n            if (event->Bytes >= port->ConfigLength) {\n                port->State = XHCI_ENUM_PRESENT;\n                xhciEnumAct(action, XHCI_ENUM_ACT_CREATE_PDO, 0, 0);\n            } else {\n                port->State = XHCI_ENUM_CONFIG_FULL;\n                xhciEnumAct(action, XHCI_ENUM_ACT_GET_CONFIG, port->ConfigLength, 0);\n            }\n        }\n        break;\n\n    case XHCI_ENUM_CONFIG_FULL:\n        if (event->Kind == XHCI_ENUM_EV_TRANSFER_DONE) {\n            if (!ok || event->Bytes < XHCI_ENUM_CONFIG_HEAD_BYTES ||\n                event->Bytes > port->ConfigLength) {\n                return xhciEnumFail(port, XHCI_ENUM_FAIL_CONFIG, action);\n            }\n            port->ConfigLength = event->Bytes;\n            port->State = XHCI_ENUM_PRESENT;\n            xhciEnumAct(action, XHCI_ENUM_ACT_CREATE_PDO, 0, 0);\n        }\n        break;\n",
+      "reason": "Use the complete initial descriptor when available and preserve the actual length of a short full read.",
+      "record": "record 0089"
+    },
+    {
+      "file": "tests/xhci98/test_enum.c",
+      "kind": "code",
+      "lines": [
+        313,
+        367
+      ],
+      "source_sha1": "30a6518ccd7b16c0031b0c16b7d7cce6dc10ab8d",
+      "source_first_line": "static void test_short_reads(void)",
+      "arrived": "static void test_short_reads(void)\n{\n    XHCI_ENUM_PORT p;\n    XHCI_ENUM_ACTION a;\n    XHCI_ENUM_EVENT e;\n\n    drive_full(&p, 5, &a);\n    e = full_event(5, 1);\n    e.Bytes = 7;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_DESCRIPTOR, \"7 of 8 bytes\");\n\n    drive_full(&p, 7, &a);\n    e = full_event(7, 1);\n    e.Bytes = 17;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_DESCRIPTOR, \"17 of 18 bytes\");\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_DISABLE_SLOT, \"the slot given back\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Bytes = 8;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_CONFIG, \"8 of 9 configuration bytes\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Value = 8;\n    step(&p, e, &a);\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"length raised to the header size\");\n    CHECK_EQ(p.ConfigLength, 9, \"nine bytes are already available\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Value = 9;\n    step(&p, e, &a);\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"complete header needs no second read\");\n\n    drive_full(&p, 9, &a);\n    e = full_event(9, 1);\n    e.Bytes = 33;\n    step(&p, e, &a);\n    CHECK_EQ(p.ConfigLength, 33, \"33 of 34 bytes kept\");\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"short reply reaches presentation\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Value = 65535;\n    step(&p, e, &a);\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_GET_CONFIG, \"second read for 65,535 bytes\");\n    CHECK_EQ(a.Length, 65535, \"full 16-bit length\");\n    e = full_event(9, 1);\n    e.Bytes = 65535;\n    step(&p, e, &a);\n    CHECK_EQ(p.ConfigLength, 65535, \"full length kept\");\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"large reply reaches presentation\");\n\n    drive_full(&p, 9, &a);\n    e = full_event(9, 1);\n    e.Bytes = 35;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_CONFIG, \"35 of 34 bytes\");\n}\n",
+      "reason": "Exercise configuration sizing, the one-read case, and successful short completions.",
+      "record": "record 0089"
+    }
+  ]
+}

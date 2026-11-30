@@ -1,0 +1,119 @@
+/*
+ * xhci_core.c - the allocation and release of the core's own state for a
+ * controller, XHCI_CORE (xhci_core.h). Written new for the move of the
+ * executor's state out of rdc-usb-windows's src/wdm (its note on the
+ * executor's move, section 10). With them the deadlines that replace the
+ * bus driver's two relative kernel timers (record 0050, section 5, pair 1).
+ */
+
+#include "xhci_core.h"
+
+/*
+ * A zeroed state for one controller, keeping the host's handle; NULL when
+ * the pool has none. Zeroed by a byte loop: the kit spells RtlZeroMemory
+ * as memset, which a driver's import list does not carry. The host calls it
+ * once, before any field is touched, and keeps the pointer for the life of
+ * its controller object. Context: work; lock not held.
+ */
+PXHCI_CORE XhciCoreCreate(PVOID host)
+{
+    PXHCI_CORE core;
+    PUCHAR p;
+    ULONG i;
+
+    core = (PXHCI_CORE)RdcuSvcMemAlloc((ULONG)sizeof(XHCI_CORE));
+    if (core == NULL) {
+        return NULL;
+    }
+    p = (PUCHAR)core;
+    for (i = 0; i < (ULONG)sizeof(XHCI_CORE); i++) {
+        p[i] = 0;
+    }
+    core->Host = host;
+    return core;
+}
+
+/*
+ * The state released, once, after the host's last access to it; NULL is
+ * nothing. Context: work; lock not held.
+ */
+VOID XhciCoreFree(PXHCI_CORE core)
+{
+    XhciMemFree(core);
+}
+
+/*
+ * The core's memory given back (xhci_core.h): RdcuSvcMemFree, NULL being
+ * nothing, as the host's pool took it before record 0050's pair 6 (record
+ * 0061, section 12). Context: work, deferred; no lock of the contract held.
+ */
+VOID XhciMemFree(PVOID p)
+{
+    if (p != NULL) {
+        RdcuSvcMemFree(p);
+    }
+}
+
+/*
+ * The deadlines (XHCI_DEADLINE, xhci_core.h): a hub's re-arm tick and the
+ * root links' warm-reset bound, which the bus driver kept as relative
+ * kernel timers its thread polled with a zero wait. A deadline is a value
+ * of RdcuSvcClockMs, due when the clock is not before it on the wrapping
+ * count, (LONG)(now - due) >= 0, and every interval armed is under half the
+ * clock's range (record 0034, section 4.3). It is seen due only when its
+ * caller reads it, with no bound on how late that is; on a coarse clock it
+ * is due at the first value at or past it, never at an earlier one.
+ * Context: any, with any lock held or none, as RdcuSvcClockMs may be
+ * called; the caller serialises each deadline's use (the thread alone uses
+ * both).
+ */
+
+/* Not armed and not due, as a kernel timer initialised; the count of
+ * refusals kept. */
+VOID XhciDeadlineInit(PXHCI_DEADLINE d)
+{
+    d->Armed = 0;
+    d->Fired = 0;
+    d->Due = 0;
+}
+
+/* Armed ms from now: a later arm replaces an earlier one, due or not, as a
+ * kernel timer set again does. An interval past half the clock's range
+ * (XHCI_TIMER_LIMIT_MS) is the caller's error: refused, counted, the
+ * deadline as it was, 0. 1 when armed. */
+ULONG XhciDeadlineArm(PXHCI_DEADLINE d, ULONG ms)
+{
+    if (ms > XHCI_TIMER_LIMIT_MS) {
+        d->Refused++;
+        return 0;
+    }
+    d->Due = RdcuSvcClockMs() + ms;
+    d->Armed = 1;
+    d->Fired = 0;
+    return 1;
+}
+
+/* Whether the deadline has come: never for one not armed since it was
+ * initialised; once seen due, due at every later read until it is armed
+ * again, as a fired kernel timer stays signalled. */
+ULONG XhciDeadlineDue(PXHCI_DEADLINE d)
+{
+    if (d->Fired) {
+        return 1;
+    }
+    if (d->Armed && (LONG)(RdcuSvcClockMs() - d->Due) >= 0) {
+        d->Armed = 0;
+        d->Fired = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* Disarmed: not due until armed again, unless its time had come when it
+ * was stopped, as a kernel timer cancelled after its expiry stays
+ * signalled. */
+VOID XhciDeadlineStop(PXHCI_DEADLINE d)
+{
+    (VOID)XhciDeadlineDue(d);
+    d->Armed = 0;
+}

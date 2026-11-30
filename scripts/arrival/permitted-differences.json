@@ -1,0 +1,1352 @@
+{
+  "about": "The code differences the arrival of xHCI98's candidate makes beyond the rename map (renames.json). Two kinds of token change: numbers in the host suites that are counted from an old name's length, which a rename of the name cannot change (the code under test computes each of these lengths from the name itself, by sizeof or the prefix's own terminator, so only the suites' expectations change), and one in the code, cm/cm_ports.h's CM_TID_ID_CHARS, a length written as a number beside the id it counts; and text outside comments that cited xHCI98's own tasks, design records, question labels, issues, releases, tools or paths (a check's label, an #error message, a line the runner prints), reworded to say what it checks or means, with specification citations kept (maintainers: \"Rewrite them\"). In a C file each entry names the arrived file, a C fragment as the source reads after the map (source) and as it arrives (arrived), both the same number of tokens of the same kinds; in a script (.cmd) source and arrived are one whole code line each. Each entry gives how many places the source is found (count) and why. The former arrival tools applied and checked these changes with the rename map, requiring the stated count. Record 0087 retired the source comparison. Beside the entries, regions: in a C file, source lines (1-based, of the source's LF text before the map) pinned by the SHA-1 of their text and replaced by the text that arrives, empty where the lines do not arrive, each with its kind (code) and reason, for a change no token swap can make (the removal of the virtual hub's fields). The former tools checked the source line hashes and applied these regions before the rename map.",
+  "entries": [
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "CHECK(sinkLen[i] >= 9 && sinkLen[i] <= 127, msg);",
+      "arrived": "CHECK(sinkLen[i] >= 11 && sinkLen[i] <= 127, msg);",
+      "count": 1,
+      "reason": "The shortest physical trace line is the prefix and its newline: 9 with xHCI98's prefix \"xhci98: \" (8 characters), 11 with \"rdcuxhci: \" (10)."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "CHECK(strncmp(sinkLine[i], \"rdcuxhci: \", 8) == 0, msg);",
+      "arrived": "CHECK(strncmp(sinkLine[i], \"rdcuxhci: \", 10) == 0, msg);",
+      "count": 1,
+      "reason": "Every line begins with the whole trace prefix: its length, 8 for \"xhci98: \", is 10 for \"rdcuxhci: \"."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "for (j = 1; j + 8 <= sinkLen[i]; j++) { if (strncmp(&sinkLine[i][j], \"rdcuxhci: \", 8) == 0) {",
+      "arrived": "for (j = 1; j + 10 <= sinkLen[i]; j++) { if (strncmp(&sinkLine[i][j], \"rdcuxhci: \", 10) == 0) {",
+      "count": 1,
+      "reason": "No line holds the trace prefix a second time: the search steps over the prefix's length, 8 for \"xhci98: \", 10 for \"rdcuxhci: \"."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "CHECK(len >= 10 && t[8] == '\\\\', msg); t += 9; len -= 9;",
+      "arrived": "CHECK(len >= 12 && t[10] == '\\\\', msg); t += 11; len -= 11;",
+      "count": 1,
+      "reason": "A continued line is the prefix, the continuation mark, then the text: the mark sits at the prefix's length (8, now 10), the text after the prefix and the mark (9, now 11), and such a line is at least the prefix, the mark and one more byte (10, now 12)."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "if (8 + n <= XHCI_DBG_TEXT_MAX) {",
+      "arrived": "if (10 + n <= XHCI_DBG_TEXT_MAX) {",
+      "count": 1,
+      "reason": "A text of n characters fits one line when the prefix and the text fit XHCI_DBG_TEXT_MAX: the prefix's length, 8 for \"xhci98: \", is 10 for \"rdcuxhci: \"."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "if (8 + n + 9 <= XHCI_DBG_TEXT_MAX) {",
+      "arrived": "if (10 + n + 9 <= XHCI_DBG_TEXT_MAX) {",
+      "count": 1,
+      "reason": "As above, for a text and its value (\"=\" and eight hex digits, 9): the prefix's length is 10 for \"rdcuxhci: \"."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "makeText(118); sinkReset(); XhciDbgText(text); CHECK_EQ(sinkCount, 1, \"126 characters are one line\");",
+      "arrived": "makeText(116); sinkReset(); XhciDbgText(text); CHECK_EQ(sinkCount, 1, \"126 characters are one line\");",
+      "count": 1,
+      "reason": "The split's point is 126 characters with the prefix: a text of 126 less the prefix's length, 118 with \"xhci98: \", 116 with \"rdcuxhci: \"."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "makeText(119); sinkReset(); XhciDbgText(text); CHECK_EQ(sinkCount, 2, \"127 characters are two lines\");",
+      "arrived": "makeText(117); sinkReset(); XhciDbgText(text); CHECK_EQ(sinkCount, 2, \"127 characters are two lines\");",
+      "count": 1,
+      "reason": "One past the split's point: 127 characters with the prefix, a text of 119 with \"xhci98: \", 117 with \"rdcuxhci: \"."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "sprintf(rest, \"rdcuxhci: \\\\%c%c\\n\", text[117], text[118]);",
+      "arrived": "sprintf(rest, \"rdcuxhci: \\\\%c%c\\n\", text[115], text[116]);",
+      "count": 1,
+      "reason": "The second line carries the text's last two characters, those of the 117-character text above: indexes 115 and 116 (117 and 118 for the 119-character text with xHCI98's prefix)."
+    },
+    {
+      "file": "tests/xhci98/test_dbg.c",
+      "source": "CHECK(strncmp(sinkLine[0] + 8, text, 117) == 0, \"the first: the text's first 117 characters\");",
+      "arrived": "CHECK(strncmp(sinkLine[0] + 10, text, 115) == 0, \"the first: the text's first 115 characters\");",
+      "count": 1,
+      "reason": "The first line is the prefix and 125 characters less the prefix's length of text: after 8 and 117 characters with \"xhci98: \", after 10 and 115 with \"rdcuxhci: \". The label states the count, so it follows it."
+    },
+    {
+      "file": "tests/xhci98/test_func.c",
+      "source": "CHECK_EQ(sizeof(devId), 39, \"parent device id: 39 with its NUL\");",
+      "arrived": "CHECK_EQ(sizeof(devId), 41, \"parent device id: 41 with its NUL\");",
+      "count": 1,
+      "reason": "The composite parent's device id is the enumerator id, &VID_vvvv&PID_pppp and a NUL: USB\\XHCI98_COMPOSITE is 20 characters, USB\\RDCUXHCI_COMPOSITE 22, so 39 becomes 41. The label states the count."
+    },
+    {
+      "file": "tests/xhci98/test_func.c",
+      "source": "CHECK_EQ(sizeof(hwIds), 109, \"parent hardware ids: 109 with both NULs\");",
+      "arrived": "CHECK_EQ(sizeof(hwIds), 115, \"parent hardware ids: 115 with both NULs\");",
+      "count": 1,
+      "reason": "The three hardware ids each begin with the enumerator id, two characters longer: 109 becomes 115. The bus driver's buffer for the answer holds 128."
+    },
+    {
+      "file": "tests/xhci98/test_func.c",
+      "source": "CHECK_EQ(XhciFuncParentId(dev, XHCI_FUNC_ID_DEVICE, small, 38, &used), XHCI_FUNC_TOO_SMALL, \"parent device id one byte short\"); CHECK_EQ(used, 39, \"parent device id: 39 needed\"); CHECK_EQ(memcmp(small, \"USB\\\\RDCUXHCI_COMPOSITE&VID_ABCD&PID_EF01\", 38), 0, \"parent device id: written up to the end of the buffer\"); CHECK_EQ(small[38], 'x', \"parent device id: nothing past the buffer\");",
+      "arrived": "CHECK_EQ(XhciFuncParentId(dev, XHCI_FUNC_ID_DEVICE, small, 40, &used), XHCI_FUNC_TOO_SMALL, \"parent device id one byte short\"); CHECK_EQ(used, 41, \"parent device id: 41 needed\"); CHECK_EQ(memcmp(small, \"USB\\\\RDCUXHCI_COMPOSITE&VID_ABCD&PID_EF01\", 40), 0, \"parent device id: written up to the end of the buffer\"); CHECK_EQ(small[40], 'x', \"parent device id: nothing past the buffer\");",
+      "count": 1,
+      "reason": "The buffer one byte short of the device id with its NUL: 38 of 39 with xHCI98's id, 40 of 41 with USB\\RDCUXHCI_COMPOSITE; what fits is the id without its NUL (40 characters) and the byte after it is untouched. The label states the count."
+    },
+    {
+      "file": "tests/xhci98/test_hub.c",
+      "source": "CHECK_EQ(used, 97, \"SS hardware ids: 97 with both NULs\"); CHECK_EQ(sizeof(hwHs), 91, \"hub hardware ids: 91 with both NULs\");",
+      "arrived": "CHECK_EQ(used, 103, \"SS hardware ids: 103 with both NULs\"); CHECK_EQ(sizeof(hwHs), 97, \"hub hardware ids: 97 with both NULs\");",
+      "count": 1,
+      "reason": "The three hardware ids of a hub each begin with USB\\RDCUXHCI_HUB30 or USB\\RDCUXHCI_HUB, two characters longer than xHCI98's: 97 becomes 103 and 91 becomes 97. The bus driver's buffer for the answer holds 128. The labels state the counts."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"power good: read the port once, do not assume (10.3 step 4)\"",
+      "arrived": "\"power good: read the port once, do not assume\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"device present at power-on with no change bit (10.3 step 4)\"",
+      "arrived": "\"device present at power-on with no change bit: read, not assumed\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"stable connect: take the lock and reset (10.2 steps 3-4)\"",
+      "arrived": "\"stable connect: take the lock and reset\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"reset done but not enabled, attempt 1: reset again (step 5, 7)\"",
+      "arrived": "\"reset done but not enabled, attempt 1: reset again\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"unplugged mid-reset: lock released (10.5 step 1)\"",
+      "arrived": "\"unplugged mid-reset: lock released\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"swap between polls: connected, change bit set (DR02 B10)\"",
+      "arrived": "\"swap between polls: connected, change bit set\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"the hub disabled the port: C_PORT_ENABLE with enable 0 (10.5)\"",
+      "arrived": "\"the hub disabled the port: C_PORT_ENABLE with enable 0, a removal\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/hub_port_vectors.h",
+      "source": "\"two changes in one read: each cleared (10.1)\"",
+      "arrived": "\"two changes in one read: each cleared\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"FS device on a single-TT HS hub on a root port \" \"(DR02 s2 step 3; DR13 s10.4)\"",
+      "arrived": "\"FS device on a single-TT HS hub on a root port: \" \"the TT is that hub, its port the device's\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"LS device on a single-TT HS hub (DR12 s3.6 and s8: a real HS hub, \" \"Full and Low Speed behind it, single TT)\"",
+      "arrived": "\"LS device on a single-TT HS hub (a real HS hub, \" \"Full and Low Speed behind it, single TT)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"FS device on a multi-TT HS hub (DR12 s8, multi TT; DR02 Step 3: \" \"the child's MTT follows the enabled alternate setting)\"",
+      "arrived": "\"FS device on a multi-TT HS hub (\" \"the child's MTT follows the enabled alternate setting)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"LS device on a multi-TT HS hub (DR12 s8, multi TT)\"",
+      "arrived": "\"LS device on a multi-TT HS hub: MTT 1\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"HS device on a HS hub carries no TT (DR02 s1; DR13 s10.4: \" \"Parent Hub Slot ID only if FS or LS, else 0)\"",
+      "arrived": "\"HS device on a HS hub carries no TT (xHCI Table 6-6: \" \"Parent Hub Slot ID only if FS or LS, else 0)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design records for a rule they took from the xHCI specification; it now cites the specification's table."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"FS hub on HS hub port 2, FS device on its port 1: the TT port is 2 \" \"(DR13 s10.4, the 2.2.1 example)\"",
+      "arrived": "\"FS hub on HS hub port 2, FS device on its port 1: the TT port is 2 \" \"(the HS hub's port, not the FS hub's)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"the same below a multi-TT HS hub (DR02 Step 3; DR13 s10.4 MTT row)\"",
+      "arrived": "\"the same below a multi-TT HS hub: MTT 1 from the HS hub\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"LS device two FS hubs below HS hub port 5: the TT port at any depth \" \"is the one on the HS hub (DR02 s1, PortNumber)\"",
+      "arrived": "\"LS device two FS hubs below HS hub port 5: the TT port at any depth \" \"is the one on the HS hub\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"HS hub below a multi-TT HS hub: the nearer one is the TT, with its \" \"own single TT (DR02 s1, nearest High-Speed ancestor)\"",
+      "arrived": "\"HS hub below a multi-TT HS hub: the nearer one is the TT, with its \" \"own single TT (the nearest High-Speed ancestor)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"the measured all-FS bus: tier 2, route 0x00012, root port 6, parent \" \"hub 4 port 1, and no TT although usbport claimed hub 2 port 2 \" \"(DR02 Step 3 observed)\"",
+      "arrived": "\"the measured all-FS bus: tier 2, route 0x00012, root port 6, parent \" \"hub 4 port 1, and no TT although usbport claimed hub 2 port 2 \" \"(the graph decides, not usbport's claim)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"FS device on FS hub port 1: route 0x00001 (DR02 Step 4 observed)\"",
+      "arrived": "\"FS device on FS hub port 1: route 0x00001 (as observed)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"...moved to port 3: route rebuilt to 0x00003 (DR02 Step 4 observed)\"",
+      "arrived": "\"...moved to port 3: route rebuilt to 0x00003 (as observed)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"LS device on a FS hub on a root port: no TT (roadmap 27-V.1's QEMU \" \"row; DR13 s10.4, an all-FS path)\"",
+      "arrived": "\"LS device on a FS hub on a root port: no TT (QEMU's usb-hub, \" \"an all-FS path)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap task and design record; it now says what the row is."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"five HS hubs, FS device at tier 5: five nibbles, TT the fifth hub \" \"(DR13 s10.3, depth; xhci-data-structures.md, Route String tier order)\"",
+      "arrived": "\"five HS hubs, FS device at tier 5: five nibbles, TT the fifth hub \" \"(the depth limit; the Route String's tier order)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record and one of its documents; it now names the rules the row holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"five FS hubs, FS device at tier 5: the 27-V.1 chain, no TT \" \"(DR13 s10.3; roadmap 27-V.1)\"",
+      "arrived": "\"five FS hubs, FS device at tier 5: the five-tier chain, no TT \" \"(the depth limit)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap task and design record; it now says what the row is."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"a sixth hub in the chain: its device is too deep and the route is \" \"left as the parent's (DR13 s10.3; xhci_topo.h XHCI_TOPO_MAX_TIER)\"",
+      "arrived": "\"a sixth hub in the chain: its device is too deep and the route is \" \"left as the parent's (XHCI_TOPO_MAX_TIER in xhci_topo.h)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"port 15 on a HS hub: nibble F (xHCI Table 6-4 footnote 106, as \" \"quoted in xhci-data-structures.md)\"",
+      "arrived": "\"port 15 on a HS hub: nibble F \" \"(xHCI Table 6-4 footnote 106)\"",
+      "count": 1,
+      "reason": "The label named the source project's own document that quotes the specification; the specification's citation is kept."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"port 16 clamps to F and the TT port stays 16: only the route clamps \" \"(footnote 106; DR13 s10.4)\"",
+      "arrived": "\"port 16 clamps to F and the TT port stays 16: only the route clamps \" \"(xHCI Table 6-4 footnote 106)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record beside the specification; the specification's citation is kept, in full."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"Hub = 1 (DR02 Step 1)\"",
+      "arrived": "\"Hub = 1 (its own Slot Context)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"Number of Ports = 8 (DR02 Step 1)\"",
+      "arrived": "\"Number of Ports = 8 (its own Slot Context)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"TTT = 0 (DR02 Step 1)\"",
+      "arrived": "\"TTT = 0 (its own Slot Context)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"MTT = 0 (DR02 Step 1)\"",
+      "arrived": "\"MTT = 0 (its own Slot Context)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"both hub nodes pruned (DR02 Step 4)\"",
+      "arrived": "\"both hub nodes pruned\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"hpv: at most three attempts (10.2 step 7)\"",
+      "arrived": "\"hpv: at most three attempts, then the port is given up\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"USB 3.x ports are managed since 29-A.1\"",
+      "arrived": "\"USB 3.x ports are managed\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"managed since 29-A.1\"",
+      "arrived": "\"managed: a USB 3.x port\"",
+      "count": 2,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"and is served since 29-A.1\"",
+      "arrived": "\"and every port of it is served\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"SuperSpeed has a default ID since 29-A.1\"",
+      "arrived": "\"SuperSpeed has a default ID\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"HCCPARAMS2 bit 4 is LEC (29-A.6)\"",
+      "arrived": "\"HCCPARAMS2 bit 4 is LEC (xHCI 5.3.9)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now cites the register's section of the xHCI specification, as xhci.h does."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"update from 3.4.3.0 on 1.0: 1024 kept\"",
+      "arrived": "\"an update over a 1024 on 1.0: 1024 kept\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"update from 3.4.3.0 on 0.96: held at 256\"",
+      "arrived": "\"an update over a 1024 on 0.96: held at 256\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"another type: the larger ring, as 3.4.x\"",
+      "arrived": "\"another type: the larger ring, as the earlier rule read it\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"a DWORD 0: the larger ring, as 3.4.x\"",
+      "arrived": "\"a DWORD 0: the larger ring, as the earlier rule read it\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "\"the picks are told from 3.4.x's 0 and the interim 1 to 3\"",
+      "arrived": "\"the picks are told from the earlier rule's 0 and the interim 1 to 3\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_ctx.c",
+      "source": "\"FS EP0 MPS starts at 64 - the largest legal value, because the \" \"field bounds what the controller accepts and usbport's first \" \"descriptor request is 64 bytes; declaring 8 babbles (batch 13-E)\"",
+      "arrived": "\"FS EP0 MPS starts at 64 - the largest legal value, because the \" \"field bounds what the controller accepts and usbport's first \" \"descriptor request is 64 bytes; declaring 8 babbles on some FS devices\"",
+      "count": 1,
+      "reason": "The label cited the source project's own test batch; it now says where the babble was seen."
+    },
+    {
+      "file": "tests/xhci98/test_ctx.c",
+      "source": "\"SuperSpeed EP0 is 512 since 29-A.3\"",
+      "arrived": "\"SuperSpeed EP0 is 512\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_enum.c",
+      "source": "\"SuperSpeed: 512 (29-A.3)\"",
+      "arrived": "\"SuperSpeed: 512\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_enum.c",
+      "source": "\"speed: 2.1.1.0's reading, unknown, no source\"",
+      "arrived": "\"speed: ID 4 read as unknown, no source\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_enum.c",
+      "source": "\"UAS storage with no quiet declaration dropped (4.3.3)\"",
+      "arrived": "\"UAS storage with no quiet declaration dropped\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_enum.c",
+      "source": "\"not M2's shape\"",
+      "arrived": "\"not the Bulk-Only shape\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_func.c",
+      "source": "\"36.46: the LS mouse is one device\"",
+      "arrived": "\"LS mouse with a surplus endpoint: one device\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_func.c",
+      "source": "\"36.46: with a second interface it splits\"",
+      "arrived": "\"LS mouse with a second interface: it splits\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_func.c",
+      "source": "\"an HID between strands the AS (10.8)\"",
+      "arrived": "\"an HID between strands the AS\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"14 bulk timeout (after 36.12)\"",
+      "arrived": "\"14 bulk timeout\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"18 SET_INTERFACE (38.10)\"",
+      "arrived": "\"18 SET_INTERFACE, answered by the driver\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"1A a Stop's race (issue 26)\"",
+      "arrived": "\"1A a Stop's race on an endpoint with streams\"",
+      "count": 1,
+      "reason": "The label cited the source project's own issue number; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"1D a stale dequeue (49.39)\"",
+      "arrived": "\"1D a stale dequeue\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"1E a restart before the command (49.39)\"",
+      "arrived": "\"1E a restart before the command\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"1F a restart inside c1's repair (49.39)\"",
+      "arrived": "\"1F a restart inside the read-back's repair\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task and a step of its design record; it now names the step."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"20 a bad bMaxPacketSize0 at a root port (50.7)\"",
+      "arrived": "\"20 a bad bMaxPacketSize0 at a root port\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"21 the stream flag and the resync switch (50.20)\"",
+      "arrived": "\"21 the stream flag and the resync switch\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"22 the recycle's Configure (50.20)\"",
+      "arrived": "\"22 the recycle's Configure\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"23 a rendezvous (50.20)\"",
+      "arrived": "\"23 a rendezvous\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"2C the last built (50.34)\"",
+      "arrived": "\"2C the last built\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"1B the slow reset (task 49.35)\"",
+      "arrived": "\"1B the slow reset\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"the last built is 2C (task 50.34)\"",
+      "arrived": "\"the last built is 2C\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_inj.c",
+      "source": "\"2C fires, task 50.34's\"",
+      "arrived": "\"2C fires, the port switchover's step\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_iso.c",
+      "source": "\"0.96: TBC and TLBPC 0 (D3)\"",
+      "arrived": "\"0.96: TBC and TLBPC 0, fields of 1.0\"",
+      "count": 1,
+      "reason": "The label cited a decision of the source project's own design record; it now says why the fields are 0."
+    },
+    {
+      "file": "tests/xhci98/test_iso.c",
+      "source": "\"a Missed Service mid-TD on the final packet is held (48.21)\"",
+      "arrived": "\"a Missed Service mid-TD on the final packet is held\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_link.c",
+      "source": "\"Compliance: 29-A.2's already\"",
+      "arrived": "\"Compliance: the Compliance recovery's already\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_link.c",
+      "source": "\"charged to 29-A.2's budget\"",
+      "arrived": "\"charged to the warm-reset budget\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_link.c",
+      "source": "\"issue 29's flap hold never times out\"",
+      "arrived": "\"a flap hold never times out\"",
+      "count": 1,
+      "reason": "The label cited the source project's own issue number; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_packet.c",
+      "source": "\"properties PipePeriod, the pre-budget Period (roadmap 24.5)\"",
+      "arrived": "\"properties PipePeriod, the pre-budget Period\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_packet.c",
+      "source": "\"xhci98.sys MiniPortFlags\"",
+      "arrived": "\"this driver's MiniPortFlags\"",
+      "count": 1,
+      "reason": "The label named the source project's driver image; the row is the flags this driver declares, as the comment above it says."
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "\"MPS 1025: the speed's maximum (task 48.21)\"",
+      "arrived": "\"MPS 1025: held to the speed's maximum\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "\"DEVICE_GONE is DEVICE_NOT_CONNECTED (design record 13 10.5)\"",
+      "arrived": "\"DEVICE_GONE is DEVICE_NOT_CONNECTED, a departed device's status\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "\"MaxStreams kept for Phase 31\"",
+      "arrived": "\"MaxStreams kept, unused here\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap phase; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "\"36.46: bNumEndpoints 1, two present\"",
+      "arrived": "\"LS mouse: bNumEndpoints 1, two present\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "\"LS interrupt MPS 9: programmed 8 (task 48.21)\"",
+      "arrived": "\"LS interrupt MPS 9: programmed 8\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "\"not Halted, nothing owed: the device's clear first, then the \" \"recycle, as before 36.12\"",
+      "arrived": "\"not Halted, nothing owed: the device's clear first, then the \" \"recycle, the order unchanged\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"Q1's name\"",
+      "arrived": "\"MsiAvoid's name\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"Q16's name\"",
+      "arrived": "\"AmdSuspendBitClear's name\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"Q5's flag\"",
+      "arrived": "\"ShutdownReset's Linux flag\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"B490: Q4\"",
+      "arrived": "\"B490: IntelShutdownToEhci\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"B490: not Q5\"",
+      "arrived": "\"B490: not ShutdownReset\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"E7250: Q5's list\"",
+      "arrived": "\"E7250: on ShutdownReset's list\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"E460: Q12\"",
+      "arrived": "\"E460: StuckLinkReset\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"Q5 off by default\"",
+      "arrived": "\"ShutdownReset off by default\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"Q1 not decided by the match\"",
+      "arrived": "\"MsiAvoid not decided by the match\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"E7250: Q4 on\"",
+      "arrived": "\"E7250: IntelShutdownToEhci on\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"E7250: Q5 listed, off by default\"",
+      "arrived": "\"E7250: ShutdownReset listed, off by default\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"E7250: Q5 listed\"",
+      "arrived": "\"E7250: ShutdownReset listed\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"E7250: Q5 at 1\"",
+      "arrived": "\"E7250: ShutdownReset at 1\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_quirk.c",
+      "source": "\"E7250: Q4 at 0\"",
+      "arrived": "\"E7250: IntelShutdownToEhci at 0\"",
+      "count": 1,
+      "reason": "The label named the quirk by the source project's own design-record number; it now names it by its setting."
+    },
+    {
+      "file": "tests/xhci98/test_retry.c",
+      "source": "\"B at 5 s: 51 ticks (section 5.7)\"",
+      "arrived": "\"B at 5 s: 51 ticks\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_stage.c",
+      "source": "\"0: direct, as 3.4.2.0\"",
+      "arrived": "\"0: direct, as without staging\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_stage.c",
+      "source": "\"all ones is off the bus, direct (3.4.2.0)\"",
+      "arrived": "\"all ones is off the bus, direct\"",
+      "count": 1,
+      "reason": "The label named one of the source project's own releases as history; it now says what that release did."
+    },
+    {
+      "file": "tests/xhci98/test_stream.c",
+      "source": "\"unflagged cancel: 4.12.8 as today\"",
+      "arrived": "\"unflagged cancel: the dequeue read back, as today\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_susp.c",
+      "source": "\"an unknown class stays out (8.2)\"",
+      "arrived": "\"an unknown speed class stays out\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_susp.c",
+      "source": "\"USB 2.0: D5's wake as before\"",
+      "arrived": "\"USB 2.0: armed by WAIT_WAKE alone, as before\"",
+      "count": 1,
+      "reason": "The label cited a decision of the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "\"PacketsPerFrame 0: no Frame IDs on a CFC controller, so \" \"hcdIsoPublish sends an explicit StartFrame with SIA (36.57)\"",
+      "arrived": "\"PacketsPerFrame 0: no Frame IDs on a CFC controller, so \" \"hcdIsoPublish sends an explicit StartFrame with SIA\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "\"43.49 a2: the select's device cycled\"",
+      "arrived": "\"a select's mouse pulled at a root port: its device cycled\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "\"43.49 b: left to its enumeration\"",
+      "arrived": "\"the first EP0 request behind a hub, mouse pulled: left to its enumeration\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "\"every TRB of the TD is back - which is what lets the next receive \" \"be posted, and is what the 8-V.2 hang could not do\"",
+      "arrived": "\"every TRB of the TD is back - which is what lets the next receive \" \"be posted, which the receive hang before this rule could not do\"",
+      "count": 1,
+      "reason": "The label cited the source project's own test batch; it now says what failed there."
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "\"and nothing censored - the state the roadmap says says the fix \" \"worked, on the very load that made censoring the common case\"",
+      "arrived": "\"and nothing censored - the state that says the fix \" \"worked, on the very load that made censoring the common case\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap; it now says what the state shows."
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "\"and not one of them was answered by its tail - the one-event \" \"controller, which is what batch 8-V.2 measured\"",
+      "arrived": "\"and not one of them was answered by its tail - the one-event \" \"controller, as measured on real hardware\"",
+      "count": 1,
+      "reason": "The label cited the source project's own test batch; it now says what was measured."
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "\"and no deferral was armed either - after task 9-0.2 that is the \" \"half a wrong shape has to be refused at, since the retire is \" \"downstream of it\"",
+      "arrived": "\"and no deferral was armed either - with the deferral in place that is the \" \"half a wrong shape has to be refused at, since the retire is \" \"downstream of it\"",
+      "count": 2,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "\"so the head rule stands, as before 43.69\"",
+      "arrived": "\"so the head rule stands: the stopped TD by ordering alone\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_xport.c",
+      "source": "\"dual forced: section 10.7's two hardware ids\"",
+      "arrived": "\"dual forced: the bus's two hardware ids\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_xport.c",
+      "source": "\"root port paired with port 5: 29-A.5's send-back\"",
+      "arrived": "\"root port paired with port 5: sent back to its companion\"",
+      "count": 1,
+      "reason": "The label cited the source project's own task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_bot.c",
+      "source": "\"the case K4 named: CBW done, no URB\"",
+      "arrived": "\"mid-command: CBW done, no URB\"",
+      "count": 1,
+      "reason": "The label cited a step of the source project's own design record; it now says which case it is."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"G1 (DR13 s10.3 steps 1-3): a multi-TT hub whose SET_INTERFACE(1) \" \"completes before its hub descriptor is marked MTT 1\"",
+      "arrived": "\"G1 (bring-up order): a multi-TT hub whose SET_INTERFACE(1) \" \"completes before its hub descriptor is marked MTT 1\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"G1 (DR13 s10.3, s10.4 MTT row): ...and an FS/LS device below it \" \"gets MTT 1\"",
+      "arrived": "\"G1 (the MTT rule): ...and an FS/LS device below it \" \"gets MTT 1\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"G2 (DR13 s10.3): two five-hub chains hold all 10 graph nodes \" \"and drop none\"",
+      "arrived": "\"G2 (the hub table's size): two five-hub chains hold all 10 graph nodes \" \"and drop none\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_topo.c",
+      "source": "\"G3 (DR13 s10.5): a GET_STATUS reply with C_PORT_ENABLE set and \" \"enable 0 under a hub reports a departure and prunes the child\"",
+      "arrived": "\"G3 (a removal trigger): a GET_STATUS reply with C_PORT_ENABLE set and \" \"enable 0 under a hub reports a departure and prunes the child\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "src/xhci/xhci_dbg.c",
+      "source": "Build defect 2b's discriminating binary from the qemu flavour",
+      "arrived": "Build port 0xE9's control binary from the qemu flavour",
+      "count": 1,
+      "reason": "The #error message named the source project's own defect label for the binary it asks for; it now says what that binary is: the import of the port write kept and the write never executed, the control beside the build that writes port 0xE9. The same tokens of the same kinds, one for one."
+    },
+    {
+      "file": "src/xhci/xhci_dbg.c",
+      "source": "They are set together by src/sources for the qemu flavour",
+      "arrived": "They are set together by wdm/sources for the qemu flavour",
+      "count": 1,
+      "reason": "The #error message named the source project's path of the bus driver's sources file; the bus driver that builds these files is rdc-usb-windows's src/wdm, whose sources file sets both. The same tokens of the same kinds, one for one."
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "echo === test_packet_amd64, test_membuf_amd64, test_cm_irq_amd64, test_cm_breq_amd64 === SKIPPED",
+      "arrived": "echo === test_packet_amd64, test_membuf_amd64 === SKIPPED",
+      "count": 1,
+      "reason": "The runner printed the names of the connection manager's amd64 suites, which did not arrive here (they test files of xHCI98's connection manager), and xHCI98's src\\ paths; it now names the two amd64 legs this runner builds and what each checks."
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "echo here that compiles the _WIN64 half of src\\xhci_usbport.h and the amd64",
+      "arrived": "echo here that compiles the _WIN64 half of xhci_usbport.h and runs the common",
+      "count": 1,
+      "reason": "The runner printed the names of the connection manager's amd64 suites, which did not arrive here (they test files of xHCI98's connection manager), and xHCI98's src\\ paths; it now names the two amd64 legs this runner builds and what each checks."
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "echo resource lists of src\\cm\\cm_irq.c and src\\cm\\cm_breq.c. Those are",
+      "arrived": "echo buffer carve of xhci_mem.c at the amd64 pointer width. Those are",
+      "count": 1,
+      "reason": "The runner printed the names of the connection manager's amd64 suites, which did not arrive here (they test files of xHCI98's connection manager), and xHCI98's src\\ paths; it now names the two amd64 legs this runner builds and what each checks."
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "echo so test_packet_amd64, test_membuf_amd64, test_cm_irq_amd64 and",
+      "arrived": "echo so test_packet_amd64 and test_membuf_amd64 cannot be built.",
+      "count": 1,
+      "reason": "The runner printed the names of the connection manager's amd64 suites, which did not arrive here (they test files of xHCI98's connection manager), and xHCI98's src\\ paths; it now names the two amd64 legs this runner builds and what each checks."
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "echo test_cm_breq_amd64 cannot be built. A gated build needs them: set WDK71 to",
+      "arrived": "echo A gated build needs them: set WDK71 to",
+      "count": 1,
+      "reason": "The runner printed the names of the connection manager's amd64 suites, which did not arrive here (they test files of xHCI98's connection manager), and xHCI98's src\\ paths; it now names the two amd64 legs this runner builds and what each checks."
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "echo Run scripts\\setup-msvc6.ps1, or set MSVC6 to the extracted MSVC 6.0 root.",
+      "arrived": "echo Set MSVC6 to the MSVC 6.0 root, or place it in this repository's tools\\MSVC600.",
+      "count": 1,
+      "reason": "The runner pointed to xHCI98's script scripts\\setup-msvc6.ps1, which is not here; it now says what this runner reads: MSVC6, or the toolchain in this repository's tools\\ folder."
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "call :run test_packet \"test_packet.c\"",
+      "arrived": "call :run test_packet \"test_packet.c\" & call :run test_list \"test_list.c\"",
+      "count": 1,
+      "reason": "The list link a build with no kit takes from xhci_list.h (written new for the records' split of rdc-usb-windows's note on the executor's move, section 12.3) is tested by test_list.c, also written new; a script line can only be swapped whole for one line, so its suite runs on the line of test_packet, the other suite of a header alone, after it."
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "#define XHCI_SNAPSHOT_SCHEMA 5UL",
+      "arrived": "#define XHCI_SNAPSHOT_SCHEMA 6UL",
+      "count": 1,
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. The snapshot header changes shape (its twelve fields of the hub leave, a region above), and the header's own rule is to bump the schema whenever it does; schema 6 also tells a reader built for xHCI98's layout of the extension that the payload is not that layout."
+    },
+    {
+      "file": "tests/xhci98/test_packet.c",
+      "source": "CHECK_EQ(sizeof(XHCI_SNAPSHOT_HEADER), 38 * 4, \"snapshot header is 38 ULONGs on either architecture\");",
+      "arrived": "CHECK_EQ(sizeof(XHCI_SNAPSHOT_HEADER), 26 * 4, \"snapshot header is 26 ULONGs on either architecture\");",
+      "count": 1,
+      "reason": "The snapshot header is 26 ULONGs: schema 5's twelve fields of the virtual hub left it (xhci.h, a region of this file's list)."
+    },
+    {
+      "file": "tests/xhci98/test_packet.c",
+      "source": "CHECK_EQ(XHCI_OFFSET_OF(XHCI_SNAPSHOT_HEADER, VhubPid), 37 * 4, \"and its last field is the 38th\");",
+      "arrived": "CHECK_EQ(XHCI_OFFSET_OF(XHCI_SNAPSHOT_HEADER, ImodReadback), 25 * 4, \"and its last field is the 26th\");",
+      "count": 1,
+      "reason": "The header's last field is ImodReadback, the 26th, since VhubPid and the eleven before it left (xhci.h)."
+    },
+    {
+      "file": "tests/xhci98/test_packet.c",
+      "source": "XHCI_C_ASSERT(snapshot_header_is_38_ulongs, sizeof(XHCI_SNAPSHOT_HEADER) == 38 * 4);",
+      "arrived": "XHCI_C_ASSERT(snapshot_header_is_26_ulongs, sizeof(XHCI_SNAPSHOT_HEADER) == 26 * 4);",
+      "count": 1,
+      "reason": "The compile-time twin of the size check above: 26 ULONGs, its name with it."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmMode defaults to 1 (D11)\"",
+      "arrived": "\"RdcUsbCmMode defaults to 1 (auto)\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmApprove defaults to 1 (D4)\"",
+      "arrived": "\"RdcUsbCmApprove defaults to 1\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmSafeEject defaults to 1 (D10)\"",
+      "arrived": "\"RdcUsbCmSafeEject defaults to 1\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmUsb3Tunnel defaults to 1 (U3)\"",
+      "arrived": "\"RdcUsbCmUsb3Tunnel defaults to 1\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmLaneBonding defaults to 1 (U4)\"",
+      "arrived": "\"RdcUsbCmLaneBonding defaults to 1\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmPreOsCleanup defaults to 0 (U2)\"",
+      "arrived": "\"RdcUsbCmPreOsCleanup defaults to 0\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmNet defaults to 0 (record 35 section 8.1)\"",
+      "arrived": "\"RdcUsbCmNet defaults to 0 (networking off)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"RdcUsbCmInferAtStart defaults to 0 (record 22 section 7.6.2)\"",
+      "arrived": "\"RdcUsbCmInferAtStart defaults to 0 (no inference at the start)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"2 is taken (the message on 98 SE and ME, task 49.27)\"",
+      "arrived": "\"2 is taken (the message on 98 SE and ME)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"task 39-A.4 builds the Alpine Ridge client\"",
+      "arrived": "\"the Alpine Ridge client is built\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"and the software CM's (task 40-A.6)\"",
+      "arrived": "\"and the software CM's\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "source": "\"the USB4 profile is inert until Phase 40\"",
+      "arrived": "\"the USB4 profile is inert until it is built\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap phase; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_ring.c",
+      "source": "\"the block's size, record 21 section 4.2\"",
+      "arrived": "\"the block's size, the ten-entry layout\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_ring.c",
+      "source": "\"an ICM frame is delivered regardless (record 21 section 5.2)\"",
+      "arrived": "\"an ICM frame is delivered regardless (flagged, not dropped)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_icm.c",
+      "source": "\"save devices first (record 21 5.6)\"",
+      "arrived": "\"save devices first, before the unload\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_icm.c",
+      "source": "\"run inside the approve wait (record 21 4.4)\"",
+      "arrived": "\"run inside the approve wait\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_icm.c",
+      "source": "\"outcome unknown (record 21 1.4.6)\"",
+      "arrived": "\"outcome unknown, counted\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_icm.c",
+      "source": "\"the instance failed (record 21 section 1.4.2)\"",
+      "arrived": "\"the instance failed (the resume's budget spent)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "\"record 35 section 3.7's 54 words\"",
+      "arrived": "\"the networking properties' 54 words\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "\"a Login on PDF 7 is still USB4NET (record 35 section 2.4)\"",
+      "arrived": "\"a Login on PDF 7 is still USB4NET (by its UUID)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_hw.c",
+      "source": "\"AMD Strix Halo, named (task 46.23)\"",
+      "arrived": "\"AMD Strix Halo, named\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_hw.c",
+      "source": "\"Light Ridge: an Apple machine's only (record 22 section 19.3)\"",
+      "arrived": "\"Light Ridge: an Apple machine's only\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm_live.c",
+      "source": "\"contained: probed once a second (record 22 7.7 part 1)\"",
+      "arrived": "\"contained: probed once a second\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"hot plug left as found (section 6.1)\"",
+      "arrived": "\"hot plug left as found\"",
+      "count": 1,
+      "reason": "The label cited a section of the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"no isolation statement without the read-back (record 22 section 10.5)\"",
+      "arrived": "\"no isolation statement without the read-back\"",
+      "count": 1,
+      "reason": "The label cited the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"U34: the tunnel preserved\"",
+      "arrived": "\"preserved: the tunnel preserved\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"U34: preserved and prepared\"",
+      "arrived": "\"preserved: and prepared\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"U34: rebuilt, every obligation met\"",
+      "arrived": "\"preserved: rebuilt, every obligation met\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"U34: counted\"",
+      "arrived": "\"preserved: counted\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"U34: now this driver's own tunnel\"",
+      "arrived": "\"preserved: now this driver's own tunnel\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"section 3's chain action queued once, for the kid\"",
+      "arrived": "\"the chain action queued once, for the kid\"",
+      "count": 1,
+      "reason": "The label cited a section of the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_u4cm.c",
+      "source": "\"keyed by the kid (section 6.7)\"",
+      "arrived": "\"keyed by the kid\"",
+      "count": 1,
+      "reason": "The label cited a section of the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_u4v2.c",
+      "source": "\"RdcUsbCmUsb4V2 1 by default (decision U30)\"",
+      "arrived": "\"RdcUsbCmUsb4V2 1 by default\"",
+      "count": 1,
+      "reason": "The label named the source project's own decision label; the check's value stands alone."
+    },
+    {
+      "file": "tests/xhci98/test_cm_rirq.c",
+      "source": "\"1, a line, no failure: tried (98 SE and ME too, task 48.26)\"",
+      "arrived": "\"1, a line, no failure: tried (98 SE and ME too)\"",
+      "count": 1,
+      "reason": "The label cited the source project's own roadmap task; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm_rirq.c",
+      "source": "\"off by default (owner, Q1, Q2)\"",
+      "arrived": "\"off by default\"",
+      "count": 1,
+      "reason": "The label cited the source project's owner and its own question labels; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_icm.c",
+      "source": "\"the paths it may hold torn down (3.17)\"",
+      "arrived": "\"the paths it may hold torn down (mailbox 0x10, data 1 then 2)\"",
+      "count": 1,
+      "reason": "The label cited a section of the source project's own design record; it now says what the check holds."
+    },
+    {
+      "file": "tests/xhci98/test_cm_rirq.c",
+      "source": "\"2 on 2000 and XP: the message through msi4nt (section 4.5.14)\"",
+      "arrived": "\"2 on 2000 and XP: the message through msi4nt\"",
+      "count": 1,
+      "reason": "The label cited a section of the source project's own design record; it now says what the check holds."
+    }
+  ],
+  "regions": [
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        38,
+        38
+      ],
+      "source_sha1": "710ba4d853801051a426fbc7603d233dcab62100",
+      "source_first_line": "#include \"xhci_vhub.h\"",
+      "arrived": "",
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. xhci_vhub.h, which held only the types and values of VhubConfig and Vhub[], is not carried, so nothing includes it."
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        4048,
+        4048
+      ],
+      "source_sha1": "68fbd704ab93a0500b7e17a3dfc3396a5ad0b8fc",
+      "source_first_line": "#define XHCI_XFER_FLAG_VHUB         0x00000010UL",
+      "arrived": "",
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. XHCI_XFER_FLAG_VHUB, a transfer a virtual hub answered: no code here sets it or tests it (it is named only in its own definition), so it leaves; its bit is not reused."
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        4553,
+        4553
+      ],
+      "source_sha1": "46034b3985673a20b09bb249fbdeb817a14ca76f",
+      "source_first_line": "#define XHCI_ENDPOINT_FLAG_VHUB     0x00000002UL",
+      "arrived": "",
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. XHCI_ENDPOINT_FLAG_VHUB, an endpoint of a virtual hub: no code here sets it or tests it, so it leaves."
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        4561,
+        4561
+      ],
+      "source_sha1": "f7e0906172aa84359755177801ec9143c012f9f5",
+      "source_first_line": "    ULONG VhubPort;         /* root-hub port of a virtual hub's endpoint, or 0 */",
+      "arrived": "",
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. XHCI_ENDPOINT.VhubPort, the root port of a virtual hub's endpoint: no code here reads or writes it, so it leaves XHCI_ENDPOINT."
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        4580,
+        4585
+      ],
+      "source_sha1": "3169cd0410158aa40d4f7330d83681fbc9ba8661",
+      "source_first_line": "typedef struct _XHCI_VHUB_BINDING {",
+      "arrived": "",
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. XHCI_VHUB_BINDING, what usbport bound to a port's virtual hub, the type of VhubBind[] alone, leaves with it."
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        8868,
+        8890
+      ],
+      "source_sha1": "4c9a978b0d8f5d3c7ddea5a036c1e8325ee05bcd",
+      "source_first_line": "    ULONG VhubStarted;",
+      "arrived": "",
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. VhubStarted, VhubArmedPort, the eleven Vhub* counters, VhubConfig, Vhub[] and VhubBind[] leave XHCI_EXTENSION, removed rather than kept as reserved: no code here reads or writes any of them, none is in the counter block (XHCIHC_COUNTERS, whose layout is kept) or the snapshot header, and every field after them sits that much earlier than in xHCI98's layout, which ExtensionBytes in the snapshot header carries to a reader."
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "kind": "code",
+      "lines": [
+        9885,
+        9896
+      ],
+      "source_sha1": "b1082dfed1ec224c8d9e20a3dc214279222ed60a",
+      "source_first_line": "    ULONG VhubSwitchStatus;",
+      "arrived": "",
+      "reason": "The virtual high-speed hub is not offered (maintainers: \"Remove them\"; rdc-usb-windows docs/roadmap.md, question 13): xHCI98's bus driver reads none of its settings and writes none of its fields. The snapshot header's twelve fields of the hub's switch and id reads (schema 5) were always 0 under the HCD; they leave the header, which ends at ImodReadback as schema 4's did, and the schema is 6 (XHCI_SNAPSHOT_SCHEMA, below)."
+    },
+    {
+      "file": "tests/xhci98/test_cm.c",
+      "kind": "code",
+      "lines": [
+        425,
+        425
+      ],
+      "source_sha1": "f82a06f221366d7b5e83f64e14c96b27083b76eb",
+      "arrived": "    CHECK_EQ(CM_BRIDGE_NUMBERING_DEFAULT, 1, \"XhciCmBridgeNumbering defaults to 1 (on)\");",
+      "reason": "The label cited the source project's owner's decision with its date; it now says what the check holds (the default on). A region, so that this list holds no dated text: the source line is pinned by its SHA-1."
+    },
+    {
+      "file": "tests/xhci98/test_tbt_hw.c",
+      "kind": "code",
+      "lines": [
+        73,
+        73
+      ],
+      "source_sha1": "d5130a54bda5fb48d83060c5826a610468689424",
+      "arrived": "          \"AMD Strix Halo, NHI #1 (its own name)\");",
+      "reason": "The label cited the source project's owner's decision with its date; it now says what the check holds (the profile's own name). A region, so that this list holds no dated text: the source line is pinned by its SHA-1."
+    }
+  ]
+}

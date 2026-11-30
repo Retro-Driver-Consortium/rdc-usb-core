@@ -1,0 +1,538 @@
+{
+  "about": "Former checkout comparison plan for the files moved from candidate/xhci98 into src/xhci (design record 0048, sections 4 and 5; question 281) and src/usb4 (record 0051). Its entries and the corresponding rows of src/ARRIVAL-xhci98.tsv moved with the files. The plans shared the xHCI98 3.6.0.0 source snapshot, permitted lists and range maps. The candidate plan was retired in record 0051, step 5. The suite plan was tests-xhci98.json. This file preserves the arrival rules and written-new entries. Record 0087 retired the checkout comparison.",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "dest": "src",
+  "manifest": "src/ARRIVAL-xhci98.tsv",
+  "permitted_differences": "scripts/arrival/permitted-differences.json",
+  "permitted_adaptations": "scripts/arrival/permitted-adapt.json",
+  "range_maps": [
+    "hcd-ranges.json",
+    "cm-ranges.json",
+    "oscp-ranges.json"
+  ],
+  "sibling_plans": [
+    "tests-xhci98.json"
+  ],
+  "design_record": "record 0048, section 5",
+  "folders": [
+    "src/xhci",
+    "src/usb4"
+  ],
+  "path_rules": [
+    {
+      "context": "c-include",
+      "old": "../src/cm/",
+      "new": ""
+    },
+    {
+      "context": "c-include",
+      "old": "../src/net/",
+      "new": ""
+    },
+    {
+      "context": "c-include",
+      "old": "../src/",
+      "new": ""
+    }
+  ],
+  "written_new": [
+    {
+      "path": "src/xhci/xhci_types.h",
+      "record": "record 0048, section 6.1"
+    },
+    {
+      "path": "src/xhci/xhci_pages.c",
+      "record": "record 0058, section 4, step 1"
+    },
+    {
+      "path": "src/xhci/xhci_pages.h",
+      "record": "record 0058, section 4, step 1"
+    },
+    {
+      "path": "src/xhci/xhci_adapt.c",
+      "record": "record 0061, section 2, steps 1 to 3"
+    },
+    {
+      "path": "src/xhci/xhci_adapt.h",
+      "record": "record 0061, section 2, steps 1 to 3"
+    },
+    {
+      "path": "src/xhci/xhci_logx.h",
+      "record": "record 0060, section 5, step 2b"
+    },
+    {
+      "path": "src/xhci/xhci_frameax.c",
+      "record": "record 0063, step 2x"
+    },
+    {
+      "path": "src/xhci/xhci_frameax.h",
+      "record": "record 0063, step 2x"
+    },
+    {
+      "path": "src/xhci/xhci_adapt_dev.c",
+      "record": "record 0061, section 4, step 4"
+    },
+    {
+      "path": "src/xhci/xhci_adapt_off.c",
+      "record": "record 0065, section 4"
+    },
+    {
+      "path": "src/usb4/rdcutbt.c",
+      "record": "record 0051, section 5"
+    },
+    {
+      "path": "src/usb4/rdcupcihp.c",
+      "record": "record 0059, section 6"
+    },
+    {
+      "path": "src/usb4/tbt_pcihp.c",
+      "record": "record 0059, section 5.1"
+    },
+    {
+      "path": "src/usb4/tbt_pcihp.h",
+      "record": "record 0059, section 5.1"
+    },
+    {
+      "path": "src/usb4/rdcutbv.c",
+      "record": "record 0064, section 3.2"
+    },
+    {
+      "path": "src/usb4/rdcutbv.h",
+      "record": "record 0064, section 3.2"
+    },
+    {
+      "path": "src/xhci/xhci_retryburst.c",
+      "record": "record 0078, step 1"
+    },
+    {
+      "path": "src/xhci/xhci_retryburst.h",
+      "record": "record 0078, step 1"
+    },
+    {
+      "path": "src/xhci/xhci_cfgqueue.h",
+      "record": "record 0080, step 2"
+    }
+  ],
+  "files": [
+    {
+      "source": "src/cm/tbt_regs.h",
+      "dest": "usb4/tbt_regs.h"
+    },
+    {
+      "source": "src/cm/tbt_ring.h",
+      "dest": "usb4/tbt_ring.h"
+    },
+    {
+      "source": "src/cm/tbt_ring.c",
+      "dest": "usb4/tbt_ring.c"
+    },
+    {
+      "source": "src/cm/tbt_xdp.h",
+      "dest": "usb4/tbt_xdp.h"
+    },
+    {
+      "source": "src/cm/tbt_xdp.c",
+      "dest": "usb4/tbt_xdp.c"
+    },
+    {
+      "source": "src/cm/tbt_icm.h",
+      "dest": "usb4/tbt_icm.h"
+    },
+    {
+      "source": "src/cm/tbt_icm.c",
+      "dest": "usb4/tbt_icm.c"
+    },
+    {
+      "source": "src/cm/tbt_hw.h",
+      "dest": "usb4/tbt_hw.h"
+    },
+    {
+      "source": "src/cm/tbt_hw.c",
+      "dest": "usb4/tbt_hw.c"
+    },
+    {
+      "source": "src/cm/tbt_u4cm.h",
+      "dest": "usb4/tbt_u4cm.h"
+    },
+    {
+      "source": "src/cm/tbt_u4cm.c",
+      "dest": "usb4/tbt_u4cm.c"
+    },
+    {
+      "source": "src/cm/cm_netr.h",
+      "dest": "usb4/cm_netr.h"
+    },
+    {
+      "source": "src/cm/cm_netr.c",
+      "dest": "usb4/cm_netr.c"
+    },
+    {
+      "source": "src/net/net_frame.h",
+      "dest": "usb4/net_frame.h"
+    },
+    {
+      "source": "src/net/net_frame.c",
+      "dest": "usb4/net_frame.c"
+    },
+    {
+      "source": "src/cm/cm_live.h",
+      "dest": "usb4/cm_live.h"
+    },
+    {
+      "source": "src/cm/cm_live.c",
+      "dest": "usb4/cm_live.c"
+    },
+    {
+      "source": "src/cm/cm_rirq.h",
+      "dest": "usb4/cm_rirq.h"
+    },
+    {
+      "source": "src/cm/cm_rirq.c",
+      "dest": "usb4/cm_rirq.c"
+    },
+    {
+      "source": "src/cm/cm_vals.h",
+      "dest": "usb4/cm_vals.h"
+    },
+    {
+      "source": "src/cm/cm_vals.c",
+      "dest": "usb4/cm_vals.c"
+    },
+    {
+      "source": "src/cm/cm_osc.h",
+      "dest": "usb4/cm_osc.h"
+    },
+    {
+      "source": "src/cm/cm_osc.c",
+      "dest": "usb4/cm_osc.c"
+    },
+    {
+      "source": "src/cm/cm_oscc.c",
+      "dest": "usb4/cm_oscc.c"
+    },
+    {
+      "source": "src/cm/cm_dsd.h",
+      "dest": "usb4/cm_dsd.h"
+    },
+    {
+      "source": "src/cm/cm_dsd.c",
+      "dest": "usb4/cm_dsd.c"
+    },
+    {
+      "source": "src/cm/tbt_topo.h",
+      "dest": "usb4/tbt_topo.h"
+    },
+    {
+      "source": "src/cm/tbt_topo.c",
+      "dest": "usb4/tbt_topo.c"
+    },
+    {
+      "source": "src/cm/tbt_brnum.h",
+      "dest": "usb4/tbt_brnum.h"
+    },
+    {
+      "source": "src/cm/tbt_brnum.c",
+      "dest": "usb4/tbt_brnum.c"
+    },
+    {
+      "source": "src/cm/tbt_chain.h",
+      "dest": "usb4/tbt_chain.h"
+    },
+    {
+      "source": "src/cm/tbt_chain.c",
+      "dest": "usb4/tbt_chain.c"
+    },
+    {
+      "source": "src/xhci98_streams.h",
+      "dest": "xhci/rdcu_streams.h"
+    },
+    {
+      "source": "src/xhci.h",
+      "dest": "xhci/xhci.h"
+    },
+    {
+      "source": "src/xhci_bot.h",
+      "dest": "xhci/xhci_bot.h"
+    },
+    {
+      "source": "src/xhci_counters.h",
+      "dest": "xhci/xhci_counters.h"
+    },
+    {
+      "source": "src/xhci_dbg.h",
+      "dest": "xhci/xhci_dbg.h"
+    },
+    {
+      "source": "src/xhci_desc.h",
+      "dest": "xhci/xhci_desc.h"
+    },
+    {
+      "source": "src/xhci_enum.h",
+      "dest": "xhci/xhci_enum.h"
+    },
+    {
+      "source": "src/xhci_func.h",
+      "dest": "xhci/xhci_func.h"
+    },
+    {
+      "source": "src/xhci_hub.h",
+      "dest": "xhci/xhci_hub.h"
+    },
+    {
+      "source": "src/xhci_hw.h",
+      "dest": "xhci/xhci_hw.h"
+    },
+    {
+      "source": "src/xhci_inj.h",
+      "dest": "xhci/xhci_inj.h"
+    },
+    {
+      "source": "src/xhci_link.h",
+      "dest": "xhci/xhci_link.h"
+    },
+    {
+      "source": "src/xhci_log.h",
+      "dest": "xhci/xhci_log.h"
+    },
+    {
+      "source": "src/xhci_own.h",
+      "dest": "xhci/xhci_own.h"
+    },
+    {
+      "source": "src/xhci_pipe.h",
+      "dest": "xhci/xhci_pipe.h"
+    },
+    {
+      "source": "src/xhci_pirq.h",
+      "dest": "xhci/xhci_pirq.h"
+    },
+    {
+      "source": "src/xhci_poll.h",
+      "dest": "xhci/xhci_poll.h"
+    },
+    {
+      "source": "src/xhci_probe.h",
+      "dest": "xhci/xhci_probe.h"
+    },
+    {
+      "source": "src/xhci_psw.h",
+      "dest": "xhci/xhci_psw.h"
+    },
+    {
+      "source": "src/xhci_quirk.h",
+      "dest": "xhci/xhci_quirk.h"
+    },
+    {
+      "source": "src/xhci_regsrc.h",
+      "dest": "xhci/xhci_regsrc.h"
+    },
+    {
+      "source": "src/xhci_retry.h",
+      "dest": "xhci/xhci_retry.h"
+    },
+    {
+      "source": "src/xhci_sshub.h",
+      "dest": "xhci/xhci_sshub.h"
+    },
+    {
+      "source": "src/xhci_stage.h",
+      "dest": "xhci/xhci_stage.h"
+    },
+    {
+      "source": "src/xhci_strict.h",
+      "dest": "xhci/xhci_strict.h"
+    },
+    {
+      "source": "src/xhci_susp.h",
+      "dest": "xhci/xhci_susp.h"
+    },
+    {
+      "source": "src/xhci_tol.h",
+      "dest": "xhci/xhci_tol.h"
+    },
+    {
+      "source": "src/xhci_topo.h",
+      "dest": "xhci/xhci_topo.h"
+    },
+    {
+      "source": "src/xhci_usbport.h",
+      "dest": "xhci/xhci_usbport.h"
+    },
+    {
+      "source": "src/xhci_xfer.h",
+      "dest": "xhci/xhci_xfer.h"
+    },
+    {
+      "source": "src/xhci_xpipe.h",
+      "dest": "xhci/xhci_xpipe.h"
+    },
+    {
+      "source": "src/xhci_xport.h",
+      "dest": "xhci/xhci_xport.h"
+    },
+    {
+      "source": "src/xhci_xstat.h",
+      "dest": "xhci/xhci_xstat.h"
+    },
+    {
+      "source": "src/xhci_bot.c",
+      "dest": "xhci/xhci_bot.c"
+    },
+    {
+      "source": "src/xhci_caps.c",
+      "dest": "xhci/xhci_caps.c"
+    },
+    {
+      "source": "src/xhci_ctx.c",
+      "dest": "xhci/xhci_ctx.c"
+    },
+    {
+      "source": "src/xhci_dbg.c",
+      "dest": "xhci/xhci_dbg.c"
+    },
+    {
+      "source": "src/xhci_desc.c",
+      "dest": "xhci/xhci_desc.c"
+    },
+    {
+      "source": "src/xhci_enum.c",
+      "dest": "xhci/xhci_enum.c"
+    },
+    {
+      "source": "src/xhci_func.c",
+      "dest": "xhci/xhci_func.c"
+    },
+    {
+      "source": "src/xhci_hub.c",
+      "dest": "xhci/xhci_hub.c"
+    },
+    {
+      "source": "src/xhci_inj.c",
+      "dest": "xhci/xhci_inj.c"
+    },
+    {
+      "source": "src/xhci_link.c",
+      "dest": "xhci/xhci_link.c"
+    },
+    {
+      "source": "src/xhci_log.c",
+      "dest": "xhci/xhci_log.c"
+    },
+    {
+      "source": "src/xhci_mem.c",
+      "dest": "xhci/xhci_mem.c"
+    },
+    {
+      "source": "src/xhci_own.c",
+      "dest": "xhci/xhci_own.c"
+    },
+    {
+      "source": "src/xhci_pipe.c",
+      "dest": "xhci/xhci_pipe.c"
+    },
+    {
+      "source": "src/xhci_pirq.c",
+      "dest": "xhci/xhci_pirq.c"
+    },
+    {
+      "source": "src/xhci_poll.c",
+      "dest": "xhci/xhci_poll.c"
+    },
+    {
+      "source": "src/xhci_port.c",
+      "dest": "xhci/xhci_port.c"
+    },
+    {
+      "source": "src/xhci_psw.c",
+      "dest": "xhci/xhci_psw.c"
+    },
+    {
+      "source": "src/xhci_quirk.c",
+      "dest": "xhci/xhci_quirk.c"
+    },
+    {
+      "source": "src/xhci_retry.c",
+      "dest": "xhci/xhci_retry.c"
+    },
+    {
+      "source": "src/xhci_ring.c",
+      "dest": "xhci/xhci_ring.c"
+    },
+    {
+      "source": "src/xhci_snap.c",
+      "dest": "xhci/xhci_snap.c"
+    },
+    {
+      "source": "src/xhci_sshub.c",
+      "dest": "xhci/xhci_sshub.c"
+    },
+    {
+      "source": "src/xhci_stage.c",
+      "dest": "xhci/xhci_stage.c"
+    },
+    {
+      "source": "src/xhci_strict.c",
+      "dest": "xhci/xhci_strict.c"
+    },
+    {
+      "source": "src/xhci_susp.c",
+      "dest": "xhci/xhci_susp.c"
+    },
+    {
+      "source": "src/xhci_tol.c",
+      "dest": "xhci/xhci_tol.c"
+    },
+    {
+      "source": "src/xhci_topo.c",
+      "dest": "xhci/xhci_topo.c"
+    },
+    {
+      "source": "src/xhci_xfer.c",
+      "dest": "xhci/xhci_xfer.c"
+    },
+    {
+      "source": "src/xhci_xpipe.c",
+      "dest": "xhci/xhci_xpipe.c"
+    },
+    {
+      "source": "src/xhci_xport.c",
+      "dest": "xhci/xhci_xport.c"
+    },
+    {
+      "source": "src/xhci_xstat.c",
+      "dest": "xhci/xhci_xstat.c"
+    },
+    {
+      "source": "src/hcd_svc.h",
+      "dest": "xhci/hcd_svc.h"
+    },
+    {
+      "source": "src/xhci_cmd.c",
+      "dest": "xhci/xhci_cmd.c"
+    },
+    {
+      "source": "src/xhci_evt.c",
+      "dest": "xhci/xhci_evt.c"
+    },
+    {
+      "source": "src/xhci_init.c",
+      "dest": "xhci/xhci_init.c"
+    },
+    {
+      "source": "src/xhci_pci.c",
+      "dest": "xhci/xhci_pci.c"
+    },
+    {
+      "source": "src/cm/cm_status.h",
+      "dest": "usb4/cm_status.h"
+    },
+    {
+      "source": "src/cm/cm_statb.h",
+      "dest": "usb4/cm_statb.h"
+    },
+    {
+      "source": "src/cm/cm_status.c",
+      "dest": "usb4/cm_status.c"
+    }
+  ]
+}

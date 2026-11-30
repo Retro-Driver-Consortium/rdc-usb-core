@@ -1,0 +1,193 @@
+{
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "rename_map": "renames.json",
+  "left_out_links": true,
+  "about": "Record 0082 M1: the neutral mode-4 vectors, partitioned from the retained Windows decoder and record vectors. Every original source line is placed once; the core and host have separate suite entries.",
+  "sources": [
+    "test/test_msg4.c"
+  ],
+  "ranges": [
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        1,
+        156
+      ],
+      "sha1": "3ebf05f2247997bc666fc513df1f6546121f83f8",
+      "what": "Record 0082 M1: retained host policy and format",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_msg4.c"
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        157,
+        185
+      ],
+      "sha1": "3282c7377748c2cd917535ca0c5448bcc6887f08",
+      "what": "Record 0082 M1: neutral mode-4 helpers",
+      "class": "core",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "place": null
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        186,
+        186
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "what": "Record 0082 M1: retained host policy and format",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_msg4.c"
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        187,
+        223
+      ],
+      "sha1": "a8a63342deafafe350bc068e4b2e061df9dbb929",
+      "what": "Record 0082 M1: neutral mode-4 helpers",
+      "class": "core",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "place": null
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        224,
+        456
+      ],
+      "sha1": "6e2d9857e820a1aa7960c1cf89150035971f8c61",
+      "what": "Record 0082 M1: retained host policy and format",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_msg4.c"
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        457,
+        474
+      ],
+      "sha1": "27f0bbb89174a8fe332424e2da218327cba52dde",
+      "what": "Record 0082 M1: neutral mode-4 helpers",
+      "class": "core",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "place": null
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        475,
+        475
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "what": "Record 0082 M1: retained host policy and format",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_msg4.c"
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        476,
+        570
+      ],
+      "sha1": "4e03d780351143153842fb6b63a6c796b33ae2df",
+      "what": "Record 0082 M1: neutral mode-4 helpers",
+      "class": "core",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "place": null
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        571,
+        571
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "what": "Record 0082 M1: retained host policy and format",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_msg4.c"
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        572,
+        585
+      ],
+      "sha1": "7f521504b425da6c4bf98fe8963f3ba706e0acda",
+      "what": "Record 0082 M1: neutral mode-4 helpers",
+      "class": "core",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "place": null
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        586,
+        713
+      ],
+      "sha1": "3fbfa398c743dafbc788e93cd665f42fcc7f7078",
+      "what": "Record 0082 M1: retained host policy and format",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_msg4.c"
+    },
+    {
+      "source": "test/test_msg4.c",
+      "lines": [
+        714,
+        728
+      ],
+      "sha1": "368782d026143d8e6ef7e12b73924f672bd2844e",
+      "what": "Record 0082 M1: retained host policy and format",
+      "class": "core",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "place": null
+    }
+  ],
+  "edits": [
+    {
+      "kind": "insert",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "source": "test/test_msg4.c",
+      "sha1": "2f3d1f513af39011ad745415a5b71d3264e4990d",
+      "text": "#include <stdio.h>\n#include \"xhci_msg4.h\"\n#include \"xhci.h\"\n#include \"../xhci98/test_harness.h\"\nstatic void test_window(void)\n{\n    UCHAR bar[XHCI_CAP_REGISTERS_BYTES];\n    ULONG_PTR base;\n    ULONG length;\n\n    base = 1;\n    length = 1;\n    CHECK_EQ(XhciMsg4Window(NULL, sizeof(bar), &base, &length), 0,\n             \"no map refused\");\n    CHECK_EQ(base, 0, \"no map clears base\");\n    CHECK_EQ(length, 0, \"no map clears length\");\n    CHECK_EQ(XhciMsg4Window(bar, 0, &base, &length), 0,\n             \"zero length refused\");\n    CHECK_EQ(XhciMsg4Window(bar, sizeof(bar) - 1, &base, &length), 0,\n             \"short capability window refused\");\n    CHECK_EQ(base | length, 0, \"short window gives neither field\");\n    CHECK_EQ(XhciMsg4Window(bar, sizeof(bar), &base, &length), 1,\n             \"exact capability window accepted\");\n    CHECK_EQ(base == (ULONG_PTR)bar, 1, \"mapped address preserved\");\n    CHECK_EQ(length, sizeof(bar), \"exact size preserved\");\n    CHECK_EQ(XhciMsg4Window(bar, 0x10000UL, &base, &length), 1,\n             \"full BAR accepted\");\n    CHECK_EQ(base == (ULONG_PTR)bar, 1, \"full BAR address preserved\");\n    CHECK_EQ(length, 0x10000UL, \"full BAR length preserved\");\n    CHECK_EQ(XhciMsg4Window(NULL, 0, &base, &length), 0,\n             \"invalid window after valid refused\");\n    CHECK_EQ(base | length, 0, \"invalid window clears previous answer\");\n}\n",
+      "reason": "Record 0082 M1: portable partition, declaration and build boundary",
+      "at": [
+        "before",
+        157
+      ]
+    },
+    {
+      "kind": "replace",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "source": "test/test_msg4.c",
+      "lines": [
+        714,
+        728
+      ],
+      "sha1": "368782d026143d8e6ef7e12b73924f672bd2844e",
+      "text": "int main(void)\n{\n    test_window();\n    test_refusals();\n    test_stray();\n    test_share();\n    test_judge();\n    test_pack();\n    printf(\"test_xhci_msg4: %d checks, %d failures\\n\", checks, failures);\n    return failures;\n}\n",
+      "reason": "Record 0082 M1: run only the neutral vectors; Windows retains its own residual suite entry"
+    },
+    {
+      "kind": "replace",
+      "dest": "tests/host/test_xhci_msg4.c",
+      "source": "test/test_msg4.c",
+      "lines": [
+        460,
+        460
+      ],
+      "sha1": "f1391390c74a91cd79aaeb1f46181a0ce94d0310",
+      "text": "             \"absent: 8, sharing on (the owner)\");",
+      "reason": "Record 0082 M1: remove source date from vector label, preserving its assertion"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "about": "Archived plan for the arrival of WINUSB 1.4's UHCI, OHCI and EHCI controller files and of the shared layer they are written against, as the unadapted candidate of src/uhci, src/ohci, src/ehci and src/common (records 0003 and 0005, section 4; roadmap tasks 2.1, 2.2 and 3.1), the way task 0.10 brought xHCI98's: hcuhci.c, hcohci.c, hcehci.c; usbnt.h, usbos.h and usbntver.h, which they include; usbcore.c (the transfer layer, completion queue and work and deferred execution of record 0005, section 4, with the parts section 5 keeps out still in it), dmapool.c and usbutil.c; usbhub.c, the hub class (record 0005, question 1, maintainers: \"Yes, bring it\"); the one host test of USBNT's that covers an arrived file, test/host/tsyncrundown.py (usbcore.c's SyncDone and XferSync); and the USB part of the bare-metal harness, harness/boot.S, link.ld, harness.h, os.c, main.c, stubhc.c and build.sh, with its QEMU driver test/qharn.py and its tests of the three controllers test/tbasic.py, tcompan.py and thotplug.py, the base of tests/harness (record 0008, section 7, step 7). The retired candidate inventory in docs/legal-provenance.md records the file fingerprints. The rename map (renames-usbnt.json) and path rules were empty. The files arrived with LF converted to CRLF and the recorded permitted differences.",
+  "source_snapshot": "WINUSB 1.4 NT line (1.3 snapshot)",
+  "dest": "candidate/usbnt",
+  "inventory": "docs/legal-provenance.md#retired-winusb-14-candidate-inventory",
+  "design_record": "record 0005, section 4; tasks 2.1, 2.2",
+  "path_rules": [],
+  "files": [
+    {
+      "source": "src/hcuhci.c",
+      "record": "record 0003, UHCI, option B; task 3.1"
+    },
+    {
+      "source": "src/hcohci.c",
+      "record": "record 0003, OHCI, option B; task 3.1"
+    },
+    {
+      "source": "src/hcehci.c",
+      "record": "record 0003, EHCI, option B; task 3.1"
+    },
+    {
+      "source": "src/usbnt.h"
+    },
+    {
+      "source": "src/usbos.h",
+      "record": "record 0005, sections 4 and 6.3; tasks 2.1, 2.3"
+    },
+    {
+      "source": "src/usbntver.h",
+      "record": "record 0005, section 4 (included by usbnt.h); tasks 2.1, 2.2"
+    },
+    {
+      "source": "src/usbcore.c"
+    },
+    {
+      "source": "src/dmapool.c"
+    },
+    {
+      "source": "src/usbutil.c"
+    },
+    {
+      "source": "src/usbhub.c",
+      "record": "record 0005, question 1 (maintainers: \"Yes, bring it\"; \"Beside xHCI first, shared later\"); tasks 2.1, 2.2"
+    },
+    {
+      "source": "test/host/tsyncrundown.py",
+      "dest": "test/host/tsyncrundown.py",
+      "record": "record 0005, sections 4 and 8 (the host test of usbcore.c's XferSync); task 2.5"
+    },
+    {
+      "source": "harness/boot.S",
+      "dest": "harness/boot.S",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; the multiboot header and the entry"
+    },
+    {
+      "source": "harness/link.ld",
+      "dest": "harness/link.ld",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; the link script"
+    },
+    {
+      "source": "harness/harness.h",
+      "dest": "harness/harness.h",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; the harness's own declarations"
+    },
+    {
+      "source": "harness/os.c",
+      "dest": "harness/os.c",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; usbos.h implemented on bare metal, polling while it waits"
+    },
+    {
+      "source": "harness/main.c",
+      "dest": "harness/main.c",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; the entry and the serial commands"
+    },
+    {
+      "source": "harness/stubhc.c",
+      "dest": "harness/stubhc.c",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; the placeholder tables of a controller type left out"
+    },
+    {
+      "source": "harness/build.sh",
+      "dest": "harness/build.sh",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; the build"
+    },
+    {
+      "source": "test/qharn.py",
+      "dest": "test/qharn.py",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; the QEMU driver of the harness"
+    },
+    {
+      "source": "test/tbasic.py",
+      "dest": "test/tbasic.py",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; one controller with storage, keyboard and mouse"
+    },
+    {
+      "source": "test/tcompan.py",
+      "dest": "test/tcompan.py",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; EHCI with UHCI or OHCI companions and a hub"
+    },
+    {
+      "source": "test/thotplug.py",
+      "dest": "test/thotplug.py",
+      "record": "record 0008, sections 1 and 7, step 7 (the bare-metal harness, reduced in tests/harness); task 2.9; hot plug behind a hub"
+    },
+    {
+      "source": "src/hcxhci.c",
+      "record": "record 0011 (proposed), the interim xHCI core (maintainers: \"xHCI98 move, plus USBNT as a stopgap\"); its copy was src/xhci-interim/hcxhci.c, removed by task 4.10"
+    }
+  ]
+}

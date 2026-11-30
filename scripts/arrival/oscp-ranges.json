@@ -1,0 +1,484 @@
+{
+  "about": "The source-range map of the known-board route's SMBIOS half (design record 0064, section 4; question 1321): xHCI98's src/cm/cm_oscp.c, src/cm/cm_oscp.h and test/test_cm_oscp.c, every line placed once; the SMBIOS identity's decode, the hash, the profiles and their match, with the reasons and the three types, in src/usb4/cm_oscs.c and cm_oscs.h, and the suite's three cases of them in tests/xhci98/test_cm_oscs.c; the rest left out as rdc-usb-windows's, the NT route's pure half and its suite (record 0051, step 4). cmOscpIn is placed here once; rdc-usb-windows's remainder keeps a copy of its own by its own check. The destinations' head comments are written here and free; their include guard and includes are the insertions below. The source comparison was retired by record 0087.",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "rename_map": "renames.json",
+  "left_out_links": false,
+  "sources": [
+    "src/cm/cm_oscp.c",
+    "src/cm/cm_oscp.h",
+    "test/test_cm_oscp.c"
+  ],
+  "ranges": [
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        1,
+        8
+      ],
+      "sha1": "eba0d2034ee78f2c32fb021dcd5c350198c6f51f",
+      "what": "the head comment",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.c, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        9,
+        9
+      ],
+      "sha1": "872ea6a0c114721f0cdfe33b857bd503127f6d24",
+      "what": "the include of cm_oscp.h",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.c, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        10,
+        11
+      ],
+      "sha1": "527737874c5cd9b64f19e49b7353b9e3561cdc85",
+      "what": "the longest string, CM_OSCP_STR_MAX",
+      "class": "core",
+      "dest": "src/usb4/cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        12,
+        13
+      ],
+      "sha1": "0383ecb4329347157e1a12debe3eca5deec76be0",
+      "what": "the WMI node's two constants",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.c, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        14,
+        41
+      ],
+      "sha1": "e0fc5001dda4696417e66067cdaed7537966acba",
+      "what": "the profiles read on a bench, CmOscpProfiles and CmOscpProfileCount",
+      "class": "core",
+      "dest": "src/usb4/cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        42,
+        47
+      ],
+      "sha1": "61cbfd278f76ac8bc132a484ea43b143636012ce",
+      "what": "cmOscpGet32, the WMI node reader's",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.c, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        48,
+        75
+      ],
+      "sha1": "9393dec04f0650184061235db06d77407ad73df3",
+      "what": "CmOscpHash and cmOscpIn",
+      "class": "core",
+      "dest": "src/usb4/cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        76,
+        151
+      ],
+      "sha1": "f7b1a5787cdd888587b5d6047e262778657487cf",
+      "what": "CmOscpWmiRaw, the WMI node reader",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.c, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        152,
+        311
+      ],
+      "sha1": "2ed52c4fa215100886b55b7efe7c3ff03764efbb",
+      "what": "cmOscpString, cmOscpSetShort, CmOscpSmbios and CmOscpMatch",
+      "class": "core",
+      "dest": "src/usb4/cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "src/cm/cm_oscp.c",
+      "lines": [
+        312,
+        665
+      ],
+      "sha1": "65267a2a2af23f04471d551036d316228a4cb688",
+      "what": "the members, the boot guard, the read path, the board's decision, the probe and ECAM",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.c, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.h",
+      "lines": [
+        1,
+        18
+      ],
+      "sha1": "c40471060fbbd9509b4f7c3e448136217ff5af49",
+      "what": "the head comment, the include guard and the include",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.h, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.h",
+      "lines": [
+        19,
+        63
+      ],
+      "sha1": "589232652942b0b6ad9bb4d53a84587e6f4bb09e",
+      "what": "the reasons, CM_OSCP_SMBIOS, CM_OSCP_PCI, CM_OSCP_PROFILE and CmOscpHash",
+      "class": "core",
+      "dest": "src/usb4/cm_oscs.h",
+      "place": null
+    },
+    {
+      "source": "src/cm/cm_oscp.h",
+      "lines": [
+        64,
+        73
+      ],
+      "sha1": "ff26182ed6073e31dfa5ce64b97dfb9d0a47c2e5",
+      "what": "CmOscpWmiRaw's declaration",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.h, the NT route's pure half"
+    },
+    {
+      "source": "src/cm/cm_oscp.h",
+      "lines": [
+        74,
+        91
+      ],
+      "sha1": "9295fb7f4f09a8366a339a21fb5ad71abb7d5f01",
+      "what": "CmOscpSmbios, the profiles and CmOscpMatch",
+      "class": "core",
+      "dest": "src/usb4/cm_oscs.h",
+      "place": null
+    },
+    {
+      "source": "src/cm/cm_oscp.h",
+      "lines": [
+        92,
+        411
+      ],
+      "sha1": "e410ef9b5215dbe7ac232bf8099c53caabd50217",
+      "what": "the boot guard, the members, the read path, ECAM, the board's decision and the include guard's end",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows src/wdm/cm/cm_oscp.h, the NT route's pure half"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1,
+        9
+      ],
+      "sha1": "96234c89327756def5d3827280358b44267f276d",
+      "what": "the head comment",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        10,
+        11
+      ],
+      "sha1": "8e81cfd25c7e89556defd1cd6b03c84588af10dd",
+      "what": "the C library's includes",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        12,
+        12
+      ],
+      "sha1": "a4b8a257974be3acc672e6e32c6d1815593d9b3e",
+      "what": "the include of cm_oscp.h",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        13,
+        14
+      ],
+      "sha1": "258ff71661cd66e8b3af89cd06976789329fea41",
+      "what": "the include of test_harness.h",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        15,
+        22
+      ],
+      "sha1": "33013055e410a7f35c8f0edae3c4464468a588fc",
+      "what": "put32, the WMI node's helper",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        23,
+        141
+      ],
+      "sha1": "c81c3f211dbcb05af434fe01b9ae475b70fb5a34",
+      "what": "add, the strings, build and test_smbios",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        142,
+        170
+      ],
+      "sha1": "9f47ffbadce073570edf5d64f4930fff6730b658",
+      "what": "wnode",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        171,
+        230
+      ],
+      "sha1": "c1501551b7ca680311395c77526c8836d05c0ecf",
+      "what": "test_smbios2",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        231,
+        280
+      ],
+      "sha1": "a869ea8ffed3c5f1bfcc9ed290a141c4bb459b0e",
+      "what": "test_wmi",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        281,
+        341
+      ],
+      "sha1": "8d5656e9faaac83507b003671d7f1ea8e537ea5f",
+      "what": "test_match",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        342,
+        1037
+      ],
+      "sha1": "57ce98489a4fbabffd8cf3d211903f082d8d120a",
+      "what": "the NT route's cases",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1038,
+        1039
+      ],
+      "sha1": "865133706516d234e57774bbb9d7a89910e24c7e",
+      "what": "main's head",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1040,
+        1040
+      ],
+      "sha1": "e3cc49d330a0994538e18dcfbcb4ca61014e8b77",
+      "what": "main's call of test_members",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1041,
+        1042
+      ],
+      "sha1": "35854c6282a47b50464b1c2d14e2a1c036319ffe",
+      "what": "main's calls of test_smbios and test_smbios2",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1043,
+        1043
+      ],
+      "sha1": "ae9566db80a5b734d31f8ebfdec8c9363ded6dcf",
+      "what": "main's call of test_wmi",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1044,
+        1044
+      ],
+      "sha1": "fad8434c0451de06101b541727e6f5aa50ab492a",
+      "what": "main's call of test_match",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1045,
+        1053
+      ],
+      "sha1": "4d9c1327571c947e798ca3b10261dd88b40dc259",
+      "what": "main's calls of the NT route's cases",
+      "class": "tier B",
+      "dest": null,
+      "place": "rdc-usb-windows tests/host/test_cm_oscp.c, the NT route's suite"
+    },
+    {
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        1054,
+        1056
+      ],
+      "sha1": "d3766fd8a6af3d2c26c984b8291463a58837168f",
+      "what": "main's count and end",
+      "class": "core",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "place": null
+    }
+  ],
+  "edits": [
+    {
+      "kind": "insert",
+      "dest": "src/usb4/cm_oscs.c",
+      "source": "src/cm/cm_oscp.c",
+      "at": [
+        "before",
+        11
+      ],
+      "sha1": "328664d788a2eaebf64e2aa1a64ab34fedd817cc",
+      "text": "#include \"cm_oscs.h\"",
+      "reason": "The half's own header in place of cm_oscp.h, whose include line stays rdc-usb-windows's (record 0064, section 4)."
+    },
+    {
+      "kind": "insert",
+      "dest": "src/usb4/cm_oscs.h",
+      "source": "src/cm/cm_oscp.h",
+      "at": [
+        "before",
+        19
+      ],
+      "sha1": "700b048efd52cb12780f20da3d2bd82d892e4399",
+      "text": "#ifndef CM_OSCS_H\n#define CM_OSCS_H\n#include \"rdcutypes.h\"",
+      "reason": "The header's own include guard, and the base types from src/include/rdcutypes.h as tiers A and P take them (record 0051, question 392); the source's guard and its include of xhci_compat.h stay rdc-usb-windows's (record 0064, section 4)."
+    },
+    {
+      "kind": "insert",
+      "dest": "src/usb4/cm_oscs.h",
+      "source": "src/cm/cm_oscp.h",
+      "at": [
+        "after",
+        91
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "#endif /* CM_OSCS_H */",
+      "reason": "The end of the header's include guard."
+    },
+    {
+      "kind": "insert",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "source": "test/test_cm_oscp.c",
+      "at": [
+        "after",
+        11
+      ],
+      "sha1": "54a9d755b3d8f1a1d53a35356016ee8e9690d545",
+      "text": "#include \"cm_oscs.h\"",
+      "reason": "The half's own header in place of cm_oscp.h, by bare name as the suites of tests/xhci98 include the files they test (record 0064, section 4)."
+    },
+    {
+      "kind": "replace",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        51,
+        51
+      ],
+      "sha1": "3c6e6c747a0b8c818687d3a9ef0b6922e2ff42f4",
+      "text": "static const char *const s0[] = { \"TESTVND\", \"1.0\", \"TEST-DATE!\", NULL };",
+      "reason": "A made-up ten-byte BIOS date in place of the source's date-shaped one: no date in tracked text but a copyright year (AGENTS.md); the decode's length rules are unchanged."
+    },
+    {
+      "kind": "replace",
+      "dest": "tests/xhci98/test_cm_oscs.c",
+      "source": "test/test_cm_oscp.c",
+      "lines": [
+        95,
+        95
+      ],
+      "sha1": "6a0ad191c80857c52319a1693b18fedbf5415ea5",
+      "text": "    CHECK_EQ(sm.BiosDate, CmOscpHash((const UCHAR *)\"TEST-DATE!\", 10), \"BIOS date (logged)\");",
+      "reason": "The same made-up BIOS date, its hash checked."
+    }
+  ],
+  "new_files": []
+}

@@ -1,0 +1,38 @@
+{
+  "about": "The changes made to RDCUQUAL's arrived files after their arrival (rdcuqual.json, rdcuqual/ARRIVAL.tsv), in the form of permitted-rdcuqual.json, each with its reason and the design record that decided it ('record'). The former comparison applied them with that list (record 0030, section 2). Record 0087 retired the source comparison.",
+  "entries": [
+    {
+      "file": "rdcuqual/build.cmd",
+      "source": "set INCLUDE=%WATCOM%\\H",
+      "arrived": "set INCLUDE=%WATCOM%\\H;%~dp0..\\src\\include;%~dp0..\\src\\xhci",
+      "count": 1,
+      "reason": "RDCUQUAL originally built the routing quirk's files from candidate/xhci98 (record 0028, question 53 (a)). Record 0031 made the interim xhci_compat.h include src/include/rdcutypes.h, which required the contract's include path. Since record 0048, step 3, RDCUQUAL uses xhci_pirq.c, xhci_pirq.h and xhci_types.h from ../src/xhci/.",
+      "record": "record 0031; record 0048, step 3"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "set INCLUDE=%WATCOM%\\H;%WATCOM%\\H\\NT",
+      "arrived": "set INCLUDE=%WATCOM%\\H;%WATCOM%\\H\\NT;%~dp0..\\..\\src\\include;%~dp0..\\..\\src\\xhci",
+      "count": 1,
+      "reason": "RDCUQUAL originally built the routing quirk's files from candidate/xhci98 (record 0028, question 53 (a)). Record 0031 made the interim xhci_compat.h include src/include/rdcutypes.h, which required the contract's include path. Since record 0048, step 3, RDCUQUAL uses xhci_pirq.c, xhci_pirq.h and xhci_types.h from ../src/xhci/.",
+      "record": "record 0031; record 0048, step 3"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "\"%~dp0test_quirks.exe\"",
+      "arrived": "\"%~dp0test_quirks.exe\" && wcl386 -bt=nt -q -zq -wx -za -otexan -DXHCI_HOST_TEST -fe=test_report.exe test_report.c ..\\report.c ..\\quirks.c ..\\route.c ..\\mmiodiag.c ..\\verdict.c ..\\..\\src\\xhci\\xhci_pirq.c && \"%~dp0test_report.exe\" && wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_xhcicap.exe test_xhcicap.c ..\\xhcicap.c ..\\mmiodiag.c && \"%~dp0test_xhcicap.exe\"",
+      "count": 1,
+      "reason": "The two host suites written new - test_report over report.c's Tier D fact sheet and test_xhcicap over xhcicap.c's DPMI packing, BAR0 map, Tier B reads and port pairing - are built and run after the last arrived suite, test_quirks, on its line, chained with &&: an if in a & chain skips the rest of the line, so no if or goto is chained, and each step is &&, which stops at the first that exits non-zero and leaves its exit for the check line below, a crash's negative exit included.",
+      "record": "record 0028"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "if exist edd.obj del edd.obj",
+      "arrived": "if exist edd.obj del edd.obj & if exist test_report.exe del test_report.exe & if exist test_report.obj del test_report.obj & if exist report.obj del report.obj & if exist test_xhcicap.exe del test_xhcicap.exe & if exist test_xhcicap.obj del test_xhcicap.obj & if exist xhcicap.obj del xhcicap.obj",
+      "count": 1,
+      "reason": "The two host suites' exe and object files are removed with the runner's own cleanup, chained on the last of the arrived cleanup lines as the suites themselves are chained on the runner's last suite line.",
+      "record": "record 0028"
+    }
+  ],
+  "regions": []
+}

@@ -1,0 +1,16 @@
+# The front of several cores: record 0056, step 5a
+
+The readings of design record 0056's step 5a (section 7, "Step 5a as built"; questions 1121 and 1122; roadmap task 2.3) on branch `wt/xmovep6`: `src/common/rdcufront.c`, the front of record 0057's sections 4 and 5, and its host test `tests/host/test_front.c`. The GCC builds and the altered copies under WSL on the build host; `scripts/test-usb.ps1` and `scripts/build-usb.ps1` on a second build host with copies of the same kits. The front calls no service and no core fills a table yet, so the test runs the front against model cores of its own, with no controller and no fake host: host-only, not visible in a guest.
+
+| Reading | Result |
+|---|---|
+| `test_front` with GCC (`-std=c89 -pedantic -Wall -Wextra -Werror -ftrapv`, `RDCU_ON_CONTRACT`), 32-bit and 64-bit, at `39098a0` | `all 109 checks passed`, both |
+| `rdcufront.c` without `RDCU_ON_CONTRACT`, GCC with the same flags, 32-bit | compiles: the seam build's empty unit |
+| Eighteen altered copies of `rdcufront.c` (below), each with `test_front.c` of `39098a0`, GCC 32-bit | each fails: sixteen with a count of failed checks, two by a fault (exit 139) |
+| `scripts/test-usb.ps1 -Rebuild` at `39098a0` | 96 programs with each of MSVC 6.0 and Open Watcom 2, each exit 0, `test_front` among them, `all 109 checks passed` with each and 0 build warnings; the programs with build warnings the same as at step 4d's run |
+| `scripts/build-usb.ps1` at `320c220` | exit 0; the link of `src/` 172 names unresolved on each kit, 108 of them the xHCI core's host names, 0 outside the seam, as at step 4d's run. That run's list of units did not yet name `rdcufront.c`; it is added to the list after it (next row) |
+| `scripts/build-usb.ps1` at `a8ca146`, `rdcufront.c` listed | exit 0; `src\common\rdcufront.c` `ok` with each of the NT 4.0 DDK, the Windows 2000 DDK, WDK 7.1 and Open Watcom 2, no warning (its seam form); the link the same 172 names, 0 outside the seam. The front's change after it (`39098a0`) is inside its contract form, which this script does not compile |
+
+**The eighteen** and how many of the 109 checks each fails: the version not compared, so the stale table is taken (30); the class not compared (64); the last table of a class taken in place of the first (31); no identity answered `RDCU_E_NOT_SUPPLIED` (1); `PipeOpen` called when `RDCU_NULL` (a fault); `DevReset` answering `RDCU_OK` when `RDCU_NULL` (1); the interface and the alternate swapped (2); a device read as a controller, its own head taken for the table (a fault); `RdcuXferCancel` calling the request form (3); `RdcuCtlStop` passing gone as false (3); `RdcuCtlDestroy` calling the core's release (4); `RdcuCtlDelivery` dropping its mode (3); `RdcuCtlStart` through the list's second table (2); `RdcuDevInfo` through the list's second table (2); `RdcuXferSubmit` through the list's third table (2); `RdcuDevControl` dropping its count of bytes (3); `RdcuDevControlData` passing no maximum (3); a failed create leaving the handle as it was (6). An earlier alteration, `RdcuCoreVersion` answering the minor alone, passed: while the major is 0 the version and the minor are the same number, so it is not counted.
+
+The altered copies were not built with MSVC 6.0 or Open Watcom 2. Logs were kept with the runs and are not tracked.

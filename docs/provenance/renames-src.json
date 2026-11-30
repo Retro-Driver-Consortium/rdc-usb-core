@@ -1,0 +1,70 @@
+{
+  "about": "The rename map of USBNT's code under src/ (design record 0008), in the format of scripts/arrival/renames.json: the setting names the maintainers decided (maintainers: \"Accept all as proposed\"), applied to the copies under src/ only, by the plan src-usbnt.json (whole files) and the range map ranges.json (the parts of usbcore.c); the former candidate/usbnt used the empty renames-usbnt.json and kept the WINUSB 1.4 NT-line names. Each row's also_in names where the same name occurs in USBNT's files that are not here, the NT host files rdc-usb-windows's src/nt takes and the parts left out: the row applies there when those files arrive.",
+  "source": {
+    "project": "USBNT",
+    "version": "1.3",
+    "snapshot": "WINUSB 1.4 NT line (1.3 snapshot)"
+  },
+  "rows": [
+    {
+      "kind": "setting",
+      "old": "UseInterrupts",
+      "new": "RdcUsbUseInterrupts",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0008; maintainers: \"Accept all as proposed\"",
+      "here": "src/uhci/hcuhci.c 180, src/ohci/hcohci.c 222, src/ehci/hcehci.c 362",
+      "also_in": "src/ntmain.c 272 and src/ntos.c 54 (both as \"UseInterrupts\" and L\"UseInterrupts\"; rdc-usb-windows src/nt)"
+    },
+    {
+      "kind": "setting",
+      "old": "UsbVendorConfig",
+      "new": "RdcUsbVendorConfig",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0008; maintainers: \"Accept all as proposed\"",
+      "here": "src/common/usbenum.c (usbcore.c 982, ChooseConfig)",
+      "also_in": "src/ntos.c 115 (rdc-usb-windows src/nt)"
+    },
+    {
+      "kind": "setting",
+      "old": "Usb3Hubs",
+      "new": "RdcUsbUsb3Hubs",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0008; maintainers: \"Accept all as proposed\"",
+      "here": "src/common/usbhub.c 141",
+      "also_in": "src/ntos.c 69 (rdc-usb-windows src/nt)"
+    },
+    {
+      "kind": "setting",
+      "old": "DebugLevel",
+      "new": "RdcUsbDebugLevel",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0008; maintainers: \"Accept all as proposed\"",
+      "here": "src/common/usbdisc.c (usbcore.c 1986, UsbInit)",
+      "also_in": "src/ntmain.c 221 and src/ntos.c 52 (rdc-usb-windows src/nt); usbcore.c 2078 (UsbPnpInit, left out) and src/wdmmain.c 1053 (the Windows 2000/XP build, not carried)"
+    },
+    {
+      "kind": "setting",
+      "old": "MaxPciBus",
+      "new": "RdcUsbMaxPciBus",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0008, question 5; maintainers: \"Accept as proposed\" (rdc-usb-windows src/nt/README.md)",
+      "here": "src/common/usbdisc.c (usbcore.c 1981, UsbInit)",
+      "also_in": "src/ntos.c 56 (as \"MaxPciBus\" and L\"MaxPciBus\"; rdc-usb-windows src/nt); usbcore.c 2076 (UsbPnpInit, left out)"
+    },
+    {
+      "kind": "setting",
+      "old": "DisableControllers",
+      "new": "RdcUsbDisableControllers",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0008, question 5; maintainers: \"Accept as proposed\" (rdc-usb-windows src/nt/README.md)",
+      "here": "src/common/usbdisc.c (usbcore.c 1984, UsbInit)",
+      "also_in": "src/ntos.c 57 (as \"DisableControllers\" and L\"DisableControllers\"; rdc-usb-windows src/nt); usbcore.c 2122 (UsbPnpStart, left out)"
+    }
+  ]
+}

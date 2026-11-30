@@ -1,0 +1,344 @@
+# The xHCI part's entries (src/include/rdcuxhc.h, list (b); design record
+# 0065, question 1355): the functions of the xHCI core (src/xhci) that a host
+# of the part calls for a feature of its own beyond the contract, each under
+# its present name, declared in the core's own headers. One name a line,
+# then optionally a space and the feature's word (msg4, susp, bot, door,
+# retry, stage, tmr, streams, cfg, rkeep, quirk, log, poll, inj). A host of
+# the part calls no other function of the core's but the contract's
+# entries; a feature that moves into the core behind the contract takes its
+# names off this list.
+#
+# The rows: record 0065's second step, from rdc-usb-windows's inventory of
+# what its bus driver takes from the core (its design record 0060, step
+# W1), made by scripts/xhci-part-lists.py from the outputs named below and
+# held to them by its compare; scripts/check-rules.py holds each row to
+# src/ (a name the core no longer defines fails). Every external name the
+# driver's objects take from the core's objects that src/include/rdcuhost.h
+# does not name, undecorated, sorted.
+#
+# Made from rdc-usb-windows
+#   06c1529b8c490f00dad26a4de8a3a8436c0f0e1d with dev 5139e85478ace4c5eccdf1e0b3d35fc20d3b66da and record 0082 sections 2 and 4 integrated
+# its src/wdm built by scripts/build-wdm.ps1 against rdc-usb-core
+#   d0ed3c60dc60b7d7e594d980d2916b68d4da9a4a with dev d008baf76517433c4bf83b817d1e7541049fd592 and record 0082 sections 2 and 4 integrated
+# (its src/wdm/core.commit), then for each build read (x86-release, x86-qemu, amd64-release, amd64-qemu):
+#   python -I scripts/check-surface.py check --driver D --core C
+# D the build's objects of src/wdm's files, C those of the core's.
+# Then, in this repository, with those outputs:
+#   python scripts/xhci-part-lists.py make --state FILE
+#     --surface BUILD FILE ... --windows COMMIT --core COMMIT
+#     [--names FILE] [--state-windows COMMIT]
+
+HcdCfgParentConfigure
+HcdCfgPipe
+HcdCfgReleaseFunction
+HcdCountersStartBegin
+HcdDeviceReadSerial
+HcdDeviceReadText
+HcdDeviceSerialDefer
+HcdDeviceSpeedClass
+HcdDeviceSpeedClassOf
+HcdDeviceVidPid
+HcdEnumAttach
+HcdEnumCycle
+HcdEnumDetach
+HcdEnumInit
+HcdEnumLeaveClear
+HcdEnumLeaveRaise
+HcdEnumRepresent
+HcdEnumSettleArm
+HcdEnumSettleAsk
+HcdEnumSettleClock
+HcdEnumSettleEnd
+HcdEnumSettleStep
+HcdHoldRequestUsb2
+HcdHoldToRefuse
+HcdIdPlace
+HcdIoDeviceDrain
+HcdIoShutFlush
+HcdMsg4ClearBusMaster
+HcdMsg4DrainLocked
+HcdMsg4JudgeFresh
+HcdMsg4JudgeResetLocked
+HcdMsg4JudgeRestart
+HcdMsg4StrandedCount
+HcdMsg4TakeLook
+HcdPollClose
+HcdPollGrant
+HcdQuirkMsiAvoidRun
+HcdQuirkMsiRefused
+HcdQuirkPowerAccess
+HcdQuirkShutdownRun
+HcdQuirkStartRun
+HcdQuirkSuspendRun
+HcdRetryLeave
+HcdStrictStart
+HcdSvcConfigSpace
+HcdTolNow
+HcdTscRead
+RdcuXhciBotAdmitOutside bot
+RdcuXhciBotSleepClass bot
+RdcuXhciBotValues bot
+RdcuXhciCfgClaimBindingLocked cfg
+RdcuXhciCfgCopyComposite cfg
+RdcuXhciCfgFlushAll cfg
+RdcuXhciCfgSubmitLocked cfg
+RdcuXhciCfgWithdraw cfg
+RdcuXhciCore
+RdcuXhciDev
+RdcuXhciDevHandle
+RdcuXhciPipe
+RdcuXhciPipeHandle
+RdcuXhciPollInput
+RdcuXhciRetryResumeAdmitLocked
+RdcuXhciRetryResumeCommitLocked
+RdcuXhciRetrySetup
+RdcuXhciRetryStatusLocked
+RdcuXhciStageConfigure stage
+RdcuXhciStageDrainGap stage
+RdcuXhciStageMapObserved stage
+RdcuXhciStageSnapshot stage
+RdcuXhciStageWindowPermit stage
+RdcuXhciSuspConfigure
+RdcuXhciTestDropDelivery inj
+RdcuXhciTestFeed inj
+RdcuXhciTestPswStep inj
+RdcuXhciTestStart inj
+RdcuXhciTestStartHeld inj
+RdcuXhciTestStreamStart inj
+RdcuXhciTickBar
+RdcuXhciTickRead
+RdcuXhciTickReport
+RdcuXhciTickStop
+XhciBarReader
+XhciBotKeepDefault
+XhciCommandTimeoutMs
+XhciCommandTimeoutSet
+XhciCommonAt
+XhciCommonPA
+XhciControllerLockAcquire
+XhciControllerLockRelease
+XhciCountersPoll
+XhciCtlStartReset
+XhciDbgText
+XhciDbgValue
+XhciDbgWords
+XhciDeadlineInit
+XhciDeadlineStop
+XhciDeferAsk
+XhciDeferCancelled
+XhciDeferClose
+XhciDeferEnter
+XhciDeferLeave
+XhciDeferOpen
+XhciDescPowerTabByte
+XhciDisableInterrupts
+XhciEffectiveCapDword0
+XhciEnableInterrupts
+XhciEndpointContextOffset
+XhciEnumAnswerCarries
+XhciEnumLetGo
+XhciEnumQuietMark
+XhciEnumSettleCap
+XhciEnumSettlePortCap
+XhciEnumStopCarry
+XhciEventRingHoldNoted
+XhciEventRingPending
+XhciEventRingPick
+XhciEventRingWindow
+XhciFrameNumber
+XhciFuncCompatCount
+XhciFuncConfig
+XhciFuncGhostCopyLength
+XhciFuncGhostDescriptor
+XhciFuncGhostStart
+XhciFuncId
+XhciFuncInstanceId
+XhciFuncOwnership
+XhciFuncParentId
+XhciFuncRetireByPlace
+XhciFuncReviveByPlace
+XhciFuncReviveBySerial
+XhciFuncSerialSame
+XhciFuncSetupAllowed
+XhciFuncSplit
+XhciFuncTextIndexes
+XhciHubCapsEx
+XhciHubDescInfo
+XhciHubDescPlan
+XhciHubExSpeed
+XhciHubExV2Check
+XhciHubExV2Fill
+XhciHubExV2Flags
+XhciHubHubPortProtocols
+XhciHubInstanceKey
+XhciHubNodeInfo
+XhciHubPdoAddress
+XhciHubPdoId
+XhciHubPortLocation
+XhciHubPresentedParent
+XhciHubRootPortProtocols
+XhciInjQsArm
+XhciInjQsArmRefusal
+XhciInjQsBracket
+XhciInjQsDebtFits
+XhciInjQsEnded
+XhciInjQsLeave
+XhciInjQsQueried
+XhciInjQsStart
+XhciInjQsStep
+XhciInjQsTrigger
+XhciIsolationListed
+XhciIsr
+XhciLogAppend
+XhciLogApplySwitches
+XhciLogFlushRefusedIrql
+XhciLogFlushRun
+XhciLogNote
+XhciLogNoteLocked
+XhciMaskInterrupts
+XhciMsg4Bdf
+XhciMsg4ConfigGone
+XhciMsg4MaxMembers
+XhciMsg4PackReasons
+XhciMsg4RefusalAdd
+XhciMsg4RefusalCount
+XhciMsg4Refused
+XhciMsg4ShareValue
+XhciMsg4StrayStep
+XhciMsg4Window
+XhciPciFirmwareOffset
+XhciPipeBuildSetup
+XhciPipeBusInformation
+XhciPipeCallerInterval
+XhciPipeCancelPick
+XhciPipeCheckRawSetup
+XhciPipeClaimVerdict
+XhciPipeFastMode
+XhciPipeFindInterface
+XhciPipeIsoCheck
+XhciPipeIsoLength
+XhciPipeNtStatus
+XhciPipeParentPlan
+XhciPipeParkVerdict
+XhciPipeRecordCheck
+XhciPipeRecordTally
+XhciPipeSelectIfaceName
+XhciPipeSelectListBytes
+XhciPipeSelectWalk
+XhciPipeTopologyAddress
+XhciPipeUnplugPick
+XhciPipeUrbCancelOut
+XhciPipeUrbHeaderCheck
+XhciPipeUrbIsoCount
+XhciPipeUsbdIsCancel
+XhciPipeUsbdiSize
+XhciPirqLatch
+XhciPirqNoRouteListed
+XhciPirqNoRouteMode
+XhciPirqOffer
+XhciPirqOfferClear
+XhciPirqReset
+XhciPirqRun
+XhciPirqW2kStrip
+XhciPollConnected
+XhciPollDecideEx
+XhciPollHeldScan
+XhciPollHeldStill
+XhciPollTmrAddMs
+XhciPollTmrCause
+XhciPollTmrElapsedMs
+XhciPollTmrStep
+XhciPollValues
+XhciPortClass
+XhciPortIsUsb3
+XhciPortSpeedClass
+XhciPortSpeedSource
+XhciPortTop
+XhciPswGate
+XhciPswLifeEnd
+XhciPswLifeRelease
+XhciPswLifeResume
+XhciPswLifeStart
+XhciPswRecordApplies
+XhciPswRecordBuild
+XhciPswShutdownAllowed
+XhciQemuIsolationListed
+XhciQuietController
+XhciQuirkMatches
+XhciQuirkMode
+XhciQuirkOn
+XhciQuirkSetValue
+XhciQuirkStreamsHcc1
+XhciRead32
+XhciReadOp
+XhciReadPciConfig
+XhciReadPortsc
+XhciRingCapacity
+XhciRingDequeueCycle
+XhciRingDequeuePA
+XhciRingTrbPA
+XhciSeqCovers
+XhciSeqFromStamp
+XhciSeqLatest
+XhciSeqNext
+XhciSlotContextOffset
+XhciSnapHcdFlags
+XhciSnapHcdHead
+XhciSnapHcdLocate
+XhciSnapHcdWords
+XhciStageLedgerFits
+XhciStagePages
+XhciStreamHcEntries
+XhciSuspAdmit
+XhciSuspCaps
+XhciSuspClaim
+XhciSuspControllerDownLocked
+XhciSuspDoorServes
+XhciSuspDxStale
+XhciSuspEligible
+XhciSuspEpisodeEnds
+XhciSuspHandoff
+XhciSuspIdleBatchReady
+XhciSuspIdleClaim
+XhciSuspIdleSettle
+XhciSuspIdleSubmit
+XhciSuspLinkActive
+XhciSuspNote
+XhciSuspParentWant
+XhciSuspPhaseAllowed
+XhciSuspPublish
+XhciSuspWaitWakeAdmit
+XhciSuspWakeClaims
+XhciTimersClose
+XhciTimersOpen
+XhciTimersShut
+XhciTolCapApplies
+XhciTolHaltProven
+XhciTolIsolationApplies
+XhciTolIsolationMode
+XhciTolIsolationNote
+XhciTolIsolationState
+XhciTolQemuStreamQuirk
+XhciTolResumeRefused
+XhciTolRetryScale
+XhciTolShutFlush
+XhciTolShutLatch
+XhciTolStart
+XhciTolTerminalEx
+XhciTolWhyAt
+XhciTolWhyInit
+XhciTolWhyInvolved
+XhciVersionFloor
+XhciVersionPairWord
+XhciVersionPolicyWord
+XhciWritePciConfig
+XhciXpolValue
+XhciXportChoose
+XhciXportId
+XhciXportRefusedAt
+XhciXportSingleInterface
+XhciXstatSysUnits
+hcdCfgEndpointPipe
+hcdCfgHeldEndpoint
+hcdPipeFromHandle
+hcdQuirkPublish

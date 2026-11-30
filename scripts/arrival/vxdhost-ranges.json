@@ -1,0 +1,2276 @@
+{
+  "about": "The move map of record 0035, section 8 (the move check of step 1): every line of rdc-usb-windows's src/vxd/rdcuvxd.c, rdcuos.c, rdcuhost.h and rdcuswt.asm in the snapshot, placed once, moved into hostlib/vxd (class core, its destination) or kept by the host (class host, its place the file of rdc-usb-windows that keeps it, which that repository's own check holds as the host's later steps thin it); each range pinned by the SHA-1 of its lines' LF text; each edit a destination makes beyond its ranges pinned and with its reason: a name given the rdcv_ prefix, a static made external, a constant become a field of RDCV_HOST, a core call become a callback, or code written new by record 0035 (the pump's guard, the deadlines, the prepare and the arm, the Windows 3.0 clock). Line numbers are rdc-usb-windows's in the snapshot. The host's lines are not linked with the destinations here (left_out_links false): rdc-usb-windows rewrites its calls into the helpers in its steps 2a to 2e. docs/provenance/range-sources.tsv records the rdc-usb-windows paths and file fingerprints. The source comparison was retired by record 0087.",
+  "source_snapshot": "rdc-usb-windows VxD helper move snapshot (record 0035)",
+  "source_project": "rdc-usb-windows, the Windows 95 VxD host RDCUHCD.VXD (its design record 0003)",
+  "left_out_links": false,
+  "sources": [
+    "src/vxd/rdcuvxd.c",
+    "src/vxd/rdcuos.c",
+    "src/vxd/rdcuhost.h",
+    "src/vxd/rdcuswt.asm"
+  ],
+  "ranges": [
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        10,
+        16
+      ],
+      "sha1": "99ca3d8037fc9b612d569b427cb9d89a3077619e",
+      "what": "the types and ARRAY_SIZE",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        100,
+        106
+      ],
+      "sha1": "30bba4bce7c32ca57789b65c4fdf3b8c0604925e",
+      "what": "the counters the figures print, and their definition's declaration",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        188,
+        190
+      ],
+      "sha1": "a270d6f421aaeea6b871800dafef07d59a43556f",
+      "what": "the event: a flag",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        85,
+        92
+      ],
+      "sha1": "736124dcc7ae3afcbb69d70ea03b9cf2bf9269aa",
+      "what": "the declarations of the log, the clock, the waits' helpers",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        94,
+        94
+      ],
+      "sha1": "f9d6d178b2d361882abc4cd7b781307f24522d9f",
+      "what": "the wake flag's declaration",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        107,
+        108
+      ],
+      "sha1": "47966ef2a12ef5630d8e6c1132c349592c246074",
+      "what": "the pool's start and the event's test",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        40,
+        50
+      ],
+      "sha1": "41524a3364b92318d88d670889099e407e5df6f3",
+      "what": "the service wrappers' declarations",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        77,
+        79
+      ],
+      "sha1": "0edf4370a2d9cc78cc9bf644290f589eefd8b37a",
+      "what": "the thunks' declarations",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        80,
+        84
+      ],
+      "sha1": "aa5cbb98a2e17a1ce22c1d4138a677f4c750c2fe",
+      "what": "the switch's declarations",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        17,
+        39
+      ],
+      "sha1": "49a5dcadc06233d506402e45783a59fe93d5ca2b",
+      "what": "port I/O and the processor helpers",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvcpu.h",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        20,
+        24
+      ],
+      "sha1": "c0c6c7a6a4a1672cc9655ef1547dee760414636f",
+      "what": "the log: port E9h",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvlog.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        26,
+        53
+      ],
+      "sha1": "e7bc6b2bfac84087b6f522d9f45b84dfc477436a",
+      "what": "the clock: VTD's real time and the stall on its count",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvclk.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        660,
+        660
+      ],
+      "sha1": "cabc9ed6c460515f59108ea67cc4754eec8d7074",
+      "what": "the clock's first read at the start",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvclk.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        77,
+        85
+      ],
+      "sha1": "0feafcd990d950df7825cced1287a39afd38654c",
+      "what": "a raw read of configuration space (pci_raw)",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        279,
+        342
+      ],
+      "sha1": "50e57a8dc3bad7d406479804836168b30b06346b",
+      "what": "PCI configuration by mechanism #1, the kept functions' answers, the fence",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        661,
+        668
+      ],
+      "sha1": "5405093b06ca44a6b5610429dc71ccc8b7654600",
+      "what": "the probe of mechanism #1",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        671,
+        672
+      ],
+      "sha1": "52ecdbbfd83ca6230670d05155e82c0d1cfc0486",
+      "what": "the probe's close",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        19,
+        142
+      ],
+      "sha1": "ee7630f8164175f83f3b7f442680de9780030055",
+      "what": "the pool: the heap and the DMA pages",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        356,
+        356
+      ],
+      "sha1": "32fbe687a41a56a76ca0ac0857d4889465271774",
+      "what": "the pool's statics",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        676,
+        682
+      ],
+      "sha1": "3a744dd6b5195f5c370d79b6656a3da605578d48",
+      "what": "the pool's ladder",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        684,
+        689
+      ],
+      "sha1": "174cb78d238e8631c2666d06c979a5668af44403",
+      "what": "the pool's failure and its taking",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        344,
+        361
+      ],
+      "sha1": "2d8b065fc430d836d6d713affcab220e96220b04",
+      "what": "the register window on demand (_MapPhysToLinear)",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        17,
+        18
+      ],
+      "sha1": "3604e900dc30e4c39a47106bf770bf91e37ecc52",
+      "what": "the counters' definition",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        163,
+        187
+      ],
+      "sha1": "5cd6f774427c53b22dc47154c2b85c6b1c58050b",
+      "what": "the lock",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        192,
+        212
+      ],
+      "sha1": "874073ed979b964239b47004adfeddeb42558f63",
+      "what": "the events",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        213,
+        272
+      ],
+      "sha1": "4acfe13033af10461b281b9bb9b503bf2443b210",
+      "what": "the waits and the wake",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        327,
+        355
+      ],
+      "sha1": "0663564422d2401d7448554640cf718c75768445",
+      "what": "the work stack: its figures, the states, the worker's record, the executor's statics",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        357,
+        415
+      ],
+      "sha1": "f5334ac8ff53ebb9b9f818f4f5da4dbef1d36ee3",
+      "what": "the canary, the stack test, the budget, the park, the yield, the inline run",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        459,
+        473
+      ],
+      "sha1": "b167a3e874d869011726ff1dacb9048641c85e18",
+      "what": "the figures",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        562,
+        593
+      ],
+      "sha1": "09085abc38124217c5610c4448a11c744227e2f0",
+      "what": "the fresh work stack and the run of the work",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        594,
+        650
+      ],
+      "sha1": "e7c194156ccd1c3bf1783f75b40f2f9ca61a8ebf",
+      "what": "the time-out and the global event",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        693,
+        694
+      ],
+      "sha1": "ecb9971ec3d14e9c85222be1ae339e90736b6a5a",
+      "what": "the time-out armed and the pump admitted",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        725,
+        728
+      ],
+      "sha1": "420af3aae6c5a58cce9211ac3ff12231dc69adf1",
+      "what": "the stop: admission closed and the handles cancelled",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuswt.asm",
+      "lines": [
+        1,
+        31
+      ],
+      "sha1": "4e5e910eeb55bd76b1a09d719f32bf98ac31780f",
+      "what": "the switch's head, the include, the segment, the globals",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvswt.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuswt.asm",
+      "lines": [
+        34,
+        55
+      ],
+      "sha1": "2f8cd773c8782ae7b9afce2d3fb97be1688fbe1b",
+      "what": "the switch and the fresh stack's thunk",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvswt.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuswt.asm",
+      "lines": [
+        32,
+        33
+      ],
+      "sha1": "523561a5856c76e992b3820b46de77ae1306ad46",
+      "what": "the two wrappers' globals",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvvtd.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuswt.asm",
+      "lines": [
+        56,
+        71
+      ],
+      "sha1": "f756869947db7cf3d0d175bbf5a785189ac9e820",
+      "what": "the wrappers of VTD_Get_Real_Time and Cancel_Global_Event",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvvtd.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        1,
+        19
+      ],
+      "sha1": "7db54f1de23b66e2ff9186cdf4704071aa01f2fa",
+      "what": "the host's head comment and includes",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        25,
+        25
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "what": "a blank line",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        54,
+        76
+      ],
+      "sha1": "cbeaf248567464c148084640fecc48150d19fe6f",
+      "what": "the controllers left alone: the table and the host's rdcu_pci_hidden",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        86,
+        326
+      ],
+      "sha1": "020dde4a1cca2604be2677cb3118d14dadee3ed2",
+      "what": "the devnode walk, the controllers left alone and the EHCI rules",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        416,
+        458
+      ],
+      "sha1": "572bc4ad3398a8764aa48ab738025d74b71757ea",
+      "what": "the device client",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        474,
+        561
+      ],
+      "sha1": "04d82a24167e585232c5bcca15d97bde7a70c4a4",
+      "what": "the controllers' marks, the UHCI functions as found, the worker's body",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        651,
+        659
+      ],
+      "sha1": "fb75eeff0b335c37827d2473fe197bd3387569bc",
+      "what": "usb_start's head: the version and the host's start message, the settings",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        669,
+        670
+      ],
+      "sha1": "36cbe668a6a0a84e3b6f0d02f0bb404e1c13cdbd",
+      "what": "the host's message when mechanism #1 is absent, and its return",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        673,
+        675
+      ],
+      "sha1": "2ba4ef14e2785275b242edcc5ec5276de5400b68",
+      "what": "the devnode walk and the EHCI rules called",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        683,
+        683
+      ],
+      "sha1": "72da88395bce8812fbf55ac8b0e5a842349ddbbf",
+      "what": "the host's message when no pool is taken",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        690,
+        692
+      ],
+      "sha1": "ac97a0ed8b139a887f97bc846fd183c224abcaad",
+      "what": "the host's message with the pool taken",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        695,
+        724
+      ],
+      "sha1": "f4e9c3f48ec417d75c40f231c3c69763a605de22",
+      "what": "usb_start's close, the fence of a controller whose halt was not proven, usb_stop's head",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        729,
+        759
+      ],
+      "sha1": "fb7d7d34c65d0256339c90f1764f329a36eca26e",
+      "what": "usb_stop's log, the core's shutdown, the control entry",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuvxd.c"
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        1,
+        16
+      ],
+      "sha1": "baef3a9189d29cbc797ed2fa49dcdf3750d5123d",
+      "what": "the seam file's head comment and includes",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuos.c"
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        143,
+        162
+      ],
+      "sha1": "6d20a357088562f06a7ae26be99ca8da7f3342b3",
+      "what": "OsDmaFree, OsStallUs and OsTimeMs: the seam's functions over the helpers",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuos.c"
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        191,
+        191
+      ],
+      "sha1": "f283443dbf654836c7612a685f8dbb351ab7a6bb",
+      "what": "the seam's check that the event fits OS_EVENT",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuos.c"
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        273,
+        278
+      ],
+      "sha1": "24b0c681ec833b00d02f01446285346c6a874f75",
+      "what": "OsNotifyChange",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuos.c"
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        343,
+        343
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "what": "a blank line",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuos.c"
+    },
+    {
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        362,
+        476
+      ],
+      "sha1": "71d39f2d85aec31a4469a86d644d00629d3d0135",
+      "what": "OsUnmapMmio, the port functions, OsLogStr, the settings",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuos.c"
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        1,
+        9
+      ],
+      "sha1": "9716e331e3f35c0a050e746ebca060f0a4cd5790",
+      "what": "the host header's head comment and guard",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuhost.h"
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        51,
+        76
+      ],
+      "sha1": "2be68f9f6688f3ca79a536e37fb174036cd6240d",
+      "what": "the registry and Configuration Manager wrappers' declarations",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuhost.h"
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        93,
+        93
+      ],
+      "sha1": "606cb8884282a938b1a27cf1675fb96bdd15fedb",
+      "what": "the host's rdcu_pci_hidden",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuhost.h"
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        95,
+        99
+      ],
+      "sha1": "056200e3e9a21b9632451f5f852f38a693e714a9",
+      "what": "the host's rdcu_force_off and the stick test",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuhost.h"
+    },
+    {
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        109,
+        111
+      ],
+      "sha1": "9df70aa5c7188483675a16cf8927ebd7cd7b884f",
+      "what": "the settings' reading, the guard's end",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuhost.h"
+    }
+  ],
+  "edits": [
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        10
+      ],
+      "sha1": "a9b04dfd7ae8fc948576542aff50b62542f4aa2d",
+      "text": "#ifndef RDCVLIB_H\n#define RDCVLIB_H",
+      "reason": "the header's own include guard (written new)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        101,
+        101
+      ],
+      "sha1": "de6cfbf6dd53a82be97f4d68cf2bba6bb57feb4d",
+      "kind": "replace",
+      "text": "#ifndef NULL\n#define NULL ((void *)0)\n#endif\n#define RDCV_LOG_ERR            1\n#define RDCV_LOG_INFO           2\n#define RDCV_PCI_ID_HIDDEN      0x0001FFFFUL\n#define RDCV_OK                 0\n#define RDCV_ERR_STATE          (-1)\n#define RDCV_ERR_NOPCI          (-2)\n#define RDCV_ERR_NOPOOL         (-3)\n#define RDCV_ERR_CLOCK          (-4)\n#define RDCV_ERR_BUSY           (-5)\n#define RDCV_ERR_ACTIVE         (-6)\n#define RDCV_CLOCK_AUTO         0\n#define RDCV_CLOCK_VTD          1\n#define RDCV_CLK_VTD            0\n#define RDCV_CLK_SYSTIME        1\n#define RDCV_S_INIT             0\n#define RDCV_S_PREPARED         1\n#define RDCV_S_ARMED            2\n#define RDCV_S_STOPPED          3\n#define RDCV_S_FAILED           4\n#define RDCV_W_NEW              0\n#define RDCV_W_RUNNING          1\n#define RDCV_W_PARKED           2\n#define RDCV_W_IDLE             3\n#define RDCV_W_DEAD             4\n#define RDCV_LADDER_MAX         4\n#define RDCV_WINDOWS_MAX        16\n#define RDCV_DEFER_SLOTS        8\ntypedef struct {\n    void (*work_body)(void);\n    void (*deferred)(void);\n    void (*inline_poll)(void);\n    void (*after_event)(void);\n    void (*defer_run)(u32 slot);\n    int (*pci_kept)(u32 bus, u32 dev, u32 fn);\n    void (*logf)(u32 level, const char *fmt, ...);\n    u32 *stack;\n    u32 stack_dwords;\n    u32 period_ms;\n    u32 pass_ms;\n    u32 budget_ms;\n    u32 heap_part;\n    u32 ladder[RDCV_LADDER_MAX];\n    u32 max_phys_page;\n    u32 clock;\n    u32 com_port;\n    u32 map_ahead;\n} RDCV_HOST;\ntypedef struct {",
+      "reason": "written new (record 0035, sections 3.1 and 3.2): NULL where no C header gives it, the levels, the identity of a kept function, the results, the clock's and the states' constants, the table's sizes, and the host's table RDCV_HOST; the counters' structure a typedef of the helpers' name"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        105,
+        106
+      ],
+      "sha1": "186aefb67fc4e296383980ff850ebaf0d80485cd",
+      "kind": "replace",
+      "text": "    u32 devices;\n    u32 stall_80;\n    u32 tsc_held;\n} RDCV_STATS;\nextern RDCV_STATS rdcv_stats;\nextern const RDCV_HOST *rdcv_host;",
+      "reason": "the counters gain the host's devices, which the figures print, and the stalls made of port 80h reads on the Windows 3.0 clock (record 0035, section 3.3); the typedef's name RDCV_STATS, its variable rdcv_stats, and the host's table declared beside it; with question 1258, the waits the time-stamp counter held past their clock's end (tsc_held)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        190,
+        190
+      ],
+      "sha1": "780a9e243120d3f138c2e9a222b09fb918262250",
+      "kind": "delete",
+      "reason": "the event's typedef name moves to the close of the moved lines, written as RDCV_EVENT with the declarations that follow it"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        86,
+        92
+      ],
+      "sha1": "71c9357faebca1902e7055bd65c07ebd50ce3ded",
+      "kind": "delete",
+      "reason": "the declarations of rdcuvxd.c's log, clock and waits' helpers, written again with their contexts among the interface's sections below under their rdcv_ names (record 0035, section 3.2)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        94,
+        94
+      ],
+      "sha1": "f9d6d178b2d361882abc4cd7b781307f24522d9f",
+      "kind": "delete",
+      "reason": "the wake flag is the executor's own static now; rdcv_wake sets it (record 0035, section 3.2)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        107,
+        108
+      ],
+      "sha1": "47966ef2a12ef5630d8e6c1132c349592c246074",
+      "kind": "replace",
+      "text": "} RDCV_EVENT;\nvoid rdcv_init(const RDCV_HOST *host);\nint rdcv_prepare(void);\nint rdcv_arm(void);\nint rdcv_stop(void);\nu32 rdcv_state(void);\nvoid rdcv_pool(u32 *pages, u32 *phys, u32 *lin);\nint rdcv_sync_begin(void);\nint rdcv_pump_until(int (*done)(void *ctx), void (*expire)(void *ctx), void *ctx, u32 ms);\nvoid rdcv_deferred_ready(int on);\nint rdcv_defer_at(u32 slot, u32 ms);\nvoid rdcv_defer_close(u32 slot);\nu32 rdcv_ms(void);\nu32 rdcv_clock_read(u32 *part);\nu32 rdcv_clock_sample(u32 *part, int *held);\nu32 rdcv_fine(void);\nu32 rdcv_fine_per_ms(void);\nvoid rdcv_udelay(u32 us);\nvoid rdcv_step(void);\nu32 rdcv_clock_kind(void);\nvoid rdcv_clock_init(u32 kind);\nint rdcv_clock_advances(void);\nint rdcv_clock_stands(void);\nint rdcv_clock_check(void);\nint rdcv_clock_has_vtd(void);\nvoid rdcv_tsc_take(int quiet);\nvoid rdcv_tsc_drop(void);\nu32 rdcv_tsc_per_ms(void);\nu32 rdcv_tsc_ms(u32 *t, u32 *rem);\nu32 rdcv_lock(void);\nvoid rdcv_unlock(u32 flags);\nvoid rdcv_event_init(RDCV_EVENT *ev);\nvoid rdcv_event_set(RDCV_EVENT *ev);\nvoid rdcv_event_reset(RDCV_EVENT *ev);\nint rdcv_signalled(void *ev);\nvoid rdcv_sleep(u32 ms);\nint rdcv_wait(RDCV_EVENT *ev, u32 ms);\nvoid rdcv_wake(void);\nvoid rdcv_kick(void);\nvoid rdcv_yield(void);\nint rdcv_on_work_stack(void);\nint rdcv_budget_spent(void);\nvoid rdcv_park(u32 not_before, void *ev);\nvoid rdcv_inline_poll(void);\nvoid rdcv_pass_begin(void);\nu32 rdcv_pass_end(void);\nvoid rdcv_work_end(void);\nu32 rdcv_worker_state(void);\nvoid rdcv_heap_init(u32 pool_lin, u32 pool_phys, u32 pool_size);\nvoid rdcv_heap_drop(void);\nvoid *rdcv_alloc(u32 size);\nvoid rdcv_free(void *ptr);\nvoid *rdcv_dma_alloc(u32 size, u32 *phys);\nint rdcv_pci_probe(void);\nu32 rdcv_pci_raw(u32 bus, u32 dev, u32 fn, u32 off);\nu32 rdcv_pci_read(u8 bus, u8 dev, u8 fn, u32 off, int size);\nvoid rdcv_pci_write(u8 bus, u8 dev, u8 fn, u32 off, u32 val, int size);\nint rdcv_pci_bm_off(u8 bus, u8 dev, u8 fn);\nint rdcv_map_ahead(u32 phys, u32 len);\nvoid *rdcv_map(u32 phys, u32 len);\nvoid rdcv_log(const char *s);\nvoid rdcv_com_putc(char c);\nextern u16 rdcv_com_port;\nvoid rdcv_figures(const char *when);\nvoid rdcv_exec_init(const RDCV_HOST *host);\nvoid rdcv_exec_arm(void);\nint rdcv_exec_stop(void);",
+      "reason": "written new (record 0035, sections 3.2 and 3.8 to 3.10): the interface, each function with its context: the lifecycle, the pump, the deadlines, the clock (with rdcv_clock_stands, whether Get_System_Time stands still with interrupts off), the lock and events, the waits and the worker, memory (rdcv_heap_init in place of rdcu_os_init, rdcv_heap_drop for a failed arm), PCI, the register windows, the log, the executor's start and stop; the event's test rdcv_signalled; with question 940, rdcv_clock_sample; with questions 1258 and 1259, rdcv_clock_has_vtd, rdcv_tsc_take, rdcv_tsc_per_ms and rdcv_tsc_ms; with question 1302, rdcv_tsc_drop, rdcv_clock_check's rates below VMM 3.0Ah, and rdcv_udelay and rdcv_step below it on the counter's ticks or port 80h reads at the rate taken"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        50
+      ],
+      "sha1": "c8605ab525590f26b36c129fc74e9c1fec2933ed",
+      "text": "#ifdef RDCV_WIN3\nu32 __cdecl vmm_system_time(void);\nvoid __cdecl vmm_page_free(u32 handle);\n#endif",
+      "reason": "the wrappers of Get_System_Time and _PageFree, declared only with RDCV_WIN3, the host for Windows 3.x the only one that links them (record 0035, section 5.4)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "lines": [
+        82,
+        83
+      ],
+      "sha1": "940183dddc409953a45fead219e09a2ce67e3a28",
+      "kind": "replace",
+      "text": "void __cdecl thk_defer(void);\nvoid __cdecl vxd_timer(u32 vm, void *crs);\nvoid __cdecl vxd_event(u32 vm, void *crs);\nvoid __cdecl vxd_defer(u32 vm, void *crs);\nvoid __cdecl rdcv_switch(u32 *save, u32 sp);\nvoid __cdecl rdcv_work_start(void);\nvoid __cdecl rdcv_work_entry(void);\n#endif",
+      "reason": "the deadline's thunk thk_defer and the three targets of the thunks declared here, since the helpers define them (record 0035, sections 3.8 and 3.9); the switch's names rdcv_, and the C entry its thunk calls, rdcv_work_entry, which calls the host's work_body"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlib.h",
+      "source": "src/vxd/rdcuhost.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        49
+      ],
+      "sha1": "71252960a2cfd183fb0293e8c6a5f965711e7d73",
+      "text": "u32 __cdecl vpicd_irq_status(u32 irq);",
+      "reason": "written new (question 940): the wrapper of VPICD_Get_IRQ_Complete_Status declared, for rdcv_clock_sample"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvcpu.h",
+      "source": "src/vxd/rdcuhost.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        18
+      ],
+      "sha1": "07fb47bd531ba2085a5843b3c07a29c00405213f",
+      "text": "#ifndef RDCVCPU_H\n#define RDCVCPU_H",
+      "reason": "the header's own include guard, which the host tests' stand-in shares (record 0035, section 9)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvcpu.h",
+      "source": "src/vxd/rdcuhost.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        39
+      ],
+      "sha1": "a57068e5b965e7a57c524f0039ddfb79eaa4cb3d",
+      "text": "u32 cpu_id_flip(void);\n#pragma aux cpu_id_flip = \"pushfd\" \"pop eax\" \"mov ecx,eax\" \"xor eax,200000h\" \"push eax\" \"popfd\" \"pushfd\" \"pop eax\" \\\n    \"push ecx\" \"popfd\" \"xor eax,ecx\" value [eax] modify exact [eax ecx];\nu32 cpu_id1_edx(void);\n#pragma aux cpu_id1_edx = \"push ebx\" \"mov eax,1\" 0x0f 0xa2 \"pop ebx\" value [edx] modify exact [eax ecx edx];\nvoid cpu_tsc(u32 *t);\n#pragma aux cpu_tsc = 0x0f 0x31 \"mov [ebx],eax\" \"mov [ebx+4],edx\" parm [ebx] modify exact [eax edx];",
+      "reason": "the time-stamp counter (record 0035, section 13, question 1258): whether CPUID is there (EFLAGS's ID bit), its leaf 1 features, and RDTSC, written new as the header's other inline code is written, CPUID and RDTSC as their bytes"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvcpu.h",
+      "source": "src/vxd/rdcuhost.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        39
+      ],
+      "sha1": "a57068e5b965e7a57c524f0039ddfb79eaa4cb3d",
+      "text": "#endif",
+      "reason": "the include guard's end"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlog.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        21,
+        21
+      ],
+      "sha1": "8e1393c843650061436a67ab19fbdbf080b80d1a",
+      "kind": "replace",
+      "text": "#include \"rdcvlib.h\"\n#include \"rdcvcpu.h\"\nvoid rdcv_log(const char *s)",
+      "reason": "the helpers' own includes, rdcvlib.h and rdcvcpu.h, in place of the core's usbnt.h and the host's rdcuhost.h (record 0035, section 3: no file of hostlib/vxd includes a header of the core); the log's name rdcv_log"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlog.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        23,
+        23
+      ],
+      "sha1": "e4dc1a004c756dffca427e0b8d02a041a3e91fe0",
+      "kind": "replace",
+      "text": "    while (*s) {\n        outb(0xE9, (u8)*s);\n        if (rdcv_com_port) rdcv_com_putc(*s);\n        s++;",
+      "reason": "each byte copied to COM1 when the host gives its base, by WINUSB's sink in rdcvcom.c (record 0035, question 78); port E9h written as before, a byte at a time with no carriage return"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvlog.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        24
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "}",
+      "reason": "the loop's close"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvclk.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        30
+      ],
+      "sha1": "12cd5491513de9e8904fc1063b738aafc8b41577",
+      "text": "#include \"rdcvlib.h\"\n#include \"rdcvcpu.h\"\nstatic u32 kind;\nstatic int vtd_kept;\nstatic u32 tsc_pm;",
+      "reason": "the helpers' own includes, rdcvlib.h and rdcvcpu.h, in place of the core's usbnt.h and the host's rdcuhost.h (record 0035, section 3: no file of hostlib/vxd includes a header of the core); the clock chosen, kind, zero for VTD so that the BSS a host zeroes at Sys_Critical_Init chooses VTD; with questions 1258 and 1259, VTD kept once chosen (vtd_kept) and the time-stamp counter's rate (tsc_pm)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvclk.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        33,
+        33
+      ],
+      "sha1": "ec881747c2afc982a88e28a827b4bb6eda24e156",
+      "kind": "replace",
+      "text": "static u32 vtd_ms(void)",
+      "reason": "VTD's millisecond count made static, called through rdcv_ms, which dispatches by the clock chosen (record 0035, section 3.3)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvclk.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        46,
+        53
+      ],
+      "sha1": "386cc823c95b3808c72818b99f69ee1044939c7e",
+      "kind": "replace",
+      "text": "#define STALL_PIECE_US      50UL\n#define STALL_PIECE_COUNTS  61UL\n\nstatic void vtd_counts(u32 n)\n{\n    u32 f = cpu_save_cli(), got = 0, last = vtd_real_time(), now, d;\n    while (got < n) {\n        now = vtd_real_time();\n        d = now - last;\n        if ((s32)d > 0) got += d;\n        last = now;\n    }\n    cpu_restore(f);\n}\n\nstatic void vtd_udelay(u32 us)\n{\n    for (; us > STALL_PIECE_US; us -= STALL_PIECE_US) vtd_counts(STALL_PIECE_COUNTS);\n    if (us != 0) vtd_counts((us * 1193182UL + 999999UL) / 1000000UL + 1);\n}",
+      "reason": "VTD's stall made static, called through rdcv_udelay and rdcv_step, which dispatch by the clock chosen (record 0035, section 3.3); with question 1209 (task 8.5) its body rewritten so that it never ends before its length: in pieces of at most 50 us asked, each made with interrupts off and summing only the count's forward steps between reads (vtd_counts), a piece of 50 us 61 counts and the last of r us r x 1,193,182 / 1,000,000 rounded up and one, so that the count in progress at a piece's first read, VTD's true rate, a count held back that catches up when the timer's interrupt is served, a count going back, and the product of the length, which wrapped above 3,600,140 us, no longer end it early; RDCUHCD.VXD's stalls, moved by rdc-usb-windows's step 2d, ask about 2.3 per cent and a count more in the counts alone, and no bound in time above that is stated, a changed operation this edit explains"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvclk.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        660,
+        660
+      ],
+      "sha1": "cabc9ed6c460515f59108ea67cc4754eec8d7074",
+      "kind": "replace",
+      "text": "#ifdef RDCV_WIN3\n#define PORT80_PER_COUNT    2000UL\n#define CHECK_COUNTS        100\n#define CHECK_SEEN          95\n#define CHECK_STEP          2\n#define CHECK_READS         (CHECK_COUNTS * PORT80_PER_COUNT)\n#define ADVANCE_READS       (20 * PORT80_PER_COUNT)\n#define RATE_ROUND          256UL\n#define RATE_COUNTS         100UL\n#define RATE_LESS           3UL\n#define RATE_ROUNDS_COUNT   1024UL\n#define RATE_ROUNDS_MAX     (RATE_COUNTS * RATE_ROUNDS_COUNT)\n#define RATE_WINDOWS        2\n#define RATE_WINDOWS_MAX    6\n#define RATE_PM_MAX         4000000UL\nstatic u32 port80_pm = 1000;\nstatic u32 port80_logged;\nstatic void port80_round(void)\n{\n    u32 n;\n    for (n = 0; n < RATE_ROUND; n++) inb(0x80);\n}\nstatic int rate_window(int tsc, u32 *per, u32 *ticks)\n{\n    u32 g, ga, gb, n, rounds = 0, a[2] = { 0, 0 }, b[2], lo, hi, d;\n    g = vmm_system_time();\n    for (n = 0;; n++) {\n        if (n >= RATE_ROUNDS_COUNT * RATE_ROUND) return 0;\n        if (tsc) cpu_tsc(a);\n        if ((ga = vmm_system_time()) != g) break;\n        inb(0x80);\n    }\n    if (ga - g > CHECK_STEP) return -1;\n    for (gb = ga, n = 0; gb - ga < RATE_COUNTS;) {\n        if (++rounds > RATE_ROUNDS_MAX) return 0;\n        port80_round();\n        g = vmm_system_time();\n        if (g == gb) {\n            if (++n >= RATE_ROUNDS_COUNT) return 0;\n            continue;\n        }\n        if (g - gb > CHECK_STEP) return -1;\n        n = 0;\n        gb = g;\n    }\n    *ticks = 0;\n    if (tsc) {\n        cpu_tsc(b);\n        lo = b[0] - a[0];\n        hi = b[1] - a[1] - (b[0] < a[0] ? 1 : 0);\n        d = gb - ga - RATE_LESS;\n        if (hi == 0 && lo >= d) *ticks = lo / d + (lo % d != 0);\n    }\n    d = gb - ga - RATE_LESS;\n    *per = rounds * RATE_ROUND / d + (rounds * RATE_ROUND % d != 0);\n    return 1;\n}\nstatic int sys_rate(void)\n{\n    u32 per = 0, tpm = 0, p, t, w, good = 0;\n    int tsc = (cpu_id_flip() & 0x200000UL) && (cpu_id1_edx() & 0x10UL), r;\n    for (w = 0; good < RATE_WINDOWS; w++) {\n        if (w >= RATE_WINDOWS_MAX) return 0;\n        r = rate_window(tsc, &p, &t);\n        if (r == 0) return 0;\n        if (r < 0) continue;\n        good++;\n        if (p > per) per = p;\n        if (t > tpm) tpm = t;\n    }\n    port80_pm = per > RATE_PM_MAX / 2 ? RATE_PM_MAX : per * 2;\n    if (tpm != 0) tsc_pm = tpm + tpm / 512 + 1;\n    if (tsc_pm != 0)\n        rdcv_host->logf(RDCV_LOG_INFO, \"vxd: clock: over %u windows of %u counts of Get_System_Time, the time-stamp \"\n                        \"counter, %u ticks a millisecond, confirms the waits and makes the stalls\\n\", RATE_WINDOWS,\n                        RATE_COUNTS, tsc_pm);\n    else\n        rdcv_host->logf(RDCV_LOG_INFO, \"vxd: clock: over %u windows of %u counts of Get_System_Time, %u port 80h reads \"\n                        \"a millisecond, twice taken for the stalls; %s: the waits read the clock alone\\n\", RATE_WINDOWS,\n                        RATE_COUNTS, port80_pm, tsc ? \"the time-stamp counter's rate not taken\" : \"no time-stamp counter\");\n    return 1;\n}\nstatic void port80_reads(u32 us)\n{\n    u32 n;\n    rdcv_stats.stall_80++;\n    if (!port80_logged) {\n        port80_logged = 1;\n        rdcv_host->logf(RDCV_LOG_INFO, \"vxd: clock: a stall made of port 80h reads, %u a millisecond\\n\", port80_pm);\n    }\n    for (; us >= 1000; us -= 1000)\n        for (n = port80_pm; n != 0; n--) inb(0x80);\n    for (n = (us * port80_pm + 999) / 1000; n != 0; n--) inb(0x80);\n}\nstatic void tsc_udelay(u32 us)\n{\n    u32 tpus = tsc_pm / 1000 + (tsc_pm % 1000 != 0), piece, need, t0[2], t[2];\n    for (; us != 0; us -= piece) {\n        piece = us > 1000 ? 1000 : us;\n        need = piece * tpus;\n        cpu_tsc(t0);\n        do cpu_tsc(t);\n        while (t[0] - t0[0] < need);\n    }\n}\nstatic void sys_udelay(u32 us)\n{\n    if (tsc_pm != 0) tsc_udelay(us);\n    else port80_reads(us);\n}\nstatic void sys_step(void)\n{\n    u32 t0, n;\n    if (!(cpu_flags() & 0x200)) {\n        sys_udelay(50);\n        return;\n    }\n    t0 = vmm_system_time();\n    for (n = 0; vmm_system_time() == t0 && n < PORT80_PER_COUNT; n++) inb(0x80);\n}\nint rdcv_clock_stands(void)\n{\n    return kind == RDCV_CLK_SYSTIME && !rdcv_clock_has_vtd() && !(cpu_flags() & 0x200);\n}\nint rdcv_clock_advances(void)\n{\n    u32 t0 = vmm_system_time(), n;\n    for (n = 0; n < ADVANCE_READS; n++) {\n        if (vmm_system_time() != t0) return 1;\n        inb(0x80);\n    }\n    return 0;\n}\n#define CHECK_TRIES         3\nstatic int check_once(u32 t)\n{\n    u32 t0 = vmm_system_time(), last = t0, now, seen = 0, step = 0, n;\n    int ok;\n    for (n = 0; n < CHECK_READS; n++) {\n        now = vmm_system_time();\n        if (now != last) {\n            seen++;\n            if (now - last > step) step = now - last;\n            last = now;\n            if (now - t0 >= CHECK_COUNTS) break;\n        }\n        inb(0x80);\n    }\n    ok = n < CHECK_READS && seen >= CHECK_SEEN && step <= CHECK_STEP;\n    rdcv_host->logf(ok || t + 1 < CHECK_TRIES ? RDCV_LOG_INFO : RDCV_LOG_ERR, \"vxd: clock: Get_System_Time checked \"\n                    \"(%u of %u): %u counts, %u values seen, longest step %u, %u reads: %s\\n\", t + 1, CHECK_TRIES, last - t0,\n                    seen, step, n, ok ? \"passed\" : \"failed\");\n    return ok;\n}\nint rdcv_clock_check(void)\n{\n    u32 t;\n    if (!(cpu_flags() & 0x200)) {\n        rdcv_host->logf(RDCV_LOG_ERR, \"vxd: clock: Get_System_Time's check asked with interrupts off: failed\\n\");\n        return 0;\n    }\n    for (t = 0; t < CHECK_TRIES; t++) {\n        if (!check_once(t)) continue;\n        if (rdcv_clock_has_vtd() || sys_rate()) return 1;\n        rdcv_host->logf(t + 1 < CHECK_TRIES ? RDCV_LOG_INFO : RDCV_LOG_ERR, \"vxd: clock: Get_System_Time stood \"\n                        \"still, or stepped other than by 1 or 2 in five windows, while the stalls' rate was taken (%u \"\n                        \"of %u): failed\\n\", t + 1, CHECK_TRIES);\n    }\n    return 0;\n}\n#else\nint rdcv_clock_stands(void)\n{\n    return 0;\n}\nint rdcv_clock_advances(void)\n{\n    return 1;\n}\nint rdcv_clock_check(void)\n{\n    return 1;\n}\n#endif\nvoid rdcv_clock_init(u32 k)\n{\n    kind = k;\n    if (k == RDCV_CLK_VTD) vtd_kept = 1;\n    rdcv_ms();\n}\nint rdcv_clock_has_vtd(void)\n{\n    return kind == RDCV_CLK_VTD || vtd_kept;\n}\nu32 rdcv_clock_kind(void)\n{\n    return kind;\n}\nu32 rdcv_ms(void)\n{\n#ifdef RDCV_WIN3\n    if (kind == RDCV_CLK_SYSTIME) return vmm_system_time();\n#endif\n    return vtd_ms();\n}\nu32 rdcv_clock_read(u32 *part)\n{\n    u32 f, ms;\n#ifdef RDCV_WIN3\n    if (kind == RDCV_CLK_SYSTIME) {\n        *part = 0;\n        return vmm_system_time();\n    }\n#endif\n    f = cpu_save_cli();\n    ms = vtd_ms();\n    *part = rt_frac;\n    cpu_restore(f);\n    return ms;\n}\n\n#define VPICD_STAT_PHYS_REQ     0x40UL\nu32 rdcv_clock_sample(u32 *part, int *held)\n{\n    u32 f = cpu_save_cli(), ms = rdcv_clock_read(part);\n    *held = (vpicd_irq_status(0) & VPICD_STAT_PHYS_REQ) != 0;\n    cpu_restore(f);\n    return ms;\n}\n\nu32 rdcv_fine(void)\n{\n#ifdef RDCV_WIN3\n    if (kind == RDCV_CLK_SYSTIME) return vmm_system_time();\n#endif\n    return vtd_real_time();\n}\nu32 rdcv_fine_per_ms(void)\n{\n    return kind == RDCV_CLK_SYSTIME ? 1 : RT_PER_MS;\n}\nvoid rdcv_udelay(u32 us)\n{\n#ifdef RDCV_WIN3\n    if (!rdcv_clock_has_vtd()) {\n        sys_udelay(us);\n        return;\n    }\n#endif\n    vtd_udelay(us);\n}\nvoid rdcv_step(void)\n{\n#ifdef RDCV_WIN3\n    if (!rdcv_clock_has_vtd()) {\n        sys_step();\n        return;\n    }\n#endif\n    vtd_udelay(50);\n}\n#define TSC_CAL_COUNTS      11933UL\n#define TSC_CAL_MS          10UL\nvoid rdcv_tsc_take(int quiet)\n{\n    u32 f, a[2], b[2], lo, hi;\n    tsc_pm = 0;\n#ifdef RDCV_WIN3\n    if (!rdcv_clock_has_vtd()) return;\n#endif\n    if (!rdcv_clock_has_vtd() || !(cpu_id_flip() & 0x200000UL) || !(cpu_id1_edx() & 0x10UL)) {\n        if (!quiet) rdcv_log(\"vxd: clock: no time-stamp counter: the waits read the clock alone\\n\");\n        return;\n    }\n    f = cpu_save_cli();\n    cpu_tsc(a);\n    vtd_counts(TSC_CAL_COUNTS);\n    cpu_tsc(b);\n    cpu_restore(f);\n    lo = b[0] - a[0];\n    hi = b[1] - a[1] - (b[0] < a[0] ? 1 : 0);\n    if (hi != 0 || lo < TSC_CAL_MS) {\n        rdcv_host->logf(RDCV_LOG_ERR, \"vxd: clock: the time-stamp counter's rate not taken (%x:%08x ticks in 10 ms): \"\n                        \"the waits read the clock alone\\n\", hi, lo);\n        return;\n    }\n    tsc_pm = lo / TSC_CAL_MS + (lo % TSC_CAL_MS != 0);\n    tsc_pm += tsc_pm / 512 + 1;\n    if (!quiet)\n        rdcv_host->logf(RDCV_LOG_INFO, \"vxd: clock: the time-stamp counter, %u ticks a millisecond, confirms the \"\n                        \"waits\\n\", tsc_pm);\n}\nvoid rdcv_tsc_drop(void)\n{\n    tsc_pm = 0;\n}\nu32 rdcv_tsc_per_ms(void)\n{\n    return tsc_pm;\n}\nu32 rdcv_tsc_ms(u32 *t, u32 *rem)\n{\n    u32 now[2], lo, hi, r = 0, q = 0, over = 0, i;\n    cpu_tsc(now);\n    lo = now[0] - t[0];\n    hi = now[1] - t[1] - (now[0] < t[0] ? 1 : 0);\n    t[0] = now[0];\n    t[1] = now[1];\n    lo += *rem;\n    if (lo < *rem) hi++;\n    for (i = 0; i < 64; i++) {\n        r = (r << 1) | (hi >> 31);\n        hi = (hi << 1) | (lo >> 31);\n        lo <<= 1;\n        over |= q >> 31;\n        q <<= 1;\n        if (r >= tsc_pm) {\n            r -= tsc_pm;\n            q |= 1;\n        }\n    }\n    *rem = r;\n    return over ? 0xFFFFFFFFUL : q;\n}",
+      "reason": "written new (record 0035, section 3.3; rdc-usb-dos's record 0010, section 6.2): Get_System_Time's clock with RDCV_WIN3, its stall rounded up to whole milliseconds plus two, as the check allows steps of 2, each read taken with whether the timer's interrupt stood requested (rdcv_clock_sample) and the interval from a read that found it standing not counted, its loop bounded in reads (question 1209, task 8.5: the stall was plus one, short on a count that steps by 2, and counted what a count held back caught up by), a wait's step until the count changes, port 80h reads with interrupts off, counted and logged once, rdcv_clock_stands (the count standing still with interrupts off, so that a wait counts its own steps (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end)), the test of whether the count advances and the check of 100 counts, 95 values, no step above 2; the dispatch by the clock chosen; the first read of the clock at the start (usb_start's rdcu_ms()) made by rdcv_clock_init; with question 940, rdcv_clock_sample: the count read with whether the timer's interrupt stood requested (VPICD_Get_IRQ_Complete_Status, VPICD_Stat_Phys_Req); with question 1259, Get_System_Time taken as standing still with interrupts off only where VTD is not there, the stall and the step made on VTD's forward steps wherever VTD is there (rdcv_clock_has_vtd, VTD kept once chosen); with question 1260, the check made up to three times, each try logged; with question 1258, the time-stamp counter's rate taken against VTD's forward steps (rdcv_tsc_take) and its milliseconds (rdcv_tsc_ms); with question 1302, below VMM 3.0Ah Get_System_Time no longer taken as standing still with interrupts off nor read by a stall: the rates taken after a passing check over two windows of 100 of its counts less three with interrupts on, a window with a change other than a step of 1 or 2 dropped, at most six begun for the two, the larger of each rate kept (sys_rate, rate_window), port 80h reads doubled and held at 4,000,000 a millisecond, the counter's ticks with its margin; every stall there the counter's ticks in pieces of a millisecond (tsc_udelay) or port 80h reads at the rate (port80_reads), interrupts on or off; the step with interrupts off a stall of 50 us; a try failed when the clock stands still while the rate is taken; rdcv_tsc_take doing nothing below VMM 3.0Ah; and rdcv_tsc_drop, a host's own choice of no counter; the check refused with interrupts off"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        77,
+        77
+      ],
+      "sha1": "c78de45b7dd44a9adbbdbe1666a174499139552f",
+      "kind": "replace",
+      "text": "#include \"rdcvlib.h\"\n#include \"rdcvcpu.h\"\nstatic int kept(u32 bus, u32 dev, u32 fn)\n{\n    return rdcv_host->pci_kept != NULL && rdcv_host->pci_kept(bus, dev, fn);\n}\nu32 rdcv_pci_raw(u32 bus, u32 dev, u32 fn, u32 off)",
+      "linkage": true,
+      "reason": "the helpers' own includes, rdcvlib.h and rdcvcpu.h, in place of the core's usbnt.h and the host's rdcuhost.h (record 0035, section 3: no file of hostlib/vxd includes a header of the core); the host's answer pci_kept called through kept, which allows a host with none; pci_raw made external as rdcv_pci_raw, since the host's devnode walk and EHCI rules read through it (record 0035, section 1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        286,
+        286
+      ],
+      "sha1": "52b877d6871a4204212f34fa8746e2bf40a9b5f7",
+      "kind": "replace",
+      "text": "static u32 pci_addr(u8 Bus, u8 Dev, u8 Fn, u32 Off)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        291,
+        291
+      ],
+      "sha1": "83923a8da923815d1118d7208181169101ec5938",
+      "kind": "replace",
+      "text": "u32 rdcv_pci_read(u8 Bus, u8 Dev, u8 Fn, u32 Off, int Size)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        294,
+        295
+      ],
+      "sha1": "56b9bf7b5643c89c44f8b851dd7954f1584d7017",
+      "kind": "replace",
+      "text": "    if (kept(Bus, Dev, Fn) && Off == 0 && Size == 4) return RDCV_PCI_ID_HIDDEN;\n    if (kept(Bus, Dev, Fn) && !(Off == 0x0E && Size == 1)) v = 0xFFFFFFFFUL;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        310,
+        310
+      ],
+      "sha1": "2850e4b958237887c7fee2b4425e98543d067d90",
+      "kind": "replace",
+      "text": "void rdcv_pci_write(u8 Bus, u8 Dev, u8 Fn, u32 Off, u32 Val, int Size)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        313,
+        313
+      ],
+      "sha1": "0d64f4fc14907281b04d9a21856099f96f0df6da",
+      "kind": "replace",
+      "text": "    if (kept(Bus, Dev, Fn)) return;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        333,
+        333
+      ],
+      "sha1": "043c79e99a9a6508c728d5cb8df62dc94af854f5",
+      "kind": "replace",
+      "text": "int rdcv_pci_bm_off(u8 Bus, u8 Dev, u8 Fn)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        336,
+        341
+      ],
+      "sha1": "402e7d4395edec2d37db5a3a018c9bb4b3ae4e0c",
+      "kind": "replace",
+      "text": "    if (kept(Bus, Dev, Fn)) return 0;\n    cmd = rdcv_pci_read(Bus, Dev, Fn, 4, 2);\n    if (cmd != 0xFFFFUL) rdcv_pci_write(Bus, Dev, Fn, 4, cmd & ~4UL, 2);\n    now = rdcv_pci_read(Bus, Dev, Fn, 4, 2);\n    rdcv_host->logf(RDCV_LOG_INFO, \"vxd: %02x:%02x.%u: bus mastering off: PCI command %04x, now %04x\\n\", Bus, Dev, Fn, cmd, now);\n    return (now == 0xFFFFUL || !(now & 4)) ? 1 : 0;",
+      "reason": "the fence: the host's kept function through kept, the reads and writes the helpers' rdcv_pci_read and rdcv_pci_write, its log through the host's logf (UsbLog's text unchanged), and 1 or 0 in place of the seam's TRUE and FALSE"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuos.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        342
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "static u32 probed;\nint rdcv_pci_probe(void)\n{\n    if (probed) return probed == 1;",
+      "reason": "the probe of mechanism #1 made a function, rdcv_pci_probe, made once and its answer kept, so that a host whose walk needs it first can call it before rdcv_prepare, which takes the same answer (record 0035, section 3.10)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        668
+      ],
+      "sha1": "1d3209a37e87dd57dd256a963b8c39edf1ddbe07",
+      "text": "            probed = 2;\n            return 0;",
+      "reason": "the probe's answer when the enable bit does not hold: absent, kept, 0 returned; the host keeps its own message and return (rdcuvxd.c 669-670, the host's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvpci.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        672
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "    probed = 1;\n    return 1;\n}",
+      "reason": "the probe's answer when the bit holds: present, kept, 1 returned"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        25,
+        25
+      ],
+      "sha1": "c3cd8b9fd4444e2c974f64700ca4bd003721cd70",
+      "kind": "replace",
+      "text": "#include \"rdcvlib.h\"\n#include \"rdcvcpu.h\"",
+      "reason": "the helpers' own includes, rdcvlib.h and rdcvcpu.h, in place of the core's usbnt.h and the host's rdcuhost.h (record 0035, section 3: no file of hostlib/vxd includes a header of the core); the heap's part is the host's figure (RDCV_HOST.heap_part), so its constant goes"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        41,
+        41
+      ],
+      "sha1": "abb3cf576edd7dad3f7f9b211dcadd826fa50e49",
+      "kind": "replace",
+      "text": "void rdcv_heap_init(u32 pool_lin, u32 pool_phys, u32 pool_size)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        43,
+        43
+      ],
+      "sha1": "45c4e8828d5256ee2e33333e231f6ea1072f1643",
+      "kind": "replace",
+      "text": "    u32 heap = rdcv_host->heap_part;",
+      "reason": "the heap's part the host's figure, RDCV_HOST.heap_part (64 KB for RDCUHCD.VXD; record 0035, section 1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        55,
+        56
+      ],
+      "sha1": "daacff59fd1181d321a7d5d08289e144283576af",
+      "kind": "replace",
+      "text": "    rdcv_stats.heap_size = heap;\n    rdcv_stats.dma_pages = (dma_hi - dma_lo) / 4096;\n}\nvoid rdcv_heap_drop(void)\n{\n    heap_free = NULL;\n    heap_lo = heap_hi = 0;\n    dma_lo = dma_next = dma_hi = 0;\n    rdcv_stats.heap_size = 0;\n    rdcv_stats.dma_pages = 0;",
+      "reason": "the counters rdcv_stats; and rdcv_heap_drop written new, the pool forgotten when a failed arm gives it back, so that nothing is handed out of it (record 0035, section 3.10)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        66,
+        66
+      ],
+      "sha1": "cd416237713da18e4b15f936257e0ee9cbe9b1fe",
+      "kind": "replace",
+      "text": "void *rdcv_alloc(u32 Size)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        86,
+        88
+      ],
+      "sha1": "0b8d67a0e9b1d3b292eb48b492aaaec885a977ee",
+      "kind": "replace",
+      "text": "        rdcv_stats.heap_used += b->size;\n        if (rdcv_stats.heap_used > rdcv_stats.heap_peak) rdcv_stats.heap_peak = rdcv_stats.heap_used;\n        rdcv_stats.allocs++;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        91,
+        91
+      ],
+      "sha1": "6805639f4b8ddff2a6511c8f12dbe0ee429621a1",
+      "kind": "replace",
+      "text": "    rdcv_log(\"vxd: OsAlloc: the heap is full\\n\");",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        95,
+        95
+      ],
+      "sha1": "f21c94d99ef6897856c89eba0749f32a9e596024",
+      "kind": "replace",
+      "text": "void rdcv_free(void *Ptr)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        101,
+        101
+      ],
+      "sha1": "91a1dfbc1065b02d091d96023fcc3664ff4d6cf7",
+      "kind": "replace",
+      "text": "        rdcv_host->logf(RDCV_LOG_ERR, \"vxd: OsFree: not a block of the heap: %08x\\n\", (u32)Ptr);",
+      "reason": "the log through the host's logf, UsbLog's text unchanged (record 0035, section 3.1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        104,
+        105
+      ],
+      "sha1": "dd84a1da0aef159e2e733c574a9e07b600cbf0eb",
+      "kind": "replace",
+      "text": "    rdcv_stats.heap_used -= b->size;\n    rdcv_stats.frees++;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        128,
+        128
+      ],
+      "sha1": "ab08aac7129dd3f30a21a73213c7d074d41312c6",
+      "kind": "replace",
+      "text": "void *rdcv_dma_alloc(u32 Size, u32 *Phys)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        132,
+        132
+      ],
+      "sha1": "c67bfb94be40fbc98768ddd56c0303d69e445a4a",
+      "kind": "replace",
+      "text": "        rdcv_log(\"vxd: OsDmaAlloc: no pages left\\n\");",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvheap.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        138,
+        138
+      ],
+      "sha1": "6098befbb531b2560c3e3ef11597351e91732507",
+      "kind": "replace",
+      "text": "    rdcv_stats.dma_used += n / 4096;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        356,
+        356
+      ],
+      "sha1": "32fbe687a41a56a76ca0ac0857d4889465271774",
+      "kind": "delete",
+      "reason": "the pool's statics written again with the pool's handle beside them, at the file's head"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        678,
+        679
+      ],
+      "sha1": "4ddd20b83834dc4a48f79a1a60c9a9ba0e6d922f",
+      "kind": "replace",
+      "text": "#include \"rdcvlib.h\"\n#include \"rdcvcpu.h\"\nstatic u32 state;\nstatic u32 pool_phys, pool_lin, pool_pages, pool_handle;\nstatic u32 check_left;\nstatic struct {\n    u32 phys, len, lin;\n} win[RDCV_WINDOWS_MAX];\nstatic u32 nwin;\nvoid rdcv_init(const RDCV_HOST *host)\n{\n    rdcv_exec_init(host);\n    rdcv_com_port = (u16)host->com_port;\n    state = RDCV_S_INIT;\n}\nu32 rdcv_state(void)\n{\n    return state;\n}\nvoid rdcv_pool(u32 *pages, u32 *phys, u32 *lin)\n{\n    *pages = pool_pages;\n    *phys = pool_phys;\n    *lin = pool_lin;\n}\nstatic void map_windows(void)\n{\n    u32 i, lin;\n    for (i = 0; i < nwin; i++) {\n        lin = vmm_map_phys(win[i].phys, win[i].len);\n        if (lin == 0xFFFFFFFFUL || lin == 0) {\n            rdcv_host->logf(RDCV_LOG_ERR, \"vxd: registers at physical %08x (%u bytes): _MapPhysToLinear refused \"\n                            \"(%08x)\\n\", win[i].phys, win[i].len, lin);\n            lin = 0;\n        } else {\n            rdcv_host->logf(RDCV_LOG_INFO, \"vxd: registers at physical %08x (%u bytes) mapped ahead at linear \"\n                            \"%08x\\n\", win[i].phys, win[i].len, lin);\n        }\n        win[i].lin = lin;\n    }\n}\nint rdcv_map_ahead(u32 phys, u32 len)\n{\n    if (state != RDCV_S_INIT || nwin >= RDCV_WINDOWS_MAX) {\n        rdcv_host->logf(RDCV_LOG_ERR, \"vxd: registers at physical %08x (%u bytes): %s\\n\", phys, len,\n                        state != RDCV_S_INIT ? \"too late to map ahead\" : \"the table of windows is full\");\n        return 0;\n    }\n    win[nwin].phys = phys;\n    win[nwin].len = len;\n    win[nwin].lin = 0;\n    nwin++;\n    return 1;\n}\nint rdcv_prepare(void)\n{\n    u32 i, pages = 0, h = 0, phys = 0, lin = 0, ver, k = RDCV_CLK_VTD;\n    if (state != RDCV_S_INIT) return RDCV_ERR_STATE;\n    state = RDCV_S_FAILED;\n    if (rdcv_host->clock == RDCV_CLOCK_AUTO) {\n        ver = vmm_version();\n        if (ver < 0x030A) {\n#ifdef RDCV_WIN3\n            k = RDCV_CLK_SYSTIME;\n#else\n            rdcv_host->logf(RDCV_LOG_ERR, \"vxd: clock: VMM %x.%02x has no VTD_Get_Real_Time, and this build has \"\n                            \"no other clock\\n\", (ver >> 8) & 0xFF, ver & 0xFF);\n            return RDCV_ERR_CLOCK;\n#endif\n        }\n        rdcv_host->logf(RDCV_LOG_INFO, \"vxd: clock: VMM %x.%02x: %s\\n\", (ver >> 8) & 0xFF, ver & 0xFF,\n                        k == RDCV_CLK_SYSTIME ? \"Get_System_Time, 1 count a millisecond\"\n                                              : \"VTD_Get_Real_Time, 1,193 counts a millisecond\");\n    }\n    rdcv_clock_init(k);\n    rdcv_tsc_take(rdcv_host->clock != RDCV_CLOCK_AUTO);\n    if (!rdcv_pci_probe()) return RDCV_ERR_NOPCI;\n    check_left = 0;\n    if (k == RDCV_CLK_SYSTIME) {\n        if (rdcv_clock_advances() && (cpu_flags() & 0x200)) {\n            if (!rdcv_clock_check()) return RDCV_ERR_CLOCK;\n        } else {\n            check_left = 1;\n            rdcv_log((cpu_flags() & 0x200) ? \"vxd: clock: Get_System_Time stands still here: its check left to the arm\\n\"\n                                           : \"vxd: clock: interrupts off here: Get_System_Time's check left to the arm\\n\");\n        }\n    }\n    for (i = 0; i < RDCV_LADDER_MAX && rdcv_host->ladder[i] != 0; i++) {\n        pages = rdcv_host->ladder[i];\n        h = vmm_page_alloc(pages, 0, rdcv_host->max_phys_page, 0x02 | 0x04 | 0x08, &phys, &lin);",
+      "reason": "written new (record 0035, sections 3.3, 3.6 and 3.10): the helpers' state, the pool's statics with its handle, the windows mapped ahead, rdcv_init, rdcv_state, rdcv_pool, map_windows and rdcv_map_ahead; rdcv_prepare's head: the clock chosen from Get_VMM_Version and logged unless the host forces VTD, the probe, the Windows 3.0 check where the count advances or left to the arm; the ladder's loop over the host's rungs (RDCV_HOST.ladder, 128, 64, 32 pages for RDCUHCD.VXD) and the host's highest page (max_phys_page, 0FFFFFh), in place of the constant rungs and page; with question 1258, the time-stamp counter's rate taken after the clock is chosen, quiet where the host forces VTD; with question 1302, the check made at the prepare only where interrupts are on, else left to the arm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        682,
+        682
+      ],
+      "sha1": "35dc69f152e51a9f8584c3877fe74237a8603c6c",
+      "kind": "delete",
+      "reason": "the failure's block opened here closes on one line below"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        684,
+        685
+      ],
+      "sha1": "ff39a57d2ce7f55b79fda3ad838a16d53c8751cc",
+      "kind": "replace",
+      "text": "    if (!h || !lin) return RDCV_ERR_NOPOOL;\n    pool_handle = h;",
+      "reason": "no pool: RDCV_ERR_NOPOOL returned for the host to log its own message (rdcuvxd.c 683, the host's); the handle kept for the pool's return on a failed arm (record 0035, section 3.10)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        689,
+        689
+      ],
+      "sha1": "1369d7cf71e5c7c3d9647dd38b337ea1633bb315",
+      "kind": "delete",
+      "reason": "rdcu_os_init's call written again as rdcv_heap_init with the windows mapped ahead after it"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        350,
+        350
+      ],
+      "sha1": "aa9f7551d542fac10f9ac2f961e63cf7c1de53da",
+      "kind": "replace",
+      "text": "    rdcv_heap_init(lin, phys, pages * 4096UL);\n    if (rdcv_host->map_ahead && !check_left) map_windows();\n    state = RDCV_S_PREPARED;\n    return RDCV_OK;\n}\nint rdcv_arm(void)",
+      "reason": "written new (record 0035, sections 3.8 to 3.10): the pool's heap started, the windows mapped ahead unless the Windows 3.0 check is left (question 79 (a)), PREPARED; rdcv_arm (the check if left, the pool given back once with _PageFree on its failure, the windows then mapped, the time-out armed through rdcv_exec_arm), rdcv_stop (admission closed, the handles cancelled, the drain's answer) and rdcv_map's head; the window on demand (OsMapMmio) becomes rdcv_map, answering from the table where the host maps ahead (record 0035, section 3.6)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        352,
+        353
+      ],
+      "sha1": "2731ed546e017084281ee3adfb6c40335287175b",
+      "kind": "replace",
+      "text": "    if (state != RDCV_S_PREPARED) return RDCV_ERR_STATE;\n    if (check_left) {\n        check_left = 0;\n        if (!rdcv_clock_check()) {\n#ifdef RDCV_WIN3\n            vmm_page_free(pool_handle);\n#endif\n            rdcv_heap_drop();\n            rdcv_host->logf(RDCV_LOG_ERR, \"vxd: clock: the check failed at the arm: the pool of %u pages given \"\n                            \"back, nothing armed\\n\", pool_pages);\n            pool_handle = pool_phys = pool_lin = pool_pages = 0;\n            state = RDCV_S_FAILED;\n            return RDCV_ERR_CLOCK;\n        }\n        if (rdcv_host->map_ahead) map_windows();\n    }\n    rdcv_exec_arm();\n    state = RDCV_S_ARMED;\n    return RDCV_OK;\n}\nint rdcv_stop(void)\n{\n    int r;\n    if (state != RDCV_S_ARMED) return RDCV_ERR_STATE;\n    state = RDCV_S_STOPPED;\n    r = rdcv_exec_stop();\n    if (r != RDCV_OK)\n        rdcv_host->logf(RDCV_LOG_ERR, \"vxd: stop: a callback of the helpers is still active: nothing may be \"\n                        \"given back\\n\");\n    return r;\n}\nvoid *rdcv_map(u32 Phys, u32 Len)\n{\n    u32 lin, i;\n    if (rdcv_host->map_ahead) {\n        for (i = 0; i < nwin; i++)\n            if (win[i].lin != 0 && Phys >= win[i].phys && Phys - win[i].phys <= win[i].len &&\n                Len <= win[i].len - (Phys - win[i].phys))\n                return (void *)(win[i].lin + (Phys - win[i].phys));\n        rdcv_host->logf(RDCV_LOG_ERR, \"vxd: registers at physical %08x (%u bytes): not a window mapped ahead\\n\",\n                        Phys, Len);\n        return NULL;\n    }",
+      "reason": "the window on demand: the core's bus argument gone (OsMapMmio ignored it) and the table's lookup before it, where the host maps ahead (record 0035, section 3.6)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        356,
+        356
+      ],
+      "sha1": "5dec20ed818f0725cfbca0043e789fad87504067",
+      "kind": "replace",
+      "text": "        rdcv_host->logf(RDCV_LOG_ERR, \"vxd: OsMapMmio %08x (%u bytes): _MapPhysToLinear refused (%08x)\\n\", Phys, Len, lin);",
+      "reason": "the log through the host's logf, UsbLog's text unchanged (record 0035, section 3.1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvmm.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        359,
+        359
+      ],
+      "sha1": "a56332329e90d0f342c1f34bafdbe9bef28d0273",
+      "kind": "replace",
+      "text": "    rdcv_host->logf(RDCV_LOG_INFO, \"vxd: registers at physical %08x (%u bytes) mapped at linear %08x\\n\", Phys, Len, lin);",
+      "reason": "the log through the host's logf, UsbLog's text unchanged (record 0035, section 3.1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        17,
+        17
+      ],
+      "sha1": "3b2c16ef993e8f345b892614b2ef8a19e558f55d",
+      "kind": "replace",
+      "text": "#include \"rdcvlib.h\"\n#include \"rdcvcpu.h\"\nRDCV_STATS rdcv_stats;\nconst RDCV_HOST *rdcv_host;",
+      "reason": "the helpers' own includes, rdcvlib.h and rdcvcpu.h, in place of the core's usbnt.h and the host's rdcuhost.h (record 0035, section 3: no file of hostlib/vxd includes a header of the core); the counters' definition RDCV_STATS rdcv_stats, and the host's table kept by the helpers (rdcv_host)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        173,
+        173
+      ],
+      "sha1": "c1f7a5c3bd27a24b53423eebadf561c542338f85",
+      "kind": "replace",
+      "text": "u32 rdcv_lock(void)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        177,
+        177
+      ],
+      "sha1": "c8ac87fef86d69406db2b9a2347a065d05c69ead",
+      "kind": "replace",
+      "text": "    if (lock_depth > rdcv_stats.lock_max) rdcv_stats.lock_max = lock_depth;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        181,
+        181
+      ],
+      "sha1": "bd41b93b3fe8e28d085453c85feba358e211821e",
+      "kind": "replace",
+      "text": "void rdcv_unlock(u32 Irql)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        192,
+        194
+      ],
+      "sha1": "62a9b9cac85302a27c519094def55e9fb97d8043",
+      "kind": "replace",
+      "text": "#define REV(e) ((RDCV_EVENT *)(e))\nvoid rdcv_event_init(RDCV_EVENT *Ev)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        199,
+        199
+      ],
+      "sha1": "8804f98b6d3abd741438a4ae9624f4ef40e3007e",
+      "kind": "replace",
+      "text": "void rdcv_event_set(RDCV_EVENT *Ev)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        204,
+        204
+      ],
+      "sha1": "b9d6622a09fbedcae9264ba0776f38ddfc6b7881",
+      "kind": "replace",
+      "text": "void rdcv_event_reset(RDCV_EVENT *Ev)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        209,
+        209
+      ],
+      "sha1": "4d74e8e8247535fe94fe01b48fff58ea2ff5bc57",
+      "kind": "replace",
+      "text": "int rdcv_signalled(void *ev)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        221
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "#define VTD_UNIT        500\n#define VTD_MS          596591UL\n#define VTD_SHORT       91UL\n\ntypedef struct {\n    u32 last, frac;\n    u32 ms;\n    s32 rem;\n    u32 part;\n    u32 stood_ms, stood_us;\n    int held;\n    u32 tsc[2], tsc_rem, tsc_ms;\n    int tsc_late;\n} SPAN;\n\nstatic void span_start(SPAN *s)\n{\n    s->last = rdcv_clock_sample(&s->frac, &s->held);\n    s->ms = s->stood_ms = s->stood_us = 0;\n    s->rem = rdcv_clock_kind() == RDCV_CLK_SYSTIME ? 0 : -VTD_UNIT;\n    s->part = rdcv_clock_kind() == RDCV_CLK_SYSTIME ? 2 : 0;\n    s->tsc_rem = s->tsc_ms = 0;\n    s->tsc_late = 0;\n    if (rdcv_tsc_per_ms() != 0) cpu_tsc(s->tsc);\n}\nstatic int span_confirmed(SPAN *s, u32 ms)\n{\n    u32 d;\n    if (rdcv_tsc_per_ms() == 0) return 1;\n    d = rdcv_tsc_ms(s->tsc, &s->tsc_rem);\n    s->tsc_ms = d > 0xFFFFFFFFUL - s->tsc_ms ? 0xFFFFFFFFUL : s->tsc_ms + d;\n    if (s->tsc_ms >= ms) return 1;\n    if (!s->tsc_late) rdcv_stats.tsc_held++;\n    s->tsc_late = 1;\n    return 0;\n}\n\nstatic u32 span_read(SPAN *s)\n{\n    int held, was = s->held;\n    u32 frac, now = rdcv_clock_sample(&frac, &held), d = now - s->last, off;\n    s->last = now;\n    s->held = held;\n    if (was) {\n        s->frac = frac;\n        d = 0;\n    } else if (rdcv_clock_kind() == RDCV_CLK_SYSTIME) {\n        if ((s32)d < 0) d = 0;\n        off = d < s->part ? d : s->part;\n        s->part -= off;\n        d -= off;\n    } else {\n        s->rem += ((s32)frac - (s32)s->frac) * VTD_UNIT - (s32)(d % VTD_MS * VTD_SHORT);\n        s->frac = frac;\n        d -= d / VTD_MS * VTD_SHORT;\n        if (s->rem < 0) {\n            off = ((u32)-s->rem + VTD_MS - 1) / VTD_MS;\n            if (off > d) off = d;\n            d -= off;\n            s->rem += (s32)(off * VTD_MS);\n        } else if (s->rem >= (s32)VTD_MS) {\n            d += (u32)s->rem / VTD_MS;\n            s->rem = (s32)((u32)s->rem % VTD_MS);\n        }\n    }\n    s->ms = d > 0xFFFFFFFFUL - s->ms ? 0xFFFFFFFFUL : s->ms + d;\n    return s->ms > s->stood_ms ? s->ms : s->stood_ms;\n}\n\n#define HELD_STEP_COUNTS    61\nstatic void span_held_step(void)\n{\n    u32 f = cpu_save_cli(), got = 0, last = vtd_real_time(), now, d;\n    while (got < HELD_STEP_COUNTS) {\n        now = vtd_real_time();\n        d = now - last;\n        if ((s32)d > 0) got += d;\n        last = now;\n    }\n    cpu_restore(f);\n}\n\nstatic void span_step(SPAN *s)\n{\n    int vtd_held = s->held && rdcv_clock_has_vtd();\n    int stands = rdcv_clock_stands() || vtd_held;\n    if (vtd_held) {\n        span_held_step();\n    } else {\n        rdcv_step();\n    }\n    if (stands) {\n        s->stood_us += 50;\n        if (s->stood_us >= 1000) {\n            s->stood_us -= 1000;\n            if (s->stood_ms != 0xFFFFFFFFUL) s->stood_ms++;\n        }\n    }\n}\n\nstatic u32 span_park_end(const SPAN *s, u32 ms)\n{\n    u32 left, more = s->part;\n    if (s->tsc_late) {\n        left = ms - s->tsc_ms;\n        if (left > 0x7FFFFFFFUL - 1) left = 0x7FFFFFFFUL - 1;\n        return rdcv_ms() + left + 1;\n    }\n    left = ms - s->ms;\n    if (rdcv_clock_kind() != RDCV_CLK_SYSTIME)\n        more = left / (VTD_MS - VTD_SHORT) * VTD_SHORT + left % (VTD_MS - VTD_SHORT) * VTD_SHORT / (VTD_MS - VTD_SHORT) + 1;\n    if (left > 0x7FFFFFFFUL - more) left = 0x7FFFFFFFUL - more;\n    return s->last + left + more;\n}",
+      "reason": "written new: the span a wait reads its time from (SPAN, span_start, span_read, span_step, span_park_end), shared with rdcv_pump_until; the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early); a park's end at most 7FFFFFFFh ms ahead, the most the pump's signed comparison holds, a wait resumed before its length has passed parking again; on VTD the span read in VTD's counts (rdcv_clock_read), the count in progress at the start taken off, and turned into milliseconds at 1,193,182 counts a second, not at rdcv_ms's 1,193 a millisecond, a park's end further by the difference; on Get_System_Time, whose check allows steps of 2, two counts taken off as the count first passes them (task 8.5, question 430: the timing defect of question 222, kept by the move, corrected; RDCUHCD.VXD's waits, moved by rdc-usb-windows's step 2d, end up to a millisecond later than its own, and for long waits by the rates' difference, a changed operation this edit explains); with question 940, each read taken with whether the timer's interrupt stood requested (rdcv_clock_sample), the interval from a read that found it standing not counted, and on VTD a step then made with interrupts off, of 61 counts (60 with question 940, one more with question 1209 for the count in progress at its first read) summed from the count's forward steps (span_held_step), and counted as the clock standing still; with question 1258, the time-stamp counter read from the span's start and a wait ended only once it too shows the length (span_confirmed), one that it holds back parking or stepping on by what it lacks (span_park_end), counted in tsc_held; with question 1302, on Get_System_Time a count that went back counted as no time"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        222,
+        222
+      ],
+      "sha1": "ecb2f3296c426d9dbc302c3e5c708a6a1cc47758",
+      "kind": "replace",
+      "text": "static int wait_until(u32 ms, RDCV_EVENT *ev)",
+      "reason": "the wait given its length, not a deadline (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early)); the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        224,
+        224
+      ],
+      "sha1": "248a37437735d63879b3235516d0db42aca375d2",
+      "kind": "replace",
+      "text": "    int parkable = rdcv_on_work_stack() && lock_depth == 0;",
+      "reason": "the name rdcv_on_work_stack"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        226,
+        226
+      ],
+      "sha1": "84575bf94276c8feffc801a2773dd468c9727f8e",
+      "kind": "replace",
+      "text": "    SPAN s;\n    span_start(&s);",
+      "reason": "the clock's last read kept in the span in place of now, and the span started (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early))"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        228,
+        228
+      ],
+      "sha1": "704ef6797ea76d391a55ac89992ca5220ceb0315",
+      "kind": "replace",
+      "text": "        rdcv_stats.breaches++;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        231,
+        231
+      ],
+      "sha1": "1abd3270ac641f1a89a5f1685049822387d2d479",
+      "kind": "replace",
+      "text": "            rdcv_log(lock_depth ? \"vxd: a wait with the lock held: served inline\\n\"",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        237,
+        238
+      ],
+      "sha1": "5a028ff33803ffba210115dc75728a014715e209",
+      "kind": "replace",
+      "text": "        if (span_read(&s) >= ms && span_confirmed(&s, ms)) break;",
+      "reason": "the wait ends once its span has reached its length (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early)); with question 1259, the step counted while the timer's request stands made on VTD's counts wherever VTD is there, whichever clock"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        239,
+        240
+      ],
+      "sha1": "c383d29ff66af8101d56e5c39a585925e4e257ea",
+      "kind": "replace",
+      "text": "        if (parkable && rdcv_budget_spent()) {\n            if (!parked) rdcv_stats.parks++;",
+      "reason": "the budget's test rdcv_budget_spent and the counters rdcv_stats"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        242,
+        242
+      ],
+      "sha1": "b5ae72c733fda17e973be874850b49a455de06dd",
+      "kind": "replace",
+      "text": "            rdcv_park(span_park_end(&s, ms), ev);",
+      "reason": "the park's end from the span, at most 7FFFFFFFh ms ahead, the most the pump's signed comparison holds (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early))"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        245,
+        245
+      ],
+      "sha1": "4e7edbe1a0859fad6c33ac4610f9e3e5b7de61ca",
+      "kind": "replace",
+      "text": "        rdcv_inline_poll();",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        247,
+        248
+      ],
+      "sha1": "99b2aea79df26e49d5f4c2b35a6ab65635572af3",
+      "kind": "replace",
+      "text": "        rdcv_stats.stalls++;\n        span_step(&s);",
+      "reason": "the counters rdcv_stats; a wait's step rdcv_step, VTD's 50 us stall as before and Get_System_Time's step until its count changes (record 0035, section 3.3), made by span_step, which counts it where the clock stands still (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early))"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        252,
+        252
+      ],
+      "sha1": "4e7edbe1a0859fad6c33ac4610f9e3e5b7de61ca",
+      "kind": "replace",
+      "text": "        rdcv_inline_poll();",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        255,
+        255
+      ],
+      "sha1": "c232ed37ce374fa3be66491f82cf281188080251",
+      "kind": "replace",
+      "text": "    if (parked && s.ms >= ms && s.ms - ms > rdcv_stats.late_max) rdcv_stats.late_max = s.ms - ms;",
+      "reason": "the lateness read from the span, the clock's part only (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early)); the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        259,
+        259
+      ],
+      "sha1": "4fd8d1b40bbd77dfc3628d5b1fb4f9018232b1ba",
+      "kind": "replace",
+      "text": "void rdcv_sleep(u32 Ms)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        261,
+        261
+      ],
+      "sha1": "4a40a718f8dd368662bc0c2d40d87fe863ba3070",
+      "kind": "replace",
+      "text": "    wait_until(Ms, NULL);",
+      "reason": "the wait given its length, not a deadline (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early))"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        264,
+        264
+      ],
+      "sha1": "d07d2f8b29bfe4e4397402ea360583db6e9e2a97",
+      "kind": "replace",
+      "text": "int rdcv_wait(RDCV_EVENT *Ev, u32 TimeoutMs)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        266,
+        266
+      ],
+      "sha1": "9646383e769b26ed9269670b1670f31b8ba1cbdc",
+      "kind": "replace",
+      "text": "    return wait_until(TimeoutMs, REV(Ev));",
+      "reason": "the event wait answers int, not the seam's BOOLEAN cast; the wait given its length, not a deadline (the time a wait has taken read as a span, not against a deadline: the clock's milliseconds summed from each read's difference and held at 0FFFFFFFFh, so that no length of the u32 range wraps, and the steps made while the clock stood still (rdcv_clock_stands: Get_System_Time with interrupts off) counted apart in whole milliseconds, so that no product in microseconds overflows (with interrupts off that count stands still, so a wait made with the lock held would otherwise never end; and a length taken in microseconds, or a deadline compared signed, would end a wait of 4294968 ms or of 80000000h ms and more early))"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuos.c",
+      "lines": [
+        269,
+        272
+      ],
+      "sha1": "3196c0a83d80d47e6a2b8ea5e78f2d0ce5b90c82",
+      "kind": "delete",
+      "reason": "OsWakeWorker written again as rdcv_wake among the worker's functions below"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        329,
+        329
+      ],
+      "sha1": "56107ece49d6eb8a8baa47f76693fac8336362a9",
+      "kind": "delete",
+      "reason": "the work stack is the host's (RDCV_HOST.stack and stack_dwords: 16 KB for RDCUHCD.VXD; record 0035, section 1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        332,
+        334
+      ],
+      "sha1": "43d626c24634c153fc8601b7345c7ca869e71775",
+      "kind": "delete",
+      "reason": "the budget, the pass and the period are the host's figures (RDCV_HOST.budget_ms, pass_ms, period_ms: 2, 100 and 10 for RDCUHCD.VXD; record 0035, section 1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        338,
+        338
+      ],
+      "sha1": "0566ea41a6d40b8c9ed186552c4ff6b47283603e",
+      "kind": "delete",
+      "reason": "the work stack is the host's (RDCV_HOST.stack)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        353,
+        354
+      ],
+      "sha1": "2b447c234b813919f4328415e8b058c06116777e",
+      "kind": "replace",
+      "text": "static volatile u32 rdcv_work_wake;\nstatic u32 ready, in_poll, polls, poll_max, last_poll_ms;",
+      "reason": "the wake flag static, set by rdcv_wake; the host's flags usb_inited and usb_none become ready, which the host raises with rdcv_deferred_ready once there is something to run, its devices_seen the counters' devices (record 0035, section 3.1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        355
+      ],
+      "sha1": "ba372f9d2a0137888a717328692d85c4f52f6ff0",
+      "text": "static u32 budget_fine;\nstatic u32 busy, owed, sync_held, active;\n#define SLOT_OPEN           0\n#define SLOT_PENDING        1\n#define SLOT_CLOSED         2\nstatic struct {\n    u32 state;\n    u32 due;\n} slot[RDCV_DEFER_SLOTS];\nstatic u32 defer_handle, defer_for;",
+      "reason": "written new (record 0035, sections 3.8 and 3.9): the budget in the clock's counts, the pump's guard (busy, owed, sync_held, active) and the deadline slots with the one deadline time-out"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        362,
+        363
+      ],
+      "sha1": "4226e431e58b05bb44af12a424aa8e481be6e245",
+      "kind": "replace",
+      "text": "        if (rdcv_host->stack[i] != WORK_FILL) {\n            if (!w.canary_bad) rdcv_log(\"vxd: work: the work stack's bottom was written: overflow\\n\");",
+      "reason": "the work stack the host's (RDCV_HOST.stack); the log rdcv_log"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        369,
+        369
+      ],
+      "sha1": "d471490de5780a22407f6b162931663d4788ec0a",
+      "kind": "replace",
+      "text": "int rdcv_on_work_stack(void)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        372,
+        372
+      ],
+      "sha1": "243c2186fdacbe965994ac47dafd65d674fd9b6b",
+      "kind": "replace",
+      "text": "    return w.state == W_RUNNING && here >= (u32)rdcv_host->stack &&\n           here < (u32)(rdcv_host->stack + rdcv_host->stack_dwords);",
+      "reason": "the work stack the host's (RDCV_HOST.stack, stack_dwords)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        375,
+        375
+      ],
+      "sha1": "b23629fd5cb3a34188d4892ee3896c27acc86eeb",
+      "kind": "replace",
+      "text": "int rdcv_budget_spent(void)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        377,
+        377
+      ],
+      "sha1": "1fe2ec7c80c50e223559245dc03f95f664df9dc1",
+      "kind": "replace",
+      "text": "    return rdcv_fine() - w.call_t0 >= budget_fine;",
+      "reason": "the budget measured in the clock chosen (rdcv_fine, VTD's count on Windows 95) against the host's budget in those counts (budget_fine, 2 x 1,193 for RDCUHCD.VXD)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        382,
+        382
+      ],
+      "sha1": "01350f2a2efa6058131a4bcf86c1430c26729a0c",
+      "kind": "replace",
+      "text": "    u32 t = rdcv_fine() - w.run_t0;",
+      "reason": "the run's length in the clock chosen (rdcv_fine, VTD's count on Windows 95)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        387,
+        387
+      ],
+      "sha1": "af0183ffda0587c1151d31098abe693ac7482184",
+      "kind": "replace",
+      "text": "void rdcv_park(u32 not_before, void *ev)",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        395,
+        395
+      ],
+      "sha1": "f781974a3271aff24bc06f45c5836efddd8bc29e",
+      "kind": "replace",
+      "text": "    rdcv_switch(&w.sp, w.core_sp);",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        400,
+        400
+      ],
+      "sha1": "74520cb4f317c91f00c3e888c0c5b2edda6ad6c8",
+      "kind": "replace",
+      "text": "void rdcv_yield(void)",
+      "linkage": true,
+      "reason": "the end of a pass made external as rdcv_yield, which the host's work body calls (record 0035, section 3.2)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        405,
+        405
+      ],
+      "sha1": "f781974a3271aff24bc06f45c5836efddd8bc29e",
+      "kind": "replace",
+      "text": "    rdcv_switch(&w.sp, w.core_sp);",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        409,
+        409
+      ],
+      "sha1": "ec7750bf1f8cd9af15f9947135190b66b7ff83e4",
+      "kind": "replace",
+      "text": "static void defer_due(void);\nvoid rdcv_inline_poll(void)",
+      "reason": "the inline run made to call the deadlines due after the host's inline_poll (record 0035, section 3.9); defer_due declared ahead"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        411,
+        411
+      ],
+      "sha1": "7d9c1873d0f9292392ea00236b02cd1876642e42",
+      "kind": "replace",
+      "text": "    if (in_poll) return;",
+      "reason": "the host's flag usb_inited is the host's inline_poll's to test (RDCV_HOST.inline_poll may also be NULL)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        413,
+        413
+      ],
+      "sha1": "26f6d8c3ca32ca2fe16806e6a93c9e46c08db8bc",
+      "kind": "replace",
+      "text": "    if (rdcv_host->inline_poll != NULL) rdcv_host->inline_poll();",
+      "reason": "the core's UsbPollAll becomes the host's callback inline_poll (record 0035, section 3.1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        414
+      ],
+      "sha1": "c867715a02b6ab454a6f1b134340dcfd4ceb7dc6",
+      "text": "    defer_due();",
+      "reason": "the deadlines due, run after the inline run, in place of a pump (record 0035, section 3.9)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        459,
+        459
+      ],
+      "sha1": "2461b277d40d1f5c4faec6958501d95cd2e78ee4",
+      "kind": "replace",
+      "text": "void rdcv_figures(const char *when)",
+      "linkage": true,
+      "reason": "the figures made external as rdcv_figures, which the host calls (record 0035, section 3.2)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        461,
+        461
+      ],
+      "sha1": "a87d7a9ec5b481b9796bbcce433a3acb237c90c0",
+      "kind": "replace",
+      "text": "    u32 per = rdcv_fine_per_ms();\n    rdcv_host->logf(RDCV_LOG_INFO, \"vxd: figures %s: events %u, longest gap between events %u ms, events with interrupts \"",
+      "reason": "the log through the host's logf, the lines' text unchanged; the counts in the clock chosen divided by its rate (rdcv_fine_per_ms, 1,193 for VTD) in place of RT_PER_MS"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        463,
+        464
+      ],
+      "sha1": "7264d33da0a7f85fafb98c7a2323b267aa29f541",
+      "kind": "replace",
+      "text": "           ev_gap_max, if_off, if_seen, w.run_max * 1000 / per, poll_max * 1000 / per);\n    rdcv_host->logf(RDCV_LOG_INFO, \"vxd: figures %s: starts %u, resumes %u, parks %u (waits parked %u), yields %u, \"",
+      "reason": "the clock's rate rdcv_fine_per_ms in place of RT_PER_MS; the log through the host's logf"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        466,
+        472
+      ],
+      "sha1": "f5aa8bf502ee1e2dad6b9047d6e72ddfcdc4e750",
+      "kind": "replace",
+      "text": "           w.starts, w.resumes, w.parks, rdcv_stats.parks, w.yields, w.passes, w.early, polls);\n    rdcv_host->logf(RDCV_LOG_INFO, \"vxd: figures %s: inline stall steps %u, latest end %u ms, breaches %u, lock depth %u, \"\n           \"stack bottom written %u, changes %u, devices %u, waits held by the counter %u\\n\", when, rdcv_stats.stalls,\n           rdcv_stats.late_max, rdcv_stats.breaches, rdcv_stats.lock_max, w.canary_bad, rdcv_stats.changes,\n           rdcv_stats.devices, rdcv_stats.tsc_held);\n    rdcv_host->logf(RDCV_LOG_INFO, \"vxd: figures %s: heap %u of %u bytes (peak %u, %u allocations, %u frees), DMA pages %u of %u\\n\",\n           when, rdcv_stats.heap_used, rdcv_stats.heap_size, rdcv_stats.heap_peak, rdcv_stats.allocs, rdcv_stats.frees,\n           rdcv_stats.dma_used, rdcv_stats.dma_pages);\n}\nvoid rdcv_pass_begin(void)\n{\n    w.last_pass = rdcv_ms();\n    rdcv_work_wake = 0;\n}\nu32 rdcv_pass_end(void)\n{\n    return ++w.passes;\n}\nvoid rdcv_work_end(void)\n{\n    w.state = W_DEAD;\n    run_end();\n    for (;;) rdcv_switch(&w.sp, w.core_sp);\n}\nu32 rdcv_worker_state(void)\n{\n    return w.state;\n}\nvoid rdcv_wake(void)\n{\n    rdcv_work_wake = 1;\n}\nvoid rdcv_deferred_ready(int on)\n{\n    ready = on != 0;\n}\nvoid __cdecl rdcv_work_entry(void)\n{\n    rdcv_host->work_body();",
+      "reason": "the counters rdcv_stats, the devices among them; the log through the host's logf, the lines' text unchanged; and written new (record 0035, section 3.2): the pass's start and end around the host's body (rdcv_pass_begin, rdcv_pass_end), the worker's end (rdcv_work_end), its state (rdcv_worker_state), rdcv_wake, rdcv_deferred_ready, and rdcv_work_entry, the C side of the fresh stack's thunk, which calls the host's work_body; with question 1258, the figures' line of the waits gives the waits the time-stamp counter held past their clock's end"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        566,
+        566
+      ],
+      "sha1": "66dc9fb01444017b13894b06d1e8093dac697595",
+      "kind": "replace",
+      "text": "    u32 *p = rdcv_host->stack + rdcv_host->stack_dwords;",
+      "reason": "the work stack the host's (RDCV_HOST.stack, stack_dwords)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        568,
+        568
+      ],
+      "sha1": "49ed3bf55bd0d3a16528c28ce89df1b5bbf9a739",
+      "kind": "replace",
+      "text": "    for (i = 0; i < rdcv_host->stack_dwords; i++) rdcv_host->stack[i] = WORK_FILL;",
+      "reason": "the work stack the host's (RDCV_HOST.stack, stack_dwords)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        570,
+        570
+      ],
+      "sha1": "69d8dfb2eb3988a101d4b637a1254da186763769",
+      "kind": "replace",
+      "text": "    *--p = (u32)rdcv_work_start;",
+      "reason": "the names given the helpers' own (record 0035, section 2: the rdcv_ prefix for code moved here, rdcv_stats for the counters, the helpers' types u8, u32 and RDCV_EVENT in place of the seam's)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        589,
+        590
+      ],
+      "sha1": "4b4ffde3edb9bd6b7fab2c8e8dc609884c4c7914",
+      "kind": "replace",
+      "text": "    w.run_t0 = rdcv_fine();\n    rdcv_switch(&w.core_sp, w.sp);",
+      "reason": "the run's start in the clock chosen (rdcv_fine); the switch's name rdcv_switch"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        600
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    u32 f;",
+      "reason": "the time-out's body under interrupts off (record 0035, section 3.8): the flags' variable"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        602
+      ],
+      "sha1": "6bae9126d5f30047c84e3f0de1b61bbf02075819",
+      "text": "    f = cpu_save_cli();",
+      "reason": "the time-out's handle cleared at entry with interrupts off, and the active count raised for its accesses (record 0035, section 3.8)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        604,
+        604
+      ],
+      "sha1": "69ad91cff4f994b72d4cd7aee7b51b770d5d7d3f",
+      "kind": "replace",
+      "text": "    active++;\n    if (running) {",
+      "reason": "the active count raised before the first access; the event scheduled and the time-out re-armed only while admitted, the stop's flag tested inside the same section with interrupts off (record 0035, section 3.8)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        606,
+        606
+      ],
+      "sha1": "56bd3872672c416c1edc478f43e663e5b8813646",
+      "kind": "replace",
+      "text": "        timer_handle = vmm_set_timeout(rdcv_host->period_ms, (void *)thk_timer, 0);",
+      "reason": "the period the host's figure (RDCV_HOST.period_ms, 10 for RDCUHCD.VXD)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        611,
+        611
+      ],
+      "sha1": "14411e6905a2b1735bdd3a67cd4b68e3de2c5c65",
+      "kind": "replace",
+      "text": "    active--;\n    cpu_restore(f);\n}\nvoid __cdecl vxd_defer(u32 vm, void *crs)",
+      "reason": "the active count lowered and interrupts put back as the time-out's last access; written new (record 0035, sections 3.8 and 3.9): the deadline's time-out vxd_defer, rdcv_kick, and the global event's head"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        613,
+        613
+      ],
+      "sha1": "4c704d74e8e207cdc11af0e4a2eab82bbdbf99d3",
+      "kind": "replace",
+      "text": "    u32 f;",
+      "reason": "the global event's flags' variable; its work is pump_pass's, below"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        616,
+        616
+      ],
+      "sha1": "1c8ef1f43ab8d123711bc0a8fb73a078437eb36b",
+      "kind": "replace",
+      "text": "    f = cpu_save_cli();\n    defer_handle = 0;\n    active++;\n    if (running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);\n    active--;\n    cpu_restore(f);\n}\nvoid rdcv_kick(void)\n{\n    u32 f = cpu_save_cli();\n    if (running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);\n    cpu_restore(f);\n}\nstatic void defer_due(void)\n{\n    u32 i, f, now;\n    if (in_poll || rdcv_host->defer_run == NULL) return;\n    in_poll = 1;\n    now = rdcv_ms();\n    for (i = 0; i < RDCV_DEFER_SLOTS; i++) {\n        f = cpu_save_cli();\n        if (!running || slot[i].state != SLOT_PENDING || (s32)(now - slot[i].due) < 0) {\n            cpu_restore(f);\n            continue;\n        }\n        slot[i].state = SLOT_OPEN;\n        cpu_restore(f);\n        rdcv_host->defer_run(i);\n    }\n    in_poll = 0;\n}\nstatic void defer_arm(void)\n{\n    u32 i, now, best = 0, have = 0;",
+      "reason": "written new (record 0035, sections 3.8 and 3.9): the event's handle cleared and the active count raised with interrupts off; the deadline's time-out vxd_defer, rdcv_kick, defer_due, and defer_arm's head, which runs with interrupts off from before its scan until the pump's guard is given back, so that a request accepted while the guard is held is always seen (a request accepted in a gap between the two would otherwise arm nothing); the event's admission test, the source's next line, stands as defer_arm's own, the event's being pump_enter's"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        617
+      ],
+      "sha1": "69ad91cff4f994b72d4cd7aee7b51b770d5d7d3f",
+      "text": "    for (i = 0; i < RDCV_DEFER_SLOTS; i++)\n        if (slot[i].state == SLOT_PENDING && (!have || (s32)(slot[i].due - best) < 0)) {\n            best = slot[i].due;\n            have = 1;\n        }\n    if (!have) {\n        if (defer_handle) vmm_cancel_timeout(defer_handle);\n        defer_handle = 0;\n    } else if (!defer_handle || defer_for != best) {\n        if (defer_handle) vmm_cancel_timeout(defer_handle);\n        defer_handle = 0;\n        now = rdcv_ms();\n        if ((s32)(best - now) <= 0) {\n            if (!event_handle) event_handle = vmm_global_event((void *)thk_event, 0);\n        } else {\n            defer_for = best;\n            defer_handle = vmm_set_timeout(best - now, (void *)thk_defer, 0);\n        }\n    }\n}\nint rdcv_defer_at(u32 s, u32 ms)\n{\n    u32 f;\n    int r;\n    if (s >= RDCV_DEFER_SLOTS) return -1;\n    f = cpu_save_cli();\n    if (slot[s].state == SLOT_CLOSED) r = -1;\n    else if (slot[s].state == SLOT_PENDING && (s32)(ms - slot[s].due) >= 0) r = 0;\n    else {\n        slot[s].state = SLOT_PENDING;\n        slot[s].due = ms;\n        r = 1;\n        if (!busy && running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);\n    }\n    cpu_restore(f);\n    return r;\n}\nvoid rdcv_defer_close(u32 s)\n{\n    u32 f;\n    if (s >= RDCV_DEFER_SLOTS) return;\n    f = cpu_save_cli();\n    slot[s].state = SLOT_CLOSED;\n    cpu_restore(f);\n}\nstatic void pump_work(u32 now)\n{\n    u32 t;\n    if (ready && now != last_poll_ms) {\n        last_poll_ms = now;\n        in_poll = 1;\n        t = rdcv_fine();\n        rdcv_host->deferred();\n        t = rdcv_fine() - t;\n        in_poll = 0;\n        polls++;\n        if (t > poll_max) poll_max = t;\n    }\n    defer_due();\n    switch (w.state) {\n    case W_NEW:\n        work_run();\n        break;\n    case W_PARKED:\n        if ((s32)(now - w.not_before) >= 0 || rdcv_signalled(w.ev)) work_run();\n        else w.early++;\n        break;\n    case W_IDLE:\n        if (rdcv_work_wake || (s32)(rdcv_ms() - w.last_pass - rdcv_host->pass_ms) >= 0) work_run();\n        break;\n    }\n}\nstatic void pump_pass(void)\n{\n    u32 now;",
+      "reason": "written new (record 0035, sections 3.8 and 3.9): the rest of defer_arm (the earliest outstanding slot, its time-out armed, re-armed or cancelled, or the event for a slot already due), rdcv_defer_at, rdcv_defer_close, the pump's work for one pass (pump_work: the deferred run, the deadlines due, the worker by its state) and pump_pass's head"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        623,
+        624
+      ],
+      "sha1": "5fb392cf2fe8b49a0d327bf4e452b2dcfeca9635",
+      "kind": "replace",
+      "text": "    w.call_t0 = rdcv_fine();\n    now = rdcv_ms();",
+      "reason": "the budget's start in the clock chosen (rdcv_fine), at each outermost pass"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        628,
+        636
+      ],
+      "sha1": "ac60ae91db7932c51bd48a280b668aa755aa8664",
+      "kind": "replace",
+      "text": "    pump_work(now);\n    while (owed && running && !rdcv_budget_spent()) {\n        owed = 0;\n        pump_work(rdcv_ms());",
+      "reason": "the deferred run and the worker by its state are pump_work's, called here with this pass's time, then again for owed work while the budget allows (record 0035, section 3.8); the core's UsbTick becomes the host's deferred, called there (record 0035, section 3.1)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        638,
+        647
+      ],
+      "sha1": "a77bc084ee5cb5a42e0a9720e6f720edca1718dc",
+      "kind": "replace",
+      "text": "    if (rdcv_host->after_event != NULL) rdcv_host->after_event();\n}\nstatic int pump_enter(void)\n{\n    u32 f = cpu_save_cli();\n    if (!running) {\n        cpu_restore(f);\n        return 0;\n    }\n    if (busy) {\n        owed = 1;\n        cpu_restore(f);\n        return 0;\n    }\n    busy = 1;\n    cpu_restore(f);\n    return 1;\n}\nstatic void pump_leave(void)\n{\n    u32 f;\n    f = cpu_save_cli();\n    defer_arm();\n    if (owed && running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);\n    owed = 0;\n    busy = 0;\n    cpu_restore(f);\n}\nvoid __cdecl vxd_event(u32 vm, void *crs)\n{\n    u32 f;\n    (void)vm;\n    (void)crs;\n    f = cpu_save_cli();\n    event_handle = 0;\n    active++;\n    cpu_restore(f);\n    if (pump_enter()) {\n        pump_pass();\n        pump_leave();\n    }\n    f = cpu_save_cli();\n    active--;\n    cpu_restore(f);\n}\nint rdcv_sync_begin(void)\n{\n    u32 f = cpu_save_cli();\n    if (!running || busy) {\n        cpu_restore(f);\n        return RDCV_ERR_BUSY;\n    }\n    busy = 1;\n    sync_held = 1;\n    active++;\n    cpu_restore(f);\n    return RDCV_OK;\n}\nint rdcv_pump_until(int (*done)(void *ctx), void (*expire)(void *ctx), void *ctx, u32 ms)\n{\n    u32 f;\n    int r;\n    SPAN s;\n    if (!sync_held) return RDCV_ERR_STATE;\n    span_start(&s);\n    for (;;) {\n        pump_pass();\n        if (done(ctx)) {\n            r = 1;",
+      "reason": "written new (record 0035, section 3.8): the host's after_event at the end of the pass; the guard's entry and exit (pump_enter, and pump_leave, whose deadline scan and release of the guard are one section with interrupts off), the event's one pump, the synchronous entry (rdcv_sync_begin, rdcv_pump_until, whose time is read from the span of the waits above, so that its length may be any of the u32 range and it ends where the clock stands still); the worker's dispatch moved into pump_work above"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        649
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "        if ((span_read(&s) >= ms && span_confirmed(&s, ms)) || !running) {\n            if (expire != NULL) expire(ctx);\n            r = 0;\n            break;",
+      "reason": "rdcv_pump_until's time-out: the host's expire called with the guard still held (record 0035, section 3.8); its length read from the span, so that any of the u32 range holds, and admission closed ending it at once; with question 1258, the time-out taken only once the time-stamp counter too shows the length (span_confirmed)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        650
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "        span_step(&s);\n    }\n    f = cpu_save_cli();\n    defer_arm();\n    if (owed && running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);\n    owed = 0;\n    busy = 0;\n    sync_held = 0;\n    active--;\n    cpu_restore(f);\n    return r;\n}\nvoid rdcv_exec_init(const RDCV_HOST *host)\n{\n    rdcv_host = host;\n}\nvoid rdcv_exec_arm(void)\n{\n    u32 f;\n    budget_fine = rdcv_host->budget_ms * rdcv_fine_per_ms();\n    f = cpu_save_cli();",
+      "reason": "written new (record 0035, sections 3.8 and 3.10): rdcv_pump_until's step (span_step, counted where the clock stands still) and the guard given back, its deadline scan and release in one section with interrupts off as pump_leave's, rdcv_exec_init, and rdcv_exec_arm's head: the budget in the clock's counts, interrupts off around the admission and the time-out's arming"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        694,
+        694
+      ],
+      "sha1": "56bd3872672c416c1edc478f43e663e5b8813646",
+      "kind": "replace",
+      "text": "    timer_handle = vmm_set_timeout(rdcv_host->period_ms, (void *)thk_timer, 0);\n    cpu_restore(f);\n}\nint rdcv_exec_stop(void)\n{\n    u32 f, a;\n    f = cpu_save_cli();",
+      "reason": "the period the host's figure (RDCV_HOST.period_ms); interrupts put back; written new: rdcv_exec_stop's head, the stop's section with interrupts off (record 0035, section 3.9)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        726
+      ],
+      "sha1": "d97848877576f12a101920f80752599785b01c1a",
+      "text": "    if (defer_handle) vmm_cancel_timeout(defer_handle);",
+      "reason": "the deadline's time-out cancelled with the others (record 0035, section 3.9)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvexec.c",
+      "source": "src/vxd/rdcuvxd.c",
+      "lines": [
+        728,
+        728
+      ],
+      "sha1": "47dd95cfcf45f28dd1948894d973391f12a9c386",
+      "kind": "replace",
+      "text": "    timer_handle = event_handle = defer_handle = 0;\n    a = active;\n    cpu_restore(f);\n    return a == 0 ? RDCV_OK : RDCV_ERR_ACTIVE;\n}",
+      "reason": "the deadline's handle cleared with the others; the active count read inside the section, interrupts put back, and the drain's answer returned (record 0035, section 3.9)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvswt.asm",
+      "source": "src/vxd/rdcuswt.asm",
+      "lines": [
+        30,
+        31
+      ],
+      "sha1": "534779d22fc964b704b5be77b797219f59da2813",
+      "kind": "delete",
+      "reason": "the switch's and the thunk's globals, written again below with their names rdcv_, beside the extern of the helpers' C entry"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvswt.asm",
+      "source": "src/vxd/rdcuswt.asm",
+      "lines": [
+        34,
+        36
+      ],
+      "sha1": "676914a12186d761be767f1b3e43e13249edc989",
+      "kind": "replace",
+      "text": "global _rdcv_switch\nglobal _rdcv_work_start\nextern _rdcv_work_entry\n_rdcv_switch:",
+      "reason": "the names rdcv_ (record 0035, section 2); the thunk calls the helpers' C entry rdcv_work_entry, which calls the host's work_body, in place of the host's rdcu_work_body"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvswt.asm",
+      "source": "src/vxd/rdcuswt.asm",
+      "lines": [
+        53,
+        54
+      ],
+      "sha1": "32039a76a2c5c701b776f2626817e7ba8e509bd1",
+      "kind": "replace",
+      "text": "_rdcv_work_start:\ncall _rdcv_work_entry",
+      "reason": "the thunk's name rdcv_work_start, and its call of the helpers' C entry rdcv_work_entry"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvtd.asm",
+      "source": "src/vxd/rdcuswt.asm",
+      "kind": "insert",
+      "at": [
+        "before",
+        32
+      ],
+      "sha1": "44e645df462da45eb673dca7349d816e5d139a92",
+      "text": "bits 32\n%include \"vxdsvc.inc\"\nsegment _LTEXT public class=CODE use32 align=16",
+      "reason": "the file's own bits, include and segment lines, the same as rdcuswt.asm's (lines 24 to 28, placed in rdcvswt.asm): the two wrappers are an object of their own (record 0035, section 5.4)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvtd.asm",
+      "source": "src/vxd/rdcuswt.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        33
+      ],
+      "sha1": "6da601dee6c25726e96f8f4efea4938f8375169c",
+      "text": "global _vpicd_irq_status",
+      "reason": "written new (question 940): the wrapper of VPICD_Get_IRQ_Complete_Status made global"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvvtd.asm",
+      "source": "src/vxd/rdcuswt.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        71
+      ],
+      "sha1": "29a2882ed24ae63896ecbf88fbe1a853f67e4145",
+      "text": "\n_vpicd_irq_status:\n        mov eax, [esp+4]\n        int 20h\n        dd SVC_VPICD_VPICD_Get_IRQ_Complete_Status\n        mov eax, ecx\n        ret",
+      "reason": "written new (question 940): the wrapper of VPICD_Get_IRQ_Complete_Status, the IRQ's number in EAX, its status returned from ECX"
+    }
+  ]
+}

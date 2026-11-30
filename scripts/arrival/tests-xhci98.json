@@ -1,0 +1,299 @@
+{
+  "about": "Former checkout comparison plan for the xHCI98 3.6.0.0 host suites (design record 0048, section 8, step 6; record 0051, section 7, step 3; question 520). Entries and manifest rows moved with the suites, harness, vectors and runner from candidate/xhci98 to tests/xhci98. The plan shared the permitted lists and range map with the controller plan. The recorded path rules account for the suites' bare includes and the runner's paths (questions 286 and 521). Record 0087 retired the checkout comparison.",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "dest": "tests/xhci98",
+  "manifest": "tests/xhci98/ARRIVAL.tsv",
+  "permitted_differences": "scripts/arrival/permitted-differences.json",
+  "permitted_adaptations": "scripts/arrival/permitted-adapt.json",
+  "range_maps": [
+    "hcd-ranges.json",
+    "oscp-ranges.json",
+    "msg4-test-ranges.json"
+  ],
+  "sibling_plans": [
+    "src-xhci98.json"
+  ],
+  "design_record": "record 0048, section 8",
+  "path_rules": [
+    {
+      "context": "c-include",
+      "old": "../src/cm/",
+      "new": ""
+    },
+    {
+      "context": "c-include",
+      "old": "../src/net/",
+      "new": ""
+    },
+    {
+      "context": "c-include",
+      "old": "../src/",
+      "new": ""
+    },
+    {
+      "context": "text",
+      "old": "..\\src\\cm\\",
+      "new": "..\\..\\src\\usb4\\"
+    },
+    {
+      "context": "text",
+      "old": "..\\src\\net\\",
+      "new": "..\\..\\src\\usb4\\"
+    },
+    {
+      "context": "text",
+      "old": "..\\src\\xhci_",
+      "new": "..\\..\\src\\xhci\\xhci_"
+    },
+    {
+      "context": "text",
+      "old": "%REPO%\\tools\\",
+      "new": "%REPO%\\..\\tools\\"
+    }
+  ],
+  "files": [
+    {
+      "source": "test/test_membuf.c",
+      "dest": "test_membuf.c"
+    },
+    {
+      "source": "test/test_packet.c",
+      "dest": "test_packet.c"
+    },
+    {
+      "source": "test/test_ring.c",
+      "dest": "test_ring.c"
+    },
+    {
+      "source": "test/test_cmd.c",
+      "dest": "test_cmd.c"
+    },
+    {
+      "source": "test/test_caps.c",
+      "dest": "test_caps.c"
+    },
+    {
+      "source": "test/test_port.c",
+      "dest": "test_port.c"
+    },
+    {
+      "source": "test/test_ctx.c",
+      "dest": "test_ctx.c"
+    },
+    {
+      "source": "test/test_topo.c",
+      "dest": "test_topo.c"
+    },
+    {
+      "source": "test/test_xfer.c",
+      "dest": "test_xfer.c"
+    },
+    {
+      "source": "test/test_iso.c",
+      "dest": "test_iso.c"
+    },
+    {
+      "source": "test/test_td.c",
+      "dest": "test_td.c"
+    },
+    {
+      "source": "test/test_enum.c",
+      "dest": "test_enum.c"
+    },
+    {
+      "source": "test/test_link.c",
+      "dest": "test_link.c"
+    },
+    {
+      "source": "test/test_pipe.c",
+      "dest": "test_pipe.c"
+    },
+    {
+      "source": "test/test_func.c",
+      "dest": "test_func.c"
+    },
+    {
+      "source": "test/test_hub.c",
+      "dest": "test_hub.c"
+    },
+    {
+      "source": "test/test_sshub.c",
+      "dest": "test_sshub.c"
+    },
+    {
+      "source": "test/test_stream.c",
+      "dest": "test_stream.c"
+    },
+    {
+      "source": "test/test_xport.c",
+      "dest": "test_xport.c"
+    },
+    {
+      "source": "test/test_bot.c",
+      "dest": "test_bot.c"
+    },
+    {
+      "source": "test/test_psw.c",
+      "dest": "test_psw.c"
+    },
+    {
+      "source": "test/test_pirq.c",
+      "dest": "test_pirq.c"
+    },
+    {
+      "source": "test/test_tol.c",
+      "dest": "test_tol.c"
+    },
+    {
+      "source": "test/test_retry.c",
+      "dest": "test_retry.c"
+    },
+    {
+      "source": "test/test_strict.c",
+      "dest": "test_strict.c"
+    },
+    {
+      "source": "test/test_inj.c",
+      "dest": "test_inj.c"
+    },
+    {
+      "source": "test/test_susp.c",
+      "dest": "test_susp.c"
+    },
+    {
+      "source": "test/test_log.c",
+      "dest": "test_log.c"
+    },
+    {
+      "source": "test/test_dbg.c",
+      "dest": "test_dbg.c"
+    },
+    {
+      "source": "test/test_desc.c",
+      "dest": "test_desc.c"
+    },
+    {
+      "source": "test/test_xpipe.c",
+      "dest": "test_xpipe.c"
+    },
+    {
+      "source": "test/test_stage.c",
+      "dest": "test_stage.c"
+    },
+    {
+      "source": "test/test_poll.c",
+      "dest": "test_poll.c"
+    },
+    {
+      "source": "test/test_quirk.c",
+      "dest": "test_quirk.c"
+    },
+    {
+      "source": "test/test_own.c",
+      "dest": "test_own.c"
+    },
+    {
+      "source": "test/test_harness.h",
+      "dest": "test_harness.h"
+    },
+    {
+      "source": "test/hub_port_vectors.h",
+      "dest": "hub_port_vectors.h"
+    },
+    {
+      "source": "test/test_cm.c",
+      "dest": "test_cm.c"
+    },
+    {
+      "source": "test/test_tbt_ring.c",
+      "dest": "test_tbt_ring.c"
+    },
+    {
+      "source": "test/test_tbt_icm.c",
+      "dest": "test_tbt_icm.c"
+    },
+    {
+      "source": "test/test_tbt_xdp.c",
+      "dest": "test_tbt_xdp.c"
+    },
+    {
+      "source": "test/test_tbt_hw.c",
+      "dest": "test_tbt_hw.c"
+    },
+    {
+      "source": "test/test_tbt_topo.c",
+      "dest": "test_tbt_topo.c"
+    },
+    {
+      "source": "test/test_tbt_brnum.c",
+      "dest": "test_tbt_brnum.c"
+    },
+    {
+      "source": "test/test_cm_osc.c",
+      "dest": "test_cm_osc.c"
+    },
+    {
+      "source": "test/test_cm_live.c",
+      "dest": "test_cm_live.c"
+    },
+    {
+      "source": "test/test_tbt_select.c",
+      "dest": "test_tbt_select.c"
+    },
+    {
+      "source": "test/test_u4cm.c",
+      "dest": "test_u4cm.c"
+    },
+    {
+      "source": "test/test_u4v2.c",
+      "dest": "test_u4v2.c"
+    },
+    {
+      "source": "test/test_u4xd.c",
+      "dest": "test_u4xd.c"
+    },
+    {
+      "source": "test/test_cm_dsd.c",
+      "dest": "test_cm_dsd.c"
+    },
+    {
+      "source": "test/test_cm_rirq.c",
+      "dest": "test_cm_rirq.c"
+    },
+    {
+      "source": "test/test_cm_net.c",
+      "dest": "test_cm_net.c"
+    },
+    {
+      "source": "test/test_net_frame.c",
+      "dest": "test_net_frame.c"
+    },
+    {
+      "source": "test/tbt_fake.h",
+      "dest": "tbt_fake.h"
+    },
+    {
+      "source": "test/tbt_topo_p14s.h",
+      "dest": "tbt_topo_p14s.h"
+    },
+    {
+      "source": "test/u4_fakefab.c",
+      "dest": "u4_fakefab.c"
+    },
+    {
+      "source": "test/u4_fakefab.h",
+      "dest": "u4_fakefab.h"
+    },
+    {
+      "source": "test/run-host-tests.cmd",
+      "dest": "run-host-tests.cmd",
+      "drop_lines": [
+        "^call :run (test_sdeq|test_usbdx|test_silent|test_regsrc|test_snap|test_uas|test_msg4|test_dname|test_cm_noirq|test_cm_pwrr|test_cm_nvlink|test_cm_call|test_cm_eject|test_inst|test_tr|test_trset|test_trpsw|test_trreg|test_trrst|test_mark|test_trred|test_trctx|test_ej9x|test_trlog|test_cm_ports|test_cm_irq|test_cm_breq|test_cm_iso|test_net_upq|test_cm_marks|test_cm_tagid|test_cm_status|test_cm_query|test_cm_qnet|test_trnet|test_cm_snap|test_trpci|test_trdiag|test_tracpi|test_xhq|test_di|test_wizlay|test_trpop|test_pf|test_pfs98|test_tbs|test_dijob|test_vsd_list|test_pfw|test_cm_irq_amd64|test_cm_breq_amd64) "
+      ]
+    },
+    {
+      "source": "test/test_cm_status.c",
+      "dest": "test_cm_status.c"
+    }
+  ]
+}

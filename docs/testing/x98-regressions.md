@@ -1,0 +1,26 @@
+# Regression tests of xHCI98's fixes in the xHCI core
+
+What was run to hold, in the xHCI core, fixes xHCI98 made after problems its issue pages record (xHCI98 3.6.0.0, https://github.com/yeokm1/xhci98, commit `044021d0178de83f8c6b0818bc3aa1ecc10cc2f5`, `docs/issues/`). Each fix arrived with the xHCI core's files (`docs/xhci98-arrival.md`) and each had its pure rule held by xHCI98's own suites in `tests/xhci98`, but not the call that applies it; these three suites drive the call itself, through the unit they include, on scripted controller answers. Host-only; not visible in a guest. A test note under the light process for host tests (no change to driver code).
+
+## The suites
+
+| Suite | Unit | What it holds | xHCI98 issue |
+|---|---|---|---|
+| `test_x98_cfgdeq` | `src/xhci/xhci_cfgctl.c` | A stream's Set TR Dequeue refused with Context State Error after the endpoint started again: the endpoint stopped once more and the command sent again, at most twice; still refused, the device marked (`hcdCfgSetDequeueOne`). The fault that follows cycles the marked device once and requests no controller reset, a second fault for the same failure requesting nothing, an unmarked device's fault the reset (`hcdCfgFault`). A stream's Set TR Dequeue never sent to an endpoint read Running: the endpoint stopped first; one that will not stay stopped gets no Set TR Dequeue and its device is marked (`hcdCfgStopBounded` with `XhciTolStopRest`) | 24 (an FL1100 card under a UAS disk), 26 (a SMART read of a UAS flash drive on an Intel 7 Series controller) |
+| `test_x98_enumport` | `src/xhci/xhci_enumctl.c` | A root port's reset still running at the first look (the firmware's, at the handoff) waited out in 10 ms steps up to the warm reset's 1 s, its PRC acknowledged before the driver's own reset is written, and the port enabled; a reset that never ends fails the port with no reset of the driver's written (`hcdResetPort`, `hcdAwaitRunningReset`). A hold whose release reads PORTSC as all ones keeps its entry and owes the port's inspection again, 50 such reads requesting the controller's recovery (`hcdHoldRelease`, `hcdPortUnreadable`) | 15 (Windows XP x64 Setup from a USB stick, STOP 0x7B), 29 (the link-flap hold) |
+| `test_x98_cmdage` | `src/xhci/xhci_cmd.c` | The health poll's command-age backstop: a command outstanding past the budget (32 s) aborted first with CRCR.CA, the reset asked for only one budget later and once; the budget measured in milliseconds on the driver's clock, so 1,000 polls 50 ms apart abort once at 32,000 ms and reset nothing; a new command's age measured from its own stamp (`XhciControllerHealthPoll`) | 2 (the bare-metal wedge after five hot plugs) |
+
+Each includes its unit through a macro (`X98_CFGCTL_C_PATH`, `X98_ENUMCTL_C_PATH`, `X98_CMD_C_PATH`) so that an altered copy can be built in its place, links the pure files its unit calls (`xhci_tol.c` in all three; `xhci_pipe.c` and `xhci_own.c`; `xhci_core.c` and `xhci_enum.c`), fakes the registers, commands and calls those paths make, and has every other call a counting stub in its own `tests/host/x98_*_rest.c`; each checks at its end that no stub was called. All three are registered in `scripts/test-usb.ps1` beside `test_xhci_cfgctl`.
+
+## What was run
+
+- GCC 15.2 (32-bit, `-std=gnu89`), on the branch's tree: `test_x98_cfgdeq` 33 checks, `test_x98_enumport` 24 checks, `test_x98_cmdage` 22 checks, 0 failures each; the same with and without `XHCI_HOST_TEST`.
+- Altered copies of each unit, built in its place, each of which must fail its suite: 18 in all, 18 caught.
+  - `xhci_cfgctl.c`, six: no retry of the refused dequeue (`HCD_CFG_DEQ_RETRIES` 0); the Running endpoint's stop before the dequeue removed; the marked device's branch of `hcdCfgFault` removed (the controller reset again); the cycle queued at every fault; the bounded stop replaced by a single Stop (as xHCI98 3.4.1.0); the refused dequeue left unmarked.
+  - `xhci_enumctl.c`, six: the running reset not waited for (as xHCI98 2.3.0.0); its PRC not acknowledged; the wait cut to one step; an unreadable release ending the hold; the recovery never requested; the recovery requested at the second unreadable read.
+  - `xhci_cmd.c`, six: the reset asked for at the first crossing (the wedged form); the budget counted as 64 polls of 50 ms; the abort not re-stamping the measure; the reset asked for at every later poll; a new command inheriting the old one's age; the crossing tested for equality, which a clock stepping over the deadline misses.
+- MSVC 6.0 (`-W3`) and Open Watcom 2 (`-w3 -bt=nt`), each suite built with the sources, flags and include folders `scripts/test-usb.ps1` gives it (the compilers called directly, not through the script) and run: `test_x98_cfgdeq` 33 checks, `test_x98_enumport` 24, `test_x98_cmdage` 22, 0 failures and exit 0 each under both; no warning under MSVC 6.0; under Open Watcom 2, `test_x98_enumport` gives five W202 warnings, the unreferenced inline helpers of `src/xhci/xhci_list.h`.
+
+## Not held here
+
+The rest of the inventory these suites came from: which of xHCI98's fixes the core carries, which it does not need (the usbport miniport's), and which still have only their pure rule held, is a working map of this lane, not a tracked record. A trigger these fixes answer was not reproduced in a guest by this note.

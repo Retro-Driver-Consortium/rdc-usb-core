@@ -1,0 +1,17 @@
+# exceptions.txt - what the rule check (scripts/check-rules.py) lets
+# through under src/, each for one file and one name, with its state and
+# reason. One entry a line, four fields separated by "|":
+#
+#   file | kind | name | state, reason
+#
+#   file   the path from the root of the repository, with "/"
+#   kind   "include" (a "#include <name>"), or "name" (an entry of
+#          os-names.txt found in that file)
+#   name   the header or the name
+#   state  "listed" (an exception a maintainer agreed), or "pending" (let
+#          through until the question named in the reason is answered;
+#          each pending entry is printed by every run)
+#
+# An entry no file needs is a fault, so the list cannot outlive its use.
+
+src/include/usbhsvc.h | include | stdarg.h | pending, roadmap question 510: the C compiler's own header, for va_list, va_start and va_arg, which UsbVFormat's declaration in usbnt.h and the formatter in src/common/usbutil.c use; usbos.h's include of it, which the maintainers listed (roadmap question 46), went with the interim seam (design record 0056, sections 3 and 13, step 11)

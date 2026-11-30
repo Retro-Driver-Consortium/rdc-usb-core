@@ -1,0 +1,19 @@
+{
+  "about": "The code changes of RDCUQUAL's arrival beyond its rename map (design record 0028, section 4), in the format of permitted-differences.json; each entry with its file, the code before and after, its count and its reason.",
+  "entries": [
+    {
+      "file": "rdcuqual/mmiodiag.c",
+      "source": "\"    that trusts the table strictly cannot decode it \" \"(issue 11)\\n\"",
+      "arrived": "\"    that trusts the table strictly cannot decode it \" \"(not rdcuxhci.sys)\\n\"",
+      "count": 1,
+      "reason": "The USB 3 PSI warning cited xHCI98's own issue number; reworded to the fact xHCI98's hardware-testing.md states of its driver, which reads such an ID by its default meaning (record 0028, sections 4 and 8; a draft, question 51)."
+    },
+    {
+      "file": "rdcuqual/test/test_mmiodiag.c",
+      "source": "\"(issue 11)\\n\"), \"E460 USB3: the issue 11 warning\"",
+      "arrived": "\"(not rdcuxhci.sys)\\n\"), \"E460 USB3: the PSI table warning\"",
+      "count": 1,
+      "reason": "The suite's expected line follows mmiodiag.c's entry above, and its check's label, which cited the same issue number, is reworded."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "about": "Archived plan for design record 0008, section 7, step 7: WINUSB 1.4's bare-metal harness reduced to the USB controllers, in tests/harness, built against src/ (not against candidate/usbnt). The boot code, link script and the harness's header arrived unchanged but for line endings; os.c, the host of the interim seam, and main.c, the entry and its serial commands, arrived with the reductions of permitted-harness.json, each with its reason; stubhc.c with its include. The source include path ../src/ became the build's include path (src/include and tests/harness). Not carried: harness/build.sh (its compile and link, lines 7-12, are run by run_harness.py over the files here and the ten files of src/; its source list, line 5, names the SD, NVMe, I2C, ACPI, GPIO, touch pad, Thunderbolt, SMBus, audio and video sources and the class drivers, which do not come), harness/audio.c, i2c.c, ps2.c, smbhar.c and video.c (stand-ins of the audio, I2C, PS/2 and SMBus parts, which do not come). tclass.c, tclass.h and run_harness.py are written new here and are not in this plan. No rename row applied to these files. Since design record 0056, step 11, the interim seam's end, only boot.S and link.ld are here: harness.h, os.c, main.c and stubhc.c, the harness's seam images, went with the seam, and the images are built on the host contract by tests/harness/cthost.c and cttclass.c, written here. Record 0087 retired the checkout comparison.",
+  "source_snapshot": "WINUSB 1.4 NT line (1.3 snapshot)",
+  "dest": "tests/harness",
+  "manifest": "docs/provenance/ARRIVAL-nt-harness.tsv",
+  "design_record": "record 0008, section 7, step 7; task 2.9",
+  "path_rules": [
+    {
+      "context": "c-include",
+      "old": "../src/",
+      "new": ""
+    }
+  ],
+  "permitted_differences": "docs/provenance/permitted-harness.json",
+  "files": [
+    {
+      "source": "harness/boot.S",
+      "dest": "boot.S",
+      "record": "record 0008, section 7, step 7; a reduced copy of candidate/usbnt/harness/boot.S; task 2.9"
+    },
+    {
+      "source": "harness/link.ld",
+      "dest": "link.ld",
+      "record": "record 0008, section 7, step 7; a reduced copy of candidate/usbnt/harness/link.ld; task 2.9"
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+# 0066: a hub's multiple-TT setting and a device's transaction translator in the contract's device information (contract 0.19)
+
+Agreed under the maintainers' blanket decision ("Existing and future": a record agreed once an independent review agrees it), [an independent review] having agreed it; built with it (section 6). Its questions 1402 to 1404 decided under the maintainers' standing instruction, each by its recommended option, not the maintainers' own choice; [an independent review] checking each and agreeing. The words in brackets stand in for a name in the instruction as given.
+
+**What asks for it.** Record 0046 (roadmap task 3.30, ticked) built a hub's multiple-TT setting on the interim seam: the hub class's `HubSelectTt` sets `USB_DEV.HubMtt` at the hub's attach (`src/common/usbhub.c`), and the EHCI core and the hub class key a device's TT by `TtKey` and `TtPortOf` from it and from `USB_DEV.TtPort`. The host contract's `RDCU_DEV_INFO` (0.11, record 0057, section 5) carries neither, so a host on the contract cannot tell whether the core runs a hub's TTs apart. rdc-usb-windows's `rdcuehci.sys`, on the contract since its branch `wt/step9`, answers its door's question on a hub's multiple TTs from the hub's descriptor and the setting instead (its `src/wdm/ehci/rdcu_ehci_tree.c`, `HubRow`), and so says "multiple" for a hub whose selection fell back to single TT (its `docs/testing/rdcuehci-contract-host.md`, "Not read", last item). This record adds the two words to the contract.
+
+**Its number.** Record 0066 and questions 1402 to 1407 were set aside for it; it takes 1402 to 1404. A change of `src/include` needs a design record (`AGENTS.md`); record 0046 is agreed and built and is not edited. The contract's minor 0.19: 0.18 is record 0065's.
+
+**Its base.** rdc-usb-core `c6e0fb00` (`dev`), contract 0.18. Line numbers are that commit's.
+
+**What was read.** Record 0046, whole. `src/include/rdcuhost.h`: the version (99-100), `RDCU_DEV_INFO` and its comment (676-720), `RdcuDevInfo` (1900-1911). Record 0006, "How the contract is versioned and changed". `src/common/rdcudev.c`: `UsbDlArrival` (1233-1238: "a hub is the core's own", not presented) and `UsbDlDevInfo` (1308-1342). `src/common/usbenum.c`, `UsbDevAttach` (485-512: `TtHub` and `TtPort` at 502-509, set for a full- or low-speed device below a high-speed hub, inherited below a full-speed one, 0 otherwise) and `Enumerate` (429: `BindInterfaces`, so `HubAttach`, before the device is ready and offered). `src/common/usbhub.c`: `TtPortOf` (181), `HubSelectTt` (647), `HubAttach` (678; `HubMtt` at 750). `src/ehci/hcehci.c`: `TtFind` (1605) and `TtKey` (1621). `src/xhci/xhci_adapt_dev.c`, `XhciAdaptDevInfo` (309-362). `src/xhci/xhci_rec.h`, `HCD_USB_DEVICE` (502-531: `TtSlot`, `TtPort`, `TtMulti`, `Hub`, `HubMarked`, `HubMtt`). `src/xhci/xhci_hubctl.c`: `HcdHubPlace` (241; the TT's slot, port and MTT at 317-325, for a device below a USB 2.0 hub at full or low speed, 0 otherwise) and `hcdHubConfigure` (1730-1805: `SET_INTERFACE` to the hub's alternate setting 1, the slot marked, `HubMtt` and `HubMarked` set before the status pipe opens). `src/xhci/xhci_enumctl.c` (3909-3930: a hub brought up by `HcdHubStart` before `HcdDevicePdoCreate` presents it). `tests/compile/contract_host.c` (113-136, `RDCU_DEV_INFO`'s layout). rdc-usb-windows at `e4e720cc` (`dev`): `src/wdm/ehci/rdcu_ehci_tree.c` (`HubRow`, 254-301, `HubMtt` at 297: the host reaches a hub, which the core does not present, by `RdcuDevInfo` of a presented device's `Parent`), `src/wdm/ehci/rdcu_ehci.h` (96), `src/wdm/ehci/rdcu_ehci_door.c` (956) and `docs/testing/rdcuehci-contract-host.md`. USB 2.0, sections 11.14.1.3, 11.23.1 and 11.24.2.3, as record 0046 cites them. No guest.
+
+## 1. What the contract gains (question 1402)
+
+Two words appended to `RDCU_DEV_INFO`, after `MaxControl`:
+
+- **`HubMtt`** (`RDCU_BOOL`): `RDCU_TRUE` for a high-speed hub the core put in its multiple-TT setting (record 0046: a TT for each port, each with its own periodic budget); `RDCU_FALSE` for every other device, a hub left in its single-TT setting among them (the setting `RdcUsbHubMultiTt` 0, a hub with no setting for it, a selection stalled or failed). A host reads it from the hub's handle, presented or met as a device's `Parent`: the shared layer presents no hub (`UsbDlArrival`). The core sets it before it presents the hub or any device below it and does not change it while either is presented (USB 2.0, section 11.23.1: the organization is not changed while the hub has full- or low-speed transactions; record 0046, section 3.2).
+- **`TtPort`** (`RDCU_U32`): for a full- or low-speed device below a high-speed hub, the port of that hub below which it sits, its own port on it or the port of the full-speed hub it is behind; 0 for every other device.
+
+**How a host finds a device's TT, in contract terms.** The TT hub is the nearest device up the `Parent` chain whose `Speed` is `RDCU_SPEED_HIGH`; `TtPort` is not 0 only for a device below one. The TT that carries the device's split transactions is the TT hub's TT of port `TtPort` when the TT hub's `HubMtt` is `RDCU_TRUE`, and the TT hub's one TT otherwise: the key the EHCI core budgets by (`TtKey`: `TtPort` or 0) and the hub class clears by (`TtPortOf`: `TtPort` or 1). A Clear TT Buffer request for the device names wIndex `TtPort` on a hub with `HubMtt`, and 1 otherwise (USB 2.0, section 11.24.2.3). Neither is a request a host makes on the contract today; the words let a host report what the core runs (rdc-usb-windows's door) without reading `usbnt.h`.
+
+**The options.** (a) `HubMtt` and `TtPort` appended, the TT hub found through `Parent` (recommended): two 32-bit words, so no padding on either layout (x86: offsets 76 and 80, size 84; amd64: 88 and 92, size 96), and the one fact a host cannot derive (whether the selection succeeded) with the one it would otherwise rebuild from the chain. (b) `HubMtt` alone, each host walking `Parent` and `Port` for the TT port: one word, four bytes of tail padding on amd64 against question 1115's "no field padded", and the walk written in every host. (c) `HubMtt`, `TtPort` and a `TtHub` handle: the walk saved, a third pointer to keep valid, and the xHCI core's TT hub a slot number (`TtSlot`) the adapter would have to map back to a handle.
+
+## 2. What each core answers
+
+- **The shared layer** (`src/common/rdcudev.c`, `UsbDlDevInfo`, for the UHCI, OHCI, EHCI and interim xHCI cores on the contract): `HubMtt` from `USB_DEV.HubMtt`; `TtPort` from `USB_DEV.TtPort` when `TtHub` is set, 0 otherwise. The UHCI and OHCI cores never see a high-speed hub, so both are 0 there.
+- **The xHCI core's adapter** (`src/xhci/xhci_adapt_dev.c`, `XhciAdaptDevInfo`; question 1403): `HubMtt` `RDCU_TRUE` when the device has its hub object (`Hub`), its slot was marked (`HubMarked`) and marked with MTT (`HubMtt`, from `XhciTopoHubMark`, the graph's MTT after a `SET_INTERFACE` to setting 1 answered); `TtPort` the record's Parent (TT) Port Number, given by `HcdHubPlace` and 0 where the device has no TT. A hub is presented after `HcdHubStart` has configured it (`xhci_enumctl.c`, 3909-3930), so the word is set before the presentation.
+
+**The options for the xHCI core (question 1403).** (a) As above (recommended): what the slot context says the controller runs, and nothing for a hub whose status pipe failed to open (`HubMarked` left 0). (b) `HCD_HUB.Alternate` 1, the alternate setting selected: true for a hub whose slot was then not marked or whose hub object is gone, where the controller does not run its TTs apart.
+
+## 3. The version and binary compatibility (question 1404)
+
+A minor change: record 0006 counts an addition a host may leave at a stated default as minor, and a host that does not read the two words is unchanged in behaviour. Every field before them keeps its offset, so rdc-usb-class-drivers' adapter, which copies the first five fields as `RDCUCL_DEV_INFO`, is untouched. The structure grows, and `RdcuDevInfo` writes the whole of it: a host must be compiled against 0.19 before it calls a core of 0.19, which record 0006's rule already gives (the host's build fails when its minor part is lower than the core's). `tests/compile/contract_host.c` checks the version, both offsets and the size on each layout.
+
+**The options.** (a) Minor 0.19, the words appended (recommended). (b) A major change: nothing removed or changed in meaning, so nothing to call major. (c) A size field in `RDCU_DEV_INFO` so that an older host's smaller structure is written in part: a change of 0.11's form for a case the version rule already refuses.
+
+## 4. What stays
+
+`usbnt.h`, `usbhub.c`, `hcehci.c` and `src/xhci-interim/hcxhci.c` (the interim seam and record 0046's code: `USB_DEV.HubMtt`, `TtPort`, `TtKey`, `TtPortOf` are read, not changed); every other field of `RDCU_DEV_INFO`; `rdcucore.h` and the front; `RdcuDevInfo`'s context (any) and its answers.
+
+## 5. How it is tested
+
+- **`tests/compile/contract_host.c`**: the version 19; `HubMtt` and `TtPort` at 76 and 80 on x86 and 88 and 92 on amd64, the size 84 and 96; `MaxControl`'s end where 0.18 had the size.
+- **`tests/host/test_xadapt_dev.c`**, a case of the adapter's answer: a device with no TT and no hub, both 0 over a filled buffer; a TT port of 2, `HubMtt` not set; a hub object whose slot was marked with MTT, `HubMtt`; marked single-TT, not marked, and no hub object, not.
+- **`tests/host/test_ctdev.c`**: the shared layer's answer copied from `USB_DEV` (`HubMtt` set and cleared, `TtPort` with and without `TtHub`); a full-speed hub not presented and answering `HubMtt` 0; and, mirroring the interim seam's `test_xhci_mtt.c`, the model core's root device made a high-speed hub of device protocol 2 with a setting 1 of protocol 2 and a full-speed device on its port 1: `RdcUsbHubMultiTt` 1 with `SET_INTERFACE` answered, `HubMtt` `RDCU_TRUE` read through the child's `Parent`; the request stalled, and the setting at 0 (no request), `RDCU_FALSE`; the child's `TtPort` 1 and `HubMtt` `RDCU_FALSE` in each.
+- **Altered copies**, each checked to fail: the adapter's `HubMtt` without `HubMarked`, without the hub object, from the TT hub's `TtMulti`, never set; its `TtPort` always 0 and the device's own port; the shared layer's `HubMtt` never set, the TT hub's, every hub's; its `TtPort` without the `TtHub` test, the device's own port, always 0; `rdcuhost.h` with the two words swapped, `TtPort` left out, a pointer after them.
+
+Host-only: nothing here changes what a controller is sent, and a guest cannot show the two words until a host reads them. `docs/testing/multiple-tt.md`, "Contract 0.19", holds what was run.
+
+## 6. Built
+
+Built on branch `wt/hubmtt` from `dev` at `c6e0fb00`: `src/include/rdcuhost.h` (the version and `RDCU_DEV_INFO`), `src/common/rdcudev.c`, `src/xhci/xhci_adapt_dev.c`, `tests/compile/contract_host.c`, `tests/host/test_xadapt_dev.c`, `tests/host/test_ctdev.c`, `tests/host/README.md`.
+
+**For the hosts.** rdc-usb-windows, at the commit of the core it next pins: `rdcuehci.sys` sets its hub row's `HubMtt` from `RdcuDevInfo`'s `HubMtt` in `HubRow` (`src/wdm/ehci/rdcu_ehci_tree.c`), in place of the hub's descriptor and the setting, so that its door's answer (`rdcu_ehci_door.c`) follows the core; its `core.commit` pins moved and each host compiled at 0.19. rdc-usb-dos and rdc-usb-class-drivers: a recompile at their next pin; neither reads the words.
+
+## 7. Questions
+
+Each decided under the maintainers' standing instruction (maintainers: "If agent raises a question or you need to make a decision, you may take the recommended option and consult [an independent review] with it."), by its recommended option, not the maintainers' own choice; [an independent review] checking each and agreeing. The words in brackets stand in for a name in the instruction as given.
+
+- **Q1402. What `RDCU_DEV_INFO` gains** (section 1). (a) `HubMtt` and `TtPort` appended, the TT hub found through `Parent` (recommended); (b) `HubMtt` alone; (c) `HubMtt`, `TtPort` and a `TtHub` handle. Decided: (a), [an independent review] agreeing.
+- **Q1403. The xHCI core's `HubMtt`** (section 2). (a) The hub object's slot marked with MTT (recommended); (b) the alternate setting 1 selected. Decided: (a), [an independent review] agreeing.
+- **Q1404. The version** (section 3). (a) Minor 0.19, the words appended (recommended); (b) a major change; (c) a size field. Decided: (a), [an independent review] agreeing.

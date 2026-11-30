@@ -1,0 +1,2224 @@
+{
+  "about": "The single rename map of the arrival of xHCI98 3.6.0.0 into the RDC repositories, made from rdc-usb-windows docs/design/0001-xhci98-bus-driver-arrival.md, section 6 (the names decided, maintainers: \"Accept as proposed\"), and checked against xHCI98 in the snapshot below (apply_renames.py --check-map). C identifiers (Xhci*, Hcd*, XHCI_*, HCD_*), include guards and macro names are not renamed (record 0001, section 6), except those that name xHCI98: every identifier that holds XHCI98 takes RDCU in its place (maintainers: \"Only the ones naming xHCI98\"; Q16, answered in part), by the four identifier rows, which name a prefix; the values they stand for (request codes, signatures) are unchanged. Comments are not touched by this map: comment text is rewritten in a step of its own.",
+  "source": {
+    "project": "xHCI98",
+    "version": "3.6.0.0",
+    "snapshot": "xHCI98 3.6.0.0"
+  },
+  "contexts": {
+    "c-string": "Inside a C string or character literal, narrow or wide, outside comments; old and new are the text as read, a backslash in them written doubled in the C source.",
+    "c-number": "A whole C number token, outside comments.",
+    "c-identifier": "A whole C identifier, outside comments (only the identifiers that name xHCI98 have rows; every other identifier stays).",
+    "c-include": "The file name in an #include line.",
+    "file": "The name of the file itself.",
+    "text": "A text file that is neither C nor an INF (a script, a document table).",
+    "inf": "An INF, txtsetup.oem or .rc file."
+  },
+  "match": {
+    "word": "old is matched where neither the character before it nor the one after it is a letter, digit or underscore.",
+    "prefix": "old is matched where the character before it is not a letter, digit or underscore; anything may follow.",
+    "exact": "the whole literal (its content), the whole token or the whole file name equals old.",
+    "start": "the content of a string or character literal begins with old; anything may follow."
+  },
+  "order": "Rows are applied longest old first, each place in the text taken by one row at most.",
+  "rows": [
+    {
+      "kind": "setting",
+      "old": "XhciLogVerbosity",
+      "new": "RdcUsbLogVerbosity",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciLogDebugView",
+      "new": "RdcUsbLogDebugView",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciForceBulkOnly",
+      "new": "RdcUsbForceBulkOnly",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciFastPollFsLs",
+      "new": "RdcUsbFastPollFsLs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciFirstEnumWaitMs",
+      "new": "RdcUsbFirstEnumWaitMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciFirstEnumPortMs",
+      "new": "RdcUsbFirstEnumPortMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelPortSwitchSetup",
+      "new": "RdcUsbIntelPortSwitchSetup",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelPortSwitchReady",
+      "new": "RdcUsbIntelPortSwitchReady",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelPortSwitch",
+      "new": "RdcUsbIntelPortSwitch",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelIrqRoute",
+      "new": "RdcUsbIntelIrqRoute",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelNoRouteIrq",
+      "new": "RdcUsbIntelNoRouteIrq",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciTolerance",
+      "new": "RdcUsbTolerance",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntervalCap",
+      "new": "RdcUsbIntervalCap",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAvgTrbEsit",
+      "new": "RdcUsbXhciAvgTrbEsit",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMaxTransferKB",
+      "new": "RdcUsbMaxTransferKB",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciInterruptMode",
+      "new": "RdcUsbInterruptMode",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiStrategy",
+      "new": "RdcUsbMsiStrategy",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiIsaIrq",
+      "new": "RdcUsbMsiIsaIrq",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiShare",
+      "new": "RdcUsbMsiShare",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiPools",
+      "new": "RdcUsbMsiPools",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiInputFirst",
+      "new": "RdcUsbMsiInputFirst",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiInputLast",
+      "new": "RdcUsbMsiInputLast",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiInputBudget",
+      "new": "RdcUsbMsiInputBudget",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciPollIdleMs",
+      "new": "RdcUsbPollIdleMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciPollActiveMs",
+      "new": "RdcUsbPollActiveMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciPollFineTimer",
+      "new": "RdcUsbPollFineTimer",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciWideMap",
+      "new": "RdcUsbWideMap",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciSelectiveSuspend",
+      "new": "RdcUsbSelectiveSuspend",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciSilentInstall",
+      "new": "RdcUsbSilentInstall",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciUsb2HubSpeedFallback",
+      "new": "RdcUsbUsb2HubSpeedFallback",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAccept096",
+      "new": "RdcUsbXhciAccept096",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCommandCheck",
+      "new": "RdcUsbXhciCommandCheck",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCancelStatus",
+      "new": "RdcUsbCancelStatus",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciDeviceIsolation",
+      "new": "RdcUsbDeviceIsolation",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciUnplugComplete",
+      "new": "RdcUsbUnplugComplete",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciFailedRetrySec",
+      "new": "RdcUsbFailedRetrySec",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStreamDequeueRepair",
+      "new": "RdcUsbXhciStreamDequeueRepair",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAcpiTables",
+      "new": "RdcUsbAcpiTables",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciUsb2Bos",
+      "new": "RdcUsbUsb2Bos",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciResumeKeep",
+      "new": "RdcUsbResumeKeep",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciLinkKeep",
+      "new": "RdcUsbLinkKeep",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciSsFlapFallback",
+      "new": "RdcUsbSsFlapFallback",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciEventRingTrbs",
+      "new": "RdcUsbXhciEventRingTrbs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciBulkOnlyOwnId",
+      "new": "RdcUsbBulkOnlyOwnId",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStagePoolKiB",
+      "new": "RdcUsbStagePoolKiB",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciDmaStaging",
+      "new": "RdcUsbDmaStaging",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiAvoid",
+      "new": "RdcUsbXhciMsiAvoid",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStreamsOff",
+      "new": "RdcUsbXhciStreamsOff",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciResumeReinit",
+      "new": "RdcUsbXhciResumeReinit",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelShutdownToEhci",
+      "new": "RdcUsbXhciIntelShutdownToEhci",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciShutdownReset",
+      "new": "RdcUsbXhciShutdownReset",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciSuspendHaltDelay",
+      "new": "RdcUsbXhciSuspendHaltDelay",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciSuspendHaltTimeout",
+      "new": "RdcUsbXhciSuspendHaltTimeout",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAsmediaFlowControl",
+      "new": "RdcUsbXhciAsmediaFlowControl",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciTiIntervalCap",
+      "new": "RdcUsbXhciTiIntervalCap",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStuckLinkReset",
+      "new": "RdcUsbXhciStuckLinkReset",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStreamRingPad",
+      "new": "RdcUsbXhciStreamRingPad",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciControlLinkNoOp",
+      "new": "RdcUsbXhciControlLinkNoOp",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIsochSpuriousSuccess",
+      "new": "RdcUsbXhciIsochSpuriousSuccess",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAmdSuspendBitClear",
+      "new": "RdcUsbXhciAmdSuspendBitClear",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStreamDequeueAvoid",
+      "new": "RdcUsbXhciStreamDequeueAvoid",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "One of the 15 quirk names of xhci_quirk.h (XHCI_QK_VALUE_NAMES); whether they stay in that core header is Q6, still open."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciImodInterval250ns",
+      "new": "RdcUsbXhciImodInterval250ns",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciResumeKeepBot",
+      "new": "RdcUsbResumeKeepBot",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelPortSwitchResult",
+      "new": "RdcUsbIntelPortSwitchResult",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMode4Refusal",
+      "new": "RdcUsbMode4Refusal",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "registry-key",
+      "old": "XhciIntelPortSwitchSession",
+      "new": "RdcUsbIntelPortSwitchSession",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.1, 6.2",
+      "note": "The volatile session key the driver creates."
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuBigRefuse",
+      "new": "RdcUsbQemuBigRefuse",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuBotDelayMs",
+      "new": "RdcUsbQemuBotDelayMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuDeadLine",
+      "new": "RdcUsbQemuDeadLine",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuEventRing",
+      "new": "RdcUsbQemuEventRing",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuHciVersion",
+      "new": "RdcUsbQemuHciVersion",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuInject",
+      "new": "RdcUsbQemuInject",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuIsoRing",
+      "new": "RdcUsbQemuIsoRing",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuLineConnectFail",
+      "new": "RdcUsbQemuLineConnectFail",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuMapGrant",
+      "new": "RdcUsbQemuMapGrant",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuMsg4Fail",
+      "new": "RdcUsbQemuMsg4Fail",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Interrupt mode 4, not carried (7.1): the name is recorded and not used."
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuMsgConnectFail",
+      "new": "RdcUsbQemuMsgConnectFail",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuNoInterrupt",
+      "new": "RdcUsbQemuNoInterrupt",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuNoRouteGsi",
+      "new": "RdcUsbQemuNoRouteGsi",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuNoRouteListed",
+      "new": "RdcUsbQemuNoRouteListed",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuPinUnreadable",
+      "new": "RdcUsbQemuPinUnreadable",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuPsiE460",
+      "new": "RdcUsbQemuPsiE460",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuPswModel",
+      "new": "RdcUsbQemuPswModel",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuRetryScale",
+      "new": "RdcUsbQemuRetryScale",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuStageFault",
+      "new": "RdcUsbQemuStageFault",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuStageMapProbe",
+      "new": "RdcUsbQemuStageMapProbe",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuStagePool",
+      "new": "RdcUsbQemuStagePool",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuStartFailLate",
+      "new": "RdcUsbQemuStartFailLate",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuStartHold",
+      "new": "RdcUsbQemuStartHold",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuStripFail",
+      "new": "RdcUsbQemuStripFail",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuSuspHoldDx",
+      "new": "RdcUsbQemuSuspHoldDx",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuThreadExitOld",
+      "new": "RdcUsbQemuThreadExitOld",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuThreadExitSleep",
+      "new": "RdcUsbQemuThreadExitSleep",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuThreadRefCb",
+      "new": "RdcUsbQemuThreadRefCb",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuThreadRefCtl",
+      "new": "RdcUsbQemuThreadRefCtl",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuThreadRefReader",
+      "new": "RdcUsbQemuThreadRefReader",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciQemuTmrDelayMs",
+      "new": "RdcUsbQemuTmrDelayMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciMsi86NoStrip",
+      "new": "RdcUsbQemuMsi86NoStrip",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting-test-build",
+      "old": "XhciMsi86InjNoLine",
+      "new": "RdcUsbQemuMsi86InjNoLine",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2"
+    },
+    {
+      "kind": "setting",
+      "old": "ReadyAtStart",
+      "new": "RdcUsbReadyAtStart",
+      "match": "exact",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.2",
+      "note": "The DWORD the driver writes and reads back in the volatile key; on the exemption list of task 0.5 (maintainers: \"Exemption list, each justified\"). Exact literal only: the word is too common for a text rule."
+    },
+    {
+      "kind": "registry-key",
+      "old": "USB",
+      "new": "RdcUsb",
+      "match": "exact",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "preceded_by": "HCD_MACHINE_KEY",
+      "note": "The key for every controller at once (HCD_MACHINE_KEY, under RTL_REGISTRY_SERVICES). Only the literal the macro HCD_MACHINE_KEY is defined as: Services\\USB\\SilentClasses and every other \"USB\" stay."
+    },
+    {
+      "kind": "hardware-id",
+      "old": "USB\\XHCI98_ROOT_HUB",
+      "new": "USB\\RDCUXHCI_ROOT_HUB",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Enumerator id (xhci_hub.h XHCI_ID_*; the INFs; txtsetup*.oem)."
+    },
+    {
+      "kind": "hardware-id",
+      "old": "USB\\XHCI98_HUB",
+      "new": "USB\\RDCUXHCI_HUB",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Enumerator id (xhci_hub.h XHCI_ID_*; the INFs; txtsetup*.oem)."
+    },
+    {
+      "kind": "hardware-id",
+      "old": "USB\\XHCI98_HUB30",
+      "new": "USB\\RDCUXHCI_HUB30",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Enumerator id (xhci_hub.h XHCI_ID_*; the INFs; txtsetup*.oem)."
+    },
+    {
+      "kind": "hardware-id",
+      "old": "USB\\XHCI98_COMPOSITE",
+      "new": "USB\\RDCUXHCI_COMPOSITE",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Enumerator id (xhci_hub.h XHCI_ID_*; the INFs; txtsetup*.oem)."
+    },
+    {
+      "kind": "hardware-id",
+      "old": "USB\\XHCI98_NOXPORT",
+      "new": "USB\\RDCUXHCI_NOXPORT",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Refused-transport id prefix (xhci_xport.h XHCI_XPORT_REFUSED_PREFIX, USB\\XHCI98_NOXPORT&), and the same text without its & where a suite compares the start of a refused id (test_xport.c). A word rule: & is not a word character, so the prefix with its & is matched by it as well."
+    },
+    {
+      "kind": "hardware-id",
+      "old": "PCI\\XHCI98_TUNNEL",
+      "new": "PCI\\RDCU_TUNNEL",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "The compatible id the connection manager puts first on the NVMe function behind a Thunderbolt or USB4 port on Windows 98 (cm/cm_ports.h CM_TUNNEL_ID, PCI\\XHCI98_TUNNEL&CC_010802). The new name is the one rdc-usb-windows's installer arrival gives the same id (its scripts/arrival-installer/renames-additions.json, XHCI98_TUNNEL to RDCU_TUNNEL; maintainers: \"Accept as proposed\"), so the id the driver writes and the id Setup looks for agree. A word rule: & is not a word character. The id's length, counted in CM_TID_ID_CHARS, follows it (permitted-differences.json)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmMode",
+      "new": "RdcUsbCmMode",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "The connection manager's mode setting, named in the hardware profile of an unlisted Intel NHI (cm/tbt_hw.c, its label \"unlisted Intel NHI (XhciCmMode 2)\"). The new name is the names rdc-usb-windows's installer and USB Tree arrival gives them (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so the label names the setting a user can set."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmQueryName",
+      "new": "RdcUsbCmQueryName",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "The REG_SZ value naming the connection manager's query device in the NHI's hardware key (cm/cm_query.h CM_Q_NAME_VALUE), written by the driver and read by the tools. The new name is the names rdc-usb-windows's installer and USB Tree arrival gives them (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so the driver and the tools agree."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmEjectConfirm",
+      "new": "RdcUsbCmEjectConfirm",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "The REG_BINARY value confirming an eject in the NHI's driver key (cm/cm_query.h CM_QC_VALUE), written by the mark service or a tool and read by the connection manager's thread. The new name is the names rdc-usb-windows's installer and USB Tree arrival gives them (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so the writers and the reader agree."
+    },
+    {
+      "kind": "device-text",
+      "old": "xhcicm",
+      "new": "rdcucm",
+      "match": "exact",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.2",
+      "note": "The device text of the XDomain properties the connection manager offers a peer (cm/tbt_icm.c and cm/tbt_u4cm.c, props.DeviceText), the image's stem as xhcicm.sys becomes rdcucm.sys. rdc-usb-windows's USB Tree knows a peer by the vendor text xHCI98 with the device text rdcucm (its src/tree/rdcu_tr_net.c), so the text the driver offers and the text the Tree looks for agree. An exact rule: only a literal that is the stem and nothing else. The vendor text \"xHCI98\" beside it has no row and is kept, as the Tree keeps it."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmApprove",
+      "new": "RdcUsbCmApprove",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmApproveTimeoutMs",
+      "new": "RdcUsbCmApproveTimeoutMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmAsm4242Handover",
+      "new": "RdcUsbCmAsm4242Handover",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmAsm4242Reads",
+      "new": "RdcUsbCmAsm4242Reads",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmAsm4242Structural",
+      "new": "RdcUsbCmAsm4242Structural",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmAsmediaPcie7Credits",
+      "new": "RdcUsbCmAsmediaPcie7Credits",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmBridgeNumbering",
+      "new": "RdcUsbCmBridgeNumbering",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmBridgeReq",
+      "new": "RdcUsbCmBridgeReq",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmCmdTimeoutMs",
+      "new": "RdcUsbCmCmdTimeoutMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmGen4LinkRecovery",
+      "new": "RdcUsbCmGen4LinkRecovery",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmInferAtStart",
+      "new": "RdcUsbCmInferAtStart",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmLaneBonding",
+      "new": "RdcUsbCmLaneBonding",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmLogDebugView",
+      "new": "RdcUsbCmLogDebugView",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmLogVerbosity",
+      "new": "RdcUsbCmLogVerbosity",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmNet",
+      "new": "RdcUsbCmNet",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmNetE2E",
+      "new": "RdcUsbCmNetE2E",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmNetInterrupt",
+      "new": "RdcUsbCmNetInterrupt",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmNetPollMs",
+      "new": "RdcUsbCmNetPollMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmNetRxFrames",
+      "new": "RdcUsbCmNetRxFrames",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmNetTxFrames",
+      "new": "RdcUsbCmNetTxFrames",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmPollIdleMs",
+      "new": "RdcUsbCmPollIdleMs",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmPreOsCleanup",
+      "new": "RdcUsbCmPreOsCleanup",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmReenum",
+      "new": "RdcUsbCmReenum",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmRingInterrupt",
+      "new": "RdcUsbCmRingInterrupt",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmSafeEject",
+      "new": "RdcUsbCmSafeEject",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmSleepEntry",
+      "new": "RdcUsbCmSleepEntry",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmUsb3Tunnel",
+      "new": "RdcUsbCmUsb3Tunnel",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmUsb4V2",
+      "new": "RdcUsbCmUsb4V2",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmWakeOrder",
+      "new": "RdcUsbCmWakeOrder",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciCmWakePowerUp",
+      "new": "RdcUsbCmWakePowerUp",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "A setting of the connection manager, named in the labels of its host suites (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern), so a label names the setting a user can set, as the row of XhciCmMode does."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhcicm.inf",
+      "new": "rdcucm.inf",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "The connection manager's INF, named in a label of test_cm (candidate/xhci98/test, roadmap task 5.5; question 193); comments already name it rdcucm.inf. The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern)."
+    },
+    {
+      "kind": "tool-name",
+      "old": "XHCITR",
+      "new": "RDCUTREE",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "The USB Tree tool, whose NHI table numbers the profiles as the connection manager does, named in the labels of test_cm (candidate/xhci98/test, roadmap task 5.5; question 193). The new name is the one rdc-usb-windows's installer and USB Tree arrival gives it (its scripts/arrival-installer/renames-additions.json, kind name; maintainers: \"Accept as proposed\", the installer's and the Tree's names following one pattern)."
+    },
+    {
+      "kind": "device-name",
+      "old": "XHCI98HC",
+      "new": "RDCUXHC",
+      "match": "prefix",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "note": "Name stem, followed in use by a number or serial: \\Device\\XHCI98HC<n> and the symbolic link XHCI98HC<k>: hcd_entry.c, hcd_door.c (and xhci_dname.c)."
+    },
+    {
+      "kind": "device-name",
+      "old": "XHCI98RH",
+      "new": "RDCURH",
+      "match": "prefix",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "note": "Name stem, followed in use by a number or serial: \\Device\\XHCI98RH<n> and the link XHCI98RH<serial>: hcd_rh.c, hcd_door.c."
+    },
+    {
+      "kind": "device-name",
+      "old": "XHCI98DEV",
+      "new": "RDCUDEV",
+      "match": "prefix",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "note": "Name stem, followed in use by a number or serial: \\Device\\XHCI98DEV<n>: hcd_pdo.c, hcd_door.c."
+    },
+    {
+      "kind": "device-name",
+      "old": "XHCI98HUB",
+      "new": "RDCUHUB",
+      "match": "prefix",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "note": "Name stem, followed in use by a number or serial: the link XHCI98HUB<serial>: hcd_door.c."
+    },
+    {
+      "kind": "device-name",
+      "old": "\\Device\\Xhci98Helper",
+      "new": "\\Device\\RdcuHelper",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "note": "The helper device (xhci_hlpr.h)."
+    },
+    {
+      "kind": "pool-tag",
+      "old": "0x48383958UL",
+      "new": "0x48636452UL",
+      "match": "exact",
+      "contexts": [
+        "c-number"
+      ],
+      "record": "6.1",
+      "note": "'X98H' to 'RdcH', written as a number, bytes low first (hcd_pool.c HCD_POOL_TAG)."
+    },
+    {
+      "kind": "pool-tag",
+      "old": "0x55383958UL",
+      "new": "0x43636452UL",
+      "match": "exact",
+      "contexts": [
+        "c-number"
+      ],
+      "record": "6.1",
+      "note": "'X98U' to 'RdcC', written as a number, bytes low first (hcd_pool.c HCD_POOL_CLIENT_TAG)."
+    },
+    {
+      "kind": "flavour-marker",
+      "old": "XHCI98_FLAVOUR_RELEASE",
+      "new": "RDCUXHCI_FLAVOUR_RELEASE",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text"
+      ],
+      "record": "6.1",
+      "note": "A string in the image (hcd_entry.c HCD_FLAVOUR_NAME), read by the flavour check."
+    },
+    {
+      "kind": "flavour-marker",
+      "old": "XHCI98_FLAVOUR_QEMU",
+      "new": "RDCUXHCI_FLAVOUR_QEMU",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text"
+      ],
+      "record": "6.1",
+      "note": "As above."
+    },
+    {
+      "kind": "version-string",
+      "old": "xhci98 ",
+      "new": "rdcuxhci ",
+      "match": "exact",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "note": "The literal before XHCI_VER_STR in hcd_entry.c HcdVersionString. The version number is not a rename (Q9: 0.1.0.0, set in xhci_version.h)."
+    },
+    {
+      "kind": "trace-prefix",
+      "old": "xhci98: ",
+      "new": "rdcuxhci: ",
+      "match": "start",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "6.1",
+      "note": "The test build's trace prefix (xhci_dbg.c), and the trace lines the host suite expects, each of which begins with it (test_dbg.c). A start rule: only a literal that begins with the prefix, so the word xhci98 and a colon inside other text is not reached. The lines of XHCITR that begin with the service name and a colon (test_tr.c) are reached when they arrive, and the service is renamed to rdcuxhci."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98_streams.h",
+      "new": "rdcu_streams.h",
+      "match": "exact",
+      "contexts": [
+        "file",
+        "c-include",
+        "text"
+      ],
+      "record": "6.1",
+      "note": "Private header."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98_xfer.h",
+      "new": "rdcu_xfer.h",
+      "match": "exact",
+      "contexts": [
+        "file",
+        "c-include",
+        "text"
+      ],
+      "record": "6.1",
+      "note": "Private header."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98.rc",
+      "new": "rdcuxhci.rc",
+      "match": "exact",
+      "contexts": [
+        "file",
+        "text",
+        "inf"
+      ],
+      "record": "6.1"
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98-amd64.inf",
+      "new": "rdcuxhci-amd64.inf",
+      "match": "exact",
+      "contexts": [
+        "file",
+        "text",
+        "inf"
+      ],
+      "record": "6.1"
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98.inf",
+      "new": "rdcuxhci.inf",
+      "match": "exact",
+      "contexts": [
+        "file",
+        "text",
+        "inf"
+      ],
+      "record": "6.1"
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98.sys",
+      "new": "rdcuxhci.sys",
+      "match": "word",
+      "contexts": [
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Driver image."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98.cat",
+      "new": "rdcuxhci.cat",
+      "match": "word",
+      "contexts": [
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Catalog."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98.tmp",
+      "new": "rdcuxhci.tmp",
+      "match": "word",
+      "contexts": [
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "INF copy name."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhcihlpr.tmp",
+      "new": "rdcuhlpr.tmp",
+      "match": "word",
+      "contexts": [
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "INF copy name."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhcihlpr.sys",
+      "new": "rdcuhlpr.sys",
+      "match": "word",
+      "contexts": [
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Helper image (arrives later, F5)."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhcicm.sys",
+      "new": "rdcucm.sys",
+      "match": "word",
+      "contexts": [
+        "text",
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Connection manager image (arrives later, Phase 9). Added since the record (maintainers: \"rdcucm.sys\"; rdc-usb-windows docs/roadmap.md, question 13)."
+    },
+    {
+      "kind": "service",
+      "old": "xhci98",
+      "new": "rdcuxhci",
+      "match": "word",
+      "contexts": [
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "AddService and txtsetup.oem. A word rule over a whole INF also reaches its user-visible strings, which 6.3 sets separately: check each INF hit."
+    },
+    {
+      "kind": "service",
+      "old": "xhcihlpr",
+      "new": "rdcuhlpr",
+      "match": "word",
+      "contexts": [
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Helper service. As above."
+    },
+    {
+      "kind": "setup-key",
+      "old": "XHCI98W2K",
+      "new": "RDCUXW2K",
+      "match": "word",
+      "contexts": [
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Text-mode Setup key (txtsetup.oem)."
+    },
+    {
+      "kind": "setup-key",
+      "old": "XHCI98",
+      "new": "RDCUXHCI",
+      "match": "word",
+      "contexts": [
+        "inf"
+      ],
+      "record": "6.1",
+      "note": "Text-mode Setup key (txtsetup.oem). A word rule: it does not reach USB\\XHCI98_ROOT_HUB, whose next character is \"_\"."
+    },
+    {
+      "kind": "identifier",
+      "old": "IOCTL_XHCI98_",
+      "new": "IOCTL_RDCU_",
+      "match": "prefix",
+      "contexts": [
+        "c-identifier"
+      ],
+      "record": "6, Q16",
+      "note": "Identifiers that name xHCI98 take RDCU in its place (maintainers: \"Only the ones naming xHCI98\"): a prefix row, so every identifier that begins with it is reached, the private request codes' macro names (IOCTL_XHCI98_OPEN_STREAMS becomes IOCTL_RDCU_OPEN_STREAMS); the codes keep their numbers. The value each stands for is unchanged."
+    },
+    {
+      "kind": "identifier",
+      "old": "PXHCI98_",
+      "new": "PRDCU_",
+      "match": "prefix",
+      "contexts": [
+        "c-identifier"
+      ],
+      "record": "6, Q16",
+      "note": "Identifiers that name xHCI98 take RDCU in its place (maintainers: \"Only the ones naming xHCI98\"): a prefix row, so every identifier that begins with it is reached, the pointer types (PXHCI98_STREAMS_REQUEST becomes PRDCU_STREAMS_REQUEST). The value each stands for is unchanged."
+    },
+    {
+      "kind": "identifier",
+      "old": "_XHCI98_",
+      "new": "_RDCU_",
+      "match": "prefix",
+      "contexts": [
+        "c-identifier"
+      ],
+      "record": "6, Q16",
+      "note": "Identifiers that name xHCI98 take RDCU in its place (maintainers: \"Only the ones naming xHCI98\"): a prefix row, so every identifier that begins with it is reached, the structure tags (_XHCI98_STREAMS_REQUEST becomes _RDCU_STREAMS_REQUEST). The value each stands for is unchanged."
+    },
+    {
+      "kind": "identifier",
+      "old": "XHCI98_",
+      "new": "RDCU_",
+      "match": "prefix",
+      "contexts": [
+        "c-identifier"
+      ],
+      "record": "6, Q16",
+      "note": "Identifiers that name xHCI98 take RDCU in its place (maintainers: \"Only the ones naming xHCI98\"): a prefix row, so every identifier that begins with it is reached, the types, constants and include guards (XHCI98_STREAMS_REQUEST, XHCI98_STREAMS_H, XHCI98_FAIL_RECORDS become RDCU_STREAMS_REQUEST, RDCU_STREAMS_H, RDCU_FAIL_RECORDS); a signature that spells 'X98' in its value keeps it. The value each stands for is unchanged."
+    },
+    {
+      "kind": "script-variable",
+      "old": "XHCI98_HOST_AMD64_REQUIRED",
+      "new": "RDCU_HOST_AMD64_REQUIRED",
+      "match": "word",
+      "contexts": [
+        "text"
+      ],
+      "record": "6, Q16",
+      "note": "The host-test runner's variable (test/run-host-tests.cmd): a gated run sets it to 1, and a missing amd64 compiler then fails the run. A name that holds XHCI98, renamed as the identifiers are (maintainers: \"Only the ones naming xHCI98\"); what it does is unchanged."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciUasNoAtaPassThrough",
+      "new": "RdcUsbUasNoAtaPassThrough",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Read by xHCI98's UAS driver (src/uas), which is not in this arrival; named in rdc-usb-windows src/include/rdcu_xfer.h, whose failure records carry its events. Not in 6.2's table: named by its rule (AGENTS.md: RdcUsb plus xHCI98's wording, the area part Uas kept)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciUasFastReset",
+      "new": "RdcUsbUasFastReset",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text",
+        "inf"
+      ],
+      "record": "6.2",
+      "note": "Read by xHCI98's UAS driver (src/uas), which is not in this arrival; named in rdc-usb-windows src/include/rdcu_xfer.h, whose failure records carry its events. Not in 6.2's table: named by its rule (AGENTS.md: RdcUsb plus xHCI98's wording, the area part Uas kept)."
+    }
+  ],
+  "outside_core": [
+    {
+      "what": "GUID_XHCI_CM_ISOLATION (xhci_cmiso.h)",
+      "decided": "A new GUID, generated when the file arrives (6.1)",
+      "why_not_here": "xhci_cmiso.h is not part of the core arrival; its value is made when it arrives"
+    },
+    {
+      "what": "silent-on.bat, silent-off.bat, silent.reg, silent.vbs",
+      "decided": "Proposed: rdcuson.bat, rdcusoff.bat, rdcusil.reg, rdcusil.vbs",
+      "why_not_here": "Q12, open"
+    },
+    {
+      "what": "XHQ_IOCTL, XHA_IOCTL, the private request codes and the streams' and the helper's device types",
+      "decided": "Proposed: unchanged at arrival. The macro names that name xHCI98 (IOCTL_XHCI98_*, XHCI98_STREAMS_DEVICE_TYPE, XHCI98_XFER_DEVICE_TYPE) are renamed by the identifier rows (maintainers: \"Only the ones naming xHCI98\"); the codes keep their numbers",
+      "why_not_here": "Q16, open for the codes and their shape (task 2.1); XHQ_IOCTL and XHA_IOCTL do not name xHCI98 and stay"
+    },
+    {
+      "what": "The user-visible strings of 6.3 (INF strings, version resource, txtsetup.oem names)",
+      "decided": "Approved or drafts, row by row",
+      "why_not_here": "Sentences, not names: written into the files by rdc-usb-windows, not by a rule"
+    },
+    {
+      "what": "RdcUsbXhciCommandTimeoutMs",
+      "decided": "A new setting, default 5,000 ms (6.2)",
+      "why_not_here": "Not a rename of a name of xHCI98"
+    }
+  ],
+  "kept": [
+    "Class=USB and its class GUID",
+    "DevLoader *NTKERN",
+    "PCI\\CC_0C0330 and the controllers' PCI\\VEN_&DEV_ ids",
+    "USB\\VID_&PID_ and the class ids",
+    "Services\\USB\\SilentClasses and its value names",
+    "HCD<n> and HCD<m> (Windows' controller names)",
+    "GUID_DEVINTERFACE_USB_HOST_CONTROLLER, _HUB, _DEVICE"
+  ]
+}

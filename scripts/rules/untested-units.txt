@@ -1,0 +1,8 @@
+# Units under src/ that no host suite exercises, each with its reason.
+# scripts/check-suite-coverage.py reads this list: a unit named by a suite's
+# source list or included by a suite's test is exercised, and any other unit
+# must be here. An entry that is no longer needed is a fault, so remove it
+# when the suite lands.
+#
+#   path | reason
+

@@ -1,0 +1,267 @@
+{
+  "about": "The rename map of RDCUQUAL's arrival (design record 0028, section 4, item 2; task 7.3), in the format of renames.json and kept apart from it, so that no row of this tool's reaches the other arrivals that read renames.json. Every row is a draft of a user-visible string (roadmap question 51) but the program's own name, which the maintainers decided (RDCUQUAL, RDCUQUAL.EXE).",
+  "source": {
+    "project": "xHCI98",
+    "version": "3.6.0.0",
+    "snapshot": "xHCI98 3.6.0.0"
+  },
+  "rows": [
+    {
+      "kind": "program-name",
+      "old": "XHCIQUAL",
+      "new": "RDCUQUAL",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text"
+      ],
+      "record": "0028, 4.2",
+      "note": "The program's name (maintainers: carried as RDCUQUAL, RDCUQUAL.EXE): its banner, usage and refusals, the default log XHCIQUAL.LOG, the batch files' commands and messages, build.cmd's last lines. A word rule: XHCIQUAL.EXE, XHCIQUAL.MAP and XHCIQUAL.LOG are reached, since . is not a word character."
+    },
+    {
+      "kind": "program-name",
+      "old": "xhciqual",
+      "new": "rdcuqual",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text"
+      ],
+      "record": "0028, 4.2",
+      "note": "The same name in lower case: the makefile's target and map (xhciqual.exe, xhciqual.map, so that wlink writes rdcuqual.exe) and the batch-file guard's skip of the folder's guest disks."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhci98.sys",
+      "new": "rdcuxhci.sys",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text"
+      ],
+      "record": "0028, 4.2",
+      "note": "The driver named in verdicts, caveats and the batch files' messages; the decided file name (rdc-usb-windows record 0001, section 6.1; renames.json's row, which reaches text and INF lines only). Draft (question 51)."
+    },
+    {
+      "kind": "driver-name",
+      "old": "xhci98",
+      "new": "rdcuxhci",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "The driver named in the quirk and capability notes (quirks.c, report.c: xhci98 does not upload firmware, below xhci98's floor) and the suite lines that expect them. The longer row above takes xhci98.sys first. In C strings only: in the makefile and the suites' runner the word referred to the folder candidate/xhci98 at arrival. Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAccept096",
+      "new": "RdcUsbXhciAccept096",
+      "match": "word",
+      "contexts": [
+        "c-string",
+        "text"
+      ],
+      "record": "0028, 4.2",
+      "note": "The setting named in report.c's and quirks.c's notes, renamed as renames.json renames it (rdc-usb-windows record 0001, section 6.2)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciMsiAvoid",
+      "new": "RdcUsbXhciMsiAvoid",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStreamsOff",
+      "new": "RdcUsbXhciStreamsOff",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciResumeReinit",
+      "new": "RdcUsbXhciResumeReinit",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntelShutdownToEhci",
+      "new": "RdcUsbXhciIntelShutdownToEhci",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciShutdownReset",
+      "new": "RdcUsbXhciShutdownReset",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciSuspendHaltDelay",
+      "new": "RdcUsbXhciSuspendHaltDelay",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciSuspendHaltTimeout",
+      "new": "RdcUsbXhciSuspendHaltTimeout",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAsmediaFlowControl",
+      "new": "RdcUsbXhciAsmediaFlowControl",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciTiIntervalCap",
+      "new": "RdcUsbXhciTiIntervalCap",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIntervalCap",
+      "new": "RdcUsbIntervalCap",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStuckLinkReset",
+      "new": "RdcUsbXhciStuckLinkReset",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciStreamRingPad",
+      "new": "RdcUsbXhciStreamRingPad",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciControlLinkNoOp",
+      "new": "RdcUsbXhciControlLinkNoOp",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciIsochSpuriousSuccess",
+      "new": "RdcUsbXhciIsochSpuriousSuccess",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciAmdSuspendBitClear",
+      "new": "RdcUsbXhciAmdSuspendBitClear",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciInterruptMode",
+      "new": "RdcUsbInterruptMode",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "setting",
+      "old": "XhciPollIdleMs",
+      "new": "RdcUsbPollIdleMs",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.2 there). Draft (question 51)."
+    },
+    {
+      "kind": "file-name",
+      "old": "xhcihlpr.sys",
+      "new": "rdcuhlpr.sys",
+      "match": "word",
+      "contexts": [
+        "c-string"
+      ],
+      "record": "0028, 4.2",
+      "note": "Named in printed text (quirks.c's quirk table, verdict.c's caveats) and the suites' expected lines; renamed as renames.json renames it (record 6.1 there). Draft (question 51)."
+    }
+  ]
+}

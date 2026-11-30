@@ -1,0 +1,908 @@
+/*
+ * xadapt_life.c - fakes of the core's controller sequence that design
+ * record 0061's step 3 reaches through the adapter's lifecycle, for
+ * test_xhci_adapt.c (xadapt_life.h): the interrupt's claim and the event
+ * drain (xhci_evt.c), the controller's initialization, interrupts and stop
+ * (xhci_init.c, xhci_cmd.c), the flags' update and the health poll, the
+ * frame sampler and the tolerance clock (xhci_ctltimers.c), staging's
+ * drain, notes and close (xhci_staging.c), the retry's stop, the poller's
+ * open, grant, peek, close, revoke, containment and pass (xhci_poller.c),
+ * the enumeration's service, start, drop and leave bits (xhci_enumctl.c),
+ * the quirks' start, write and publication (xhci_quirkctl.c), the DMA
+ * retention (xhci_staging.c's HcdSvcDmaNotStopped: the pin, then the host
+ * told), and, answering their defaults, the pure values the adapter's
+ * start reads (the log's switches, the settle caps, staging's switch, the
+ * strict checker, the command timeout, the Bulk-Only keep, the version
+ * floor, the firmware's offset, the quirk lists, the
+ * ring pool, the controller block's addresses). Step 3's second part adds
+ * a model of USBCMD, USBSTS, IMAN and the USB Legacy Support capability,
+ * the core's suspend and resume with their quirks, the left command's
+ * debt after a restore, the retry's power mark, selective suspend's link
+ * and the failure's record. Each counts its calls,
+ * and those with a context of their own check it (LifeContextBad). The
+ * core's own units are tested by their own suites; this suite tests the
+ * adapter's calls of them.
+ *
+ * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+ */
+
+#include "fakehost.h"
+#include "xadapt_life.h"
+#include "xhci_hw.h"
+#include "xhci_poller.h"
+#include "xhci_enumctl.h"
+#include "xhci_quirkctl.h"
+#include "xhci_retryctl.h"
+#include "xhci_staging.h"
+#include "xhci_stage.h"
+#include "xhci_log.h"
+#include "xhci_bot.h"
+#include "xhci_susp.h"
+#include "hcd_svc.h"
+
+BOOLEAN LifeIsrClaim;
+MPSTATUS LifeInitAnswer;
+/* Record 0075: observed inside the controller start, before it succeeds. */
+ULONG LifeRootAtInit;
+ULONG LifeStopProven;
+ULONG LifeRingPending;
+ULONG LifeDrainPortEvent;
+void (*LifeDrainHook)(PXHCI_EXTENSION ext);
+void (*LifeStageHook)(PXHCI_CORE hc);
+void (*LifeDropHook)(PXHCI_CORE hc);
+
+ULONG LifeIsrs;
+ULONG LifeDrains;
+ULONG LifeDrainRearm;
+ULONG LifeInits;
+USBPORT_RESOURCES LifeInitRes;
+ULONG LifeCommandInits;
+ULONG LifeEnables;
+ULONG LifeDisables;
+ULONG LifeStops;
+ULONG LifeStopRemoved;
+ULONG LifeFailClosed;
+ULONG LifeDmaNotStopped;
+ULONG LifeHealthPolls;
+ULONG LifeFrameStarts;
+ULONG LifeTolStarts;
+ULONG LifeStageDrains;
+ULONG LifeStageNotes;
+ULONG LifeStageCloses;
+ULONG LifeRetryStops;
+ULONG LifePollContains;
+ULONG LifeContainAnswer = 1;
+ULONG LifePollOpens;
+ULONG LifePollRole;
+ULONG LifePollGrants;
+ULONG LifePollPeeks;
+ULONG LifePollCloses;
+ULONG LifePollRevokes;
+ULONG LifePollThreadPasses;
+ULONG LifeEnumServices;
+VOID (*LifeEnumHook)(PXHCI_CORE hc);
+ULONG LifeEnumPowered;
+ULONG LifeEnumInits;
+ULONG LifeEnumDrops;
+ULONG LifeLeave;
+ULONG LifeQuirkBegins;
+ULONG LifeQuirkAsm;
+ULONG LifeQuirkReaders;
+ULONG LifeQuirkReaderKnown;
+ULONG LifeQuirkReaderIdentity;
+PXHCI_CORE LifeQuirkReaderCore;
+ULONG LifeQuirkPublishes;
+ULONG LifeStrictStarts;
+ULONG LifeTimeoutSet;
+ULONG LifeContextBad;
+
+static void LifeReset2(void);
+static void lifeRegCheck(PXHCI_EXTENSION ext, int op);
+static void lifeReadCount(void);
+
+void LifeReset(void)
+{
+    LifeIsrClaim = FALSE;
+    LifeInitAnswer = MP_STATUS_SUCCESS;
+    LifeRootAtInit = 0;
+    LifeStopProven = 1;
+    LifeRingPending = 0;
+    LifeDrainPortEvent = 0;
+    LifeDrainHook = 0;
+    LifeStageHook = 0;
+    LifeDropHook = 0;
+    LifeIsrs = 0;
+    LifeDrains = 0;
+    LifeDrainRearm = 0xFFFFFFFFUL;
+    LifeInits = 0;
+    {
+        PUCHAR p = (PUCHAR)&LifeInitRes;
+        ULONG i;
+
+        for (i = 0; i < sizeof(LifeInitRes); i++) {
+            p[i] = 0;
+        }
+    }
+    LifeCommandInits = 0;
+    LifeEnables = 0;
+    LifeDisables = 0;
+    LifeStops = 0;
+    LifeStopRemoved = 0;
+    LifeFailClosed = 0;
+    LifeDmaNotStopped = 0;
+    LifeHealthPolls = 0;
+    LifeFrameStarts = 0;
+    LifeTolStarts = 0;
+    LifeStageDrains = 0;
+    LifeStageNotes = 0;
+    LifeStageCloses = 0;
+    LifeRetryStops = 0;
+    LifePollOpens = 0;
+    LifePollRole = 0;
+    LifePollGrants = 0;
+    LifePollPeeks = 0;
+    LifePollCloses = 0;
+    LifePollRevokes = 0;
+    LifePollThreadPasses = 0;
+    LifeEnumServices = 0;
+    LifeEnumPowered = 0xFFFFFFFFUL;
+    LifeEnumInits = 0;
+    LifeEnumDrops = 0;
+    LifeLeave = 0;
+    LifeQuirkBegins = 0;
+    LifeQuirkAsm = 0;
+    LifeQuirkReaders = 0;
+    LifeQuirkReaderKnown = LifeQuirkReaderIdentity = 0xFFFFFFFFUL;
+    LifeQuirkReaderCore = NULL;
+    LifeQuirkPublishes = 0;
+    LifeStrictStarts = 0;
+    LifeTimeoutSet = 0xFFFFFFFFUL;
+    LifeContextBad = 0;
+    LifeReset2();
+}
+
+static void lifeIn(int ctx)
+{
+    if (FhContext() != ctx) {
+        LifeContextBad++;
+    }
+}
+
+/* ---- The interrupt and the drain (xhci_evt.c) ------------------------ */
+
+BOOLEAN XhciIsr(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    lifeIn(FH_CTX_INTERRUPT);
+    LifeIsrs++;
+    return LifeIsrClaim;
+}
+
+ULONG XhciEventDpc(PXHCI_EXTENSION ext, BOOLEAN enableInterrupts)
+{
+    lifeIn(FH_CTX_DEFERRED);
+    LifeDrains++;
+    LifeDrainRearm = enableInterrupts ? 1UL : 0UL;
+    if (LifeDrainPortEvent) {
+        XhciCoreFromExt(ext)->PortEvents++;
+    }
+    if (LifeDrainHook != 0) {
+        LifeDrainHook(ext);
+    }
+    return 0;
+}
+
+ULONG XhciEventRingPending(const XHCI_EVENT_RING *ring)
+{
+    (void)ring;
+    return LifeRingPending;
+}
+
+/* ---- The controller (xhci_init.c, xhci_cmd.c) ------------------------ */
+
+VOID XhciCommandInit(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    lifeIn(FH_CTX_WORK);
+    LifeCommandInits++;
+}
+
+/* The start's initialization: the resource packet kept; on success the
+ * decode and the event ring as XhciInitController leaves them (HcInfo
+ * good, INITIALIZED, the ring's base), so the drain's admission holds. */
+MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeInits++;
+    LifeRootAtInit = XhciCoreFromExt(ext)->RootHubStarted;
+    LifeInitRes = *resources;
+    /* The take-over's record of the capability it found (xhci_init.c,
+     * xhciBiosHandoff, before any failure after it): step 3's second
+     * part. */
+    ext->LegacyCapOffset = LifeInitLegacy;
+    if (LifeInitLegacy != 0 && !LifeInitNoClaim) {
+        /* The ownership write and the fake firmware's release (record 0073). */
+        LifeLeg[0] = (LifeLeg[0] | XHCI_USBLEGSUP_OS_OWNED) & ~XHCI_USBLEGSUP_BIOS_OWNED;
+    }
+    if (LifeInitAnswer != MP_STATUS_SUCCESS) {
+        ext->InitStep = 1;
+        ext->InitStatus = LifeInitAnswer;
+        return LifeInitAnswer;
+    }
+    ext->HcInfoStatus = XHCI_HC_OK;
+    ext->HcInfo.OperationalOffset = LifeOpOffset;
+    ext->Flags |= XHCI_EXT_FLAG_INITIALIZED;
+    ext->EventRing.Base = (PVOID)resources->StartVA;
+    return MP_STATUS_SUCCESS;
+}
+
+VOID XhciEnableInterrupts(PXHCI_EXTENSION ext)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeEnables++;
+    ext->Flags |= XHCI_EXT_FLAG_INTERRUPTS;
+}
+
+VOID XhciDisableInterrupts(PXHCI_EXTENSION ext)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeDisables++;
+    ext->Flags &= ~XHCI_EXT_FLAG_INTERRUPTS;
+}
+
+ULONG XhciStopController(PXHCI_EXTENSION ext)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeStops++;
+    /* Whether the removed latch was already set (design record 0070). */
+    LifeStopRemoved = ext->RemovedLatch;
+    return LifeStopProven;
+}
+
+/* The DMA retention as the core makes it (xhci_staging.c): the pin, then
+ * the host told; and the stop's fail-closed path reaching it. */
+VOID HcdSvcDmaNotStopped(PXHCI_EXTENSION ext)
+{
+    PXHCI_CORE hc;
+
+    hc = XhciCoreFromExt(ext);
+    LifeDmaNotStopped++;
+    hc->CommonBufferPinned = 1;
+    RdcuSvcDmaKeep((RDCU_HOST *)hc->Host);
+}
+
+VOID XhciFailClosedDma(PXHCI_EXTENSION ext)
+{
+    LifeFailClosed++;
+    HcdSvcDmaNotStopped(ext);
+}
+
+ULONG XhciControllerUpdateFlags(PXHCI_EXTENSION ext, ULONG clearMask,
+                                ULONG setMask)
+{
+    ULONG old;
+
+    old = ext->Flags;
+    ext->Flags = (old & ~clearMask) | setMask;
+    return old;
+}
+
+/* An operational register read, the pre-pass's containment reading
+ * USBSTS: a controller that answers, never all ones unless the suite sets
+ * LifeAllOnes; USBCMD and USBSTS from the model (step 3's second part),
+ * both 0 after LifeReset. */
+ULONG XhciReadOp(PXHCI_EXTENSION ext, ULONG opOffset)
+{
+    lifeRegCheck(ext, 1);
+    lifeReadCount();
+    if (LifeAllOnes) {
+        return 0xFFFFFFFFUL;
+    }
+    if (opOffset == XHCI_OP_USBCMD) {
+        return LifeUsbCmd;
+    }
+    if (opOffset == XHCI_OP_USBSTS) {
+        return LifeUsbSts;
+    }
+    return 0;
+}
+
+ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    lifeIn(FH_CTX_WORK);
+    LifeHealthPolls++;
+    return 0;
+}
+
+VOID XhciRequestControllerResetWhy(PXHCI_EXTENSION ext, ULONG reason,
+                                   ULONG slot, ULONG extra)
+{
+    (void)ext;
+    (void)reason;
+    (void)slot;
+    (void)extra;
+}
+
+/* ---- The controller's timers (xhci_ctltimers.c) ---------------------- */
+
+VOID XhciFrameTimerStart(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifeFrameStarts++;
+}
+
+VOID XhciTolClockStart(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifeTolStarts++;
+}
+
+/* ---- Staging (xhci_staging.c) and the retry (xhci_retryctl.c) -------- */
+
+VOID XhciStageRun(PXHCI_CORE hc)
+{
+    if (hc->StagePending) {
+        hc->StagePending = 0;
+        if (LifeStageHook != 0) {
+            LifeStageHook(hc);
+        }
+    }
+}
+
+/* Context: work, no lock held. */
+VOID XhciStageDrain(PXHCI_CORE hc)
+{
+    hc->StageClosed = 1;
+    hc->StageDeferredClosed = 1;
+    LifeStageDrains++;
+}
+
+/* Context: work, no lock held. The staging suite exercises actual slab
+ * allocations. Here one mock slab lets the adapter drive admission. */
+ULONG XhciStageOpen(PXHCI_CORE hc)
+{
+    return hc->Staging;
+}
+
+/* Context: work, no lock held. */
+VOID XhciStageOpenPool(PXHCI_CORE hc)
+{
+    hc->StageSlabCount = 1;
+}
+
+/* Context: work, no lock held. */
+RDCU_STATUS XhciStageOpenEnd(PXHCI_CORE hc, ULONG capacity)
+{
+    if (capacity == 0 || hc->StageSlabCount == 0) {
+        return RDCU_E_NOMEM;
+    }
+    hc->StageClosed = 0;
+    hc->StageDeferredClosed = 0;
+    return RDCU_OK;
+}
+
+VOID XhciStageNotes(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifeStageNotes++;
+}
+
+VOID XhciStageClose(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifeStageCloses++;
+}
+
+VOID HcdRetryStop(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    LifeRetryStops++;
+}
+
+/* ---- The poller (xhci_poller.c) --------------------------------------- */
+
+VOID HcdPollOpen(PXHCI_CORE hc, ULONG role)
+{
+    (void)hc;
+    lifeIn(FH_CTX_WORK);
+    LifePollOpens++;
+    LifePollRole = role;
+}
+
+VOID HcdPollGrant(PXHCI_CORE hc)
+{
+    (void)hc;
+    lifeIn(FH_CTX_WORK);
+    LifePollGrants++;
+    LifeAtGrant = ++LifeSeq;
+}
+
+VOID HcdPollPeekLocked(PXHCI_CORE hc)
+{
+    (void)hc;
+    if (FhCtlHeld() == 0) {
+        LifeContextBad++;
+    }
+    LifePollPeeks++;
+}
+
+VOID HcdPollClose(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifePollCloses++;
+}
+
+VOID HcdPollRevoke(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifePollRevokes++;
+    LifeAtRevoke = ++LifeSeq;
+}
+
+ULONG HcdPollContain(PXHCI_CORE hc)
+{
+    (void)hc;
+    if (FhCtlHeld() != 0) {
+        LifeContextBad++;
+    }
+    LifePollContains++;
+    return LifeContainAnswer;
+}
+
+VOID HcdPollThreadPass(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifePollThreadPasses++;
+}
+
+/* ---- The enumeration (xhci_enumctl.c) --------------------------------- */
+
+VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeEnumServices++;
+    LifeEnumPowered = powered;
+    if (LifeEnumHook != 0) {
+        LifeEnumHook(hc);
+    }
+}
+
+VOID HcdEnumInit(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifeEnumInits++;
+}
+
+VOID HcdEnumDrop(PXHCI_CORE hc)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeEnumDrops++;
+    if (LifeDropHook != 0) {
+        LifeDropHook(hc);
+    }
+}
+
+VOID HcdEnumLeaveRaise(PXHCI_CORE hc, ULONG bit)
+{
+    (void)hc;
+    LifeLeave |= bit;
+}
+
+VOID HcdEnumLeaveClear(PXHCI_CORE hc, ULONG bit)
+{
+    (void)hc;
+    LifeLeave &= ~bit;
+}
+
+/* ---- The quirks (xhci_quirkctl.c, xhci_quirk.c) ----------------------- */
+
+VOID HcdQuirkStartBegin(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    LifeQuirkBegins++;
+}
+
+VOID HcdQuirkAsmFlow(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifeQuirkAsm++;
+}
+
+/* Context: exclusive start work, no contract lock held. Recording handoff;
+ * test_xhci_quirkctl exercises the real reader's revision and stream body. */
+VOID HcdQuirkStartRun(PXHCI_CORE hc)
+{
+    LifeQuirkReaders++;
+    LifeQuirkReaderCore = hc;
+    LifeQuirkReaderKnown = hc->QuirkAttemptKnown;
+    LifeQuirkReaderIdentity = hc->QuirkAttemptIdentity;
+    HcdQuirkAsmFlow(hc);
+}
+
+VOID HcdQuirkPublishLocked(PXHCI_EXTENSION ext, PXHCIHC_COUNTERS c)
+{
+    (void)ext;
+    (void)c;
+    LifeQuirkPublishes++;
+}
+
+VOID XhciQuirkSetValue(PXHCI_QUIRK_STATE st, ULONG quirk, ULONG found,
+                       ULONG value)
+{
+    (void)st;
+    (void)quirk;
+    (void)found;
+    (void)value;
+}
+
+VOID XhciQuirkMatchAll(PXHCI_QUIRK_STATE st, ULONG vendorDevice)
+{
+    (void)st;
+    (void)vendorDevice;
+}
+
+ULONG XhciQuirkOn(const XHCI_QUIRK_STATE *st, ULONG quirk)
+{
+    (void)st;
+    (void)quirk;
+    return 0;
+}
+
+/* ---- The start's pure values, at their defaults ------------------------ */
+
+/* XhciLogApplySwitches is xHCI98's own (xhci_log.c), which the suite links
+ * since the log's part (design record 0060, step 2c). */
+
+ULONG XhciEnumSettleCap(ULONG found, ULONG value)
+{
+    (void)found;
+    (void)value;
+    return 0;
+}
+
+ULONG XhciEnumSettlePortCap(ULONG found, ULONG value, ULONG total)
+{
+    (void)found;
+    (void)value;
+    return total;
+}
+
+ULONG XhciStagingOn(ULONG found, ULONG value)
+{
+    return (found && value != 0) ? 1UL : 0UL;
+}
+
+VOID HcdStrictStart(PXHCI_STRICT_RUN hc, PXHCI_EXTENSION ext,
+                    PXHCIHC_COUNTERS counters)
+{
+    (void)hc;
+    (void)ext;
+    (void)counters;
+    LifeStrictStarts++;
+}
+
+ULONG XhciCommandTimeoutSet(PXHCI_EXTENSION ext, ULONG milliseconds)
+{
+    (void)ext;
+    LifeTimeoutSet = milliseconds;
+    return 1;
+}
+
+ULONG XhciVersionFloor(ULONG found, ULONG value)
+{
+    (void)found;
+    (void)value;
+    return 0x96UL;
+}
+
+ULONG XhciPciFirmwareOffset(ULONG pciVendorDevice)
+{
+    (void)pciVendorDevice;
+    return 0;
+}
+
+ULONG XhciPoolFree(const XHCI_RING_POOL *pool)
+{
+    (void)pool;
+    return XHCI_MAX_POOL_RINGS;
+}
+
+volatile ULONG *XhciCommonAt(PXHCI_EXTENSION ext, ULONG offset)
+{
+    return (volatile ULONG *)(ext->StartVA + offset);
+}
+
+ULONG XhciCommonPA(PXHCI_EXTENSION ext, ULONG offset)
+{
+    return ext->StartPA + offset;
+}
+
+/* ==== Step 3's second part ============================================= */
+
+ULONG LifeInitLegacy;
+ULONG LifeInitNoClaim;
+ULONG LifeCmdHeld;
+ULONG LifeOpOffset;
+ULONG LifeRegBad;
+ULONG LifeOnesAfter;
+ULONG LifeLegCtlOnes;
+ULONG LifeUsbCmd;
+ULONG LifeUsbSts;
+ULONG LifeIman;
+ULONG LifeLegOffset;
+ULONG LifeLeg[2];
+ULONG LifeAllOnes;
+ULONG LifeHaltOnClear;
+ULONG LifeResetCompletes;
+MPSTATUS LifeResumeAnswer;
+ULONG LifeResumeReinit;
+ULONG LifeResumeRestore;
+ULONG LifeShutAttempted;
+ULONG LifeSeq;
+ULONG LifeCmdWrites;
+ULONG LifeCmdLast;
+int LifeCmdCtx;
+ULONG LifeImanWrites;
+ULONG LifeImanLast;
+ULONG LifeLegWrites;
+ULONG LifeHcrstWrites;
+ULONG LifeAtHcrst;
+ULONG LifeAtLegWrite;
+ULONG LifeRetryPower[2];
+ULONG LifeQuirkSuspends;
+ULONG LifeQuirkResumedCalls;
+ULONG LifeQuirkShutdowns;
+ULONG LifeQuirkWhy;
+ULONG LifeQuirkPsw;
+ULONG LifeSuspends;
+ULONG LifeResumes;
+ULONG LifeLeftRestored;
+ULONG LifeWhyRecords;
+ULONG LifeAtRevoke;
+ULONG LifeAtSuspend;
+ULONG LifeAtQuirkSuspend;
+ULONG LifeAtResume;
+ULONG LifeAtGrant;
+
+static void LifeReset2(void)
+{
+    LifeInitLegacy = 0;
+    LifeInitNoClaim = 0;
+    LifeCmdHeld = 0;
+    LifeOpOffset = 0x20;
+    LifeRegBad = 0;
+    LifeOnesAfter = 0;
+    LifeLegCtlOnes = 0;
+    LifeUsbCmd = 0;
+    LifeUsbSts = 0;
+    LifeIman = 0;
+    LifeLegOffset = 0x500;
+    LifeLeg[0] = 0;
+    LifeLeg[1] = 0;
+    LifeAllOnes = 0;
+    LifeHaltOnClear = 1;
+    LifeResetCompletes = 1;
+    LifeResumeAnswer = MP_STATUS_SUCCESS;
+    LifeResumeReinit = 0;
+    LifeResumeRestore = 0;
+    LifeShutAttempted = 0;
+    LifeSeq = 0;
+    LifeCmdWrites = 0;
+    LifeCmdLast = 0;
+    LifeCmdCtx = FH_CTX_NONE;
+    LifeImanWrites = 0;
+    LifeImanLast = 0;
+    LifeLegWrites = 0;
+    LifeHcrstWrites = 0;
+    LifeAtHcrst = 0;
+    LifeAtLegWrite = 0;
+    LifeRetryPower[0] = 0;
+    LifeRetryPower[1] = 0;
+    LifeQuirkSuspends = 0;
+    LifeQuirkResumedCalls = 0;
+    LifeQuirkShutdowns = 0;
+    LifeQuirkWhy = 0xFFFFFFFFUL;
+    LifeQuirkPsw = 0xFFFFFFFFUL;
+    LifeSuspends = 0;
+    LifeResumes = 0;
+    LifeLeftRestored = 0;
+    LifeWhyRecords = 0;
+    LifeAtRevoke = 0;
+    LifeAtSuspend = 0;
+    LifeAtQuirkSuspend = 0;
+    LifeAtResume = 0;
+    LifeAtGrant = 0;
+}
+
+/* ---- The registers (xhci_pci.c) ----------------------------------------- */
+
+/* Each access counted bad when the extension names no window, or, for an
+ * operational register, not the offset the start's decode gave; and each
+ * read counted down by LifeOnesAfter, from whose last count every register
+ * reads all ones (the controller gone at that read). */
+static void lifeRegCheck(PXHCI_EXTENSION ext, int op)
+{
+    if (ext->ResourceBase == 0 ||
+        (op && ext->HcInfo.OperationalOffset != LifeOpOffset)) {
+        LifeRegBad++;
+    }
+}
+
+static void lifeReadCount(void)
+{
+    if (LifeOnesAfter != 0 && --LifeOnesAfter == 0) {
+        LifeAllOnes = 1;
+    }
+}
+
+/* USBCMD's write: Run/Stop cleared sets HCH where the model halts; HCRST
+ * clears itself and CNR where the reset completes, else stays set. */
+VOID XhciWriteOp(PXHCI_EXTENSION ext, ULONG opOffset, ULONG value)
+{
+    lifeRegCheck(ext, 1);
+    if (opOffset != XHCI_OP_USBCMD) {
+        return;
+    }
+    LifeCmdWrites++;
+    LifeCmdLast = value;
+    LifeCmdCtx = FhContext();
+    LifeCmdHeld = (ULONG)FhCtlHeld();
+    LifeUsbCmd = value;
+    if ((value & XHCI_USBCMD_RS) == 0 && LifeHaltOnClear) {
+        LifeUsbSts |= XHCI_USBSTS_HCH;
+    }
+    if ((value & XHCI_USBCMD_HCRST) != 0) {
+        LifeHcrstWrites++;
+        LifeAtHcrst = ++LifeSeq;
+        if (LifeResetCompletes) {
+            LifeUsbCmd &= ~XHCI_USBCMD_HCRST;
+            LifeUsbSts &= ~XHCI_USBSTS_CNR;
+        } else {
+            LifeUsbSts |= XHCI_USBSTS_CNR;
+        }
+    }
+}
+
+ULONG XhciReadIr0(PXHCI_EXTENSION ext, ULONG irOffset)
+{
+    lifeRegCheck(ext, 0);
+    lifeReadCount();
+    if (LifeAllOnes) {
+        return 0xFFFFFFFFUL;
+    }
+    return (irOffset == XHCI_IR_IMAN) ? LifeIman : 0;
+}
+
+VOID XhciWriteIr0(PXHCI_EXTENSION ext, ULONG irOffset, ULONG value)
+{
+    (void)ext;
+    if (irOffset != XHCI_IR_IMAN) {
+        return;
+    }
+    LifeImanWrites++;
+    LifeImanLast = value;
+    /* IP is RW1C (xHCI 1.2, section 5.5.2.1). */
+    LifeIman = (LifeIman & XHCI_IMAN_IP & ~value) | (value & XHCI_IMAN_IE);
+}
+
+ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
+{
+    lifeRegCheck(ext, 0);
+    lifeReadCount();
+    if (LifeAllOnes) {
+        return 0xFFFFFFFFUL;
+    }
+    if (barOffset == LifeLegOffset) {
+        return LifeLeg[0];
+    }
+    if (barOffset == LifeLegOffset + XHCI_USBLEGCTLSTS_OFFSET) {
+        return LifeLegCtlOnes ? 0xFFFFFFFFUL : LifeLeg[1];
+    }
+    return 0;
+}
+
+VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
+{
+    lifeRegCheck(ext, 0);
+    LifeLegWrites++;
+    LifeAtLegWrite = ++LifeSeq;
+    if (barOffset == LifeLegOffset) {
+        LifeLeg[0] = value;
+    } else if (barOffset == LifeLegOffset + XHCI_USBLEGCTLSTS_OFFSET) {
+        LifeLeg[1] = value;
+    }
+}
+
+/* ---- The suspend and the resume (xhci_init.c, xhci_quirkctl.c,
+ * xhci_retryctl.c, xhci_enumctl.c) ---------------------------------------- */
+
+VOID HcdRetryPowerLocked(PXHCI_EXTENSION ext, ULONG suspend)
+{
+    (void)ext;
+    if (FhCtlHeld() == 0) {
+        LifeContextBad++;
+    }
+    LifeRetryPower[suspend ? 1 : 0]++;
+}
+
+VOID HcdQuirkSuspendRun(PXHCI_CORE hc)
+{
+    (void)hc;
+    lifeIn(FH_CTX_WORK);
+    LifeQuirkSuspends++;
+    LifeQuirkWhy = (!hc->QuirkStarted || !hc->QuirkMapped) ? XHCI_QK_WHY_NOT_STARTED : (!hc->QuirkPowerAllowed ? XHCI_QK_WHY_NOT_D0 : XHCI_QK_WHY_NONE);
+    LifeAtQuirkSuspend = ++LifeSeq;
+}
+
+ULONG HcdQuirkShutdownRun(PXHCI_CORE hc, ULONG pswAllowed)
+{
+    (void)hc;
+    lifeIn(FH_CTX_WORK);
+    LifeQuirkShutdowns++;
+    LifeQuirkWhy = (!hc->QuirkStarted || !hc->QuirkMapped) ? XHCI_QK_WHY_NOT_STARTED : (!hc->QuirkPowerAllowed ? XHCI_QK_WHY_NOT_D0 : XHCI_QK_WHY_NONE);
+    LifeQuirkPsw = pswAllowed;
+    return LifeShutAttempted;
+}
+
+VOID HcdQuirkResumed(PXHCI_CORE hc, ULONG restoresBefore)
+{
+    (void)hc;
+    (void)restoresBefore;
+    lifeIn(FH_CTX_WORK);
+    LifeQuirkResumedCalls++;
+}
+
+/* The suspend: SUSPENDED set, as the core's sets it after its halt. */
+VOID XhciSuspendController(PXHCI_EXTENSION ext)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeSuspends++;
+    LifeAtSuspend = ++LifeSeq;
+    ext->Flags |= XHCI_EXT_FLAG_SUSPENDED;
+}
+
+/* The resume: on success SUSPENDED cleared, and a reinitialization
+ * (counted, the slots invalidated) or a restore (counted) as the suite
+ * sets it; a failure leaves the flags. */
+MPSTATUS XhciResumeController(PXHCI_EXTENSION ext)
+{
+    lifeIn(FH_CTX_WORK);
+    LifeResumes++;
+    LifeAtResume = ++LifeSeq;
+    if (LifeResumeAnswer != MP_STATUS_SUCCESS) {
+        return LifeResumeAnswer;
+    }
+    ext->Flags &= ~XHCI_EXT_FLAG_SUSPENDED;
+    if (LifeResumeReinit) {
+        ext->ResumeReinits++;
+        XhciCoreFromExt(ext)->ResumeSlotsInvalidated = 1;
+    }
+    if (LifeResumeRestore) {
+        ext->Quirk.Restores++;
+    }
+    return MP_STATUS_SUCCESS;
+}
+
+VOID HcdEnumLeftRestored(PXHCI_CORE hc)
+{
+    (void)hc;
+    LifeLeftRestored++;
+}
+
+/* ---- The failure's record (xhci_reset.c) ------------------------------- */
+
+VOID HcdSvcRecordWhyLocked(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
+                           ULONG port, ULONG extra, ULONG begins)
+{
+    (void)ext;
+    (void)reason;
+    (void)slot;
+    (void)port;
+    (void)extra;
+    (void)begins;
+    if (FhCtlHeld() == 0) {
+        LifeContextBad++;
+    }
+    LifeWhyRecords++;
+}

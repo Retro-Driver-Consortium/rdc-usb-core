@@ -1,0 +1,512 @@
+/*
+ * Bulk-Only portable inputs (record 0079 step 1).
+ * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "fakehost.h"
+#ifndef XHCI_BOTCTL_C_PATH
+#define XHCI_BOTCTL_C_PATH "../../src/xhci/xhci_botctl.c"
+#endif
+#include XHCI_BOTCTL_C_PATH
+
+static RDCU_BOOL SlowIdle = RDCU_TRUE;
+
+/* The configuration queue's token model is covered by its own suite. */
+RDCU_BOOL XhciCfgQueueIdleLocked(PHCD_USB_DEVICE dev)
+{
+    (void)dev;
+    return SlowIdle;
+}
+
+static XHCI_CORE Core;
+static RDCU_HOST Host;
+static int Checks, Fails;
+#define CHECK(c) do { Checks++; if (!(c)) { Fails++; printf("FAIL %d\n", __LINE__); } } while (0)
+static ULONG CoreIdle = 1;
+/* Context: deferred/work; controller lock held; never waits. */
+ULONG HcdIoDeviceIdleLocked(PHCD_USB_DEVICE dev)
+{
+    (void)dev;
+    CHECK(FhCtlHeld());
+    return CoreIdle;
+}
+/* Context: any; no lock needed; record conversion only. */
+RDCU_DEV *RdcuXhciDevHandle(PHCD_USB_DEVICE dev)
+{
+    return (RDCU_DEV *)dev->Host;
+}
+/* A transport fake: publishes under the real lock, retires only from
+   drain, and writes the same scratch a controller would write. */
+static HCD_USB_DEVICE MediumDev;
+static HCD_PIPE MediumIn, MediumOut;
+static UCHAR Scratch[HCD_SCRATCH_CONTROL_BYTES];
+static ULONG Mode, Pending, Commands, Transfers, Resets, Replays, ReplayOk;
+static ULONG Unpaused, Released, Op, Tag, Wanted, TurCount, ClockTicks;
+static ULONG Reject, NeverDone, BadCsw, ShortData, DelayEach, Read16;
+/* Context: work; no lock held; the tolerance clock can intentionally stall. */
+ULONG HcdTolNow(struct _HCD_CONTROLLER *hc) { (void)hc; return ClockTicks; }
+/* Context: work; no lock held. */
+ULONG XhciTdSizeFormOf(ULONG version) { (void)version; return 0; }
+/* Context: work; controller lock held. */
+ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
+    const XHCI_NORMAL_REQUEST *req, ULONG in, PXHCI_TRANSFER transfer,
+    PVOID parameter, XHCI_TRB *trbs, ULONG count)
+{
+    ULONG at, n, i;
+    UCHAR *s;
+    (void)queue; (void)ring; (void)transfer; (void)parameter;
+    (void)trbs; (void)count;
+    CHECK(FhCtlHeld() && !FhSerialHeld());
+    Transfers++;
+    if (Reject) { return XHCI_XFER_BUSY; }
+    at = req->SgList->SgElement[0].SgPhysicalAddressLo - Core.ScratchPa;
+    CHECK(at + req->TransferLength <= sizeof(Scratch));
+    s = Scratch + at;
+    n = req->TransferLength;
+    if (!in) {
+        Op = s[15]; Tag = (ULONG)s[4] | ((ULONG)s[5]<<8) |
+             ((ULONG)s[6]<<16) | ((ULONG)s[7]<<24);
+        Wanted = (ULONG)s[8] | ((ULONG)s[9]<<8);
+        Commands++;
+        if (Op == XHCI_BOT_OP_TEST_UNIT_READY) { TurCount++; }
+    } else if (at == HCD_BOT_AT_CSW) {
+        for (i=0; i<n; i++) { s[i]=0; }
+        s[0]=0x55; s[1]=0x53; s[2]=0x42; s[3]=0x53;
+        for (i=0; i<4; i++) { s[4+i]=(UCHAR)(Tag>>(i*8)); }
+        if (BadCsw==1) { s[4]++; }
+        if (BadCsw==2) { s[11]=1; }
+        if (ShortData) { s[8]=(UCHAR)Wanted; }
+        s[12]=(UCHAR)((Op == XHCI_BOT_OP_TEST_UNIT_READY &&
+            (Mode == 1 || Mode == 4 || (Mode == 5 && TurCount==1) ||
+             (Mode == 2 && TurCount <= 4) ||
+             (Mode == 3 && TurCount <= 5))) ? 1 : 0);
+        if (BadCsw==3) { s[12]=2; }
+        if (BadCsw==4) { n=12; }
+    } else {
+        for (i=0; i<n; i++) { s[i]=0; }
+        if (Op == XHCI_BOT_OP_REQUEST_SENSE) {
+            s[0]=0x70; s[7]=10;
+            s[2]=(UCHAR)(Mode==1 ? 2 : Mode==4 || Mode==5 ? 2 : 6);
+            s[12]=(UCHAR)(Mode==1 ? 0x3A : Mode==4 || Mode==5 ? 4 : 0x29);
+            s[13]=(UCHAR)(Mode==4 || Mode==5 ? 1 : 0);
+        } else if (Op == XHCI_BOT_OP_READ_CAPACITY10) {
+            if (Read16) { s[0]=s[1]=s[2]=s[3]=0xFF; }
+            else { s[3]=(UCHAR)(Mode==6 ? 43 : 42); }
+            s[6]=2;
+        } else if (Op == XHCI_BOT_OP_SERVICE_IN16) {
+            s[7]=42; s[10]=2;
+        }
+    }
+    MediumDev.BotXfer.BytesTransferred = n;
+    MediumDev.BotXfer.UsbdStatus = XHCI_USBD_STATUS_SUCCESS;
+    Pending=1;
+    return XHCI_XFER_OK;
+}
+/* Context: work; controller lock held. */
+VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
+{ (void)ext; (void)slot; (void)value; CHECK(FhCtlHeld()); }
+/* Context: work; no lock held; drain is never called from either hold. */
+ULONG HcdDrainPending(struct _HCD_CONTROLLER *hc)
+{
+    RDCU_TOKEN token;
+    (void)hc; CHECK(!FhCtlHeld() && !FhSerialHeld());
+    ClockTicks += DelayEach;
+    if (Pending && !NeverDone) {
+        token=RdcuSvcCtlLock(&Host);
+        XhciBotXferRetired(&Core,&MediumDev);
+        RdcuSvcCtlUnlock(&Host,token);
+        Pending=0;
+    }
+    return 0;
+}
+/* Context: work; no lock held. */
+VOID HcdSvcRequestResetWhy(PXHCI_EXTENSION ext, ULONG why, ULONG slot,
+                           ULONG port, ULONG extra)
+{
+    (void)ext; (void)slot; (void)port; (void)extra;
+    CHECK(!FhCtlHeld() && why==XHCI_WHY_BOT_XFER); Resets++;
+}
+/* Context: work; no lock held. */
+VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
+{ (void)ext; (void)label; (void)value; }
+/* Context: work; no lock held; replay must leave the pipes paused. */
+ULONG HcdCfgResumeReplay(PXHCI_CORE core, PHCD_USB_DEVICE dev, ULONG unique)
+{ (void)core; (void)dev; CHECK(unique==HCD_REPLAY_HOLD && !FhCtlHeld());
+  Replays++; return ReplayOk; }
+/* Context: work; serial hold then controller lock held. */
+VOID HcdIoPipeUnpauseLocked(PHCD_PIPE pipe)
+{ (void)pipe; CHECK(FhCtlHeld() && FhSerialHeld()); Unpaused++; }
+/* Context: work; no lock held; publication is over before any release. */
+VOID HcdIoPipeRelease(PXHCI_CORE core, PHCD_PIPE pipe)
+{ (void)core; (void)pipe; CHECK(!FhCtlHeld() && !FhSerialHeld());
+  CHECK(!MediumDev.BotLatch && !MediumDev.BotKeeping &&
+        MediumDev.Bot.State==XHCI_BOT_SYNC); Released++; }
+/* Context: work; no lock held. */
+static void mediumRig(void)
+{
+    CHECK(FhViolations()==0);
+    FhReset(); FhHostInit(&Host); FhSetContext(FH_CTX_WORK);
+    memset(&Core,0,sizeof(Core)); Core.Host=&Host;
+    RdcuSvcEventInit(&Host,&Core.XferDoneEvent,RDCU_EVENT_NOTIFICATION);
+    memset(&MediumDev,0,sizeof(MediumDev));
+    memset(&MediumIn,0,sizeof(MediumIn)); memset(&MediumOut,0,sizeof(MediumOut));
+    Core.ScratchVa=Scratch; Core.ScratchPa=0x10000;
+    MediumDev.BotDciIn=3; MediumDev.BotDciOut=4; MediumDev.Location=1;
+    MediumDev.Pipes[3]=&MediumIn; MediumDev.Pipes[4]=&MediumOut;
+    MediumDev.BotRecorded.Kind=XHCI_BOT_CAP_SIZE;
+    MediumDev.BotRecorded.LastLbaLo=42; MediumDev.BotRecorded.BlockLength=512;
+    MediumIn.MaxPacketSize=MediumOut.MaxPacketSize=512;
+    Mode=Pending=Commands=Transfers=Resets=Replays=Unpaused=Released=0;
+    Reject=NeverDone=BadCsw=ShortData=DelayEach=Read16=ClockTicks=TurCount=0;
+    ReplayOk=CoreIdle=1;
+}
+#if defined(XHCI_FLAVOUR_QEMU)
+/* Context: work; no lock held. */
+static void delayRequest(RDCU_HOST *host, void *context)
+{ (void)context; host->RequestsIdleAnswer=RDCU_FALSE; }
+#endif
+/* Context: work; no lock held. */
+static void mediumTests(void)
+{
+    ULONG i, n, moved;
+    HCD_BOT_BUDGET a,b,c;
+    RDCU_TOKEN token;
+    mediumRig(); CHECK(XhciBotRestore(&Core,&MediumDev));
+    CHECK(Replays==1 && Commands==2 && Transfers==5 && Resets==0);
+    i=Core.BotTag; XhciBotValues(&Core,1,1,0);
+    CHECK(Core.BotTag==i && XhciBotRestore(&Core,&MediumDev) && Core.BotTag==i+2);
+    /* Each controller owns its own serialized command tags. */
+    { static XHCI_CORE other; memset(&other,0,sizeof(other));
+      CHECK(other.BotTag==0 && Core.BotTag==4); }
+    mediumRig(); Read16=1; CHECK(XhciBotRestore(&Core,&MediumDev));
+    CHECK(Commands==3);
+    for (i=1;i<=6;i++) {
+        mediumRig(); Mode=i;
+        if (i==1) { MediumDev.BotRecorded.Kind=XHCI_BOT_CAP_NO_MEDIUM; }
+        CHECK(hcdBotMediumCheck(&Core,&MediumDev)==((i==1 || i==2 || i==5)?1UL:0UL));
+        if (i==2) { CHECK(TurCount==5); }
+        if (i==3) { CHECK(TurCount==5); }
+        if (i==4) { CHECK(Host.Sleeps>=20 && Host.Sleeps<130); }
+    }
+    mediumRig(); MediumDev.BotRecorded.BlockLength=1024;
+    CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
+    for (i=1;i<=4;i++) {
+        mediumRig(); BadCsw=i; CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
+    }
+    mediumRig(); ShortData=1; CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
+    mediumRig(); Core.ScratchHeld=1; CHECK(!hcdBotMediumCheck(&Core,&MediumDev) && !Transfers);
+    mediumRig(); Core.ScratchTainted=1; CHECK(!hcdBotMediumCheck(&Core,&MediumDev) && !Transfers);
+    mediumRig(); MediumDev.AdmitRefused=1;
+    CHECK(!hcdBotMediumCheck(&Core,&MediumDev) && !Transfers && !Resets);
+    mediumRig(); Reject=1; CHECK(!hcdBotMediumCheck(&Core,&MediumDev) && !Resets);
+    mediumRig(); ReplayOk=0; CHECK(!XhciBotRestore(&Core,&MediumDev) && !Transfers);
+    mediumRig(); NeverDone=1;
+    CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
+    CHECK(Core.ScratchTainted && Resets==1 && MediumDev.BotXferArmed && Host.Sleeps==1000);
+    mediumRig(); Mode=2; DelayEach=10;
+    CHECK(!hcdBotMediumCheck(&Core,&MediumDev) && ClockTicks>=150 && Transfers<=15);
+    mediumRig(); DelayEach=51;
+    CHECK(!hcdBotMediumCheck(&Core,&MediumDev) && ClockTicks>=50);
+    /* Every sleep of a successful restore cancels closed. */
+    mediumRig(); CHECK(hcdBotMediumCheck(&Core,&MediumDev)); n=Host.Sleeps;
+    for (i=1;i<=n;i++) {
+        mediumRig(); Host.CancelAtSleep=(int)i;
+        CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
+        CHECK(Core.ScratchTainted && Resets==1);
+    }
+    /* Becoming-ready sleep cancellation (after its five transfer polls). */
+    mediumRig(); Mode=4; Host.CancelAtSleep=6;
+    CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
+    CHECK(!Core.ScratchTainted && !Resets);
+    mediumRig(); hcdBotBudgetStart(&Core,&a,15); b=a; c=a;
+    CHECK(hcdBotSleep(&Core,10,&a,&b,&c) && a.Slept==10 && b.Slept==10 && c.Slept==10);
+    CHECK(hcdBotSleep(&Core,10,&a,&b,&c) && a.Slept==15 && hcdBotBudgetSpent(&Core,&a));
+    mediumRig(); hcdBotBudgetStart(&Core,&a,100); ClockTicks=1;
+    CHECK(hcdBotBudgetSpent(&Core,&a));
+    mediumRig(); hcdBotBudgetStart(&Core,&a,100); Host.CancelAtSleep=1;
+    CHECK(!hcdBotSleep(&Core,10,&a,NULL,NULL) && a.Slept==0);
+    for (i=0;i<8;i++) {
+        mediumRig(); MediumDev.BotLatch=MediumDev.BotKeeping=1;
+        if (i==1) { Host.SerialUnique=RDCU_FALSE; }
+        if (i==2) { Host.RequestsIdleAnswer=RDCU_FALSE; }
+        if (i==3) { CoreIdle=0; }
+        if (i==4) { MediumDev.BotLatch=0; }
+        if (i==5) { MediumDev.BotXferArmed=1; }
+        if (i==6) { Core.PortCycle[0]=1; }
+        if (i==7) { SlowIdle=RDCU_FALSE; }
+        CHECK(XhciBotReopen(&Core,&MediumDev)==(i==0?1UL:0UL));
+        CHECK(Unpaused==(i==0?3UL:0UL) && Released==(i==0?3UL:0UL));
+        CHECK(!MediumDev.BotLatch && !MediumDev.BotKeeping &&
+              Host.SerialHolds==1 && Host.SerialUnholds==1 && FhViolations()==0);
+        SlowIdle=RDCU_TRUE;
+    }
+#if defined(XHCI_FLAVOUR_QEMU)
+    mediumRig(); MediumDev.BotLatch=1; Core.QemuBotDelayMs=1;
+    Host.WaitHook=delayRequest;
+    CHECK(!XhciBotReopen(&Core,&MediumDev) && !Unpaused && !Released);
+    mediumRig(); MediumDev.BotLatch=1; Core.QemuBotDelayMs=1; Host.CancelAtSleep=1;
+    CHECK(!XhciBotReopen(&Core,&MediumDev) && !Host.SerialHolds && !Unpaused);
+#endif
+    mediumRig(); hcdBotBudgetStart(&Core,&a,100);
+    CHECK(!hcdBotXfer(&Core,&MediumDev,&MediumIn,
+        HCD_SCRATCH_CONTROL_BYTES,1,1,&a,&a,NULL,&moved) && !Transfers);
+    Core.ScratchPa=0xFFFFFFF0UL;
+    CHECK(!hcdBotXfer(&Core,&MediumDev,&MediumIn,32,1,1,&a,&a,NULL,&moved) && !Transfers);
+    mediumRig(); Core.ResumeKeepOn=0; MediumDev.BotXferArmed=1;
+    token=RdcuSvcCtlLock(&Host); XhciBotXferRetired(&Core,&MediumDev);
+    RdcuSvcCtlUnlock(&Host,token);
+    CHECK(!MediumDev.BotXferArmed && MediumDev.BotXferDone && FhViolations()==0);
+    CHECK(RdcuSvcEventWait(&Host,&Core.XferDoneEvent,0)==RDCU_WAIT_SIGNALLED);
+}
+
+static int Published;
+static RDCU_U32 WantEnabled, WantMask, WantSleep;
+/* Context: work after unlock; takes no lock. Verify publication is done
+   at the first instant another holder could enter. */
+static void published(RDCU_HOST *host, void *context)
+{
+    (void)context;
+    CHECK(host == &Host && !FhCtlHeld());
+    CHECK(Core.ResumeKeepOn == WantEnabled && Core.ResumeKeepBot == WantMask &&
+          Core.BotSleepMask == WantSleep);
+    Published++;
+}
+/* Context: work; no lock held; observers take the controller lock. */
+static void observers(void)
+{
+    static HCD_USB_DEVICE dev;
+    static HCD_PIPE pin, pout;
+    RDCU_XHCI_BOT_BYTES snap;
+    RDCU_XFER x;
+    RDCU_TOKEN token;
+    UCHAR cbw[31], csw[13], cdb[16], cap[32], setup[8];
+    ULONG i, events;
+    static UCHAR config[] = { 9,2,32,0,1,1,0,0x80,50,
+        9,4,0,0,2,8,6,0x50,0, 7,5,0x81,2,0,2,0, 7,5,2,2,0,2,0 };
+    memset(&dev, 0, sizeof(dev));
+    memset(&pin, 0, sizeof(pin));
+    memset(&pout, 0, sizeof(pout));
+    memset(&snap, 0, sizeof(snap));
+    memset(&x, 0, sizeof(x));
+    memset(cdb, 0, sizeof(cdb));
+    memset(cap, 0, sizeof(cap));
+    memset(setup, 0, sizeof(setup));
+    pin.Dci = 3; pout.Dci = 4;
+    pin.EndpointAddress = 0x81; pout.EndpointAddress = 2;
+    pin.TransferType = pout.TransferType = XHCI_PIPE_XFER_BULK;
+    dev.Pipes[3] = &pin; dev.Pipes[4] = &pout;
+    dev.BotShape = 1; dev.BotDciIn = 3; dev.BotDciOut = 4;
+    Core.ResumeKeepOn = 1; Core.ResumeKeepBot = 1;
+    dev.Config = config; dev.ConfigLength = sizeof(config); dev.ConfigValue = 1;
+    dev.BotShape = 0;
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_SELECT_CONFIG, NULL, 0);
+    CHECK(dev.BotConfigured && dev.BotShape && dev.BotDciIn == 3 &&
+          dev.BotDciOut == 4 && dev.Bot.State == XHCI_BOT_SYNC);
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_SELECT_IFACE, NULL, 0);
+    CHECK(dev.BotShape && dev.Bot.State == XHCI_BOT_SYNC);
+    pin.Streams = (PVOID)1;
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_SELECT_IFACE, NULL, 0);
+    CHECK(!dev.BotShape && dev.Bot.State == XHCI_BOT_UNKNOWN);
+    pin.Streams = NULL;
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_SELECT_CONFIG, NULL, 0);
+    CHECK(dev.BotShape);
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_OTHER, NULL, 0);
+    CHECK(dev.Bot.State == XHCI_BOT_UNKNOWN);
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_RESET_PORT, NULL, 0);
+    CHECK(dev.Bot.State == XHCI_BOT_SYNC);
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_RESET_PORT, NULL, 3);
+    CHECK(dev.Bot.State == XHCI_BOT_UNKNOWN);
+    XhciBotPortReset(&dev.Bot);
+    dev.Bot.State = XHCI_BOT_STATUS_STALL;
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_RESET_CLEAR, &pin, 0);
+    CHECK(dev.Bot.State == XHCI_BOT_STATUS);
+    XhciBotSlowEnd(&Core, &dev, RDCU_XHCI_BOT_EV_SELECT_CONFIG, NULL, 3);
+    CHECK(dev.Bot.State == XHCI_BOT_UNKNOWN);
+    XhciBotInit(&dev.Bot);
+    XhciBotSelected(&dev.Bot, 1, 0);
+    setup[0] = 0xA1; setup[1] = XHCI_BOT_REQ_MAX_LUN;
+    XhciBotEnd(&Core, &dev, &dev.Ep0Pipe, &snap, 0, 1, 1, setup, cap, 1);
+    CHECK(dev.Bot.MaxLun == 0 && snap.Observed == 1);
+    events = dev.Bot.Events;
+    XhciBotEnd(&Core, &dev, &dev.Ep0Pipe, &snap, 0, 1, 1, setup, cap, 1);
+    CHECK(dev.Bot.Events == events);
+    cdb[0] = XHCI_BOT_OP_READ_CAPACITY10;
+    XhciBotBuildCbw(cbw, 42, 8, 1, cdb, 10);
+    for (i = 0; i < 31; i++) { snap.Submit[i] = cbw[i]; }
+    snap.SubmitBytes = 31; x.Length = 31; dev.BotLatch = 1;
+    token = RdcuSvcCtlLock(&Host);
+    XhciBotAdmit(&dev, &pout, &x, &snap);
+    RdcuSvcCtlUnlock(&Host, token);
+    CHECK(!dev.BotLatch && !snap.Observed && dev.Bot.State == XHCI_BOT_CBW_SENT);
+    XhciBotEnd(&Core, &dev, &pout, &snap, 0, 31, 31, NULL, NULL, 0);
+    CHECK(dev.Bot.State == XHCI_BOT_DATA);
+    x.Length = 512;
+    token = RdcuSvcCtlLock(&Host);
+    XhciBotAdmit(&dev, &pin, &x, &snap);
+    RdcuSvcCtlUnlock(&Host, token);
+    cap[3] = 9; cap[6] = 2;
+    XhciBotEnd(&Core, &dev, &pin, &snap, 0, 512, 8, NULL, cap, 8);
+    CHECK(dev.Bot.Moved == 8 && dev.Bot.State == XHCI_BOT_STATUS);
+    memset(csw, 0, sizeof(csw));
+    csw[0] = 0x55; csw[1] = 0x53; csw[2] = 0x42; csw[3] = 0x53; csw[4] = 42;
+    x.Length = 13;
+    token = RdcuSvcCtlLock(&Host);
+    XhciBotAdmit(&dev, &pin, &x, &snap);
+    RdcuSvcCtlUnlock(&Host, token);
+    XhciBotEnd(&Core, &dev, &pin, &snap, 0, 13, 13, NULL, csw, 13);
+    CHECK(dev.Bot.State == XHCI_BOT_IDLE && dev.Bot.Cap.LastLbaLo == 9 &&
+          dev.Bot.Cap.BlockLength == 512);
+    /* Short or unreadable snapshots must not become readable zeroes. */
+    for (i = 0; i < 2; i++) {
+        XhciBotPortReset(&dev.Bot);
+        snap.SubmitBytes = i ? 31 : 0; x.Length = 31;
+        token = RdcuSvcCtlLock(&Host);
+        XhciBotAdmit(&dev, &pout, &x, &snap);
+        RdcuSvcCtlUnlock(&Host, token);
+        if (!i) { CHECK(dev.Bot.State == XHCI_BOT_UNKNOWN); }
+        XhciBotEnd(&Core, &dev, &pout, &snap, XHCI_BOT_XFER_CANCEL,
+                     31, 0, NULL, NULL, 0);
+        CHECK(dev.Bot.State == XHCI_BOT_UNKNOWN && snap.Observed);
+    }
+    XhciBotPortReset(&dev.Bot);
+    token = RdcuSvcCtlLock(&Host);
+    XhciBotAdmit(&dev, &pout, &x, &snap);
+    RdcuSvcCtlUnlock(&Host, token);
+    XhciBotEnd(&Core, &dev, &pout, &snap, 0, 31, 31, NULL, NULL, 0);
+    x.Length = 8;
+    token = RdcuSvcCtlLock(&Host);
+    XhciBotAdmit(&dev, &pin, &x, &snap);
+    RdcuSvcCtlUnlock(&Host, token);
+    XhciBotEnd(&Core, &dev, &pin, &snap, 0, 8, 8, NULL, cap, 7);
+    CHECK(dev.Bot.Flags & XHCI_BOT_F_STASH_BAD);
+    CHECK(!FhCtlHeld() && FhViolations() == 0);
+}
+
+static HCD_USB_DEVICE LatchDev;
+/* Context: work after unlock; no lock held. Capacity must already be recorded. */
+static void latched(RDCU_HOST *host, void *context)
+{
+    (void)host; (void)context;
+    CHECK(LatchDev.BotLatch && LatchDev.BotKeeping);
+    CHECK(LatchDev.BotRecorded.LastLbaLo == 42 &&
+          LatchDev.BotRecorded.BlockLength == 512);
+    LatchDev.Bot.Cap.LastLbaLo = 99;
+}
+/* Context: work; no lock held; the real entries take the controller lock. */
+static void latchTests(void)
+{
+    ULONG i, mask;
+    Host.RequestsIdleAnswer = RDCU_TRUE;
+    memset(&LatchDev, 0, sizeof(LatchDev));
+    LatchDev.Location = 33;
+    LatchDev.BotShape = 1;
+    LatchDev.Bot.State = XHCI_BOT_IDLE;
+    LatchDev.Bot.MaxLun = 0;
+    LatchDev.Bot.Cap.Kind = XHCI_BOT_CAP_SIZE;
+    LatchDev.Bot.Cap.LastLbaLo = 42;
+    LatchDev.Bot.Cap.BlockLength = 512;
+    for (mask = 0; mask < 4; mask++) {
+        XhciBotValues(&Core, 1, mask, 0);
+        for (i = 0; i < 3; i++) {
+            XhciBotSleepClass(&Core, i);
+            CHECK(XhciBotFlags(&Core, &LatchDev) ==
+                ((mask & i) ? (XHCI_RKEEP_F_BOT_ON | XHCI_RKEEP_F_BOT |
+                               XHCI_RKEEP_F_BOT_SYNC) : 0));
+        }
+    }
+    XhciBotValues(&Core, 0, 3, 0);
+    CHECK(XhciBotFlags(&Core, &LatchDev) == 0);
+    XhciBotValues(&Core, 1, 3, 0);
+    XhciBotSleepClass(&Core, 1);
+    LatchDev.BotShape = 0;
+    CHECK(XhciBotFlags(&Core, &LatchDev) == XHCI_RKEEP_F_BOT_ON);
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    LatchDev.BotShape = 1; LatchDev.Bot.State = XHCI_BOT_UNKNOWN;
+    CHECK(XhciBotFlags(&Core, &LatchDev) ==
+          (XHCI_RKEEP_F_BOT_ON | XHCI_RKEEP_F_BOT));
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    LatchDev.Bot.State = XHCI_BOT_IDLE;
+    CoreIdle = 0;
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    CoreIdle = 1;
+    /* Independently exercise either host-owned reason for a false fact. */
+    for (i = 0; i < 2; i++) {
+        Host.RequestsIdleAnswer = RDCU_FALSE;
+        CHECK(!XhciBotLatch(&Core, &LatchDev));
+    }
+    Host.RequestsIdleAnswer = RDCU_TRUE;
+    Core.PortCycle[1] = 1;
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    Core.PortCycle[1] = 0; Core.PortRepresent[1] = 1;
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    Core.PortRepresent[1] = 0;
+    LatchDev.Location = 0;
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    LatchDev.Location = HCD_PORT_COUNT + 1;
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    LatchDev.Location = 33;
+    CHECK(!LatchDev.BotLatch && !LatchDev.BotKeeping &&
+          LatchDev.BotRecorded.Kind == XHCI_BOT_CAP_NONE);
+    SlowIdle = RDCU_FALSE;
+    CHECK(!XhciBotLatch(&Core, &LatchDev));
+    SlowIdle = RDCU_TRUE;
+    FhCtlUnlockHook = latched;
+    CHECK(XhciBotLatch(&Core, &LatchDev));
+    CHECK(LatchDev.BotRecorded.LastLbaLo == 42 && LatchDev.Bot.Cap.LastLbaLo == 99);
+    CHECK(FhViolations() == 0);
+}
+
+/* Context: work; no lock held on entry. */
+int main(void)
+{
+    RDCU_U32 mask, enabled;
+    RDCU_TOKEN token;
+    FhReset();
+    FhHostInit(&Host);
+    FhSetContext(FH_CTX_WORK);
+    Core.Host = &Host;
+    for (mask = 0; mask <= 3; mask++) {
+        for (enabled = 0; enabled <= 1; enabled++) {
+            WantEnabled = enabled;
+            WantMask = mask;
+            WantSleep = Core.BotSleepMask;
+            FhCtlUnlockHook = published;
+            XhciBotValues(&Core, enabled, mask, 123);
+            CHECK(Core.ResumeKeepOn == enabled);
+            CHECK(Core.ResumeKeepBot == mask);
+            CHECK(!FhCtlHeld());
+#if defined(XHCI_FLAVOUR_QEMU)
+            CHECK(Core.QemuBotDelayMs == 123);
+#endif
+        }
+        WantSleep = mask;
+        FhCtlUnlockHook = published;
+        XhciBotSleepClass(&Core, mask);
+        CHECK(Core.BotSleepMask == mask);
+        CHECK(!FhCtlHeld());
+    }
+    CHECK(Published == 12);
+    /* A start reset must be followed by the resolved inputs again. */
+    memset(&Core, 0, sizeof(Core));
+    Core.Host = &Host;
+    XhciBotValues(&Core, 1, 2, 0);
+    CHECK(Core.ResumeKeepOn == 1 && Core.ResumeKeepBot == 2);
+    XhciBotSleepClass(RDCU_NULL, 1);
+    XhciBotValues(RDCU_NULL, 0, 0, 0);
+    CHECK(Core.ResumeKeepOn == 1 && Core.ResumeKeepBot == 2);
+    CHECK(FhViolations() == 0);
+    token = RdcuSvcCtlLock(&Host);
+    CHECK(RdcuSvcDevRequestsIdle(&Host, RDCU_NULL));
+    Host.RequestsIdleAnswer = RDCU_FALSE;
+    CHECK(!RdcuSvcDevRequestsIdle(&Host, RDCU_NULL));
+    RdcuSvcCtlUnlock(&Host, token);
+    CHECK(FhViolations() == 0);
+    CHECK(sizeof(RDCU_XHCI_BOT_BYTES) == 80);
+    CHECK(RDCU_XFER_XHCI_BOT != RDCU_XFER_XHCI_USBD);
+    observers();
+    latchTests();
+    mediumTests();
+    printf("test_xhci_botctl: %d checks, %d failures\n", Checks, Fails);
+    return Fails != 0;
+}

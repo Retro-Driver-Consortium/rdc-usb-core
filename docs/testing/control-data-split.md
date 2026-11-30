@@ -1,0 +1,106 @@
+# A control data stage in as many descriptors as it needs
+
+The readings of design record 0055 (roadmap task 3.35) on branch `wt/ctlsplit`, the code as committed at `52eda9a`, with dev `db9d53b` merged. Host tests, compiles and QEMU readings on the build host; nothing was read on a real controller or device.
+
+## Answer
+
+| Reading | Result |
+|---|---|
+| `scripts/build.ps1` whole, at `52eda9a` | `BUILD PASSED` |
+| `test_ehci_ctlsplit` and `test_ohci_ctlsplit`, and `test_zlp_uhci` with UHCI's 256 packets, MSVC 6.0 and Open Watcom 2 | pass; the cores before the change fail both of the first two (Open Watcom 2) |
+| Altered copies of the committed code (Open Watcom 2) | each found, two of them by the program crashing |
+| (A) Every harness configuration | 1,124 checks: 1,106 pass, 0 fail, 18 not read, as before this record |
+| (B) Eight configurations of an altered copy with one packet a descriptor | 316 checks: 310 pass, 0 fail, 6 not read |
+| (B) with the jump to STATUS left out of EHCI | 6 of the checks of `ehci` fail: no device enumerated |
+| (B) with a short packet not ending the data on OHCI | not found: `ohci` 41 checks, 0 fail (below) |
+| (C) Stages of up to 65,535 bytes in a QEMU altered for it, seven configurations on EHCI, OHCI, UHCI and the interim xHCI core | 2,784 checks: 2,784 pass, 0 fail |
+| (C) with the cores before the change (`52eda9a`'s parent) | fails from the first length above one descriptor: `ctl-ehci` 152 of 166 checks, `ctl-ohci` 476 of 548 |
+| (C) with the OHCI fault (B) did not find | found: 301 of 548 checks fail |
+
+## The host tests
+
+What each program covers is at its head and in record 0055, section 8. The altered copies, each built and run with the program named:
+
+| Alteration | Program | Result |
+|---|---|---|
+| `hcehci.c`: four qTDs a control pipe | `test_ehci_ctlsplit` | 33,847 failures |
+| `hcehci.c`: five | `test_ehci_ctlsplit` | 33,764 failures |
+| `hcehci.c`: a qTD of 5001h less the offset | `test_ehci_ctlsplit` | 17,536 failures |
+| `hcehci.c`: of 4000h | `test_ehci_ctlsplit` | 50,067 failures |
+| `hcehci.c`: no cut at whole packets | `test_ehci_ctlsplit` | 15,694 failures |
+| `hcehci.c`: the toggle never flipped | `test_ehci_ctlsplit` | 185 failures |
+| `hcehci.c`: flipped at each qTD | `test_ehci_ctlsplit` | 323 failures |
+| `hcehci.c`: flipped after an even number of packets | `test_ehci_ctlsplit` | 428 failures |
+| `hcehci.c`: the alternate next on the first data qTD only | `test_ehci_ctlsplit` | 39 failures |
+| `hcehci.c`: on the last only | `test_ehci_ctlsplit` | 67 failures |
+| `hcehci.c`: one data qTD fewer counted | `test_ehci_ctlsplit` | 1,191 failures |
+| `hcehci.c`: no jump to STATUS after a short packet | `test_ehci_ctlsplit` | 36 failures |
+| `hcehci.c`: a jump past STATUS | `test_ehci_ctlsplit` | 112 failures |
+| `hcehci.c`: Actual of the first data qTD | `test_ehci_ctlsplit` | 480 failures |
+| `hcehci.c`: the qTDs passed over left Active | `test_ehci_ctlsplit` | 24 failures |
+| `hcehci.c`: no refusal of a stage too long | `test_ehci_ctlsplit` | the program crashes (it writes past the qTDs) |
+| `hcehci.c`: the refusal one qTD late | `test_ehci_ctlsplit` | the program crashes (it writes past the qTDs) |
+| `hcehci.c`: DATA0 first | `test_ehci_ctlsplit` | 1,201 failures |
+| `hcohci.c`: a TD of 2001h less the offset | `test_ohci_ctlsplit` | 320 failures |
+| `hcohci.c`: of 1000h | `test_ohci_ctlsplit` | 1,818 failures |
+| `hcohci.c`: no cut at whole packets | `test_ohci_ctlsplit` | 512 failures |
+| `hcohci.c`: the rounding from the room, not the selected length | `test_ohci_ctlsplit` | 625 failures |
+| `hcohci.c`: DATA1 in every part | `test_ohci_ctlsplit` | 724 failures |
+| `hcohci.c`: STATUS never marked queued | `test_ohci_ctlsplit` | 3,119 failures |
+| `hcohci.c`: marked with the SETUP | `test_ohci_ctlsplit` | 1,820 failures |
+| `hcohci.c`: a short packet not ending the data | `test_ohci_ctlsplit` | 134 failures |
+| `hcohci.c`: Actual of the last part | `test_ohci_ctlsplit` | 1,472 failures |
+| `hcohci.c`: a SETUP in each part | `test_ohci_ctlsplit` | 1,811 failures |
+| `hcohci.c`: no buffer rounding | `test_ohci_ctlsplit` | 2,988 failures |
+| `hcohci.c`: the continuation as before | `test_ohci_ctlsplit` | 150 failures |
+| `hcohci.c`: a part queued while a cancel waits | `test_ohci_ctlsplit` | 28 failures |
+| `usbxfer.c`: no refusal above 65,535 bytes | `test_ehci_ctlsplit` | 4 failures |
+| `usbxfer.c`: no refusal of a page list | `test_ehci_ctlsplit` | 3 failures |
+
+## The harness
+
+GCC 15.2.0 in WSL; QEMU 11.1.0 (commit e470268ff4), `qemu-system-i386` for Windows, TCG, one QEMU of the run at a time.
+
+```
+python tests/harness/run_harness.py --cc "wsl -e gcc" --ld "wsl -e ld" --objcopy "wsl -e objcopy" --qemu <qemu-system-i386> --work <folder> --vm <folder>
+```
+
+**(A)** The whole run, the code as committed. Every stage there is one qTD or one TD.
+
+**(B)** A copy of the tree in which `CtlPiece` gives one packet a qTD and `EHCI_CTL_TDS` is 40, and the part of OHCI is one packet; `--only ohci ohci-parts ohci-out-unlimited ehci ehci-ohci ehci-uhci ehci-irq ohci-irq`. Enumeration's string requests ask for 255 bytes of shorter strings, so a short packet comes before the last descriptor; the control OUT of 2,048 bytes to `usb-net` goes in 32 descriptors. On EHCI the planted fault shows that a short packet before the last qTD is met. On OHCI it was not found: the transfer still ended with the same length, because QEMU's device answers the further INs with nothing until the parts run out (traced in (C) below), so this reading does not show the STATUS part after a short packet; `test_ohci_ctlsplit` does. A control OUT of several qTDs on EHCI is read by the host test alone: no device on the EHCI of these configurations takes one.
+
+**(C)** The seven configurations `ctl-` of the harness (`tests/harness/README.md`), the code of `src/` as committed at `1fd0408` (unchanged since `52eda9a`), in a QEMU altered for the reading and named by `--ctl-qemu`. The whole run on the unaltered QEMU above with the same harness is 1,124 checks: 1,106 pass, 0 fail, 18 not read, as before, the `ctl-` configurations left out.
+
+| Configuration | Checks | Failed |
+|---|---|---|
+| `ctl-ehci`: `usb-ehci`, the device at high speed | 166 | 0 |
+| `ctl-ohci`: `pci-ohci`, no OUT budget, full speed with 64-byte and with 8-byte packets | 548 | 0 |
+| `ctl-ohci-parts`: the same, OUT budget 32 | 548 | 0 |
+| `ctl-uhci`: `piix3-usb-uhci`, the two devices; whole stages to 256 packets (16,384 and 2,048 bytes), one byte more and 65,535 bytes refused `USB_ERR_PARAM`, the pipe good after each | 269 | 0 |
+| `ctl-xhci`: `qemu-xhci`, the interim core, high speed and full speed | 523 | 0 |
+| `ctl-ehci-irq`: the first with interrupts delivered | 174 | 0 |
+| `ctl-ohci-irq`: the second with interrupts delivered | 556 | 0 |
+
+Each is one run of the committed runner; an earlier run, whose runner took the device's counts as totals and ran the cases in another order, had the same figures. Run again once each with dev `46435a5` merged and the length of an xHCI stall, 0, asserted (it was recorded and not judged before): the same 2,784 checks, 0 fail. What is read on each device (UHCI's 65,535 is its 256 packets): whole stages IN and OUT of 65,535 bytes at offsets 0, 1, 40h, FC1h and FFFh of a page, of 1 byte to 32,768, and of the last length one descriptor holds and one more (EHCI 20,480 at 0, 20,479 at 1 and 16,385 at FFFh; OHCI 8,192, 8,191 and 4,097); 65,536 refused; on an IN, a short packet at 1 byte, a packet less one, a packet, 100 bytes, the middle, the last byte, and around each descriptor's end (there the device ends with a zero-length packet), at offsets 0, 1 and FFFh; a stall IN and OUT at 0, 100, a third, a half and the last byte, each pair followed by a whole transfer each way; several in turn, on two devices in turn where there are two. Judged: the status; `Actual` exact (of a stall, the qTDs before the halted one on EHCI, the packets before it on OHCI and UHCI); every byte; nothing written outside the stage; nothing after `Actual` of a good IN; the device's own count of OUTs with their bytes; no IN token after the data has ended; on EHCI the number of qTDs the device saw and the longest (65,535 bytes: four, IN and OUT). The stage's buffer starts on a 64 KB line, so from offset 2 on 65,535 bytes cross one.
+
+**The altered QEMU.** From the tree of the maintainers' translator model (QEMU 11.1.2, commit `4cb9ba4e02e8cc6f5c7138c474d29ad5c129331c` of its local branch, the model left off), a separate copy, `i386-softmmu`, TCG; the patch is local, not tracked, SHA-256 `cca21e0e8307abbd858c35f9781d89951d114f3798ed35ca3f051f72abb925ee` (the program `1d0c07f9e97d2f9bbae6682ca804a2f18eb6f2a36dedd5e6b7a32a05b93f6f26`). It alters: `usb.h`, `data_buf` of 65,536 bytes; `core.c`, for the test device alone, a stall at a byte of a data stage, an IN token after a data stage has ended answered with a stall and counted (a setting answers it with nothing, as QEMU does), and the toggle a controller brings to each packet or qTD of endpoint 0 compared with the one the device expects (USB 2.0, 8.5.3, cited from knowledge), a difference counted and logged as a guest error; `hcd-ehci.c` and `hcd-ohci.c`, their toggle given to that comparison; `hcd-ohci.c`, an IN served a packet at a time as an OUT is (unaltered it takes a whole TD as one packet and turns the carry once), the first packet's toggle of a TD taken from the carry where the TD does not name it (unaltered it never reads the carry), and `ED_LINK_LIMIT`, 32, raised to 4,096, since 11.1's OHCI stops at more packets of one ED in a frame; `dev-ctlsplit.c`, the device `usb-ctlsplit` (properties `high`, `small`, `lenient`): vendor requests C1h (IN of the pattern, `wIndex` bytes of it), C2h (OUT, compared), C6h and C7h (the same, stalled at byte `wIndex`) and C3h (its counts). It follows the length-test device of rdc-usb-windows' `docs/testing/control-transfer-lengths.md`.
+
+**Controls and planted faults**, the same QEMU and runner, copies of `src/`, one run each:
+
+| Copy | Configuration | Failed |
+|---|---|---|
+| the parent of `52eda9a` | `ctl-ehci` | 152 of 166: the stages one qTD holds pass, 20,480 bytes at 0 the longest; 32,768 at FFFh is answered a stall, all but 128 bytes of the IN wrong; 20,481 at 0 makes QEMU's controller reset itself ("processing error"), the transfer ends at the harness's 10 s and the device is lost, so every later check fails with it |
+| the parent of `52eda9a` | `ctl-ohci` | 476 of 548: 8,192 at 0, 8,191 at 1 and 4,097 at FFFh pass; one byte more of each fails (a stall, `Actual` the whole length, an IN's bytes wrong), as does every longer whole stage |
+| the parent of `52eda9a` | `ctl-uhci` | 0 of 269: UHCI's refusal is older than the record |
+| OHCI: a short packet not ending the data (the fault (B) did not find) | `ctl-ohci` | 301 of 548: every short case but those that end in the last part, each answered a stall |
+| the same, the device told to answer an IN past the end with nothing (`lenient`) | `ctl-ohci` | 301 of 548, by the device's counts and the guest errors; the transfers themselves end good with the right `Actual` |
+| EHCI: no jump to STATUS after a short packet | `ctl-ehci` | 42 of 166: each short case before the last qTD waits out 10 s |
+| EHCI: the toggle never flipped | `ctl-ehci` | 39 of 166 |
+| EHCI: no cut at whole packets | `ctl-ehci` | 88 of 166 |
+| OHCI: DATA1 in every part | `ctl-ohci` | 169 of 548 |
+| OHCI: a TD of 2001h less the offset | `ctl-ohci` | 178 of 548 |
+| OHCI: STATUS never marked queued | `ctl-ohci` | no device enumerated |
+
+**Why (B) did not find the OHCI fault.** The lenient row traces it: after the short packet the core goes on with the next part and the next, seven at 64 bytes a packet from offset 0, and QEMU's device answers each IN past the end with no data and no error (`do_token_in`, in its state after the data), so each part is short by all its bytes, the parts run out, STATUS is queued and the transfer ends good with the right length. The only marks are the IN tokens past the end and their toggles, which nothing in (B) counts. A device is not bound to answer so; one that stalls them, as this reading's does, fails the transfer. So (B) could not find it with QEMU's own devices, and (C) does.
+
+**What (C) does not show.** It is an emulator's reading, and the device and the altered parts of the controllers were written for it. QEMU's EHCI gives the device a whole qTD as one token, so a packet's place in a qTD, and the packets a stalled qTD had moved, are not the bus's; its toggle is compared at each qTD's first packet only. QEMU's xHCI moves a control stage whole or not at all: a stall in the middle is a stall of the whole, `Actual` 0. UHCI's toggles are not compared. Full or low speed behind a transaction translator, a cancel in a data stage, and packets of 16 and 32 bytes are the host tests'. No fault of the cores was found.

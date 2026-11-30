@@ -1,0 +1,74 @@
+{
+  "about": "The source-range map of the ring interrupt word's encoding (design record 0051, section 3; question 391): xHCI98's src/cm/cm_query.h, the tools' answer layouts, a tier B header, every line placed once; its block of the ring interrupt word (the comment and the 28 definitions, source lines 155 to 189, lines 151 to 185 of candidate/xhci98/cm/cm_query.h) in src/usb4/cm_rirqw.h, which tier A's cm_rirq.h includes in place of cm_query.h, the rest left out as rdc-usb-windows's. The destination's head comment is written here and free; its include guard is the two insertions below. The source comparison was retired by record 0087.",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "rename_map": "renames.json",
+  "left_out_links": false,
+  "sources": [
+    "src/cm/cm_query.h"
+  ],
+  "ranges": [
+    {
+      "source": "src/cm/cm_query.h",
+      "lines": [
+        1,
+        154
+      ],
+      "sha1": "a46dedb12130e9756072039da4a6be86d9203008",
+      "what": "the tools' answer layouts: the head, the answer's header, the router extensions and the removal block's fields",
+      "class": "tier B",
+      "dest": null,
+      "place": "candidate/xhci98/cm/cm_query.h, arrived whole, until record 0051's step 4; then rdc-usb-windows src/include/rdcu_cm_query.h, its one copy"
+    },
+    {
+      "source": "src/cm/cm_query.h",
+      "lines": [
+        155,
+        189
+      ],
+      "sha1": "dff69458ead008261acb429cd95e71518349f423",
+      "what": "the ring interrupt word's encoding (CM_Q_RM_IRQ): its comment, two flags, three field macros, 23 reasons",
+      "class": "core",
+      "dest": "src/usb4/cm_rirqw.h",
+      "place": null
+    },
+    {
+      "source": "src/cm/cm_query.h",
+      "lines": [
+        190,
+        643
+      ],
+      "sha1": "df56ccbd15a91e93bfb92045df02661005a6df8e",
+      "what": "the tools' answer layouts: the rest, the index the word is stored at, the request's code and the registry value's name",
+      "class": "tier B",
+      "dest": null,
+      "place": "candidate/xhci98/cm/cm_query.h, arrived whole, until record 0051's step 4; then rdc-usb-windows src/include/rdcu_cm_query.h, its one copy"
+    }
+  ],
+  "edits": [
+    {
+      "kind": "insert",
+      "dest": "src/usb4/cm_rirqw.h",
+      "source": "src/cm/cm_query.h",
+      "at": [
+        "before",
+        155
+      ],
+      "sha1": "140695d651e44accd06d3ff99e169195401d3212",
+      "text": "#ifndef CM_RIRQW_H\n#define CM_RIRQW_H",
+      "reason": "The header's own include guard (record 0051, section 3)."
+    },
+    {
+      "kind": "insert",
+      "dest": "src/usb4/cm_rirqw.h",
+      "source": "src/cm/cm_query.h",
+      "at": [
+        "after",
+        189
+      ],
+      "sha1": "e95490d165ee937548855841d32cf8f93347b873",
+      "text": "#endif /* CM_RIRQW_H */",
+      "reason": "The end of the header's include guard."
+    }
+  ],
+  "new_files": []
+}

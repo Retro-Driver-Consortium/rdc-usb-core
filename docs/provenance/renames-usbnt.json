@@ -1,0 +1,9 @@
+{
+  "about": "Archived rename map for WINUSB 1.4 NT line (1.3 snapshot). No rename row was applied to the candidate arrival. Record 0085 retired the candidate and its comparison.",
+  "source": {
+    "project": "USBNT",
+    "version": "1.3",
+    "snapshot": "WINUSB 1.4 NT line (1.3 snapshot)"
+  },
+  "rows": []
+}

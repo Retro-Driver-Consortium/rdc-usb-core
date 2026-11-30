@@ -1,0 +1,36 @@
+# Build outputs
+obj/
+objchk/
+objfre/
+out/
+*.obj
+*.o
+*.lib
+*.exp
+*.map
+*.pdb
+*.ilk
+*.sys
+*.vxd
+*.386
+*.exe
+*.com
+*.dll
+*.log
+*.wrn
+*.err
+
+# Local reference material and toolchains: never tracked
+/external/
+tools/*
+!tools/README.md
+docs/references/*
+!docs/references/README.md
+
+# Signing keys
+*.pfx
+*.pvk
+
+# Python caches
+__pycache__/
+*.pyc

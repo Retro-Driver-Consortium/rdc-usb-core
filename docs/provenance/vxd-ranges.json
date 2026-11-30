@@ -1,0 +1,1154 @@
+{
+  "about": "The arrival map of WINUSB's lines in the VxD helpers (record 0035, section 7): every line of WINUSB 1.2's src/vxd/vxdent.asm and src/vxd/platvxd.c in the snapshot, placed once, in a destination of hostlib/vxd (class core) or left out with its class and place: host, the lines rdc-usb-windows's src/vxd/rdcuent.asm holds (its scripts/arrival-vxd/vxd-ranges.json, class A); its other classes as that map gives them (head, pkg, win31, later, classdrv, replaced); notcarried, the platform layer of platvxd.c but its COM sink. The lines placed here that rdcuent.asm also holds today (the thunks and the wrappers it calls) leave it at rdc-usb-windows's step 2e, when its map reads this one (record 0035, section 8). Each range pinned by the SHA-1 of its lines' LF text; each edit a destination makes beyond its ranges pinned and with its reason. Line numbers are WINUSB's in the snapshot. The source comparison was retired by record 0087.",
+  "source_snapshot": "WINUSB 1.2",
+  "source_project": "WINUSB 1.2",
+  "left_out_links": false,
+  "sources": [
+    "src/vxd/vxdent.asm",
+    "src/vxd/platvxd.c"
+  ],
+  "ranges": [
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        3,
+        6
+      ],
+      "sha1": "dfa160962f94a092527355809d629ca6a5d191c1",
+      "what": "bits 32, the service table's include",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        13,
+        18
+      ],
+      "sha1": "e9325ecf617aec6fcb67a05237665e84d1f624e2",
+      "what": "VMMCALL, the code segment",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        24,
+        25
+      ],
+      "sha1": "1c7c3f088a7047c74eca60c168722655587512c7",
+      "what": "the time-out's and the event's externs",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        200,
+        210
+      ],
+      "sha1": "000ec5cab52f84af05ecbe28be7be6ff492e6756",
+      "what": "the time-out's thunk",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        223,
+        233
+      ],
+      "sha1": "6995b6368b3aadb2cfa3287c17111f31f820ccb6",
+      "what": "the global event's thunk",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        463,
+        473
+      ],
+      "sha1": "1e7d84e51b246272ecf419ae0bc40aa4dd07f5a3",
+      "what": "Get_VMM_Version",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        502,
+        506
+      ],
+      "sha1": "59cedc93d1b892946b865eec45e28fffc655bbd2",
+      "what": "Get_System_Time",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        507,
+        532
+      ],
+      "sha1": "78f48fc651d562de5758b58689a6732e2c8bc0ce",
+      "what": "_PageAllocate",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        533,
+        550
+      ],
+      "sha1": "7e2a6a1438f819ab95a1eb20cd92e4de789d4ff0",
+      "what": "_PageFree",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        551,
+        569
+      ],
+      "sha1": "9e5808d2e6752e8c5a11f0f92c1fa4cd598209da",
+      "what": "_MapPhysToLinear",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        677,
+        716
+      ],
+      "sha1": "80e9d2114b106f63cd76ff1fceee63b407efa286",
+      "what": "Set_Global_Time_Out, Cancel_Time_Out, Schedule_Global_Event",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "place": null
+    },
+    {
+      "source": "src/vxd/platvxd.c",
+      "lines": [
+        98,
+        108
+      ],
+      "sha1": "2e163508a16e15272d2a9cb67c25c6943bbac224",
+      "what": "plat_putc: port E9h and the COM port's sink",
+      "class": "core",
+      "dest": "hostlib/vxd/rdcvcom.c",
+      "place": null
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        1,
+        2
+      ],
+      "sha1": "a67a78aa37afb8a954b5d75e6c24416ef66e4d4f",
+      "what": "WINUSB's head comment",
+      "class": "head",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: replaced by this file's own head"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        7,
+        11
+      ],
+      "sha1": "4d85bff52d2c9100b5b20205afd3b7da621543cf",
+      "what": "the package defines (WINDISK, WINAUDIO)",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's other packages: not carried (this repository is USB alone)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        12,
+        12
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "what": "VMMCALL, the two segments, the control entry's extern",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        19,
+        21
+      ],
+      "sha1": "21aa7035b34842368aab95b4fda4e619c3be47a2",
+      "what": "VMMCALL, the two segments, the control entry's extern",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        22,
+        23
+      ],
+      "sha1": "e5e7c189084da13ee043dce5fdb87f984284d06d",
+      "what": "the V86 and protected-mode API entries' externs",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: no API in the first image (record 0003, section 3.4); an API with the USB Tree's interface, a later step"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        26,
+        27
+      ],
+      "sha1": "59f1745d604d0b6bb49c74a544a8863b9b3e6ea0",
+      "what": "the hardware interrupt's and the VM event's externs",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: interrupts through VPICD are a later step (record 0003, section 6.5); the VM event delivers WINUSB's mouse, which is class work"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        28,
+        35
+      ],
+      "sha1": "2eb25826cb5acca76867e7db0d6833a578f1b581",
+      "what": "the disk package's externs and INT 13h",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's disk paths: not carried here (record 0003, section 5)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        36,
+        41
+      ],
+      "sha1": "ced81a9f7bbbf7455d41bd6e5120cf558b3c52cf",
+      "what": "the DDB's segment and label, its link field",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        42,
+        42
+      ],
+      "sha1": "1d6934e1c213adde3eef184379c9421c47308dfc",
+      "what": "the Windows 95 branch's conditional",
+      "class": "win31",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the Windows 3.x DDB form is not built: this VxD is Windows 95's alone"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        43,
+        43
+      ],
+      "sha1": "4329bcc30f584f3698283b6a2446a09796c23d05",
+      "what": "the SDK version 4.00: the Windows 95 DDB layout",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        44,
+        47
+      ],
+      "sha1": "05f62002f4c2fb7e59cd95fca55cc8e7653f1a63",
+      "what": "the Windows 3.x SDK version; the package conditional",
+      "class": "win31",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: as above"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        48,
+        48
+      ],
+      "sha1": "57b498adff4347daf9f1442af44cb5d5c40a6b42",
+      "what": "the device id",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        49,
+        53
+      ],
+      "sha1": "ccfb3e98ed76fc6e7b4ec4638979e48ed3e5f735",
+      "what": "the other packages' device ids",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's other packages"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        54,
+        55
+      ],
+      "sha1": "76184cac1835fda75a824496cab10aa8a4515632",
+      "what": "the version and the flags",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        56,
+        56
+      ],
+      "sha1": "0bacf4f5b9571ee2569b5ab28b7f5c9e3c8a09a9",
+      "what": "the package conditional",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's other packages"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        57,
+        57
+      ],
+      "sha1": "297372b997a0d401581f31529398446c9c390de5",
+      "what": "the name",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        58,
+        64
+      ],
+      "sha1": "01b0bbd37c325f32c011ef9f4bc759b44dfeeb1d",
+      "what": "the other packages' names and the init order's conditionals",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's other packages and the Windows 3.x form"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        65,
+        65
+      ],
+      "sha1": "431a985c0be83726a68d929b69ac2cf10c42d7ee",
+      "what": "the init order",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        66,
+        71
+      ],
+      "sha1": "136e481a221ca30470b28174e10d77985768aab8",
+      "what": "the other init orders",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's other packages and the Windows 3.x form"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        72,
+        76
+      ],
+      "sha1": "34a6f95933e984c9c36670ffa55e3851c32beca2",
+      "what": "the control entry, the API entries, the reference data",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        77,
+        80
+      ],
+      "sha1": "4c30d53a0eaf2aa6ec99ee276e5a7baf262e712f",
+      "what": "the service table for WINUSB's port driver",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's I/O supervisor port driver's services: not carried here (record 0003, section 5)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        81,
+        81
+      ],
+      "sha1": "a4bf00175a34d55d8acf499c12c2c93d144e1474",
+      "what": "no service table",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        82,
+        82
+      ],
+      "sha1": "4065417da040e4716bdeeefccceb85869975b3bb",
+      "what": "the conditional's end",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: as above"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        83,
+        86
+      ],
+      "sha1": "f16ec5a68fe495c0e7315134cbf478e912b4c6e4",
+      "what": "the Win32 services field, the Windows 95 DDB's tail",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        87,
+        121
+      ],
+      "sha1": "45fa0dbfbce72e40a785512bde4886ab87546350",
+      "what": "the sound bridge block, the port driver's service table",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's sound bridge and port driver: not carried here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        122,
+        125
+      ],
+      "sha1": "52bf2b3b12facc1ae26fea3f046d627be99d5f6e",
+      "what": "the reference data's variable",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the reference data a real-mode part hands over: none here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        126,
+        165
+      ],
+      "sha1": "686da3a271918fef28da1b8cf99d29e87c4e5ceb",
+      "what": "the data segments' order and the BSS bounds; the control entry",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        166,
+        199
+      ],
+      "sha1": "0ce2c6ed0e889f20db633cb1eb30a91a46b09827",
+      "what": "the V86 and protected-mode API entries, the V86 callback",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: no API in the first image (record 0003, section 3.4)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        211,
+        222
+      ],
+      "sha1": "293b9c22cf2bed637e603fbcc5b315d3c82403b2",
+      "what": "the Plug and Play batch thunk",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the Plug and Play device driver form, a later step (record 0003, section 3.1)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        234,
+        244
+      ],
+      "sha1": "9ec083d64739749b8f0411e48dc68b9ccfe5deb9",
+      "what": "the VM event's thunk",
+      "class": "classdrv",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's mouse delivery: class work, rdc-usb-function-drivers and the shim"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        245,
+        256
+      ],
+      "sha1": "99f5030c09c97c8eed1286607af3d4233ffe6a34",
+      "what": "the hardware interrupt's thunk",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: interrupts through VPICD, a later step (record 0003, section 6.5)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        257,
+        414
+      ],
+      "sha1": "0cc6f9808fd2d2bbf97ae7bd658fc47ba1827fb9",
+      "what": "INT 15h, INT 21h, INT 13h, INT 4Bh, the VDS fix, BlockDev, the CONFIGMG registration hook",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's disk, sound and boot-drive paths: not carried here (record 0003, section 5)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        415,
+        437
+      ],
+      "sha1": "d4988f94f42256752517d6c141eb8f05cce1c4b5",
+      "what": "the V86 interrupt hook, the SYSTEM.INI profile",
+      "class": "win31",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's Windows 3.x settings and V86 hooks: not carried here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        438,
+        462
+      ],
+      "sha1": "ca9c3d85764fafac0f4bd9f288cde42fede7bc57",
+      "what": "rdtsc, the system and current VM handles",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: not needed by the first image: the clock is VTD's (record 0003, section 6.2)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        474,
+        501
+      ],
+      "sha1": "c1042a9ae36c3cecf77c2b0631509acefee083f6",
+      "what": "Get_DDB, VMM_GetSystemInitState",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the check for rdc-usb-dos's VxD, a later step (record 0003, section 3.5)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        570,
+        642
+      ],
+      "sha1": "316c04b389078aaf02ec22a57063a7a3cb0a077d",
+      "what": "the VMM's path, IFS ring 0 I/O, the page table copy, the SYSTEM.INI string",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's firmware loading and Windows 3.x settings: not carried here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        643,
+        660
+      ],
+      "sha1": "4be24b0d26d44fd7e20316f85852314c6c5cf075",
+      "what": "_HeapAllocate",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the heap on _HeapAllocate, a later step (record 0003, section 6.1)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        661,
+        676
+      ],
+      "sha1": "7f5d4283f1150df6e85782321d2ef62aeb7734f0",
+      "what": "the V86 callback",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: no API in the first image"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        717,
+        738
+      ],
+      "sha1": "36ce17c9b46e607bf5826a434a6602796b5ad822",
+      "what": "Call_Priority_VM_Event",
+      "class": "classdrv",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's mouse delivery into the system VM: class work"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        739,
+        756
+      ],
+      "sha1": "4b456c589586ad64f493dc8d0f3e82e1b14ac27b",
+      "what": "_HeapFree",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the heap on _HeapAllocate, a later step"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        757,
+        780
+      ],
+      "sha1": "46c760c25040c8c63f3b771f38b9db4f3a0b6fec",
+      "what": "the Configuration Manager's C-convention wrapper",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        781,
+        781
+      ],
+      "sha1": "865c6df0c339592ec7b7aff9276a254e56f253ee",
+      "what": "CM_Get_Version",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: not called by the first image"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        782,
+        782
+      ],
+      "sha1": "c61c514eb497cd61246d58b7727652f694bf1499",
+      "what": "CM_Locate_DevNode",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        783,
+        783
+      ],
+      "sha1": "df4893a97d1417c3f132a16a6afcf9b04b2773c6",
+      "what": "CM_Get_Parent",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: not called by the first image"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        784,
+        786
+      ],
+      "sha1": "0dde54985a5c00f13690ba047ec84fd81ae56423",
+      "what": "CM_Get_Child, CM_Get_Sibling, CM_Get_Device_ID",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        787,
+        791
+      ],
+      "sha1": "2b373c634595c934b517aaf400e6e3ec455f2b6d",
+      "what": "CM_Create_DevNode, CM_Remove_SubTree, CM_Register_Device_Driver, CM_Register_Enumerator, CM_Call_At_Appy_Time",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the Plug and Play device driver form, a later step (record 0003, section 3.1)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        792,
+        792
+      ],
+      "sha1": "2f2e2b398ca79289ce149218ec4b9c858a4aa8cb",
+      "what": "CM_Get_DevNode_Status",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        793,
+        793
+      ],
+      "sha1": "e75fbe75ce27dda7d39a6e216d92144eb7a50d77",
+      "what": "CM_Get_Alloc_Log_Conf",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the Plug and Play device driver form, a later step"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        794,
+        794
+      ],
+      "sha1": "5c368ae25ebbb0bd05900d3fb62e66b9b2dd60f7",
+      "what": "CM_Read_Registry_Value",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        795,
+        796
+      ],
+      "sha1": "519d796c5c724aeded5e98fee7a658bdd4168b2c",
+      "what": "CM_Write_Registry_Value, CM_Set_Private_Problem",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: not called by the first image"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        797,
+        821
+      ],
+      "sha1": "d30cd56edf8fc2dd078a263aebe1a5c9c09a5555",
+      "what": "the VMM registry's C-convention wrapper",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        822,
+        823
+      ],
+      "sha1": "5dde15086751f1b45fa8b3f3eb0e68cf09054518",
+      "what": "_RegOpenKey, _RegCloseKey",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        824,
+        824
+      ],
+      "sha1": "a9520018de841acd7f658e880bdec524ed22eecc",
+      "what": "_RegEnumKey",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: not called by the first image"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        825,
+        826
+      ],
+      "sha1": "4e1b9d63237bc320a8eb7a7ad7fd27e10ca8255b",
+      "what": "_RegQueryValueEx",
+      "class": "host",
+      "dest": null,
+      "place": "rdc-usb-windows src/vxd/rdcuent.asm"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        827,
+        848
+      ],
+      "sha1": "17eae04c79136597e06c19abea889a49714c77bf",
+      "what": "MMDEVLDR's registration",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's sound drivers: not carried here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        849,
+        866
+      ],
+      "sha1": "4e7cb44c2a850869d85a542b6c2de485a050785c",
+      "what": "the appy-time thunk",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the Plug and Play device driver form, a later step"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        867,
+        938
+      ],
+      "sha1": "7c58551be3fef0f60b0819b5111f11c54fa46f71",
+      "what": "the DirectSound HAL",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's sound: not carried here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        939,
+        984
+      ],
+      "sha1": "7ce7980056d1bf15846bdfe157128da0ee09056b",
+      "what": "the enumerator's and the configuration handler's thunks",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: the Plug and Play device driver form, a later step (record 0003, section 3.1)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        985,
+        1067
+      ],
+      "sha1": "e80c703f679c024ca6628ebf7026057fd1f1a3a0",
+      "what": "nested execution, the critical section",
+      "class": "classdrv",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's calls into the virtual machines (its mouse, DOS and BIOS paths): not carried here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        1068,
+        1102
+      ],
+      "sha1": "947da240e8e9bf85677474cbb7458e482b9b2370",
+      "what": "VPICD",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: interrupts through VPICD, a later step (record 0003, section 6.5)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        1103,
+        1124
+      ],
+      "sha1": "0cf41c8c34ec7aa83388f9bd939170e6cb84f121",
+      "what": "VKD",
+      "class": "classdrv",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's keyboard delivery: class work, rdc-usb-function-drivers and the shim"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        1125,
+        1131
+      ],
+      "sha1": "da07401a81561b01bc011c432e8e0b7ae0804600",
+      "what": "VTD_Begin_Min_Int_Period",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: not called by the first image (record 0003, section 6.3)"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        1132,
+        1371
+      ],
+      "sha1": "634b5d87d4ee9db1eb4958675c622334df121720",
+      "what": "the Sound Blaster emulation",
+      "class": "pkg",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: WINUSB's sound: not carried here"
+    },
+    {
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        1372,
+        1376
+      ],
+      "sha1": "0a5020ddb330973f38b92390946764c59e9e0a11",
+      "what": "rdtsc",
+      "class": "later",
+      "dest": null,
+      "place": "as rdc-usb-windows's scripts/arrival-vxd/vxd-ranges.json places it, citing its own records: not needed: the clock is VTD's (record 0003, section 6.2)"
+    },
+    {
+      "source": "src/vxd/platvxd.c",
+      "lines": [
+        1,
+        97
+      ],
+      "sha1": "b97bd9d4c40f93f3d72ed248ad29ed9ba9c136d6",
+      "what": "WINUSB's platform layer but plat_putc",
+      "class": "notcarried",
+      "dest": null,
+      "place": "not carried here: WINUSB's platform layer for its own VxDs, beyond the COM sink; rdc-usb-dos's arrival of platvxd.c for its wrappers and input reads this map (rdc-usb-dos's record 0010, sections 2.3 and 11)"
+    },
+    {
+      "source": "src/vxd/platvxd.c",
+      "lines": [
+        109,
+        1966
+      ],
+      "sha1": "7be9cf19600021d47ee0c4d3f7b73d891dea951a",
+      "what": "WINUSB's platform layer but plat_putc",
+      "class": "notcarried",
+      "dest": null,
+      "place": "not carried here: WINUSB's platform layer for its own VxDs, beyond the COM sink; rdc-usb-dos's arrival of platvxd.c for its wrappers and input reads this map (rdc-usb-dos's record 0010, sections 2.3 and 11)"
+    }
+  ],
+  "edits": [
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        25
+      ],
+      "sha1": "8740045973e0f8c37b9a9159810690a227eeaf9e",
+      "text": "extern _vxd_defer",
+      "reason": "the deadline's thunk's target, vxd_defer, which rdcvexec.c defines (record 0035, section 3.9)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        232
+      ],
+      "sha1": "29a2882ed24ae63896ecbf88fbe1a853f67e4145",
+      "text": "global _thk_defer\n_thk_defer:\npushad\ncld\npush ebp\npush ebx\ncall _vxd_defer\nadd esp, 8\npopad\nret",
+      "reason": "the deadline's one-shot time-out's thunk, the time-out's thunk with a target of its own, vxd_defer (record 0035, section 3.9)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        468,
+        468
+      ],
+      "sha1": "f91584735c21d8215c0636255d45adcf888c8d14",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_Get_VMM_Version",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        472
+      ],
+      "sha1": "29a2882ed24ae63896ecbf88fbe1a853f67e4145",
+      "text": "%ifdef RDCV_WIN3",
+      "reason": "assembled only with RDCV_WIN3, so that a host that never calls the wrapper does not link it and its import list keeps its rows (record 0035, section 5.4): Get_System_Time"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        504,
+        504
+      ],
+      "sha1": "8007c094b34ce59695e06b1d5d1f4ad9cc932ca3",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_Get_System_Time",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        505
+      ],
+      "sha1": "29a2882ed24ae63896ecbf88fbe1a853f67e4145",
+      "text": "%endif",
+      "reason": "assembled only with RDCV_WIN3, so that a host that never calls the wrapper does not link it and its import list keeps its rows (record 0035, section 5.4) (the condition's end)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        523,
+        523
+      ],
+      "sha1": "f94587f1a1bf98b9adb43ef7b6c85278c46a7edb",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_PageAllocate",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        531
+      ],
+      "sha1": "29a2882ed24ae63896ecbf88fbe1a853f67e4145",
+      "text": "%ifdef RDCV_WIN3",
+      "reason": "assembled only with RDCV_WIN3, so that a host that never calls the wrapper does not link it and its import list keeps its rows (record 0035, section 5.4): _PageFree"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        543,
+        543
+      ],
+      "sha1": "bb8d0e78f94af285a4c9e0eaf5211959af36e2a1",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_PageFree",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "kind": "insert",
+      "at": [
+        "after",
+        549
+      ],
+      "sha1": "29a2882ed24ae63896ecbf88fbe1a853f67e4145",
+      "text": "%endif",
+      "reason": "assembled only with RDCV_WIN3, so that a host that never calls the wrapper does not link it and its import list keeps its rows (record 0035, section 5.4) (the condition's end)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        562,
+        562
+      ],
+      "sha1": "fe03533ce8b5310eae1ee1d8f2601c3ec4f032ab",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_MapPhysToLinear",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        686,
+        686
+      ],
+      "sha1": "c862ffc86e78005f297c1f3d31b062e2afe8c206",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_Set_Global_Time_Out",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        698,
+        698
+      ],
+      "sha1": "80f6c501d981770dab5d48c038212b5d6c6853a2",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_Cancel_Time_Out",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvsvc.asm",
+      "source": "src/vxd/vxdent.asm",
+      "lines": [
+        710,
+        710
+      ],
+      "sha1": "92935adc3a398641f5ae15e7c6b6cc3568c66307",
+      "kind": "replace",
+      "text": "VMMCALL SVC_VMM_Schedule_Global_Event",
+      "reason": "the service's symbol as each host's include, generated from its kit, names it (SVC_<device>_<name>, record 0035, question 73), as rdc-usb-windows's map edits the same lines of rdcuent.asm"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvcom.c",
+      "source": "src/vxd/platvxd.c",
+      "lines": [
+        98,
+        98
+      ],
+      "sha1": "0e6cf6b571755e827297ae5fbe0d54f62688377d",
+      "kind": "replace",
+      "text": "#include \"rdcvlib.h\"\n#include \"rdcvcpu.h\"\nu16 rdcv_com_port;\nvoid rdcv_com_putc(char c)",
+      "reason": "the helpers' own includes; the port's base rdcv_com_port, which rdcv_init sets from the host's table (WINUSB's com_port is defined elsewhere in its platform layer); the name rdcv_com_putc (record 0035, question 69: a function adapted here takes the rdcv_ prefix)"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvcom.c",
+      "source": "src/vxd/platvxd.c",
+      "lines": [
+        100,
+        102
+      ],
+      "sha1": "0f8f44b9898a623ab4cffa136b1a089ae3827f2c",
+      "kind": "replace",
+      "text": "    if (c == '\\n') rdcv_com_putc('\\r');\n    {",
+      "reason": "the name rdcv_com_putc in the carriage return's call; port E9h is rdcvlog.c's sink, written there as RDCUHCD.VXD writes it, so its write is left out here and the COM port's part entered whenever rdcvlog.c calls it, which it does only while the port is on"
+    },
+    {
+      "dest": "hostlib/vxd/rdcvcom.c",
+      "source": "src/vxd/platvxd.c",
+      "lines": [
+        104,
+        105
+      ],
+      "sha1": "4552d237f96fd2e6eb046b9ba9d7c26303db77a5",
+      "kind": "replace",
+      "text": "        for (i = 0; i < 10000 && !(inb((u16)(rdcv_com_port + 5)) & 0x20); i++) ;\n        outb(rdcv_com_port, (u8)c);",
+      "reason": "the port's base rdcv_com_port"
+    }
+  ]
+}

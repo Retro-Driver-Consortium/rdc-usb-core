@@ -1,0 +1,57 @@
+map	source_snapshot	source_path	source_sha256	source_blob_id
+docs/provenance/ranges.json	WINUSB 1.4 NT line (1.3 snapshot)	src/usbcore.c	db5098287ed8fd4c0ad5677635484caa514873710ddc56c875d3940554764f4b	5bf04d8577a372941082ed5cfa95c3a0c0f7639c
+docs/provenance/ranges.json	WINUSB 1.4 NT line (1.3 snapshot)	src/usbnt.h	a84353e227e9cc20a67fd42e1731547f702eafe2ea4fde29178420ef31efacf1	124c51082c2b970300942eab86d1a8fa29f4dc81
+docs/provenance/ranges.json	WINUSB 1.4 NT line (1.3 snapshot)	src/usbos.h	e426117c1d6dcdbcfee3ced04e35b33cc66a29e23bfe50d4f94e438e9995a0f1	d1b36626606e020a2bd7e4b052ea0670550285a9
+docs/provenance/vxd-ranges.json	WINUSB 1.2	src/vxd/vxdent.asm	1560c0df20f0750832c9d65da40ab93277fa9d4c65861779ea37dc7b648a28cd	2255fa1d909f70d4d4d86dac66523ea4770ec0f6
+docs/provenance/vxd-ranges.json	WINUSB 1.2	src/vxd/platvxd.c	eb7acc19acd51617f12f804ceb51f8a2348a94f3e2da12c404faf1bbc391abae	38eb0ae70659ddcb70160ca18fb5004cff0daa55
+scripts/arrival/cm-ranges.json	xHCI98 3.6.0.0	src/cm/cm_query.h	767375ffba40fdd51f7a0adccb96028a27ecd3a25ae99d8879ae1417825958f5	4338dce3f5a03760bbe7bfe9a7f4bbb3777cc0ca
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_strict.c	acc39beacfd83d8d93bb03b486ac517d324a97d4cc49b7b2179b6dfebc6b87d3	a171d3d29a235b1a0fe9a875ea9d728c902dee5c
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd.h	3448962937ffe2ea6851a1468d5f76b967ae1014033f8526903be67a1cddf201	d9b982cf63082a057325359f231b0216dcac67fa
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_svc.c	ccfef2d33ae4e888627d267deca22f465a66c76b5bb7a1413e743e3b0fecd2a3	989bca8cde07fa4168cce1a56f13996df2e2f675
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_log.c	386c81307c8b225a5f2efecb74ede720ebcba08698ab648038ccaf88fd06e0e3	b2e7e6144057f802b5385fff0e1c80b8d025719c
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_retry.c	156747ee097d9b9f8c66b827bc225eb8da350387098366ba6f9232c94ccaa90e	339e27da71636ec5d58aa480c087333b6964d306
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_quirk.c	e139b270800685381f61b50975e08bc377c7bdbf26631ccc13bef0936dc073ec	90db07b409ece26944df2cdf2a7c45c0d1528a6f
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_dev.c	52567b41cec061c518dbd5ace678b89d305b9c3309948df329cdc7e88d3a1f3c	fbe37d8e881f34b91e794840218507fbc17dcd80
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_stage.c	639bae7c83ca398f4f8922a8aa522b82b6a83c3bd2ce9b788e8550dbc48c2984	1efb2916fed84c4ef89c98b012fe660633a21e70
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_io.c	f296fd4b49b45d1ca1bd8dd723bc96d647459eecb89b87d51dda96644310b4b2	9e25c3b209c8ffba64422af3a3f5500f2c640095
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_poll.c	dd3b7b084d548be8ffd16278bd1d4bd04d140ba513852a5ba5cae635f69051af	13957c7e14e43766167daa785739165d62589cf9
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_dma.c	f285964c65efb8e1c5ffa409f263c29a8e550056ded77a419e19491b2cb0f2d2	d3c4bdf67cfad365e4867b08234949cfd4a0fd7e
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_enum.c	56e2fd2dfeec6352e83c6b086d0b7dfc73019c30c6298b3040bcfa431787bbb9	97f0c320b0ca1e73f023dff4cfc4ff4698876206
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_hub.c	76ff2aa7ccd426e2e75f4f9a310d648f8d1d460176fe67cb78f7da5d60e43075	e3d37b8befe9f343ebbac6a44aa580740f045968
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_sshub.c	473cdca7a07c0b91efa2da397b744525bcaf652e2b71c48c87f805e368a6d313	9be9177dd186af72b2abec7dab36b7a403fa6ade
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_cfg.c	a42dca7def645c44825d81ab26aa83370e951f80822e3859d88c74dd267f0ffe	5a28b77c62f90756d6442573c9a34e87deeb1472
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_tmr.c	dbd8cad653b6caa2dff5bb93bf79dc95cde3ad68c9d114186891dec2d8ebc999	7eb91a273b65b4e3614e3c2297a2c3b146b6e514
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_ctl.c	b3cbd78ea4e5c25b185335c006b5790d7835cee4fcbd3433631129e7a669dbd0	0e46c240653dce92e358b19b20327dc68e14438c
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_bot.c	1183803ff790e1fed0b518ff0667df321ab9b068ffedec3de31e1adc88b5db6f	7bfc3dca835ab989611d6bc7f93d928289dbe7be
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/xhci_stream.c	d7483d97123ac6f438341e24eacd125b019890ea9eb349fe8079e1552b19d5ac	d3099625f40a396893f5c7312c00141b1b7f45fc
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/xhci_stream.h	ae147119e98d00e05363eac477185d5877dec90658c02ee414727005a7a20f69	8283f662467cc1588b585fd7cf9044933df8525e
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/xhci_usbdx.c	48b0a3ebebe5a8c84aa2da6660e5112e12bb5c26511f51478965bc311c49e512	487706c51f0ba05dd871a67061e8d8dbe14b38a0
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/xhci_usbdx.h	a848b55cfecfb0e0219d018e8cd448208095cd2c4f0f434e7a345e7c507fd16f	a633e7cf8e5013dfa2d50c5d6a1ca8f16954cace
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_pdo.c	dcbc95c8c090815b40e6dea6e6dbf1d15191f7a35b84696153c1dbca5fd377e6	be3d4dad2cf50d803cef25625362b2308f0e501c
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_susp.c	3e6ab75505aa9561c525a02e64a497053a213e133f1bf464c60bd2ba4b154797	9fe1c8ed9b448f0be621b02ab31ef4692b4a1a88
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_inj.c	89b60aa2b4e537c36670ed4bcb6f7d70030e7fb37b925e6a7ae9e461131b1199	0993a7ee88db8ed5bedd32b8a3522a130779f9a1
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/xhci_msg4.c	932a4b8780d4ef7af5f72cdd8eafba9b8ffd67f4c4606e279611692aabfb375a	8ce7bdb804247617c0b34448fabda65416d593fb
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/xhci_msg4.h	9e4996120ef0e9271eda30ebedf0cb9f1e6487c3847ea52d077a103a018b27d4	3d0e326407c514b48f73c31789002ccc02c20d40
+scripts/arrival/hcd-ranges.json	xHCI98 3.6.0.0	src/hcd_msg4.c	67a71f7d1488068dce514034a536d2f37421df65349ec2de2c426330f59130d1	e218203b303ce24baa1e3368e2c7586a23ec01b2
+scripts/arrival/msg4-test-ranges.json	xHCI98 3.6.0.0	test/test_msg4.c	7027271cdb9bbd65ff1754f1a6c71ac1dad6a8771ff04d00f1376e0dcced425a	f927d5c15b2fba1c5d7768777a26c222bce1a671
+scripts/arrival/oscp-ranges.json	xHCI98 3.6.0.0	src/cm/cm_oscp.c	2942c5447247b8d70d2a0e56d925b3d19831bf149ac330a9e323412f532592a7	8772bc34d43b5edcfbbbc0d6630616bf7ba4ef45
+scripts/arrival/oscp-ranges.json	xHCI98 3.6.0.0	src/cm/cm_oscp.h	f123e5459c65931c608f5e3a31ba870f53483d3917b03c25581849c14bbf6f2e	52f04ba52983086ee525b59643f3b612c80c006a
+scripts/arrival/oscp-ranges.json	xHCI98 3.6.0.0	test/test_cm_oscp.c	acbeb0c442bd3d29e01338953be2bc467bc57484fb35ca491764a16e9bdbee8e	0d544e4833f83652a44451cc795a18c07f117d10
+scripts/arrival/vxdhost-ranges.json	rdc-usb-windows VxD helper move snapshot (record 0035)	src/vxd/rdcuvxd.c	f63722bc3bb9c5141e5c2597c2599f768ecc04de90d925192f09ee0ef5f8a68e	e89bcebeda54e8ac65a7e17f3febf9c128558984
+scripts/arrival/vxdhost-ranges.json	rdc-usb-windows VxD helper move snapshot (record 0035)	src/vxd/rdcuos.c	ccd75071ea26b1e7c923b4a063c758968403997f12b46460c74872be5bdcf198	e25fa57b7d6a65d395af3baf7cca99dda2879276
+scripts/arrival/vxdhost-ranges.json	rdc-usb-windows VxD helper move snapshot (record 0035)	src/vxd/rdcuhost.h	b6e5bb721ae8fad8eb92c563ca9bc2a45a250ed35d7ae3d742c0dec21a60708d	4b6c5d335f3ad15e0d8bf41f6f7db03ba40b2b2d
+scripts/arrival/vxdhost-ranges.json	rdc-usb-windows VxD helper move snapshot (record 0035)	src/vxd/rdcuswt.asm	1ccbbc07d13066b0d661a9eb400592eec6aaa5fb024b3f4ec170969ea4594668	a30b7192ecb1b6b5e78355b5584782e65863c399
+design records 0020 and 0043	WINUSB 1.2	src/core/uhci.c	cffaa7978bde57d834a7b54a0dffcc78c0dedba743acb317fa98609c43e62d4c	262eb9f708aa3c0e4a1c7dc0d9b6ad469c515c2d
+design records 0020 and 0043	WINUSB 1.2	src/core/ehci.c	9e3e61465cef5f485af349704c24318b5c31039e14ecf271ad360356f1e68ee7	cc4a236b3f5635decf0c43ec8e077a5fae6e8c5d
+design records 0020 and 0043	WINUSB 1.2	src/core/xhci.c	89edc0ecd52852623f6acb3162622eb3539aa3527456d5cf2afcf808c4f2b131	5f709b61dbf50420a189c0e6c0c5f0a87cd2d590
+design record 0082	rdc-usb-windows EHCI clock snapshot (record 0082 E1)	src/wdm/ehci/rdcu_ehci_pure.c	4d5eb5ca9b455aed98cd1eb3c823ecc55f2e2cfe939595febc90ecfff439254e	b18d46627d3fbfd6184c42166286f94501639e92
+design record 0082	rdc-usb-windows EHCI clock snapshot (record 0082 E1)	src/wdm/ehci/rdcu_ehci_pure.h	dbf30dc041d739179bd0f13b0de298eaf6cc5ece54a4e75f1ee05402a1a43526	91e511ef22995a5b62e3d70bd89a6451686e889e
+design record 0082	rdc-usb-windows EHCI window snapshot (record 0082 E2)	src/wdm/ehci/rdcu_ehci_pure.c	0034f571cdd32c6c4890a6ac3a0f521e1cb5e534d6c3bbab12deab4705a71cf4	6bb402eedf28684ce89474e4ae1b962bffef6296
+design record 0082	rdc-usb-windows EHCI window snapshot (record 0082 E2)	src/wdm/ehci/rdcu_ehci_pure.h	240286bd131844c501a09da94160fea518660cd14f095ed0d7042df95f7dff84	5b82e785cd0c810c0e4517bc9b117f187d1799a3
+design record 0058, step 1	rdc-usb-windows xHCI DMA snapshot (record 0058, step 1)	src/wdm/rdcu_hcd_dma.c	9dbd424f8bc9c9f2d685b92be99bdae351a24f5e934c9178d433fc3201fc43de	9e57067bbf34167a784539f4be9b6c09b44f835e
+design record 0058, step 2	rdc-usb-windows xHCI DMA snapshot (record 0058, step 2)	src/wdm/rdcu_hcd_io.c	80db59b87334ada8abd6aaa6e9e38d8d313e9dc62d4f3442366d7aeb7bac45f6	9e96ab48d0300cdc562a487ffa426e72beeaf89f
+design record 0058, step 3	rdc-usb-windows xHCI DMA snapshot (record 0058, step 3)	src/wdm/rdcu_hcd_dma.c	ae22de9bf79d3f6c1f48ee1986d47eb635498f4c1845696282d62106c76b41fc	c05783240f6c1d36ac3f4592fbd0738a2ec15140
+design record 0058, step 4	rdc-usb-windows xHCI DMA snapshot (record 0058, step 4)	src/wdm/rdcu_hcd_dma.c	4336387e9ce8129848daffbe065fcb84332c524d6b145af3317035a00a4632c0	80fdb5b35ffa768ff45b40ca849cf305ec07bab5
+design record 0047, slice 4	rdc-usb-windows xHCI staging mover snapshot (record 0047)	src/wdm/rdcu_hcd_stage.c	833d7f7924005245de80e9c3d17d6a15da77bde5b11ec5b8029e6bf3a98b2265	cbe60318c53f7fffc754a6b854b472f4015dfd7c
+design record 0050, pair 3	rdc-usb-windows xHCI hub oracle snapshot (record 0050)	src/wdm/rdcu_hcd_hub.c	a6ac7d492eeb12777cd06a70ae4d9e06398598cb594f6a356bb4b4f4bce62d0c	005bff0f415954fd45b925512c4cd8c3724e2745
+design record 0050, pair 3	rdc-usb-windows xHCI hub oracle snapshot (record 0050)	src/wdm/rdcu_hcd_sshub.c	84f6d716a975ad2aa799ad25a6d61da4f6e57e0f8dac46e5dd85c81373678f12	3877c07dabbc9a7a7f4f6c34caafa5571cf085d7

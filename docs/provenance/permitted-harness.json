@@ -1,0 +1,5 @@
+{
+  "about": "The permitted differences of the reduced harness (tests/harness, by the plan harness-usbnt.json; design record 0008, section 7, step 7): the changes of USBNT 1.3's harness/os.c and harness/main.c beyond the path rule, in the form of scripts/arrival/permitted-differences.json. A region replaces source lines (1-based, inclusive, pinned by the SHA-1 of their LF text) by the text that arrives, empty for lines that do not arrive; an entry swaps code tokens, token for token. The former arrival tools applied these differences when generating and comparing files. Record 0085 retired the comparison. Every one is a reduction to the USB controllers or a meeting with the interim seam, with its reason. Empty since design record 0056, step 11: the files its regions and entry changed (os.c, main.c and stubhc.c) went with the interim seam.",
+  "entries": [],
+  "regions": []
+}

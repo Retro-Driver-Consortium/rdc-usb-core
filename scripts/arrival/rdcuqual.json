@@ -1,0 +1,213 @@
+{
+  "about": "Design record 0028 (roadmap Phase 7): xHCI98's DOS tool XHCIQUAL, its program, build, field batch files, host suites and the build's batch-file guard, as RDCUQUAL in rdcuqual/. Not in it: SETENV.BAT, README.md, hardware-testing.md (carried rewritten, below, as a file written new; question 1165), test/check-build-exit-codes.ps1, and the QEMU scripts test/run-qemu-test.cmd, run-qemu-matrix.ps1, run-win98-batch.ps1 and win98-image.ps1 (record 0028, section 2, questions 54 and 55). Its four files of xHCI98's src/ are not copied: src/xhci_version.h is replaced by rdcuqual/rdcu_version.h, written new, and src/xhci_pirq.c, xhci_pirq.h and xhci_types.h (in place of xhci_compat.h) are read from src/xhci since record 0048, steps 3 and 4, where they are (record 0028, section 3), by the path rules below. The rename map is renames-rdcuqual.json, of this arrival alone.",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "dest": "rdcuqual",
+  "manifest": "rdcuqual/ARRIVAL.tsv",
+  "design_record": "record 0028; tasks 7.1 to 7.3",
+  "permitted_differences": "scripts/arrival/permitted-rdcuqual.json",
+  "permitted_adaptations": "scripts/arrival/permitted-adapt-rdcuqual.json",
+  "path_rules": [
+    {
+      "context": "c-include",
+      "old": "../src/xhci_version.h",
+      "new": "rdcu_version.h"
+    },
+    {
+      "context": "c-include",
+      "old": "../src/",
+      "new": "../src/xhci/"
+    },
+    {
+      "context": "text",
+      "old": "../src/xhci_version.h",
+      "new": "rdcu_version.h"
+    },
+    {
+      "context": "text",
+      "old": "../src/",
+      "new": "../src/xhci/"
+    },
+    {
+      "context": "text",
+      "old": "../src/xhci/xhci_compat.h",
+      "new": "../src/xhci/xhci_types.h"
+    },
+    {
+      "context": "text",
+      "old": "..\\..\\src\\",
+      "new": "..\\..\\src\\xhci\\"
+    }
+  ],
+  "new_files": [
+    {
+      "path": "rdcuqual/rdcu_version.h",
+      "reason": "The version the program prints (XHCI_VER_STR, read by qual.h as TOOL_VERSION), in place of xHCI98's src/xhci_version.h, which is not here (record 0028, section 3; question 52)."
+    },
+    {
+      "path": "rdcuqual/hardware-testing.md",
+      "reason": "The field guide, xHCI98's xhciqual/hardware-testing.md in the source snapshot (blob 36dfe37243f571c7657c99a0541d42f103944b5c) carried rewritten before a download carries RDCUQUAL: its citations of xHCI98's own work, machines and history gone, its procedure stated for this folder as it stands. Rewriting is its whole change, so no line is compared with the source (roadmap questions 54 and 1165)."
+    },
+    {
+      "path": "rdcuqual/test/test_report.c",
+      "reason": "The host suite of report.c's Tier D fact sheet, written new: report_controller's fixed lines, the MMIO-not-accessible cut, the HCIVERSION floor and the HCCPARAMS2 forms, the port map's class names, the routing and quirk composition, the active-gate results and the FACT/DEV seed lines run here whole through report.c's own qprintf, with the DOS console, serial and raw-handle entry points stubbed; none of those branches run in the QEMU matrix (record 0028, section 5)."
+    },
+    {
+      "path": "rdcuqual/test/test_xhcicap.c",
+      "reason": "The host suite of xhcicap.c's DPMI helpers, BAR0 mapping, Tier B reads and port pairing, written new: dpmi_map_phys, dpmi_unmap_phys, the conventional-memory allocator and its protect/free book-keeping, xhci_map's refusals, xhci_read_caps's decode and walk and xhci_classify_ports run here with int386 stubbed and a checked 64 KB fake BAR window; none of those branches run in the QEMU matrix (record 0028, section 5)."
+    }
+  ],
+  "files": [
+    {
+      "source": "xhciqual/main.c",
+      "dest": "main.c"
+    },
+    {
+      "source": "xhciqual/pci.c",
+      "dest": "pci.c"
+    },
+    {
+      "source": "xhciqual/quirks.c",
+      "dest": "quirks.c"
+    },
+    {
+      "source": "xhciqual/xhcicap.c",
+      "dest": "xhcicap.c"
+    },
+    {
+      "source": "xhciqual/bringup.c",
+      "dest": "bringup.c"
+    },
+    {
+      "source": "xhciqual/devid.c",
+      "dest": "devid.c"
+    },
+    {
+      "source": "xhciqual/legacy.c",
+      "dest": "legacy.c"
+    },
+    {
+      "source": "xhciqual/irq.c",
+      "dest": "irq.c"
+    },
+    {
+      "source": "xhciqual/report.c",
+      "dest": "report.c"
+    },
+    {
+      "source": "xhciqual/mmiodiag.c",
+      "dest": "mmiodiag.c"
+    },
+    {
+      "source": "xhciqual/route.c",
+      "dest": "route.c"
+    },
+    {
+      "source": "xhciqual/verdict.c",
+      "dest": "verdict.c"
+    },
+    {
+      "source": "xhciqual/sysinfo.c",
+      "dest": "sysinfo.c"
+    },
+    {
+      "source": "xhciqual/sysprobe.c",
+      "dest": "sysprobe.c"
+    },
+    {
+      "source": "xhciqual/stamp.c",
+      "dest": "stamp.c"
+    },
+    {
+      "source": "xhciqual/edd.c",
+      "dest": "edd.c"
+    },
+    {
+      "source": "xhciqual/qual.h",
+      "dest": "qual.h"
+    },
+    {
+      "source": "xhciqual/stamp.h",
+      "dest": "stamp.h"
+    },
+    {
+      "source": "xhciqual/irqasm.asm",
+      "dest": "irqasm.asm",
+      "comment_syntax": "asm"
+    },
+    {
+      "source": "xhciqual/sysasm.asm",
+      "dest": "sysasm.asm",
+      "comment_syntax": "asm"
+    },
+    {
+      "source": "xhciqual/makefile",
+      "dest": "makefile",
+      "comment_syntax": "make"
+    },
+    {
+      "source": "xhciqual/build.cmd",
+      "dest": "build.cmd"
+    },
+    {
+      "source": "xhciqual/1PROBE.BAT",
+      "dest": "1PROBE.BAT"
+    },
+    {
+      "source": "xhciqual/2XPOLL.BAT",
+      "dest": "2XPOLL.BAT"
+    },
+    {
+      "source": "xhciqual/3XIRQ.BAT",
+      "dest": "3XIRQ.BAT"
+    },
+    {
+      "source": "xhciqual/4XEMPTY.BAT",
+      "dest": "4XEMPTY.BAT"
+    },
+    {
+      "source": "xhciqual/5XDEV.BAT",
+      "dest": "5XDEV.BAT"
+    },
+    {
+      "source": "xhciqual/QUALREP.BAT",
+      "dest": "QUALREP.BAT"
+    },
+    {
+      "source": "xhciqual/test/test_mmiodiag.c",
+      "dest": "test/test_mmiodiag.c"
+    },
+    {
+      "source": "xhciqual/test/test_verdict.c",
+      "dest": "test/test_verdict.c"
+    },
+    {
+      "source": "xhciqual/test/test_route.c",
+      "dest": "test/test_route.c"
+    },
+    {
+      "source": "xhciqual/test/test_sysinfo.c",
+      "dest": "test/test_sysinfo.c"
+    },
+    {
+      "source": "xhciqual/test/test_stamp.c",
+      "dest": "test/test_stamp.c"
+    },
+    {
+      "source": "xhciqual/test/test_edd.c",
+      "dest": "test/test_edd.c"
+    },
+    {
+      "source": "xhciqual/test/test_quirks.c",
+      "dest": "test/test_quirks.c"
+    },
+    {
+      "source": "xhciqual/test/run-host-tests.cmd",
+      "dest": "test/run-host-tests.cmd"
+    },
+    {
+      "source": "xhciqual/test/check-bat-eol.ps1",
+      "dest": "test/check-bat-eol.ps1",
+      "comment_syntax": "powershell"
+    }
+  ]
+}

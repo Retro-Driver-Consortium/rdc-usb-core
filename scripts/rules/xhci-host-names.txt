@@ -1,0 +1,93 @@
+# The names the xHCI core (src/xhci) still asks its host for outside the host
+# contract (src/include/rdcuhost.h): its interim seam, which rdc-usb-windows's
+# src/wdm defines (records 0034, 0039 and 0047), read as what the link of
+# everything under src/ leaves unresolved (scripts/build-usb.ps1; design
+# record 0048, question 294). One name a line; a name asked and not listed, or
+# listed and not asked, stops that script. A name leaves with the step that
+# replaces it by a service of the contract or moves its function here.
+HcdCfgFailDevice
+HcdCfgReleaseEnter
+HcdCfgReleaseLeave
+HcdCommandDrain
+HcdCtlDrainAdmitted
+HcdCtlIsoProof
+HcdCtlKeptEnd
+HcdCtlMsg4Barred
+HcdCtlMsg4Lost
+HcdCtlMsg4LostStranded
+HcdCtlPowered
+HcdCtlPresent
+HcdCtlProveDmaStopped
+HcdCtlStartValues
+HcdCtlStartStreamHook
+HcdCtlStarted
+HcdCtlWindowsMapped
+HcdDeviceHostBytes
+HcdDevicePdoCreate
+HcdDevicePdoDormantAll
+HcdDevicePdoExists
+HcdDevicePdoGone
+HcdDevicePdoRepresentFunctions
+HcdDmaClose
+HcdDmaMapQueue
+HcdDmaStreamAlloc
+HcdDmaStreamFree
+HcdDmaStreamKeep
+HcdDmaUnmap
+HcdDoorFlushDevice
+HcdDoorService
+HcdDrainPending
+HcdEnumSettleClock
+HcdIoCancelsRunning
+HcdIoDeferred
+HcdIoDeviceGone
+HcdIoParkCloseAll
+HcdIoPipeInitEp0
+HcdIoRecordReleaseLocked
+HcdIoReleased
+HcdIoWaitTick
+HcdIoXferEnding
+HcdMsg4Live
+HcdMsg4Look
+HcdMsg4LostThread
+HcdMsg4ServedLocked
+HcdMsg4WatchedLocked
+HcdPipeHostBytes
+HcdPipeHostInit
+HcdPipeWaiting
+HcdSuspDelay
+HcdSvcConfigSpace
+HcdSvcEventRing
+HcdSvcReportFailed
+HcdSvcWaitMs
+HcdTimerLock
+HcdTimerUnlock
+HcdTolNow
+HcdTscRead
+HcdTscStamp
+# Record 0079: the partial link omits xhci_adapt.c, which supplies this
+# portable handle accessor; the complete contract image resolves it.
+RdcuXhciDevHandle
+XhciResourcesRequired
+hcdSysUnitsNow
+hcdWaitingFlush
+hcdWaitingRefuse
+HcdLogEmit
+HcdLogHostWordsLocked
+RdcuSvcXhciCfgDescribe
+RdcuSvcXhciCfgDone
+RdcuSvcXhciCfgPrepare
+RdcuSvcXhciSuspCommit
+RdcuSvcXhciSuspPublish
+RdcuSvcXhciSuspRead
+
+# Providers asked only by XHCI_FLAVOUR_QEMU (record 0082, T1). The
+# release link above has no calls to them. The test build links both.
+# qemu: RdcuSvcXhciTestLock
+# qemu: RdcuSvcXhciTestUnlock
+# qemu: RdcuSvcXhciTestClientPresent
+# qemu: RdcuSvcXhciTestCommandHeld
+# qemu: RdcuSvcXhciTestWaitDelivery
+# qemu: RdcuSvcXhciTestWaitTurn
+# qemu: RdcuSvcXhciTestReadRate
+# qemu: RdcuSvcXhciTestHostValue

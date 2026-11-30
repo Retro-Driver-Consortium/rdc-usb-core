@@ -1,0 +1,30 @@
+# services.txt - every VxD service the helpers of hostlib/vxd call (design record
+# 0035, sections 5.2 and 5.4; question 73).
+#
+# One row a service: the device; the service's name as the kits' tables give it;
+# the symbol the assembly names it by, as rdc-usb-windows's generator writes it
+# (SVC_<device>_<name>, leading underscores dropped); the service's number in its
+# device's table, as the records state it (rdc-usb-dos's record 0010, section
+# 6.10; rdc-usb-windows's record 0003, section 8), a check value only, never
+# assembled; whether Windows 3.0 (VMM 3.00), Windows 3.1x (VMM 3.0Ah and later 3.x)
+# and Windows 95 (VMM 4.0) have it; and what the helpers call it for.
+#
+# The operands an image executes come from each host's include, generated from its
+# own kit at each build; each host's build checks that its include defines every
+# symbol here with the device's id in the high word and this number in the low.
+# scripts/vxdh-services.py reads this file: its placeholder include for this
+# repository's compile check, and its check of the numbers against the Windows 3.0
+# and 3.1 kits' VMM.INC, VTD.INC and VPICD.INC.
+#
+# device  name                   symbol                         number  3.0  3.1x  95   for
+VMM       Get_VMM_Version        SVC_VMM_Get_VMM_Version        00h     yes  yes   yes  the clock's choice, the log
+VMM       Schedule_Global_Event  SVC_VMM_Schedule_Global_Event  0Eh     yes  yes   yes  the event
+VMM       Cancel_Global_Event    SVC_VMM_Cancel_Global_Event    12h     yes  yes   yes  the stop
+VMM       Set_Global_Time_Out    SVC_VMM_Set_Global_Time_Out    3Ch     yes  yes   yes  the period, the deadline
+VMM       Cancel_Time_Out        SVC_VMM_Cancel_Time_Out        3Eh     yes  yes   yes  the stop, the deadline re-armed
+VMM       Get_System_Time        SVC_VMM_Get_System_Time        3Fh     yes  yes   yes  the Windows 3.0 clock, on VMM 3.00 only (RDCV_WIN3)
+VMM       _PageAllocate          SVC_VMM_PageAllocate           53h     yes  yes   yes  the pool
+VMM       _PageFree              SVC_VMM_PageFree               55h     yes  yes   yes  the pool given back on a failed arm (RDCV_WIN3)
+VMM       _MapPhysToLinear       SVC_VMM_MapPhysToLinear        6Ch     yes  yes   yes  the register windows
+VTD       VTD_Get_Real_Time      SVC_VTD_VTD_Get_Real_Time      07h     no   yes   yes  the clock, from VMM 3.0Ah on
+VPICD     VPICD_Get_IRQ_Complete_Status  SVC_VPICD_VPICD_Get_IRQ_Complete_Status  0Bh  yes  yes  yes  the waits: whether the timer's interrupt stands requested (question 940)

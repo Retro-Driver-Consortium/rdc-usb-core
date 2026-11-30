@@ -1,0 +1,181 @@
+# os-names.txt - the names the rule check (scripts/check-rules.py) looks for
+# in the code under src/ (AGENTS.md, "The rule that defines this
+# repository"; roadmap task 0.4).
+#
+# One entry a line; "#" starts a comment. Forms:
+#
+#   name      the identifier anywhere in code: in an expression, a
+#             declaration or a preprocessor line (comments and string
+#             literals are not code); used for types only a kit defines
+#   name()    the identifier followed by "(" and not reached through "."
+#             or "->": a call, so that a local variable or a field of the
+#             same name (a pointer named free) is not taken for one
+#   prefix*   an identifier that starts with the prefix, called as above. A prefix
+#             ending in a letter matches only when the next character is
+#             an upper-case letter or a digit ("Ke*" takes KeStall..., not
+#             Keep), so that a field such as IoBase is not taken for one.
+#
+# Headers are not listed: under src/ every "#include <...>" is a fault
+# unless scripts/rules/exceptions.txt lists it for its file, since every
+# such header is a kit's or a compiler's; and a "#include "..."" must name a
+# file in the including file's own folder or in src/include, by its bare
+# name (scripts/check-rules.py, "Includes").
+#
+# The list is what an operating system or its runtime offers that the
+# cores' code has been seen to call or could plausibly call; it is not
+# complete, and a name found missing is added here.
+
+# Windows NT kernel and HAL, by their prefixes (ntddk.h, wdm.h, ntifs.h)
+Ke*
+Ki*
+Ex*
+Mm*
+Io*
+Iof*
+Ob*
+Ps*
+Se*
+Po*
+Zw*
+Nt*
+Rtl*
+Hal*
+Wmi*
+Kd*
+Dbg*
+Ndis*
+Usbd*
+USBD_*
+USBPORT_*
+READ_PORT_*
+WRITE_PORT_*
+READ_REGISTER_*
+WRITE_REGISTER_*
+KeGetCurrentIrql()
+KfRaiseIrql()
+KfLowerIrql()
+KfAcquireSpinLock()
+KfReleaseSpinLock()
+
+# NT types that only a kit's headers define
+KIRQL
+KSPIN_LOCK
+KEVENT
+KDPC
+KTIMER
+KINTERRUPT
+PDEVICE_OBJECT
+PDRIVER_OBJECT
+DEVICE_OBJECT
+DRIVER_OBJECT
+IRP
+PIRP
+MDL
+PMDL
+NTSTATUS
+PHYSICAL_ADDRESS
+LARGE_INTEGER
+UNICODE_STRING
+
+# Win32
+CreateFileA()
+CreateFileW()
+CloseHandle()
+DeviceIoControl()
+GetProcAddress()
+LoadLibraryA()
+LoadLibraryW()
+VirtualAlloc()
+VirtualFree()
+HeapAlloc()
+HeapFree()
+GetTickCount()
+Sleep()
+ExitProcess()
+OutputDebugStringA()
+
+# Windows 9x VMM and VxD services
+VMMCall()
+VMMcall()
+VxDCall()
+VxDcall()
+VMMJmp()
+VxDJmp()
+_PageAllocate()
+_PageFree()
+_HeapAllocate()
+_HeapFree()
+_LinPageLock()
+_LinPageUnLock()
+_MapPhysToLinear()
+Get_Cur_VM_Handle()
+Get_Sys_VM_Handle()
+Set_Global_Time_Out()
+Cancel_Time_Out()
+Call_Priority_VM_Event()
+VPICD_Virtualize_IRQ()
+_VWIN32_*
+
+# DOS, BIOS and DPMI, as Open Watcom's runtime offers them
+int86()
+int86x()
+intdos()
+intdosx()
+int386()
+int386x()
+_dos_*
+_bios_*
+segread()
+FP_SEG
+FP_OFF
+MK_FP
+
+# Port I/O, interrupt flag and processor intrinsics: the hardware the
+# contract's services reach (OsIn8 and the others), not to be reached past
+# them
+inp()
+outp()
+inpw()
+outpw()
+inpd()
+outpd()
+_inp()
+_outp()
+_inpw()
+_outpw()
+_inpd()
+_outpd()
+__inbyte()
+__outbyte()
+__inword()
+__outword()
+__indword()
+__outdword()
+_disable()
+_enable()
+__readmsr()
+__writemsr()
+
+# The C runtime library (AGENTS.md, "Coding style": no C runtime library in
+# driver or core code)
+malloc()
+calloc()
+realloc()
+free()
+printf()
+sprintf()
+vsprintf()
+fprintf()
+puts()
+memcpy()
+memset()
+memmove()
+memcmp()
+strcpy()
+strncpy()
+strcmp()
+strncmp()
+strlen()
+strcat()
+exit()
+abort()
