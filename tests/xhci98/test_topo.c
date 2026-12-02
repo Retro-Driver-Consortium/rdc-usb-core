@@ -29,13 +29,6 @@
  * driver runs (xhci_hub.c took another shape, held by test_hub.c): those
  * checks are of the table alone.
  *
- * KNOWN GAPS. Where xhci_topo.c does not yet do what the bus's design
- * says, the vector is a KNOWN_GAP rather than a CHECK: it prints what the
- * design expects and is counted apart, and it does not fail the suite. The
- * expected value is still the design's - a gap is a statement that the code
- * is behind, never that the design is wrong. A gap that starts to hold says
- * so loudly, and should then become a CHECK.
- *
  * Build and run:  test\run-host-tests.cmd
  * Exit code = number of failed checks (0 = pass).
  *
@@ -177,29 +170,6 @@ static ULONG foldReply(PXHCI_TOPOLOGY t,
                        ULONG length)
 {
     return XhciTopoObserveReply(t, s, data, length, &lastGone);
-}
-
-/* ------------------------------------------------------------------ */
-/* Known gaps (see the file header)                                    */
-/* ------------------------------------------------------------------ */
-
-static int gapsOpen;
-static int gapsHeld;
-
-#define KNOWN_GAP(holds, id, what) \
-    knownGapImpl(((holds) != 0), (id), (what), __LINE__)
-
-static void knownGapImpl(int holds, const char *id, const char *what,
-                         int line)
-{
-    if (holds) {
-        gapsHeld++;
-        printf("NOTE test_topo.c:%d: known gap %s now holds - make it a "
-               "CHECK and take it off the list: %s\n", line, id, what);
-        return;
-    }
-    gapsOpen++;
-    printf("KNOWN GAP test_topo.c:%d: %s: %s\n", line, id, what);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2231,8 +2201,6 @@ int main(void)
      * every run as a net over nothing. */
     CHECK(claimCallsEver >= 5, "the claim identity measured real claims");
 
-    /* Reported, never counted as failures (see the file header). */
-    printf("%d known gaps open, %d now holding\n", gapsOpen, gapsHeld);
     printf("%d checks, %d failures\n", checks, failures);
     return failures;
 }

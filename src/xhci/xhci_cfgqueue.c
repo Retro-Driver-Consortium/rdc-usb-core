@@ -93,8 +93,11 @@ RDCU_STATUS RdcuXhciCfgSubmitLocked(RDCU_CTL *ctl, RDCU_XHCI_CFG_LINK *link)
     if (hc->ShutLatched) {
         return RDCU_E_REFUSED;
     }
-    cfgInsert(hc, link, 0, RDCU_FALSE);
     dev->BotLatch = 0;
+    if (dev->BotFenced || dev->ResumePortFence) {
+        return RDCU_E_REFUSED;
+    }
+    cfgInsert(hc, link, 0, RDCU_FALSE);
     RdcuSvcWakeWork((RDCU_HOST *)hc->Host);
     return RDCU_OK;
 }
@@ -552,6 +555,10 @@ static void cfgDispatch(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe,
             r->ExactStatus = (RDCU_U32)HCD_USBD_INVALID_PIPE;
         } else if (op->Kind == RDCU_XHCI_CFG_ABORT) {
             r->Status = RdcuXferCancel(prep->LivePipe);
+            if (r->Status == RDCU_E_IO) {
+                /* Preserve the hardware abort error for ABORT_PIPE. */
+                r->ExactStatus = (RDCU_U32)HCD_USBD_INTERNAL_HC_ERROR;
+            }
         } else if (op->Kind == RDCU_XHCI_CFG_RESET_BOTH &&
                    pipe->Dci >= 2 && hcdCfgEndpointOf(pipe) == pipe) {
             status = RdcuPipeReset(prep->LivePipe);

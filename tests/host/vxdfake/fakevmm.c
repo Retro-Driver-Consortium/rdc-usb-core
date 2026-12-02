@@ -210,6 +210,7 @@ u32 __cdecl vmm_set_timeout(u32 ms, void *func, u32 ref)
     return 0;
 }
 
+#ifdef VXD_FAKE_COUNT_TIMERS
 static u32 fake_timers_of(void *func)
 {
     int i;
@@ -218,6 +219,7 @@ static u32 fake_timers_of(void *func)
         if (fake_tmr[i].handle != 0 && fake_tmr[i].func == func) n++;
     return n;
 }
+#endif
 
 void __cdecl vmm_cancel_timeout(u32 h)
 {

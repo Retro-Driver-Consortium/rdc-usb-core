@@ -19,7 +19,8 @@
  *   not run; otherwise the route's bit raised, the thread woken, and the
  *   wait for the thread's leaving the contract's event wait on its event,
  *   in slices of HCD_WAIT_SLICE_MS with the bit raised and the lock
- *   released, until it is signalled, then the bit cleared;
+ *   released, until it is signalled, then the bit cleared. A cancelled
+ *   slice yields for 1 ms before trying again;
  * - the resume and link keep decisions: neutral client-state translation,
  *   independent core suspend inputs and storage-specific vetoes;
  * - the presence word's readers moved with the rest (hcdCycleOwns,
@@ -79,8 +80,20 @@ static RDCU_U32 WalkHandles[4];
 static ULONG WalkActive, QuietCount, DrainMask, SettleCount, ClaimCount;
 static ULONG PortReads, RefReleased, DmaProofs, DmaPinned, TicketWaiting;
 static RDCU_U32 Now;
+#define CMD_TEST_PA 0x2100UL
+static ULONG CmdTest, CmdSubmission, CmdLastReset, CmdResetAt, CmdWakeRounds;
+static ULONG CmdClaims, CmdRefuse, CmdOwnAtHandoff;
+static ULONG CmdElapsed, CmdEventAt, CmdEventKind, CmdLateAt, CmdLateMs;
+#define CMD_EVENT_OWN 1
+#define CMD_EVENT_LOSS 2
+#define CMD_EVENT_MOVED 3
+#define CMD_EVENT_CLEAN 4
+#define CMD_EVENT_ROUTE 5
+#define CMD_EVENT_WATCHDOG 6
 static ULONG WrongHost;
 static ULONG Wakes, Waits, WaitBadSlice, WaitSignalAt, Sets, Resets;
+static ULONG WaitCancelCount, WaitSignals, DelayCalls;
+static ULONG WaitFinishAt, WaitJoin;
 static ULONG ClientState, ClientAsks, Dormants, Adds, Xchgs;
 static ULONG LockDepth, LockFaults;
 static ULONG WaitSawBit, WaitWrongEvent, WaitLocked;
@@ -95,8 +108,13 @@ static void reset_fake(void)
     Core.Host = HOST;
     LinkRestores = BotFlags = 0;
     Now = 1000;
+    CmdTest = CmdSubmission = CmdLastReset = CmdResetAt = CmdWakeRounds = 0;
+    CmdClaims = CmdRefuse = CmdOwnAtHandoff = 0;
+    CmdElapsed = CmdEventAt = CmdEventKind = CmdLateAt = CmdLateMs = 0;
     WrongHost = 0;
     Wakes = Waits = WaitBadSlice = WaitSignalAt = Sets = Resets = 0;
+    WaitCancelCount = WaitSignals = DelayCalls = 0;
+    WaitFinishAt = WaitJoin = 0;
     ClientState = ClientAsks = Dormants = Adds = Xchgs = 0;
     LockDepth = LockFaults = 0;
     WaitSawBit = WaitWrongEvent = WaitLocked = 0;
@@ -127,6 +145,51 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
 {
     rhost_h(host);
     Waits++;
+    if (CmdTest && ev == &Core.CmdDoneEvent) {
+        CHECK(LockDepth == 0, "command event wait releases the controller lock");
+        CHECK(ms <= XHCI_ENUM_BUSY_SLICE_MS, "command waits in slices");
+        CmdElapsed += ms;
+        Now += ms;
+        if (CmdLateAt != 0 && CmdElapsed >= CmdLateAt) {
+            CmdLateAt = 0;
+            Now += CmdLateMs;
+        }
+        if (CmdEventAt != 0 && CmdElapsed >= CmdEventAt) {
+            CmdEventAt = 0;
+            switch (CmdEventKind) {
+            case CMD_EVENT_OWN:
+                Core.CmdDonePA = CMD_TEST_PA;
+                Core.CmdDoneCode = XHCI_CC_SUCCESS;
+                Core.CmdDoneControl = 0x1234;
+                break;
+            case CMD_EVENT_MOVED:
+                Core.Hc.CommandGeneration++;
+                Core.Hc.CommandState = XHCI_CMD_STATE_IDLE;
+                /* Fall through: invalidation also signals loss. */
+            case CMD_EVENT_LOSS:
+                Core.CmdDoneLost = 1;
+                break;
+            case CMD_EVENT_CLEAN:
+                XhciCmdAbortSet(&Core.CmdAbort, CMD_TEST_PA,
+                                Core.Hc.CommandGeneration, 1);
+                break;
+            case CMD_EVENT_ROUTE:
+                Core.CmdWaitLeave = HCD_LEAVE_DETACH;
+                break;
+            case CMD_EVENT_WATCHDOG:
+                Core.Hc.CommandState = XHCI_CMD_STATE_ABORTING;
+                Core.Hc.CommandAbortOrigin = XHCI_ABORT_WATCHDOG;
+                Core.Hc.CommandAbortAt = Now;
+                break;
+            }
+            return RDCU_WAIT_SIGNALLED;
+        }
+        if (CmdWakeRounds != 0) {
+            CmdWakeRounds--;
+            return RDCU_WAIT_SIGNALLED;
+        }
+        return RDCU_WAIT_TIMED_OUT;
+    }
     if (ev != &Core.EnumDetachDone)
         WaitWrongEvent++;
     if ((Core.CmdWaitLeave & HCD_LEAVE_DETACH) != 0)
@@ -135,17 +198,33 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
         WaitLocked++;
     if (ms != HCD_WAIT_SLICE_MS)
         WaitBadSlice++;
-    if (Waits == WaitSignalAt)
+    if (Waits == WaitFinishAt) {
+        XHCI_LOCK_WORD oldIrql;
+
+        XhciControllerLockAcquire(&Core.Hc, &oldIrql);
+        if (WaitJoin)
+            Core.ThreadRunning = 0;
+        else
+            Core.EnumDetachRequested = 0;
+        XhciControllerLockRelease(&Core.Hc, oldIrql);
+        if (WaitCancelCount)
+            RdcuSvcEventSet(host, ev);
+    }
+    if (Waits <= WaitCancelCount)
+        return RDCU_WAIT_CANCELLED;
+    if (Waits == WaitSignalAt) {
+        WaitSignals++;
         return RDCU_WAIT_SIGNALLED;
+    }
     Now += ms;
     return RDCU_WAIT_TIMED_OUT;
 }
 
 void RdcuSvcEventSet(RDCU_HOST *host, RDCU_EVENT *ev)
 {
-    (void)ev;
     rhost_h(host);
-    Sets++;
+    if (ev == &Core.EnumDetachDone)
+        Sets++;
 }
 
 void RdcuSvcEventReset(RDCU_HOST *host, RDCU_EVENT *ev)
@@ -161,6 +240,16 @@ RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
     Now += ms;
     return RDCU_WAIT_ELAPSED;
 }
+
+void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
+{
+    rhost_h(host);
+    DelayCalls++;
+    CHECK(ms == 1 && LockDepth == 0, "an unlocked 1 ms delay");
+    CHECK(DelayCalls == Waits && Waits <= WaitCancelCount,
+          "one delay immediately after each cancelled wait");
+}
+
 
 RDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)
 {
@@ -269,6 +358,12 @@ VOID XhciLogNote(PXHCI_EXTENSION ext, const char *name, ULONG value)
     CHECK(ext == &Core.Hc, "note for the controller");
     (void)name;
     (void)value;
+}
+
+VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *name, ULONG value)
+{
+    CHECK(LockDepth == 1, "locked note holds the controller lock");
+    XhciLogNote(ext, name, value);
 }
 
 ULONG HcdTolNow(struct _HCD_CONTROLLER *hc)
@@ -422,6 +517,7 @@ static void case_settle_end(void)
 
 static void case_detach(void)
 {
+    ULONG join;
     Case = "the detach with no thread";
     reset_fake();
     Core.RootHubStarted = 1;
@@ -443,6 +539,52 @@ static void case_detach(void)
           "the thread's leaving waited on, the controller lock released");
     CHECK((Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0, "the route's bit cleared after");
     CHECK(WrongHost == 0 && LockDepth == 0, "the host's handle; the lock released");
+
+    Case = "the detach with cancelled waits";
+    reset_fake();
+    Core.RootHubStarted = 1;
+    Core.ThreadRunning = 1;
+    Core.IsolationApplies = 1;
+    WaitCancelCount = 3;
+    WaitSignalAt = 4;
+    HcdEnumDetach(&Core);
+    CHECK(Waits == 4 && WaitSignals == 1, "waited until the event signalled");
+    CHECK(DelayCalls == 3, "one real delay per cancelled wait");
+    CHECK(WaitSawBit == 4 && (Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0,
+          "the route's bit cleared only after the signal");
+    CHECK(WrongHost == 0, "delayed by the host's handle");
+
+    for (join = 0; join < 2; join++) {
+        Case = join ? "cancelled wait through thread join" :
+                      "cancelled wait through detach acknowledgement";
+        reset_fake();
+        WaitJoin = join;
+        Core.RootHubStarted = 1;
+        Core.ThreadRunning = 1;
+        Core.IsolationApplies = 1;
+        WaitFinishAt = 3;
+        WaitCancelCount = 5;
+        /* Let an old body escape the fixture if it ignores completion. */
+        WaitSignalAt = 6;
+        HcdEnumDetach(&Core);
+        CHECK(Waits == 3 && Sets == 1 && WaitSignals == 0,
+              "completion satisfies the join despite cancellation");
+        CHECK(DelayCalls == 2 && WaitSawBit == 3,
+              "both unfinished waits yielded with the leave bit raised");
+        CHECK((Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0 &&
+              LockDepth == 0 && LockFaults == 0,
+              "leave bit and controller lock released");
+    }
+
+    Case = "timed-out wait after the exit signal was reset";
+    reset_fake();
+    Core.ThreadRunning = 1;
+    WaitJoin = 1;
+    WaitFinishAt = 2;
+    WaitSignalAt = 4;
+    HcdEnumDetach(&Core);
+    CHECK(Waits == 2 && Sets == 0 && WaitSignals == 0 && DelayCalls == 0,
+          "join observed after the next timeout without another signal");
 }
 
 /* ---- The resume keep's flags -------------------------------------------- */
@@ -792,6 +934,48 @@ static void case_walk_order(void)
     WalkActive = 0;
 }
 
+/* Context: work, controller lock held. */
+VOID HcdIoPipeUnpauseLocked(PHCD_PIPE pipe)
+{
+    CHECK(LockDepth == 1 && pipe->Paused, "release the CSC pause under lock");
+    pipe->Paused--;
+}
+
+/* Context: powered work, no locks held. */
+static void case_recovery_before_csc(void)
+{
+    PHCD_PORT port;
+    PHCD_USB_DEVICE dev;
+
+    Case = "recovery invalidates slots before the local restore pass";
+    reset_fake();
+    memset(WalkDevs, 0, sizeof(WalkDevs));
+    memset(WalkPipes, 0, sizeof(WalkPipes));
+    port = &Core.Ports[0];
+    dev = &WalkDevs[0];
+    port->PortId = 1;
+    port->Enum.State = XHCI_ENUM_PRESENT;
+    port->Device = port->ResumeDevice = dev;
+    port->ResumeCsc = 1;
+    dev->Host = (struct _HCD_DEVICE_HOST *)(PVOID)&WalkHandles[0];
+    dev->SlotId = 1;
+    dev->ResumePortFence = dev->Ep0Pipe.Paused = 1;
+    dev->Pipes[2] = &WalkPipes[0];
+    WalkPipes[0].Paused = 2; /* One pause belongs to another owner. */
+    Core.SlotDevice[1] = dev;
+    Core.ResumeKeepOn = Core.ResumePortReady = Core.ResumeKeepPending = 1;
+    Core.ResumePhase = XHCI_RETRY_RESUME_PENDING;
+    Core.SlotsInvalidated = 1; /* Recovery HCRST leaves ResumeKeepReady clear. */
+    HcdEnumService(&Core, 1);
+    CHECK(!port->ResumeDevice && !dev->ResumePortFence &&
+              !dev->Ep0Pipe.Paused && WalkPipes[0].Paused == 1,
+          "invalidation clears the local fence and only its pause");
+    CHECK(!port->Device && !Core.SlotDevice[1] && !Core.ResumeKept &&
+              !ClientAsks && !Core.ResumePortReady && !Core.ResumeKeepPending &&
+              Core.ResumePhase == XHCI_RETRY_RESUME_RUNNING,
+          "recovery drops the device without replay and settles D0");
+}
+
 static void case_unproven_walk(void)
 {
     Case = "unproven DMA containment precedes walk";
@@ -807,8 +991,278 @@ static void case_unproven_walk(void)
     WalkActive = 0;
 }
 
+ULONG XhciCommandTimeoutMs(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    return 5000;
+}
+
+ULONG XhciCommandAgeMs(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    return 32000;
+}
+
+/* Context: work; controller lock held. This suite drives the waiter. */
+ULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext)
+{
+    return !ext->ControllerFailed && !ext->CommandHalted;
+}
+
+ULONG XhciCommandKeyMatchesLocked(PXHCI_EXTENSION ext,
+                                  const XHCI_COMMAND_KEY *key)
+{
+    return ext->StartEpoch == key->Epoch &&
+           ext->CommandGeneration == key->Generation &&
+           ext->CommandKey.PA == key->PA;
+}
+
+ULONG xhciCommandAbortRungLocked(PXHCI_EXTENSION ext,
+                                const XHCI_COMMAND_KEY *key, ULONG origin)
+{
+    CHECK(LockDepth == 1 && XhciCommandKeyMatchesLocked(ext, key),
+          "fallback abort is keyed under lock");
+    if (ext->CommandState != XHCI_CMD_STATE_PENDING) {
+        return 0;
+    }
+    ext->CommandState = XHCI_CMD_STATE_ABORTING;
+    ext->CommandAbortOrigin = origin;
+    ext->CommandAbortAt = Now;
+    return 1;
+}
+
+ULONG XhciCommandSubmit(PXHCI_EXTENSION ext, const XHCI_TRB *trb,
+                        PULONG pa, ULONG mode)
+{
+    (void)mode;
+    CHECK(CmdTest, "command submitted only by the command scenarios");
+    CmdSubmission++;
+    ext->CommandGeneration++;
+    ext->CommandState = XHCI_CMD_STATE_PENDING;
+    ext->CommandTrbPA = *pa = CMD_TEST_PA;
+    ext->CommandKey.Epoch = ext->StartEpoch;
+    ext->CommandKey.Generation = ext->CommandGeneration;
+    ext->CommandKey.PA = *pa;
+    ext->CommandControl = trb->Control;
+    return XHCI_CMD_OK;
+}
+
+VOID HcdSvcRequestResetWhy(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
+                           ULONG port, ULONG extra)
+{
+    (void)ext;
+    (void)slot;
+    (void)port;
+    (void)extra;
+    CmdLastReset = reason;
+    CmdResetAt = Now;
+}
+
+VOID HcdSvcWhyPlaceLocked(PXHCI_EXTENSION ext, ULONG slot, XHCI_RESET_REC *place)
+{
+    CHECK(ext == &Core.Hc && LockDepth == 1, "claim captures its place under lock");
+    memset(place, 0, sizeof(*place));
+    place->Slot = slot;
+}
+
+ULONG HcdSvcRequestCommandReset(PXHCI_EXTENSION ext,
+                                 const XHCI_COMMAND_RESET *claim)
+{
+    CHECK(ext == &Core.Hc && LockDepth == 0, "claim crosses an unlocked handoff");
+    CmdClaims++;
+    if (CmdOwnAtHandoff) {
+        Core.CmdDonePA = claim->Key.PA;
+        Core.CmdDoneCode = XHCI_CC_SUCCESS;
+        Core.CmdDoneControl = 0x1234;
+        return 0;
+    }
+    if (CmdRefuse && CmdClaims <= 2) {
+        return 0;
+    }
+    HcdSvcRequestResetWhy(ext, claim->Reason, claim->Place.Slot, 0, claim->Extra);
+    return 1;
+}
+
+VOID HcdSvcRequestSettledCommandReset(PXHCI_EXTENSION ext, ULONG reason,
+                                      ULONG extra, const XHCI_RESET_REC *place)
+{
+    HcdSvcRequestResetWhy(ext, reason, place->Slot, place->RootPort, extra);
+}
+
+ULONG HcdDrainPending(struct _HCD_CONTROLLER *hc)
+{
+    (void)hc;
+    return 0;
+}
+
+RDCU_TOKEN HcdTimerLock(PVOID host)
+{
+    (void)host;
+    return 0;
+}
+
+static void setup_command_window(ULONG isolated, ULONG wakes, ULONG start,
+                                 ULONG rung)
+{
+
+    reset_fake();
+    Case = "command abort window";
+    CmdTest = 1;
+    CmdWakeRounds = wakes;
+    Now = start;
+    Core.IsolationApplies = isolated;
+    Core.Hc.Signature = XHCI_EXTENSION_SIGNATURE;
+    Core.Hc.TrailingSignature = XHCI_EXTENSION_TRAILING;
+    Core.Hc.StartEpoch = 1;
+    Core.Hc.HcInfoStatus = XHCI_HC_OK;
+    Core.Hc.Flags = XHCI_EXT_FLAG_STARTED | XHCI_EXT_FLAG_RUNNING |
+                    XHCI_EXT_FLAG_INITIALIZED;
+    if (rung != 0) {
+        Core.CmdRung.Valid = 1;
+        Core.CmdRung.Epoch = 1;
+        Core.CmdRung.Generation = 1;
+        Core.CmdRung.Phase = XHCI_CMD_PHASE_COMMAND;
+        Core.CmdRung.Deadline = start + rung;
+    }
+}
+
+static ULONG run_command(ULONG type, PULONG control)
+{
+    XHCI_TRB trb;
+
+    memset(&trb, 0, sizeof(trb));
+    trb.Control = XHCI_TRB_TYPE(type);
+    return hcdCommand(&Core, &trb, control);
+}
+
+static void run_command_window(ULONG isolated, ULONG wakes, ULONG start,
+                               ULONG rung, ULONG elapsed)
+{
+    ULONG control;
+    ULONG verdict;
+
+    setup_command_window(isolated, wakes, start, rung);
+    verdict = run_command(XHCI_TRB_TYPE_STOP_EP, &control);
+    CHECK(CmdSubmission == 1 && verdict == 0, "one unanswered command");
+    CHECK(Core.Hc.CommandState == XHCI_CMD_STATE_ABORTING,
+          "fallback abort precedes the reset");
+    CHECK(CmdLastReset == XHCI_WHY_CMD_NO_VERDICT,
+          "unanswered abort requests no-verdict recovery");
+    CHECK(CmdResetAt - start == elapsed, "one fixed abort window after give-up");
+}
+
+static void case_command_verdicts(void)
+{
+    ULONG control;
+    ULONG verdict;
+
+    setup_command_window(1, 0, 1000, 0);
+    CmdEventAt = 22000;
+    CmdEventKind = CMD_EVENT_CLEAN;
+    verdict = run_command(XHCI_TRB_TYPE_ADDRESS_DEVICE, &control);
+    CHECK(verdict == XHCI_CC_COMMAND_ABORTED && CmdLastReset == 0,
+          "clean fallback abort returns the command verdict without recovery");
+
+    setup_command_window(1, 0, 1000, 0);
+    CmdEventAt = 22000;
+    CmdEventKind = CMD_EVENT_CLEAN;
+    verdict = run_command(XHCI_TRB_TYPE_STOP_EP, &control);
+    CHECK(verdict == XHCI_CC_COMMAND_ABORTED && CmdLastReset == XHCI_WHY_CMD_KEPT,
+          "the same clean abort keeps Stop Endpoint recovery");
+
+    setup_command_window(1, 0, 1000, 0);
+    CmdEventAt = 22000;
+    CmdEventKind = CMD_EVENT_ROUTE;
+    verdict = run_command(XHCI_TRB_TYPE_STOP_EP, &control);
+    CHECK(verdict == HCD_CMD_LEFT && CmdLastReset == 0,
+          "route leave still wins inside the abort window");
+
+    setup_command_window(0, 0, 1000, 0);
+    CmdEventAt = 200;
+    CmdEventKind = CMD_EVENT_LOSS;
+    verdict = run_command(XHCI_TRB_TYPE_ENABLE_SLOT, &control);
+    CHECK(verdict == 0 && CmdLastReset == XHCI_WHY_CMD_NO_VERDICT &&
+          CmdResetAt - 1000 == 200 && Core.Hc.CommandState == XHCI_CMD_STATE_PENDING,
+          "genuine loss asks for recovery immediately without another abort");
+
+    setup_command_window(0, 0, 1000, 0);
+    CmdEventAt = 200;
+    CmdEventKind = CMD_EVENT_MOVED;
+    verdict = run_command(XHCI_TRB_TYPE_ENABLE_SLOT, &control);
+    CHECK(verdict == 0 && CmdLastReset == 0,
+          "the invalidation's loss cannot request recovery in a moved lifetime");
+
+    setup_command_window(0, 3, 1000, 0);
+    CmdEventAt = 40;
+    CmdEventKind = CMD_EVENT_OWN;
+    verdict = run_command(XHCI_TRB_TYPE_ENABLE_SLOT, &control);
+    CHECK(verdict == XHCI_CC_SUCCESS && control == 0x1234 && CmdLastReset == 0,
+          "own completion published on the final wake wins");
+}
+
+static void case_command_reset_refused(void)
+{
+    ULONG isolated;
+    ULONG control;
+
+    for (isolated = 0; isolated < 2; isolated++) {
+        setup_command_window(isolated, 0, 1000, 0);
+        CmdRefuse = 1;
+        CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == 0 &&
+              CmdClaims == 1 && CmdLastReset == 0,
+              "a refused claim cannot repeat without progress");
+    }
+
+    setup_command_window(1, 0, 1000, 0);
+    CmdEventAt = 22000;
+    CmdEventKind = CMD_EVENT_CLEAN;
+    CmdOwnAtHandoff = 1;
+    CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == XHCI_CC_SUCCESS &&
+          control == 0x1234 && CmdClaims == 1 && CmdLastReset == 0 &&
+          Core.EnumCommandsAborted == 0,
+          "a refused kept reset returns the intervening own completion");
+}
+
+static void case_command_join_and_late(void)
+{
+    ULONG control;
+
+    setup_command_window(1, 0, 1000, 0);
+    CmdEventAt = 10000;
+    CmdEventKind = CMD_EVENT_WATCHDOG;
+    CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == 0 &&
+          CmdResetAt - 1000 == 25000 &&
+          Core.Hc.CommandAbortOrigin == XHCI_ABORT_WATCHDOG &&
+          Core.Hc.CommandWaitWindow,
+          "isolated waiter joins the watchdog's original deadline");
+
+    setup_command_window(0, 0, 1000, 5000);
+    CmdEventAt = 5000;
+    CmdEventKind = CMD_EVENT_WATCHDOG;
+    CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == 0 &&
+          CmdResetAt - 1000 == 20000 &&
+          Core.Hc.CommandAbortOrigin == XHCI_ABORT_WATCHDOG,
+          "the watchdog gets the first abort at the ordinary deadline");
+
+    setup_command_window(1, 0, 1000, 0);
+    CmdLateAt = 21000;
+    CmdLateMs = 14000;
+    CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == 0 &&
+          Core.Hc.CommandAbortAt == 36000 && CmdResetAt == 51000,
+          "late dispatch still receives the full abort window");
+}
+
 int main(void)
 {
+    case_command_verdicts();
+    case_command_join_and_late();
+    case_command_reset_refused();
+    run_command_window(0, 4, 1000, 0, 15040);
+    run_command_window(1, 0, 1000, 0, 36000);
+    run_command_window(1, 0, 1000, 5000, 36000);
+    run_command_window(1, 0, 0xfffff000UL, 32000, 47000);
+    run_command_window(0, 0, 1000, 0, 20000);
+    run_command_window(0, 0, 1000, 5000, 25001);
     case_settle_ask();
     case_settle_answers();
     case_settle_end();
@@ -826,6 +1280,7 @@ int main(void)
     case_atomics();
     case_walk_order();
     case_unproven_walk();
+    case_recovery_before_csc();
     printf("test_xhci_enumctl: %d checks, %d failures\n", Checks, Fails);
     return Fails ? 1 : 0;
 }

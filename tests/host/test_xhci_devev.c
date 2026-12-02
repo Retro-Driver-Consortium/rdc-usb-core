@@ -1696,6 +1696,53 @@ static void case_stream_halt_drain(void)
     CHECK(CycleMarks == 0, "not a device cycle");
 }
 
+static void case_invalid_stream_halt(void)
+{
+    static const struct {
+        const char *Name;
+        ULONG Code;
+        ULONG OnRing;
+    } cases[] = {
+        { "streams: code 10 off TD", XHCI_CC_INVALID_STREAM_TYPE, 1 },
+        { "streams: code 34 off TD", XHCI_CC_INVALID_STREAM_ID, 1 },
+        { "streams: code 10 pointer zero", XHCI_CC_INVALID_STREAM_TYPE, 0 }
+    };
+    XHCI_XFER_CODE info;
+    PHCD_PIPE ep;
+    PHCD_PIPE stream;
+    PXHCI_TRANSFER td;
+    XHCI_TRB ev;
+    ULONG i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Case = cases[i].Name;
+        reset_fake();
+        Core.Hc.Tol.Stats.Tolerance = 1;
+        ep = stream_endpoint(2);
+        stream = StreamsStore.Pipe[1];
+        td = td_on(stream, 1, 8, 1);
+        CHECK(td != NULL, "stream TD queued");
+        event_make(&ev, cases[i].OnRing ? XhciRingTrbPA(stream->Ring, 20) : 0,
+                   cases[i].Code, 0, SLOT_A, 2);
+        if (cases[i].OnRing) {
+            CHECK(XhciXferCodeInfo(cases[i].Code, &info) == XHCI_XFER_OK &&
+                      info.Class == XHCI_XFER_CC_ERROR &&
+                      info.UsbdStatus == XHCI_USBD_STATUS_INTERNAL_HC_ERROR &&
+                      info.ResidualIsBytes && !info.Fatal && !info.SlotFatal,
+                  "decoded as a nonfatal host controller error with byte residual");
+        }
+        CHECK(deliver_ev(&ev) == 0, "no controller reset");
+        CHECK(stream->Queue->BadCodes == 0 &&
+                  stream->Queue->UnmatchedEvents == cases[i].OnRing,
+              "no refusal and an unmatched event only for the ring pointer");
+        CHECK(ep->Halted && ep->DrainPending && Core.CancelWork && Wakes == 1,
+              "endpoint drain scheduled");
+        CHECK(stream->Queue->Head == td && RetiredCount == 0 && !stream->Halted,
+              "stream TD held for the endpoint drain");
+        CHECK(CycleMarks == 0, "no device cycle");
+    }
+}
+
 static void case_trace_entries(void)
 {
     ULONG i;
@@ -2355,6 +2402,8 @@ int main(int argc, char **argv)
 {
     int verbose = (argc > 1);
 
+    (void)argv;
+
     RUN(case_slot_init);
     RUN(case_command_event);
     RUN(case_command_abort);
@@ -2378,6 +2427,7 @@ int main(int argc, char **argv)
     RUN(case_iso_error);
     RUN(case_stream_trace_and_match);
     RUN(case_stream_halt_drain);
+    RUN(case_invalid_stream_halt);
     RUN(case_trace_entries);
     RUN(case_retry);
     RUN(case_drain_settle);

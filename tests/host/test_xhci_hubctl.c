@@ -313,6 +313,7 @@ typedef struct _FPORT {
 } FPORT;
 
 static FPORT P[NPORTS];
+static ULONG WarmFails;
 static ULONG ResetReadsGiven;   /* ResetReads given to each reset         */
 static ULONG StableAfter;       /* debounce: reads that find it empty     */
 static ULONG BounceAt;          /* debounce: the read that sees a change  */
@@ -387,6 +388,11 @@ static void readPort(ULONG n)
                 q->St &= ~XHCI_SSHUB_PORT_LINK_MASK;
                 q->St |= XHCI_SSHUB_LINK_U0 << XHCI_SSHUB_PORT_LINK_SHIFT;
                 q->Ch |= XHCI_SSHUB_C_BH_PORT_RESET | XHCI_SSHUB_C_PORT_RESET;
+                if (WarmFails) {
+                    q->St &= ~(XHCI_SSHUB_PORT_ENABLE | XHCI_SSHUB_PORT_LINK_MASK);
+                    q->St |= XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT;
+                    q->Ch |= XHCI_SSHUB_C_PORT_LINK_STATE;
+                }
             }
             q->InReset = 0;
         }
@@ -399,10 +405,10 @@ static void portFeature(ULONG set, ULONG selector, ULONG n)
 {
     FPORT *q;
 
-    if (n == 0 || n >= NPORTS) {
+    if ((n & 0xFFUL) == 0 || (n & 0xFFUL) >= NPORTS) {
         return;
     }
-    q = &P[n];
+    q = &P[n & 0xFFUL];
     if (set) {
         if (selector == O_PORT_RESET) {
             q->InReset = 1;
@@ -410,6 +416,9 @@ static void portFeature(ULONG set, ULONG selector, ULONG n)
         } else if (selector == O_BH_PORT_RESET) {
             q->InReset = 2;
             q->ResetReads = ResetReadsGiven;
+        } else if (selector == O_PORT_LINK_STATE) {
+            q->St &= ~XHCI_SSHUB_PORT_LINK_MASK;
+            q->St |= ((n >> 8) << XHCI_SSHUB_PORT_LINK_SHIFT);
         } else if (selector == O_PORT_POWER) {
             q->St |= XHCI_HUB_PORT_POWER;
         }
@@ -427,6 +436,9 @@ static void portFeature(ULONG set, ULONG selector, ULONG n)
         break;
     case O_C_PORT_RESET:
         q->Ch &= ~XHCI_HUB_C_PORT_RESET;
+        break;
+    case XHCI_SSHUB_FEAT_C_PORT_LINK_STATE:
+        q->Ch &= ~XHCI_SSHUB_C_PORT_LINK_STATE;
         break;
     case O_C_BH_PORT_RESET:
         q->Ch &= ~XHCI_SSHUB_C_BH_PORT_RESET;
@@ -485,7 +497,7 @@ ULONG HcdThreadControlEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         return 1;
     }
     if (t == O_RT_PORT_OUT && (r == O_SET_FEATURE || r == O_CLEAR_FEATURE)) {
-        portFeature(r == O_SET_FEATURE, value, n);
+        portFeature(r == O_SET_FEATURE, value, index);
         return 1;
     }
     if (t == O_RT_HUB_IN && r == O_GET_DESCRIPTOR) {
@@ -684,7 +696,6 @@ VOID HcdTolLocRecovery(PXHCI_CORE hc, PHCD_PORT p)
     if (hc != &Core) {
         WrongHost++;
     }
-    Stray++;
 }
 
 ULONG XhciSuspOwnsPort(PXHCI_CORE hc, PHCD_PORT q)
@@ -693,7 +704,6 @@ ULONG XhciSuspOwnsPort(PXHCI_CORE hc, PHCD_PORT q)
     if (hc != &Core) {
         WrongHost++;
     }
-    Stray++;
     return 0;
 }
 
@@ -728,8 +738,7 @@ ULONG HcdTolNow(struct _HCD_CONTROLLER *hc)
     if (hc != HOST) {
         WrongHost++;
     }
-    Stray++;
-    return 0;
+    return Now / 100UL;
 }
 
 /* The core's files not linked. */
@@ -867,6 +876,7 @@ static void resetAll(const char *name)
     Now = 1000UL;
     WrongHost = 0;
     ResetReadsGiven = 0;
+    WarmFails = 0;
     StableAfter = 0;
     BounceAt = 0;
     FlapForever = 0;
@@ -1357,6 +1367,393 @@ static void testWarmReset(void)
     expectLog();
 }
 
+/* Context: serialized work. Consume Changed before looking, as the worker
+ * does. Cleared completion latches deliver no further interrupt. */
+static ULONG recoveryPass(PHCD_HUB hub)
+{
+    XHCI_HUB_PORT_DECISION d;
+    PHCD_PORT q;
+
+    if ((hub->Changed & (1UL << 2)) == 0) {
+        return 0;
+    }
+    hub->Changed &= ~(1UL << 2);
+    q = HcdHubPort(&Core, hub, 2);
+    CHECK(HcdHubPortLook(&Core, hub, 2, q->Enum.State, &d), "port read");
+    if (q->HubSsRecover) {
+        d.Connect = HcdSsHubPortRecover(&Core, hub, 2);
+        q->HubSsRecover = 0;
+    }
+    return d.Connect;
+}
+
+static void testFlapRecovery(ULONG trained)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+    ULONG inactive;
+    ULONG pass;
+
+    resetAll(trained ? "hub trains then drops" : "hub reset fails immediately");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    setHubDev(&HubDev2, 3, 1, XHCI_PSIV_HS, CfgSingle, sizeof(CfgSingle), 1);
+    Core.Hubs[1].Used = 1;
+    Core.Hubs[1].Device = &HubDev2;
+    Core.Hc.PortMap.Companion[4] = 1;
+    Core.SsFlapFallback = 1;
+    inactive = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+               (XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT);
+    P[2].St = inactive;
+    P[2].Ch = XHCI_SSHUB_C_PORT_LINK_STATE;
+    hub->Changed = 1UL << 2;
+    if (trained) {
+        CHECK(recoveryPass(hub), "first reset trains and offers a connect");
+        CHECK(q->Link.WarmResets == 0 && q->Flap.Count == 1,
+              "training refills only the consecutive reset budget");
+        P[2].St = inactive;
+        P[2].Ch = XHCI_SSHUB_C_PORT_LINK_STATE;
+        hub->Changed |= 1UL << 2;
+    }
+    WarmFails = 1;
+    CHECK(!recoveryPass(hub), "failed reset offers no connect");
+    CHECK(P[2].Ch == 0, "completion latches cleared by the reset wait");
+    CHECK(hub->Changed == (1UL << 2), "failed reset owes a fresh look");
+    for (pass = 0; pass < 4; pass++) {
+        (void)recoveryPass(hub);
+    }
+    CHECK(countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_BH_PORT_RESET) == 3,
+          "exactly three warm reset requests");
+    CHECK(q->Flap.Count == 4, "each recovery outcome counted once");
+    CHECK(countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE) == 1 &&
+          XhciSsHubLinkState(P[2].St) == XHCI_SSHUB_LINK_DISABLED,
+          "the fourth failure sends SS.Disabled");
+    CHECK(hub->Changed == 0 && q->HubSsRearmWait != 0,
+          "recovery ends and the existing re-arm owns the port");
+}
+
+static void testFlapTrainingTimeout(ULONG complete, ULONG fallback, ULONG reject)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+
+    resetAll(complete ? "hub reset completes after the wait" :
+                       "hub reset never completes");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    setHubDev(&HubDev2, 3, 1, XHCI_PSIV_HS, CfgSingle, sizeof(CfgSingle), 1);
+    Core.Hubs[1].Used = 1;
+    Core.Hubs[1].Device = &HubDev2;
+    Core.Hc.PortMap.Companion[4] = 1;
+    Core.SsFlapFallback = fallback;
+    P[2].St = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+              (XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT);
+    hub->Changed = 1UL << 2;
+    ResetReadsGiven = FOREVER;
+    CHECK(!recoveryPass(hub), "training offers no connect");
+    CHECK(hub->Changed == (1UL << 2), "timeout owes a fresh look");
+    CHECK(!recoveryPass(hub) && hub->Changed == (1UL << 2) && q->Flap.Count == 1,
+          "the in-flight reset stays owed without a second charge");
+    if (complete) {
+        P[2].ResetReads = 0;
+        CHECK(recoveryPass(hub), "late U0 offers a connect");
+        CHECK(hub->Changed == 0 && q->Link.WarmResets == 0 && q->Flap.Count == 1,
+              "late training completion refills the consecutive budget once");
+        return;
+    }
+    CHECK(!recoveryPass(hub) && hub->Changed == (1UL << 2),
+          "the second deferred training read stays owed");
+    if (reject) {
+        refuse(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE,
+               (XHCI_SSHUB_LINK_DISABLED << 8) | 2, 1, 1);
+    }
+    CHECK(!recoveryPass(hub) && hub->Changed == 0 &&
+          q->HubSsResetChecks == 0 && q->Flap.Count == 1 &&
+          countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_BH_PORT_RESET) == 1,
+          "the third deferred read retires the reset without sending another");
+    if (!fallback) {
+        CHECK(q->Flap.Stopped && Core.Counters.SsHubLinksGivenUp == 1 &&
+              countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE) == 0,
+              "training without fallback is given up once");
+        return;
+    }
+    if (reject) {
+        CHECK(hub->DisablePorts == (1UL << 2) && q->HubSsDisableTraining,
+              "refused disable is owed and still eligible during training");
+        Now += O_REARM_TICK;
+        HcdHubCollect(&Core, hub);
+    }
+    CHECK(countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE) ==
+              (reject ? 2UL : 1UL) &&
+          XhciSsHubLinkState(P[2].St) == XHCI_SSHUB_LINK_DISABLED &&
+          hub->DisablePorts == 0 && (hub->RearmPorts & (1UL << 2)) != 0,
+          "persistent training reaches SS.Disabled and queues the re-arm");
+    CHECK(q->HubSsDisableTraining == 0,
+          "accepted disable retires training eligibility");
+}
+
+static void testFlapUnreadable(ULONG reads)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+    XHCI_HUB_PORT_DECISION d;
+    ULONG i;
+
+    resetAll("deferred hub reset status fails");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    P[2].St = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+              (XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT);
+    WarmFails = 1;
+    hub->Changed = 1UL << 2;
+    CHECK(!recoveryPass(hub) && hub->Changed == (1UL << 2),
+          "failed completion owes a look after clearing its change bits");
+    refuse(O_RT_PORT_IN, O_GET_STATUS, 0, 2, reads, 1);
+    for (i = 0; i < reads; i++) {
+        hub->Changed &= ~(1UL << 2);
+        CHECK(!HcdHubPortLook(&Core, hub, 2, q->Enum.State, &d),
+              "no port status was available");
+        CHECK(q->HubSsResetChecks == 2UL - i &&
+              hub->Changed == (i < 2 ? (1UL << 2) : 0UL),
+              "the deferred continuation keeps its own bounded wakeup");
+    }
+    if (reads == 1) {
+        WarmFails = 0;
+        CHECK(recoveryPass(hub) && q->Link.WarmResets == 0 &&
+              countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_BH_PORT_RESET) == 2,
+              "the next deferred look recovers without a status report");
+    } else {
+        CHECK(countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_BH_PORT_RESET) == 1 &&
+              countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE) == 0,
+              "unreadable exhaustion takes no link action");
+    }
+}
+
+static void testResetCancelsFlapLook(void)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+    ULONG cls;
+
+    resetAll("a successful enumeration reset supersedes a deferred look");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    P[2].St = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+              (XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT);
+    WarmFails = 1;
+    hub->Changed = 1UL << 2;
+    CHECK(!recoveryPass(hub) && q->HubSsResetChecks != 0,
+          "failed recovery schedules a deferred look");
+    refuse(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE,
+           (XHCI_SSHUB_LINK_DISABLED << 8) | 2, 1, 1);
+    HcdHubFlapSend(&Core, hub, 2, 1);
+    CHECK(hub->DisablePorts == (1UL << 2) && q->HubSsDisableTraining,
+          "a refused training disable is pending before reset");
+    WarmFails = 0;
+    CHECK(HcdHubPortReset(&Core, hub, 2, &cls) && cls == XHCI_SPEED_SUPER,
+          "the later enumeration reset enables the port");
+    CHECK(q->HubSsResetChecks == 0 && q->Link.WarmResets == 0,
+          "successful reset cancels the older continuation");
+    CHECK(hub->DisablePorts == 0 && q->HubSsDisableTraining == 0,
+          "successful reset cancels the pending training disable");
+    P[2].St = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+              (XHCI_SSHUB_LINK_POLLING << XHCI_SSHUB_PORT_LINK_SHIFT);
+    Now += O_REARM_TICK;
+    HcdHubCollect(&Core, hub);
+    CHECK(countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE) == 1,
+          "later training is not disabled by the cancelled send");
+}
+
+static void testFlapWindow(ULONG elapsed)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+    ULONG inactive;
+    ULONG i;
+
+    resetAll("hub flap window at 60 seconds");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    setHubDev(&HubDev2, 3, 1, XHCI_PSIV_HS, CfgSingle, sizeof(CfgSingle), 1);
+    Core.Hubs[1].Used = 1;
+    Core.Hubs[1].Device = &HubDev2;
+    Core.Hc.PortMap.Companion[4] = 1;
+    Core.SsFlapFallback = 1;
+    inactive = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+               (XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT);
+    for (i = 0; i < 3; i++) {
+        P[2].St = inactive;
+        hub->Changed = 1UL << 2;
+        CHECK(recoveryPass(hub) && q->Link.WarmResets == 0,
+              "each previous reset trained and refilled the consecutive budget");
+    }
+    CHECK(q->Flap.Count == 3, "successful resets keep the flap count");
+    Now = q->Flap.First * 100UL + elapsed;
+    P[2].St = inactive;
+    hub->Changed = 1UL << 2;
+    if (elapsed < 60000UL) {
+        CHECK(!recoveryPass(hub) && q->Flap.Count == 4 &&
+              XhciSsHubLinkState(P[2].St) == XHCI_SSHUB_LINK_DISABLED,
+              "one tolerance tick before expiry the fourth failure sends");
+    } else {
+        CHECK(recoveryPass(hub) && q->Flap.Count == 1 &&
+              countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_BH_PORT_RESET) == 4 &&
+              countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE) == 0,
+              "at expiry the first failure in the new window gets a reset");
+    }
+}
+
+/* Context: serialized work. A deferred look uses the new port state. */
+static void testFlapCancellation(ULONG link, ULONG connected)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+
+    resetAll(connected ? "hub port becomes disabled" : "hub port becomes empty");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    P[2].St = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+              (XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT);
+    WarmFails = 1;
+    hub->Changed = 1UL << 2;
+    CHECK(!recoveryPass(hub) && hub->Changed == (1UL << 2),
+          "failed reset schedules a read");
+    P[2].St = XHCI_SSHUB_PORT_POWER | (link << XHCI_SSHUB_PORT_LINK_SHIFT);
+    if (connected) {
+        P[2].St |= XHCI_SSHUB_PORT_CONNECTION;
+    }
+    CHECK(!recoveryPass(hub) && hub->Changed == 0 &&
+          countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_BH_PORT_RESET) == 1,
+          "the new state ends recovery without another reset or a connect");
+    CHECK(q->Flap.Count == connected, "empty alone resets the flap count");
+}
+
+/* Context: serialized work. The second sample can change after the look
+ * that chose recovery and before the executor can issue the reset. */
+static void testRecoveryPreflight(ULONG training, ULONG powered)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+    XHCI_HUB_PORT_DECISION d;
+    ULONG up;
+
+    resetAll("link state changes before a recovery reset");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    up = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+         XHCI_SSHUB_PORT_ENABLE;
+    P[2].St = XHCI_SSHUB_PORT_CONNECTION | XHCI_SSHUB_PORT_POWER |
+              (XHCI_SSHUB_LINK_INACTIVE << XHCI_SSHUB_PORT_LINK_SHIFT);
+    CHECK(HcdHubPortLook(&Core, hub, 2, XHCI_ENUM_EMPTY, &d) &&
+          q->HubSsRecover, "initial look calls for recovery");
+    q->Link.WarmResets = 2;
+    q->Link.GaveUp = 1;
+    P[2].St = up;
+    if (training) {
+        P[2].St &= ~XHCI_SSHUB_PORT_ENABLE;
+        P[2].St |= XHCI_SSHUB_LINK_POLLING << XHCI_SSHUB_PORT_LINK_SHIFT;
+    }
+    if (!powered) {
+        P[2].St &= ~XHCI_SSHUB_PORT_POWER;
+    }
+    CHECK(HcdSsHubPortRecover(&Core, hub, 2) == ((!training && powered) ? 1UL : 0UL) &&
+          countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_BH_PORT_RESET) == 0 &&
+          q->Flap.Count == 0, "preflight neither sends nor charges a reset");
+    if (training && powered) {
+        CHECK(q->HubSsResetChecks == 3 && hub->Changed == (1UL << 2),
+              "preflight training owes a bounded look");
+        CHECK(!recoveryPass(hub) && q->HubSsResetChecks == 2,
+              "continued training spends one look");
+        P[2].St = up;
+        CHECK(recoveryPass(hub) && q->HubSsResetChecks == 0 && hub->Changed == 0,
+              "an enabled link is found without another interrupt");
+    } else {
+        CHECK(q->HubSsResetChecks == 0 && hub->Changed == 0,
+              "unpowered and already enabled samples owe no look");
+    }
+    CHECK(q->Link.WarmResets == (powered ? 0UL : 2UL) &&
+          q->Link.GaveUp == (powered ? 0UL : 1UL), "enabled U0 alone refills the budget");
+}
+
+/* Context: serialized work. A port look can acknowledge the replacement
+ * before the retry tick, so the look must also cancel the pending send. */
+static void testTrainingDisableCancel(ULONG powered, ULONG tickFirst)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+    XHCI_HUB_PORT_DECISION d;
+
+    resetAll("power loss or fresh connection cancels a training disable");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    refuse(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE,
+           (XHCI_SSHUB_LINK_DISABLED << 8) | 2, 1, 1);
+    HcdHubFlapSend(&Core, hub, 2, 1);
+    CHECK(hub->DisablePorts == (1UL << 2) && q->HubSsDisableTraining,
+          "training disable is pending before the change");
+    P[2].St = XHCI_SSHUB_PORT_CONNECTION |
+              (XHCI_SSHUB_LINK_POLLING << XHCI_SSHUB_PORT_LINK_SHIFT);
+    if (powered) {
+        P[2].St |= XHCI_SSHUB_PORT_POWER;
+        P[2].Ch = XHCI_SSHUB_C_PORT_CONNECTION;
+    }
+    if (!tickFirst) {
+        CHECK(HcdHubPortLook(&Core, hub, 2, XHCI_ENUM_EMPTY, &d),
+              "the port look consumes the change before the retry tick");
+        CHECK(hub->DisablePorts == 0 && q->HubSsDisableTraining == 0,
+              "the port look cancels the obsolete training disable");
+    }
+    Now += O_REARM_TICK;
+    HcdHubCollect(&Core, hub);
+    CHECK(hub->DisablePorts == 0 && q->HubSsDisableTraining == 0 &&
+          countReq(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE) == 1,
+          "the retry tick leaves the obsolete disable cancelled");
+}
+
+static void testTrainingDisableFinish(ULONG link)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+
+    resetAll("training disable completes, ends or exhausts its attempts");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    P[2].St = XHCI_SSHUB_PORT_POWER | XHCI_SSHUB_PORT_CONNECTION |
+              (link << XHCI_SSHUB_PORT_LINK_SHIFT);
+    refuse(O_RT_PORT_OUT, O_SET_FEATURE, O_PORT_LINK_STATE,
+           (XHCI_SSHUB_LINK_DISABLED << 8) | 2, XHCI_LINK_DISABLE_TRIES, 1);
+    HcdHubFlapSend(&Core, hub, 2, 1);
+    Now += O_REARM_TICK;
+    HcdHubCollect(&Core, hub);
+    Now += O_REARM_TICK;
+    HcdHubCollect(&Core, hub);
+    CHECK(hub->DisablePorts == 0 && q->HubSsDisableTraining == 0,
+          "a finished send keeps no training eligibility");
+    if (link == XHCI_SSHUB_LINK_POLLING) {
+        CHECK(q->Flap.Stopped && countReq(O_RT_PORT_OUT, O_SET_FEATURE,
+              O_PORT_LINK_STATE) == XHCI_LINK_DISABLE_TRIES,
+              "persistent refusal exhausts the send budget");
+    }
+}
+
+static void testTrainingExpiryHeld(void)
+{
+    PHCD_HUB hub;
+    PHCD_PORT q;
+
+    resetAll("a held location owns the port at training expiry");
+    hub = setHub(1, 4);
+    q = HcdHubPort(&Core, hub, 2);
+    P[2].St = XHCI_SSHUB_PORT_POWER | XHCI_SSHUB_PORT_CONNECTION |
+              (XHCI_SSHUB_LINK_POLLING << XHCI_SSHUB_PORT_LINK_SHIFT);
+    hub->Changed = 1UL << 2;
+    q->HubSsResetChecks = 1;
+    HeldUnanswered = 1;
+    CHECK(!recoveryPass(hub) && q->HubSsResetChecks == 0 && hub->Changed == 0 &&
+          !q->Flap.Stopped && LogN == 1,
+          "expiry leaves the location hold in charge with no link write");
+}
+
 /* ---- The re-arm ----------------------------------------------------- */
 
 static void testRearm(void)
@@ -1615,6 +2012,30 @@ int main(void)
     testReset2();
     testResume();
     testWarmReset();
+    testFlapRecovery(0);
+    testFlapRecovery(1);
+    testFlapTrainingTimeout(1, 1, 0);
+    testFlapTrainingTimeout(0, 1, 0);
+    testFlapTrainingTimeout(0, 1, 1);
+    testFlapTrainingTimeout(0, 0, 0);
+    testFlapUnreadable(1);
+    testFlapUnreadable(3);
+    testResetCancelsFlapLook();
+    testRecoveryPreflight(1, 1);
+    testRecoveryPreflight(1, 0);
+    testRecoveryPreflight(0, 1);
+    testTrainingDisableCancel(0, 0);
+    testTrainingDisableCancel(1, 0);
+    testTrainingDisableCancel(0, 1);
+    testTrainingDisableCancel(1, 1);
+    testTrainingDisableFinish(XHCI_SSHUB_LINK_DISABLED);
+    testTrainingDisableFinish(XHCI_SSHUB_LINK_U0);
+    testTrainingDisableFinish(XHCI_SSHUB_LINK_POLLING);
+    testTrainingExpiryHeld();
+    testFlapWindow(59900UL);
+    testFlapWindow(60000UL);
+    testFlapCancellation(XHCI_SSHUB_LINK_RX_DETECT, 0);
+    testFlapCancellation(XHCI_SSHUB_LINK_DISABLED, 1);
     testRearm();
     testClearTt();
     testRetired();

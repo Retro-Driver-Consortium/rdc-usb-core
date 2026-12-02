@@ -185,7 +185,6 @@ static ULONG slotAbortEndedHow;
 static ULONG slotFatal;
 static ULONG resetRequests;
 static ULONG whyStaged;
-static ULONG lockWord;
 
 static volatile XHCI_TRB *ringTrb(ULONG index)
 {
@@ -330,7 +329,7 @@ ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
 {
     (void)ext;
     if (barOffset == OPS + XHCI_OP_CRCR) {
-        return hwCrr ? CRCR_CRR : 0UL;
+        return hwCrr == 0xFFFFFFFFUL ? hwCrr : (hwCrr ? CRCR_CRR : 0UL);
     }
     if (barOffset == OPS + XHCI_OP_USBSTS) {
         return hwUsbsts;
@@ -524,6 +523,7 @@ VOID HcdSvcRequestResetWhy(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
     (void)slot;
     (void)port;
     (void)extra;
+    CHECK(lockDepth == 0, "command reset handoff runs unlocked");
     resetRequests++;
 }
 
@@ -1587,8 +1587,233 @@ static void test_frame_axis(void)
     reset();
 }
 
+/* Bring the logical clock to a crossing without waiting a host interval. */
+static ULONG agePoll(ULONG advance)
+{
+    hwMfindex = (hwMfindex + (advance << XHCI_MFINDEX_FRAME_SHIFT)) &
+                 XHCI_MFINDEX_MASK;
+    return XhciControllerHealthPoll(&gExt);
+}
+
+static void test_abort_age_origin(void)
+{
+    ULONG index;
+    ULONG origin;
+    ULONG rung;
+
+    for (origin = 0; origin < 3; origin++) {
+        reset();
+        gExt.Flags |= XHCI_EXT_FLAG_STARTED;
+        gCore.CommandAgeMs = 100;
+        hwClockMs = 1000;
+        hwMfindex = 0;
+        hwWedged = 1;
+        index = submit(T_NOOP_CMD);
+        (VOID)agePoll(0);
+        (VOID)agePoll(75);
+        if (origin == 0) {
+            (VOID)agePoll(25);
+            fireTimer();
+            CHECK_EQ(gExt.CommandsTimedOut, 0, "age makes the COMMAND callback stale");
+        } else if (origin == 1) {
+            fireTimer();
+        } else {
+            postAborted(index);
+            (VOID)drain();
+            fireTimer();
+        }
+        rung = origin == 0 ? 100 : 75;
+        CHECK_EQ(gExt.CommandState, XHCI_CMD_STATE_ABORTING, "every origin keeps stop owed");
+        CHECK_EQ(gExt.CommandAgeStamp, rung, "each origin restamps at its transition");
+        CHECK_EQ(hwAborts, origin == 2 ? 0 : 1, "at most one software CA");
+        CHECK_EQ(agePoll(99), 0, "no age reset inside the new interval");
+        CHECK_EQ(gExt.CommandAgeResets, 0, "second crossing still pending");
+        (VOID)agePoll(1);
+        CHECK_EQ(gExt.CommandAgeResets, 1, "age reset when Ring Stopped remains owed");
+    }
+    hwClockMs = 0;
+    hwMfindex = 0;
+}
+
+static void test_event_origin_stop(void)
+{
+    ULONG index;
+
+    reset();
+    hwWedged = 1;
+    hwClockMs = 800;
+    index = submit(T_NOOP_CMD);
+    postAborted(index);
+    (VOID)drain();
+    CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_EVENT, "event owns the abort");
+    CHECK_EQ(gExt.CommandAbortAt, 800, "event takes the host-time stamp");
+    hwCrr = 0;
+    postStopped(index + 1UL);
+    CHECK_EQ(drain(), 0, "matching stop retires an event-origin abort");
+    CHECK_EQ(slotAbortEnded, 0, "unsolicited abort retains the legacy stop verdict");
+    CHECK_EQ(hwAborts, 0, "no software CA follows an event-origin abort");
+    hwClockMs = 0;
+}
+
+static void test_age_bad_sample(void)
+{
+    reset();
+    gExt.Flags |= XHCI_EXT_FLAG_STARTED;
+    gCore.CommandAgeMs = 100;
+    hwWedged = 1;
+    hwMfindex = 0;
+    (VOID)submit(T_NOOP_CMD);
+    (VOID)agePoll(0);
+    gExt.PollClockMs = 100;
+    hwMfindex = 0xFFFFFFFFUL;
+    XhciCommandAgeTick(&gExt);
+    CHECK_EQ(hwAborts, 0, "unreadable MFINDEX cannot trigger age");
+    CHECK_EQ(gExt.PollClockSynced, 0, "unreadable sample drops sync");
+    hwMfindex = 500UL << XHCI_MFINDEX_FRAME_SHIFT;
+    XhciCommandAgeTick(&gExt);
+    CHECK_EQ(gExt.PollClockMs, 100, "first sample seeds, without counting the gap");
+    CHECK_EQ(hwAborts, 1, "valid sample permits the crossing");
+    hwMfindex = 0;
+}
+
+static void ageTick(ULONG advance)
+{
+    hwMfindex = (hwMfindex + (advance << XHCI_MFINDEX_FRAME_SHIFT)) &
+                 XHCI_MFINDEX_MASK;
+    XhciCommandAgeTick(&gExt);
+}
+
+static void test_deferred_command_age(void)
+{
+    ULONG stopped;
+    ULONG index;
+
+    for (stopped = 0; stopped < 2; stopped++) {
+        reset();
+        hwClockMs = 2000;
+        hwMfindex = 0;
+        hwWedged = 1;
+        gCore.CommandAgeMs = 100;
+        index = submit(T_NOOP_CMD);
+        timerCount = 0;
+        ageTick(0);
+        ageTick(100);
+        CHECK_EQ(hwAborts, 0, "startup command is not aged before admission");
+        gExt.Flags |= XHCI_EXT_FLAG_STARTED;
+        ageTick(0);
+        CHECK_EQ(hwAborts, 0, "first admitted tick only stamps the command");
+        ageTick(100);
+        CHECK_EQ(hwAborts, 1, "deferred clock alone aborts the admitted startup No Op");
+        CHECK_EQ(gExt.CommandAbortAt, 2000, "real-time attempt stamp");
+        CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_AGE, "deferred age owns rung 1");
+        if (stopped) {
+            hwCrr = 0;
+            postAborted(index);
+            postStopped(index + 1UL);
+            (VOID)drain();
+        }
+        ageTick(99);
+        CHECK_EQ(resetRequests, 0, "no reset before second crossing");
+        ageTick(1);
+        ageTick(100);
+        CHECK_EQ(resetRequests, stopped ? 0 : 1,
+                 "only a ring still owing stop can reset, once");
+    }
+    hwClockMs = 0;
+    hwMfindex = 0;
+}
+
+static void test_age_admission(void)
+{
+    ULONG gate;
+
+    for (gate = 0; gate < 10; gate++) {
+        reset();
+        gExt.Flags |= XHCI_EXT_FLAG_STARTED;
+        gCore.CtlClosed = 0;
+        gCore.CommandAgeMs = 100;
+        hwWedged = 1;
+        hwMfindex = 0;
+        (VOID)submit(T_NOOP_CMD);
+        ageTick(0);
+        gExt.PollClockMs = 100;
+        switch (gate) {
+        case 0: gExt.CommandHalted = 1; break;
+        case 1: gExt.RemovedLatch = 1; break;
+        case 2: gExt.Flags |= XHCI_EXT_FLAG_SUSPENDED; break;
+        case 3: gCore.CtlClosed = 1; break;
+        case 4: gExt.ControllerFailed = 1; break;
+        case 5: gExt.Flags &= ~XHCI_EXT_FLAG_INITIALIZED; break;
+        case 6: gExt.HcInfoStatus = XHCI_HC_OK + 1; break;
+        case 7: gExt.Flags &= ~XHCI_EXT_FLAG_RUNNING; break;
+        case 8: hwUsbsts = XHCI_USBSTS_HCH; break;
+        case 9: hwUsbsts = 0xFFFFFFFFUL; break;
+        }
+        ageTick(1);
+        CHECK_EQ(gExt.PollClockMs, 100, "closed gate declines the sample");
+        CHECK_EQ(hwAborts, 0, "closed gate declines CA");
+        gCore.CtlClosed = 0;
+    }
+    hwMfindex = 0;
+}
+
+static void test_waiter_keeps_window(void)
+{
+    XHCI_LOCK_WORD lock;
+    ULONG index;
+    ULONG attempt;
+    ULONG start;
+    ULONG reads[3];
+
+    reads[0] = 0;
+    reads[1] = 0xFFFFFFFFUL;
+    reads[2] = 1;
+    for (attempt = 0; attempt < 3; attempt++) {
+        reset();
+        gExt.Flags |= XHCI_EXT_FLAG_STARTED;
+        gCore.CommandAgeMs = 100;
+        hwWedged = 1;
+        start = attempt == 2 ? 0xFFFFF000UL : 1000UL;
+        hwClockMs = start;
+        hwMfindex = 0;
+        index = submit(T_NOOP_CMD);
+        ageTick(10);
+        hwCrr = reads[attempt];
+        XhciControllerLockAcquire(&gExt, &lock);
+        CHECK_EQ(xhciCommandAbortRungLocked(&gExt, &gExt.CommandKey,
+                                            XHCI_ABORT_WAITER), 1,
+                 "waiter claims rung 1 with or without a CA write");
+        XhciControllerLockRelease(&gExt, lock);
+        fireTimer();
+        CHECK_EQ(gExt.CommandStaleCallbacks, 1, "late watchdog is stale");
+        CHECK_EQ(gExt.CommandsTimedOut, 0, "late watchdog never claims rung 1");
+        CHECK_EQ(hwAborts, attempt == 2, "only valid CRR permits a CA write");
+        CHECK_EQ(gExt.CommandAbortsNotWritten, attempt != 2, "refused CA accounted once");
+        postAborted(index);
+        (VOID)drain();
+        CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_WAITER, "event preserves the origin");
+        CHECK_EQ(gExt.CommandAbortAt, start, "event preserves the real-time stamp");
+        hwClockMs = start + HCD_COMMAND_ABORT_WINDOW_MS - 1UL;
+        ageTick(100);
+        CHECK_EQ(gExt.PollClockMs - gExt.CommandAgeStamp, 100,
+                 "logical age is due before the real-time deadline");
+        CHECK_EQ(resetRequests, 0, "no age reset one millisecond before the deadline");
+        hwClockMs++;
+        ageTick(0);
+        CHECK_EQ(resetRequests, 1, "age can enforce overdue Ring Stopped after the window");
+    }
+    hwClockMs = 0;
+    hwMfindex = 0;
+}
+
 int main(void)
 {
+    test_abort_age_origin();
+    test_age_bad_sample();
+    test_event_origin_stop();
+    test_deferred_command_age();
+    test_age_admission();
+    test_waiter_keeps_window();
     test_completion_first();
     test_aborted_stopped_same();
     test_aborted_stopped_next();

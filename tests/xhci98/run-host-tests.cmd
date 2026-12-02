@@ -294,7 +294,7 @@ rem WDK 7.1's cl, both of which keep 247.
 rem
 rem Exit code 0 = all checks passed.
 
-setlocal
+setlocal DisableDelayedExpansion
 
 set REPO=%~dp0..
 if "%MSVC6%"=="" set MSVC6=%REPO%\..\tools\MSVC600
@@ -345,7 +345,7 @@ rem #include, unchanged, and answers their outward calls itself - the
 rem registers of xhci_pci.c, the timer and reset services of hcd_svc.h, the
 rem slot layer - with a modelled controller that executes the command ring.
 rem It links the pure files the two reach.
-call :run test_cmd "test_cmd.c ..\..\src\xhci\xhci_ring.c ..\..\src\xhci\xhci_xfer.c ..\..\src\xhci\xhci_tol.c ..\..\src\xhci\xhci_log.c ..\..\src\xhci\xhci_xpipe.c ..\..\src\xhci\xhci_caps.c ..\..\src\xhci\xhci_mem.c ..\..\src\xhci\xhci_port.c ..\..\src\xhci\xhci_quirk.c ..\..\src\xhci\xhci_stage.c ..\..\src\xhci\xhci_cmdtimer.c ..\..\src\xhci\xhci_frameax.c"
+call :run test_cmd "test_cmd.c ..\..\src\xhci\xhci_ring.c ..\..\src\xhci\xhci_xfer.c ..\..\src\xhci\xhci_tol.c ..\..\src\xhci\xhci_log.c ..\..\src\xhci\xhci_xpipe.c ..\..\src\xhci\xhci_caps.c ..\..\src\xhci\xhci_mem.c ..\..\src\xhci\xhci_port.c ..\..\src\xhci\xhci_quirk.c ..\..\src\xhci\xhci_stage.c ..\..\src\xhci\xhci_cmdtimer.c ..\..\src\xhci\xhci_frameax.c ..\host\xhci_cmdreset_fake.c"
 call :run test_caps "test_caps.c ..\..\src\xhci\xhci_caps.c"
 rem test_port links xhci_caps.c too: the root-hub map is derived from the
 rem port classification, so XhciRootHubBuild asks XhciPortIsManaged and
@@ -617,7 +617,8 @@ rem rather than being verified only by a bench plug. It is empty in every
 rem ordinary run and is NOT a way to ship behaviour: the DDK build's own
 rem XHCI_EXTRA_DEFINES is the one that decides what a binary contains.
 if /i "%ARCH%"=="amd64" goto suitebuild64
-cl /nologo /W3 /WX /Za /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\ %SRC% ..\host\testmain.c
+call :manifestobj IX86 || goto suitebuilderr
+"%HOSTTEST_CL%" /nologo /W3 /WX /Za /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\ %SRC% ..\host\testmain.c "%EXE%.res.obj"
 goto suitebuilt
 
 rem WDK 7.1's x86-hosted amd64 cross compiler, against the WDK's own CRT headers
@@ -628,7 +629,8 @@ rem dialect.
 set PATH=%WDK71%\bin\x86\amd64;%WDK71%\bin\x86;%PATH%
 set INCLUDE=%WDK71%\inc\crt;%WDK71%\inc\api;%REPO%\..\src\xhci;%REPO%\..\src\usb4;%REPO%\..\src\include;%REPO%\..\src\common
 set LIB=%WDK71%\lib\Crt\amd64;%WDK71%\lib\wnet\amd64
-cl /nologo /W3 /WX /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\ %SRC% ..\host\testmain.c
+call :manifestobj X64 || goto suitebuilderr
+"%HOSTTEST_CL%" /nologo /W3 /WX /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\ %SRC% ..\host\testmain.c "%EXE%.res.obj" /link /MANIFEST:NO
 
 :suitebuilt
 if errorlevel 1 goto suitebuilderr
@@ -667,7 +669,7 @@ rem Smart App Control it does not go away on a re-run.
 set "RC=none: the read before the launch failed"
 copy /b "%EXE%" nul >nul 2>&1
 if errorlevel 1 goto suiteavblocked
-"%~dp0%EXE%" > "%OUT%" 2>&1
+call "%~dp0..\..\scripts\run-host-image.cmd" "%~dp0%EXE%" > "%OUT%" 2>&1
 set RC=%ERRORLEVEL%
 type "%OUT%"
 findstr /c:"checks, " "%OUT%" >nul 2>&1
@@ -777,6 +779,25 @@ echo died is reported as FAILED instead, and re-running that one changes nothing
 endlocal
 exit /b 2
 
+rem VC6's linker converts .res through temporary filenames shared by parallel
+rem children. Convert it here into a resource object unique to this image.
+:manifestobj
+set "HOSTTEST_CL="
+for %%I in (cl.exe) do set "HOSTTEST_CL=%%~$PATH:I"
+if not defined HOSTTEST_CL exit /b 1
+rc /i"%~dp0..\..\scripts" /fo"%EXE%.res" "%~dp0..\..\scripts\host-test.rc" > "%EXE%.rc.log" 2>&1
+set "RESOURCE_EXIT=%ERRORLEVEL%"
+type "%EXE%.rc.log"
+findstr /i /r /c:"\<warning:" /c:"\<warning[!]*[ 	][ 	]*RC[0-9][0-9]*[ 	]*:" /c:"\<warning[!]*[ 	][ 	]*[CDW][0-9][0-9]*[ 	]*:" /c:"\<warning[!]*[ 	][ 	]*LNK[0-9][0-9]*[ 	]*:" "%EXE%.rc.log" >nul
+if not "%ERRORLEVEL%"=="1" exit /b 1
+if not "%RESOURCE_EXIT%"=="0" exit /b 1
+for %%I in ("%HOSTTEST_CL%") do "%%~dpICVTRES.EXE" /nologo /machine:%~1 /out:"%EXE%.res.obj" "%EXE%.res" > "%EXE%.cvtres.log" 2>&1
+set "RESOURCE_EXIT=%ERRORLEVEL%"
+type "%EXE%.cvtres.log"
+findstr /i /r /c:"\<warning:" /c:"\<warning[!]*[ 	][ 	]*RC[0-9][0-9]*[ 	]*:" /c:"\<warning[!]*[ 	][ 	]*[CDW][0-9][0-9]*[ 	]*:" /c:"\<warning[!]*[ 	][ 	]*LNK[0-9][0-9]*[ 	]*:" /c:"\<warning[!]*[ 	][ 	]*CVT[0-9][0-9]*[ 	]*:" "%EXE%.cvtres.log" >nul
+if not "%ERRORLEVEL%"=="1" exit /b 1
+exit /b %RESOURCE_EXIT%
+
 rem The run's directory, and test\out\ with it once no other run holds one
 rem (rd refuses a directory that is not empty).
 :cleanrun
@@ -828,7 +849,8 @@ endlocal
 exit /b 1
 
 :cleanup
-if exist "%RUNDIR%\%~1.exe" del "%RUNDIR%\%~1.exe"
+if exist "%RUNDIR%\%~1.exe.rc.log" del "%RUNDIR%\%~1.exe.rc.log"
+if exist "%RUNDIR%\%~1.exe.res" del "%RUNDIR%\%~1.exe.res" & if exist "%RUNDIR%\%~1.exe" del "%RUNDIR%\%~1.exe"
 if exist "%RUNDIR%\%~1.out" del "%RUNDIR%\%~1.out"
 if exist "%RUNDIR%\*.obj" del "%RUNDIR%\*.obj"
 goto :eof

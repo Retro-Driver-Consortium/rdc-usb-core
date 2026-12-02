@@ -7,6 +7,10 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-usb.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild] [-TestTimeout <seconds>]
+#       [-WarningFixture]
+#
+# A build with a warning fails before the program is run or cached.
+# -WarningFixture builds just the deliberately warning-producing fixture.
 #
 # A test whose inputs are unchanged is reused while a change is iterated on
 # (scripts\testcache.ps1); a result that is recorded comes from -Rebuild or
@@ -67,18 +71,23 @@ param(
     [string[]]$Compiler = @("msvc6", "ow"),
     [string]$Out = "",
     [switch]$Rebuild,
-    [string]$TestTimeout = ""
+    [string]$TestTimeout = "",
+    [switch]$WarningFixture
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # Kits: a variable that is set wins; else the kit linked into tools\ (docs\build-and-test.md).
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
 if (-not $env:RDCU_NASM) { $kitDir = Join-Path $Root "tools\nasm\nasm.exe"; if (Test-Path -LiteralPath $kitDir) { $env:RDCU_NASM = $kitDir } }
 . (Join-Path $PSScriptRoot "testcache.ps1")
-if ($Out -eq "") { $Out = Join-Path $Root "out\usb-test" }
+if ($Out -eq "") {
+    $Out = Join-Path $Root $(if ($WarningFixture) { "out\usb-test-warning" } else { "out\usb-test" })
+}
+
 # The time limit of one test program: the parameter, else RDCU_TEST_TIMEOUT,
 # else 120 seconds. Only a whole number of seconds from 1 to 2147483 (the
 # millisecond wait must fit an int) is accepted; anything else, 0 and a
@@ -99,6 +108,7 @@ $TestTimeout = [int]$TimeoutText
 # limit is killed with its children.
 function Invoke-TestProgram([string]$Exe, [int]$Seconds) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
+    Assert-HostTestManifest $Exe
     $psi.FileName = $Exe
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -198,7 +208,7 @@ $Tests["test_xhci_ep0ctl"] = @("tests\host\test_xhci_ep0ctl.c", "src\xhci\xhci_c
 # readers, the atomics): the test includes src\xhci\xhci_enumctl.c and links
 # the deadlines, the enumeration's pure rules and the tolerance; the calls
 # it does not drive are counting stubs in enumctl_rest.c.
-$Tests["test_xhci_enumctl"] = @("tests\host\test_xhci_enumctl.c", "src\xhci\xhci_core.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_tol.c", "tests\host\enumctl_rest.c", "tests\host\configdma_fake.c")
+$Tests["test_xhci_enumctl"] = @("tests\host\test_xhci_enumctl.c", "src\xhci\xhci_core.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_tol.c", "tests\host\enumctl_rest.c", "tests\host\configdma_fake.c", "src\xhci\xhci_timers.c")
 # The configuration record 0050's pair 5 moves into the xHCI core (the
 # selections' carrier XHCI_CFG_SELECT, the service's two parts, the cut
 # edits): the test includes src\xhci\xhci_cfgctl.c and links the pipe rules,
@@ -574,7 +584,7 @@ $XhciTests += @("test_xhci_retryburst_qemu")
 
 $Tests["test_xhci_testctl"] = @("tests\host\test_xhci_testctl.c", "src\xhci\xhci_testctl.c",
     "src\xhci\xhci_inj.c", "src\xhci\xhci_caps.c", "src\xhci\xhci_ring.c",
-    "src\xhci\xhci_stream.c", "src\xhci\xhci_quirk.c", "src\xhci\xhci_mem.c", "src\xhci\xhci_port.c")
+    "src\xhci\xhci_stream.c", "src\xhci\xhci_quirk.c", "src\xhci\xhci_mem.c", "src\xhci\xhci_port.c", "src\xhci\xhci_timers.c")
 $Defines["test_xhci_testctl"] = @("XHCI_FLAVOUR_QEMU")
 $XhciTests += @("test_xhci_testctl")
 
@@ -650,7 +660,24 @@ $vxdTests = @("test_vxd_pump", "test_vxd_defer", "test_vxd_vmm", "test_vxd_switc
 $swtObj = Join-Path $Out "rdcvswt.obj"
 $bad = $false
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
-if (-not $env:RDCU_NASM -or -not (Test-Path -LiteralPath $env:RDCU_NASM)) {
+
+# Link the actual wait tick with the isolated controller and enumeration
+# fixtures, whose host sleeps are scripted and which do not link the adapter.
+$adaptSource = [IO.File]::ReadAllText((Join-Path $Root "src\xhci\xhci_adapt.c")).Replace("`r`n", "`n")
+$waitTick = [regex]::Match($adaptSource, '(?ms)^VOID HcdIoWaitTick\(struct _HCD_CONTROLLER \*hc\)\n\{.*?^\}')
+if (!$waitTick.Success) { throw "xHCI wait tick: expected HcdIoWaitTick's definition" }
+$waitTickFile = Join-Path (Resolve-Path -LiteralPath $Out).Path "xhci_waittick.c"
+$waitTickSource = "#include ""xhci_xferio.h""`r`n#include ""rdcuhost.h""`r`n#include ""rdcuxhc.h""`r`n" +
+    $waitTick.Value.Replace("`n", "`r`n") + "`r`n"
+[IO.File]::WriteAllText($waitTickFile, $waitTickSource, [Text.Encoding]::ASCII)
+foreach ($t in @("test_xhci_ctl", "test_xhci_ep0ctl", "test_xhci_enumctl", "test_x98_enumport", "test_x98_speedroot")) {
+    $Tests[$t] += $waitTickFile
+}
+
+if ($WarningFixture) {
+    $Tests = @{ "warning_fixture" = @("tests\fixtures\host-build-warning.c") }
+    $vxdTests = @()
+} elseif (-not $env:RDCU_NASM -or -not (Test-Path -LiteralPath $env:RDCU_NASM)) {
     Write-Host "vxd: RDCU_NASM does not name nasm.exe: the VxD helpers' tests cannot be built"
     $bad = $true
     $vxdTests = @()
@@ -669,12 +696,17 @@ if (-not $env:RDCU_NASM -or -not (Test-Path -LiteralPath $env:RDCU_NASM)) {
         $genRc = $LASTEXITCODE
     }
     if ($genRc -eq 0 -and (Test-Path -LiteralPath $inc)) {
-        & $env:RDCU_NASM -f win32 "-I$Out\" -o $swtObj (Join-Path $Root "hostlib\vxd\rdcvswt.asm") *> (Join-Path $Out "rdcvswt.log")
+        & $env:RDCU_NASM -f win32 "-I$Out\" -o $swtObj (Join-Path $Root "hostlib\vxd\rdcvswt.asm") 2>&1 |
+            ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath (Join-Path $Out "rdcvswt.log")
         $asmRc = $LASTEXITCODE
     }
     $ErrorActionPreference = "Stop"
-    if ($genRc -ne 0 -or $asmRc -ne 0 -or -not (Test-Path -LiteralPath $swtObj)) {
-        Write-Host "vxd: hostlib\vxd\rdcvswt.asm not assembled (the placeholder include exit $genRc, NASM exit $asmRc)"
+    $asmWarnings = @()
+    if ($genRc -eq 0 -and (Test-Path -LiteralPath $inc)) {
+        $asmWarnings = @(Get-BuildWarnings (Join-Path $Out "rdcvswt.log"))
+    }
+    if ($genRc -ne 0 -or $asmRc -ne 0 -or $asmWarnings.Count -ne 0 -or -not (Test-Path -LiteralPath $swtObj)) {
+        Write-Host "vxd: hostlib\vxd\rdcvswt.asm build failed (the placeholder include exit $genRc, NASM exit $asmRc, $($asmWarnings.Count) build warnings)"
         foreach ($l in @("vxdsvc.log", "rdcvswt.log")) {
             $lp = Join-Path $Out $l
             if (Test-Path -LiteralPath $lp) { Get-Content -LiteralPath $lp | ForEach-Object { Write-Host "   $_" } }
@@ -691,6 +723,12 @@ if ($vxdTests -contains "test_vxd_exec") {
     $Defines["test_tbt_park"] = @("XHCI_HOST_TEST")
 }
 
+# The small suites with a modeled reset sink.
+foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl",
+                 "test_xhci_fwhalt", "test_xhci_quirk96", "test_xhci_ep0ctl",
+                 "test_x98_enumport", "test_x98_speedroot", "test_x98_cmdage")) {
+    $Tests[$t] += "tests\host\xhci_cmdreset_fake.c"
+}
 foreach ($c in $Compiler) {
     $dir = Join-Path $Out $c
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -721,6 +759,8 @@ foreach ($c in $Compiler) {
             # Every image, including a suite copied and altered by a check,
             # enters through the same process-local crash-dialog policy.
             $srcs += Join-Path $Root "tests\host\testmain.c"
+            # Check only logs captured by this version of the runner.
+            $stampInputs = $srcs + $PSCommandPath
             $defs = @()
             if ($Defines.ContainsKey($t)) { $defs = @($Defines[$t]) }
             $defs += @("main=RdcuTestMain", "RDCU_TEST_WRAPPED")
@@ -737,22 +777,39 @@ foreach ($c in $Compiler) {
             # or checked is the one run, and let go on every path, a throw
             # included.
             try {
+                # Log native stderr as text so PowerShell cannot wrap a
+                # diagnostic between the warning marker and its code.
                 $ErrorActionPreference = "Continue"
                 if ($c -eq "msvc6") {
                     $dflags = @($defs | ForEach-Object { "-D$_" })
-                    $stamp = Get-TestStamp "cl.exe" $srcs $incs "-nologo -W3 $($dflags -join ' ') -Fe$exe -Fo$dir\" -ToolDirs $kitDirs
+                    $stamp = Get-TestStamp "cl.exe" ($stampInputs + $HostTestManifestInputs) $incs "-nologo -W3 $($dflags -join ' ') -Fe$exe -Fo$dir\" -ToolDirs $kitDirs
                     $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
                     $iflags = @($incs | ForEach-Object { "-I$_" })
-                    if (-not $reuse) { & cl.exe -nologo -W3 @dflags @iflags "-Fe$exe" "-Fo$dir\" @srcs *> $log; $built = $LASTEXITCODE }
+                    if (-not $reuse) {
+                        Invoke-HostTestCl $exe -nologo -W3 @dflags @iflags "-Fe$exe" "-Fo$dir\" @srcs 2>&1 |
+                            ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath $log
+                        $built = $LASTEXITCODE
+                    }
                 } else {
                     $dflags = @($defs | ForEach-Object { "-d$_" })
-                    $stamp = Get-TestStamp "wcl386.exe" $srcs $incs "-zq -w3 -bt=nt $($dflags -join ' ') -fe=$exe -fo=$dir\" -ToolDirs $kitDirs
+                    $stamp = Get-TestStamp "wcl386.exe" ($stampInputs + $HostTestManifestInputs) $incs "-zq -w3 -bt=nt $($dflags -join ' ') -fe=$exe -fo=$dir\" -ToolDirs $kitDirs
                     $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
                     $iflags = @($incs | ForEach-Object { "-i=$_" })
-                    if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @dflags @iflags "-fe=$exe" "-fo=$dir\" @srcs *> $log; $built = $LASTEXITCODE }
+                    if (-not $reuse) {
+                        Invoke-HostTestWcl $exe -zq -w3 -bt=nt @dflags @iflags "-fe=$exe" "-fo=$dir\" @srcs 2>&1 |
+                            ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath $log
+                        $built = $LASTEXITCODE
+                    }
                 }
                 $ErrorActionPreference = "Stop"
-                $warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
+                $warn = @(Get-BuildWarnings $log)
+                if ($warn.Count -ne 0) {
+                    Write-Host "$c $t`: BUILD FAILED ($($warn.Count) build warnings)"
+                    $warn | ForEach-Object { Write-Host "   $_" }
+                    Set-TestStamp $exe $stamp $since 1 $log -Hold
+                    $bad = $true
+                    continue
+                }
                 # The stamp, written only when this build made the image. An
                 # image this build did not make (a failed build that could not
                 # replace an older one) is a failed build.
@@ -777,7 +834,6 @@ foreach ($c in $Compiler) {
             } else {
                 Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $warn.Count)
             }
-            $warn | ForEach-Object { Write-Host "   $_" }
             if ($rc -ne 0) { $bad = $true }
         }
     } finally {

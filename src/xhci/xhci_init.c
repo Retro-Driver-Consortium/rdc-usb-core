@@ -3199,9 +3199,8 @@ VOID XhciFrameSample(PXHCI_EXTENSION ext)
      * "the most recent poll actually sampled the axis" rather than "a poll ran".
      * A poll that reaches a controller it cannot read therefore refuses Frame IDs
      * instead of letting the reconstruction answer from an axis nothing
-     * refreshed. What it does *not* cover is the poll never running at all: that
-     * is the same condition the poll's progress detector and age detector
-     * already rest on, and it is named rather than defended against twice.
+     * refreshed. Frame-axis sampling has its own deferred timer. Command age
+     * samples on the tolerance tick as well as on the health poll.
      */
     ext->FrameSampleStale = 1;
     if (!ext->FrameSynced || ext->HcInfoStatus != XHCI_HC_OK ||
@@ -3234,7 +3233,7 @@ VOID XhciFrameSample(PXHCI_EXTENSION ext)
 }
 
 /*
- * The health poll's millisecond clock.
+ * The logical millisecond clock shared by the health poll and tolerance tick.
  *
  * **A separate axis from the published frame number above, deliberately.** That
  * one is what usbport compares its own stamps against, so it carries a stall
@@ -3258,7 +3257,7 @@ VOID XhciFrameSample(PXHCI_EXTENSION ext)
  * - the sync is dropped and the next reading starts a fresh difference, so the
  * unmeasured interval is simply not counted. Late again, never early.
  *
- * IRQL: DISPATCH_LEVEL, controller lock **held**. See xhci_hw.h.
+ * Context: work or deferred; controller lock held.
  */
 VOID XhciPollClockAdvance(PXHCI_EXTENSION ext)
 {
@@ -3268,15 +3267,9 @@ VOID XhciPollClockAdvance(PXHCI_EXTENSION ext)
     if (ext == NULL) {
         return;
     }
-    /*
-     * XHCI_EXT_FLAG_RUNNING as well as INITIALIZED, which the poll's own gate
-     * does not require: MFINDEX does not count on a halted xHC, so a reading
-     * taken there is not a time. It is not a case that leaves a live watchdog
-     * with a frozen clock - a command can only be submitted on a running
-     * controller (xhciCommandSubmitEx), and the transition that stops one
-     * runs through XhciControllerBeginQuiesce, which invalidates the outstanding
-     * command and moves the generation on.
-     */
+    /* Software RUNNING is necessary for an advancing MFINDEX.
+     * The command age callers separately check admission, and the
+     * health poll can use this clock for its other detectors. */
     if (ext->HcInfoStatus != XHCI_HC_OK || ext->ControllerFailed ||
         (ext->Flags & (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) !=
             (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) {
@@ -4506,6 +4499,9 @@ static ULONG xhciRecoverOnce(PXHCI_EXTENSION ext)
     XhciControllerLockRelease(ext, oldIrql);
     XhciSlotDeferredWorkForced(ext, XHCI_ARM_DEFER);
 
+#if defined(XHCI_FLAVOUR_QEMU)
+    XhciTimerMuteWatchdog(&XhciCoreFromExt(ext)->Timers, 0);
+#endif
     ext->InitBelowPassive = 1;
     status = XhciInitController(ext, NULL);
     ext->InitBelowPassive = 0;

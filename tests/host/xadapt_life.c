@@ -637,11 +637,13 @@ ULONG LifeHaltOnClear;
 ULONG LifeResetCompletes;
 MPSTATUS LifeResumeAnswer;
 ULONG LifeResumeReinit;
+ULONG LifeResumeCsc;
 ULONG LifeResumeRestore;
 ULONG LifeShutAttempted;
 ULONG LifeSeq;
 ULONG LifeCmdWrites;
 ULONG LifeCmdLast;
+ULONG LifeCmdHalted;
 int LifeCmdCtx;
 ULONG LifeImanWrites;
 ULONG LifeImanLast;
@@ -685,7 +687,7 @@ static void LifeReset2(void)
     LifeResetCompletes = 1;
     LifeResumeAnswer = MP_STATUS_SUCCESS;
     LifeResumeReinit = 0;
-    LifeResumeRestore = 0;
+    LifeResumeRestore = LifeResumeCsc = 0;
     LifeShutAttempted = 0;
     LifeSeq = 0;
     LifeCmdWrites = 0;
@@ -746,6 +748,7 @@ VOID XhciWriteOp(PXHCI_EXTENSION ext, ULONG opOffset, ULONG value)
     }
     LifeCmdWrites++;
     LifeCmdLast = value;
+    LifeCmdHalted = ext->CommandHalted;
     LifeCmdCtx = FhContext();
     LifeCmdHeld = (ULONG)FhCtlHeld();
     LifeUsbCmd = value;
@@ -882,6 +885,18 @@ MPSTATUS XhciResumeController(PXHCI_EXTENSION ext)
         ext->Quirk.Restores++;
     }
     return MP_STATUS_SUCCESS;
+}
+
+/* Context: powered work, serialized by the power gate. */
+ULONG XhciPortIsManaged(const XHCI_PORT_MAP *map, ULONG port)
+{ return port && port <= map->PortCount; }
+
+/* Context: powered work, serialized by the power gate. */
+ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
+{
+    (void)ext;
+    return XHCI_PORTSC_CCS | XHCI_PORTSC_PED |
+           (port == LifeResumeCsc ? XHCI_PORTSC_CSC : 0);
 }
 
 VOID HcdEnumLeftRestored(PXHCI_CORE hc)

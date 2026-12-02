@@ -84,7 +84,7 @@ typedef struct _XHCI_BOT_CAP {
     ULONG LastLbaLo;
     ULONG LastLbaHi;
     ULONG BlockLength;
-} XHCI_BOT_CAP;
+} XHCI_BOT_CAP, *PXHCI_BOT_CAP;
 
 typedef struct _XHCI_BOT {
     ULONG State;                /* XHCI_BOT_* */
@@ -208,9 +208,7 @@ ULONG XhciBotParseCapacity(const UCHAR *bytes, ULONG usable, ULONG sixteen,
 VOID XhciBotBuildCbw(UCHAR *cbw, ULONG tag, ULONG dataLength, ULONG dirIn,
                      const UCHAR *cdb, ULONG cdbLength);
 
-/* The medium check's comparison: 1 when `now` matches the class driver's
- * own `recorded` answer (the same size, or no medium both times); 0 when
- * either is NONE or they differ. */
+/* Context: any. Compare the sampled capacities, including no medium. */
 ULONG XhciBotSameMedium(const XHCI_BOT_CAP *recorded,
                         const XHCI_BOT_CAP *now);
 
@@ -222,14 +220,31 @@ ULONG XhciBotSameMedium(const XHCI_BOT_CAP *recorded,
 #define XHCI_BOT_TUR_NO_MEDIUM   3UL  /* medium not present */
 ULONG XhciBotTurSense(ULONG key, ULONG asc, ULONG ascq);
 
-/* RdcUsbResumeKeepBot's bits, and its value when none is set: after a
- * hibernation on Windows 2000 (`isW2k`: WDM 1.10 and not 1.20),
- * nothing on any other Windows. The INFs write no value, so this is the
- * default an install runs with. */
+/* RdcUsbResumeKeepBot sleep-class mask. */
 #define XHCI_BOT_KEEP_HIBERNATE  1UL
 #define XHCI_BOT_KEEP_STANDBY    2UL
 #define XHCI_BOT_KEEP_MASK       3UL
-/* Context: any. */
-ULONG XhciBotKeepDefault(ULONG isW2k);
+/* Host policy for an absent or mistyped value. */
+#define XHCI_BOT_POLICY_OFF       0UL
+#define XHCI_BOT_POLICY_2000      1UL
+#define XHCI_BOT_POLICY_XP_TO_10  2UL
+/* Context: any; pure host-policy lookup. */
+ULONG XhciBotKeepDefault(ULONG policy);
+
+/* Context: any; pure CRC over a validated block of at most 4096 bytes. */
+ULONG XhciBotBlockCrc(const UCHAR *block, ULONG length);
+
+#define XHCI_BOT_ID_USB  1UL
+#define XHCI_BOT_ID_80H  2UL
+#define XHCI_BOT_ID_83H  3UL
+#define XHCI_BOT_ID_BYTES 255UL
+typedef struct _XHCI_BOT_ID {
+    XHCI_BOT_CAP Cap;
+    ULONG Crc;
+    ULONG Rmb;
+    ULONG Source;
+    ULONG Length;
+    UCHAR Serial[XHCI_BOT_ID_BYTES];
+} XHCI_BOT_ID, *PXHCI_BOT_ID;
 
 #endif /* XHCI_BOT_H */

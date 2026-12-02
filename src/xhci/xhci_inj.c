@@ -31,6 +31,11 @@ ULONG XhciInjTake(PXHCI_INJ_TRIGGER t, ULONG found, ULONG value)
     t->Seen = 1;
     t->Seq = seq;
     fault = XHCI_INJ_GET_FAULT(value);
+#if defined(XHCI_FLAVOUR_QEMU)
+    if (fault == XHCI_INJ_CMD_TIMER_MUTE) {
+        return XHCI_INJ_TAKE_FIRE;
+    }
+#endif
     if ((fault >= XHCI_INJ_LOST_IRQ && fault <= XHCI_INJ_LAST_BUILT) ||
         fault == XHCI_INJ_QUERY_STOP ||
         (fault >= XHCI_INJ_RETRY_FIRST && fault <= XHCI_INJ_RETRY_LAST) ||
@@ -226,6 +231,11 @@ ULONG XhciInjPciCommand(const XHCI_INJ_REGS *r, ULONG command)
 
 ULONG XhciInjNeedsLive(ULONG fault)
 {
+#if defined(XHCI_FLAVOUR_QEMU)
+    if (fault == XHCI_INJ_CMD_TIMER_MUTE) {
+        return 1;
+    }
+#endif
     return ((fault >= XHCI_INJ_LOST_IRQ && fault <= XHCI_INJ_LAST_BUILT &&
              fault != XHCI_INJ_OC_RELEASE) ||
             fault == XHCI_INJ_QUERY_STOP) ? 1UL : 0UL;

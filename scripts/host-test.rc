@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Use the numeric RT_MANIFEST type for the MSVC 6 resource compiler. */
+1 24 "host-test.manifest"

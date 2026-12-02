@@ -452,6 +452,27 @@ static void unplug(LP *lp)
 
 /* ------------------------------------------------------------------------ */
 
+static ULONG xdBootMs(PVOID context)
+{
+    return context == &g_fab ? 0x200000UL : 0;
+}
+
+static void test_boot_clock(void)
+{
+    const TBT_XDP_PEER *peer;
+
+    TbtXdpTestResetGenerations();
+    setup(1, 1);
+    g_fab.Host.BootMs = xdBootMs;
+    TbtU4NetWanted(&g_cm, TRUE, 7);
+    plug(&g_lp[0], 0x00008822UL, 1);
+    pump(10);
+    peer = TbtU4Peer(&g_cm, 1);
+    CHECK(peer != NULL && peer->LocalGeneration >= 0x5A5C0000UL,
+          "software CM seeds the peer from the host boot clock");
+    TbtXdpTestResetGenerations();
+}
+
 /* RdcUsbCmNet 0: the port stays UNSUPPORTED as before
  * the feature, nothing is sent, and the peer's requests go unanswered. */
 static void test_off(void)
@@ -1266,6 +1287,7 @@ static void test_flood(void)
 
 int main(void)
 {
+    RUN_VEC(test_boot_clock);
     RUN_VEC(test_off);
     RUN_VEC(test_low_bonded_service);
     RUN_VEC(test_credit_clamp);

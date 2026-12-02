@@ -56,11 +56,11 @@ void XhciBotValues(XHCI_CORE *core, RDCU_U32 enabled,
 #define HCD_BOT_POLL_MS         5UL
 #define HCD_BOT_ATTENTIONS      4UL
 
-/* Where the check's three phases sit in the controller scratch's control
- * area, which no control transfer uses while the thread runs the check. */
-#define HCD_BOT_AT_CBW          0UL
-#define HCD_BOT_AT_DATA         512UL
-#define HCD_BOT_AT_CSW          1024UL
+/* Keep the wrappers clear of the full data slice and the hub reports. */
+#define HCD_BOT_AT_DATA         0UL
+#define HCD_BOT_AT_CBW          HCD_SCRATCH_BOT_TAIL
+#define HCD_BOT_AT_CSW          (HCD_SCRATCH_BOT_TAIL + 32UL)
+#define HCD_BOT_XFER_STALL      2UL
 
 /* The bus's own CBW tags: a range of its own, though the device only echoes
  * them back and the class driver never sees one. */
@@ -74,6 +74,7 @@ void XhciBotValues(XHCI_CORE *core, RDCU_U32 enabled,
  * tick); the larger is the time spent. */
 typedef struct _HCD_BOT_BUDGET {
     ULONG Start;                /* HcdTolNow at its start */
+    ULONG ClockStart;
     ULONG Slept;                /* milliseconds of sleep counted */
     ULONG Limit;
 } HCD_BOT_BUDGET, *PHCD_BOT_BUDGET;
@@ -84,40 +85,64 @@ static VOID hcdBotBudgetStart(PXHCI_CORE hc, PHCD_BOT_BUDGET b,
                               ULONG limit)
 {
     b->Start = HcdTolNow(hc->Host);
+    b->ClockStart = RdcuSvcClockMs();
     b->Slept = 0;
     b->Limit = limit;
 }
 
-/* Whether the budget is spent, by either clock. Context: work; takes no lock
- * and needs none held. */
-static ULONG hcdBotBudgetSpent(PXHCI_CORE hc, const HCD_BOT_BUDGET *b)
+/* Context: powered work; no locks held. Use the probe clocks. */
+static ULONG hcdBotBudgetLeft(PXHCI_CORE hc, const HCD_BOT_BUDGET *b)
 {
     ULONG ticks;
-    ULONG clock;
+    ULONG elapsed;
 
     ticks = HcdTolNow(hc->Host) - b->Start;
-    clock = ticks < (b->Limit / 100UL) + 1UL ? ticks * 100UL : b->Limit;
-    return (clock > b->Slept ? clock : b->Slept) >= b->Limit ? 1UL : 0UL;
+    if (ticks > b->Limit / 100UL) {
+        return 0;
+    }
+    elapsed = ticks * 100UL;
+    ticks = RdcuSvcClockMs() - b->ClockStart;
+    if (elapsed < ticks) {
+        elapsed = ticks;
+    }
+    if (elapsed < b->Slept) {
+        elapsed = b->Slept;
+    }
+    return elapsed < b->Limit ? b->Limit - elapsed : 0;
 }
 
-/* Context: work; no lock held; may sleep. A cancelled minimum is not
-   counted as elapsed. Counted sleeps saturate even with a stalled clock. */
+/* Context: powered work; no locks held. */
+static ULONG hcdBotBudgetSpent(PXHCI_CORE hc, const HCD_BOT_BUDGET *b)
+{
+    return !hcdBotBudgetLeft(hc, b);
+}
+
+/* Context: work; no lock held; may sleep. Count elapsed sleeps even
+ * when the host's clocks are stalled. */
 static ULONG hcdBotSleep(PXHCI_CORE hc, ULONG ms, PHCD_BOT_BUDGET a,
                          PHCD_BOT_BUDGET b, PHCD_BOT_BUDGET c)
 {
     PHCD_BOT_BUDGET budgets[3];
     ULONG i;
-    if (RdcuSvcSleep((RDCU_HOST *)hc->Host, ms) != RDCU_WAIT_ELAPSED) {
-        return 0;
-    }
-    budgets[0] = a; budgets[1] = b; budgets[2] = c;
+    ULONG left;
+
+    budgets[0] = a;
+    budgets[1] = b;
+    budgets[2] = c;
     for (i = 0; i < 3; i++) {
         if (budgets[i] != NULL) {
-            if (ms >= budgets[i]->Limit - budgets[i]->Slept) {
-                budgets[i]->Slept = budgets[i]->Limit;
-            } else {
-                budgets[i]->Slept += ms;
+            left = hcdBotBudgetLeft(hc, budgets[i]);
+            if (ms > left) {
+                ms = left;
             }
+        }
+    }
+    if (!ms || RdcuSvcSleep((RDCU_HOST *)hc->Host, ms) != RDCU_WAIT_ELAPSED) {
+        return 0;
+    }
+    for (i = 0; i < 3; i++) {
+        if (budgets[i] != NULL) {
+            budgets[i]->Slept += ms;
         }
     }
     return 1;
@@ -407,29 +432,34 @@ ULONG XhciBotFlags(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     return flags;
 }
 
-/* Context: deferred/work; no lock held; takes controller lock, never waits. */
+/* Context: work or deferred; controller lock held; never waits. */
+static ULONG hcdBotIdleLocked(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    return dev->BotShape && XhciBotKeepable(&dev->Bot) &&
+           !dev->Gone && !HCD_DEV_FROZEN(dev) && !dev->BotXferArmed &&
+           HcdIoDeviceIdleLocked(dev) && XhciCfgQueueIdleLocked(dev) &&
+           RdcuSvcDevRequestsIdle((RDCU_HOST *)hc->Host, RdcuXhciDevHandle(dev)) &&
+           !xhciBotPortCycleLocked(hc, dev);
+}
+
+/* Context: powered work, no lock held; takes the controller lock. One
+ * successful admission consumes the snapshot for the current sleep. */
 ULONG XhciBotLatch(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     RDCU_TOKEN token;
     ULONG ok;
 
     token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
-    ok = dev->BotShape && XhciBotKeepable(&dev->Bot) &&
-         HcdIoDeviceIdleLocked(dev) &&
-         XhciCfgQueueIdleLocked(dev) &&
-         RdcuSvcDevRequestsIdle((RDCU_HOST *)hc->Host, RdcuXhciDevHandle(dev)) &&
-         !xhciBotPortCycleLocked(hc, dev);
+    ok = dev->BotFenced && dev->BotLatch && !dev->BotKeeping && !dev->BotProbeFault &&
+         dev->BotCaptureGen == hc->BotSleepGen && dev->BotRecorded.Source &&
+         dev->Location > 0 && dev->Location <= XHCI_MAX_ROOT_PORTS &&
+         hc->Ports[dev->Location - 1].Device == dev &&
+         hc->Ports[dev->Location - 1].ConnectGen == dev->BotCaptureConnect &&
+         hcdBotIdleLocked(hc, dev);
     if (ok) {
-        dev->BotLatch = 1;
         dev->BotKeeping = 1;
-        dev->BotRecorded = dev->Bot.Cap;
     }
     RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
-    XHCI_DBG_VALUE("hcd: bot keep, latch/state/why",
-                   (ok << 24) | (dev->Bot.State << 16) | dev->Bot.LastUnknown);
-    XHCI_DBG_VALUE("hcd: bot keep, recorded kind/last LBA",
-                   (dev->BotRecorded.Kind << 28) |
-                       (dev->BotRecorded.LastLbaLo & 0x0FFFFFFFUL));
     return ok;
 }
 
@@ -438,13 +468,11 @@ ULONG XhciBotLatch(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
  * `length` bytes at `at` in the scratch, published under the controller
  * lock as the hub's status read is (hcd_hub.c), its completion routed to
  * BotXfer's flags (XhciBotXferRetired) and awaited, polled, within
- * HCD_BOT_XFER_MS. A timeout leaves the TD possibly still able to write
- * the scratch: as an EP0 timeout does, the scratch is tainted and the
- * controller's reset requested, which takes every slot. Returns 1 on
- * success, *moved the bytes moved. Work sequence only, powered. IRQL:
- * PASSIVE_LEVEL (it sleeps between polls); no lock held by the caller, the
- * controller lock taken and let go around each read or write of the
- * device's flags and never across a sleep.
+ * HCD_BOT_XFER_MS. A timed-out TD may still write to scratch. Capture
+ * quarantines scratch under this slot until departure or HCRST. Wake
+ * follows the ordinary reset path. Returns success, a retired STALL
+ * or failure, with bytes moved on retirement. Context: powered work;
+ * may sleep. Takes short controller holds outside waits.
  */
 static ULONG hcdBotXfer(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                         PHCD_PIPE pipe, ULONG at, ULONG length, ULONG in,
@@ -462,8 +490,11 @@ static ULONG hcdBotXfer(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG i;
 
     *moved = 0;
-    if (at > HCD_SCRATCH_CONTROL_BYTES || length > HCD_SCRATCH_CONTROL_BYTES - at ||
-        hc->ScratchPa > 0xFFFFFFFFUL - at) {
+    if (!length ||
+        !((at == HCD_BOT_AT_DATA && length <= HCD_SCRATCH_CONTROL_BYTES) ||
+          (at == HCD_BOT_AT_CBW && length == XHCI_BOT_CBW_BYTES) ||
+          (at == HCD_BOT_AT_CSW && length == XHCI_BOT_CSW_BYTES)) ||
+        hc->ScratchPa > 0xFFFFFFFFUL - at - (length - 1UL)) {
         return 0;
     }
     b = (PUCHAR)&sg;
@@ -494,13 +525,17 @@ static ULONG hcdBotXfer(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
     /* Task 50.30 step 3: nothing is published for a frozen device. */
     if (!dev->Gone && !pipe->Closed && !pipe->Halted && !dev->BotXferArmed &&
-        !HCD_DEV_FROZEN(dev)) {
+        !HCD_DEV_FROZEN(dev) &&
+        (!dev->BotFenced || dev->BotLatch || dev->BotProbeFault)) {
         dev->BotXferDone = 0;
         answer = XhciXferSubmitNormal(pipe->Queue, pipe->Ring, &nreq, in,
                                       &dev->BotXfer, dev, trbs,
                                       XHCI_XFER_MAX_CONTROL_TRBS);
         if (answer == XHCI_XFER_OK) {
             dev->BotXferArmed = 1;
+            if (at == HCD_BOT_AT_CBW) {
+                dev->BotProbeFault = 1;
+            }
             XhciWriteDoorbell(&hc->Hc, dev->SlotId, pipe->Dci);
         }
     }
@@ -524,8 +559,12 @@ static ULONG hcdBotXfer(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         }
     }
     if (!done) {
-        hc->ScratchTainted = 1;
-        HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_BOT_XFER, dev->SlotId, 0, 0);
+        if (dev->BotCapturing) {
+            hc->ScratchHeld = dev->SlotId;
+        } else {
+            hc->ScratchTainted = 1;
+            HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_BOT_XFER, dev->SlotId, 0, 0);
+        }
         XhciLogNote(&hc->Hc, "bot.check.timeout", (dev->SlotId << 8) | pipe->Dci);
         return 0;
     }
@@ -537,17 +576,79 @@ static ULONG hcdBotXfer(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     if (*moved > length) {
         *moved = length;
     }
-    return usbd == XHCI_USBD_STATUS_SUCCESS;
+    if (done && !hcdBotBudgetSpent(hc, cmd) &&
+        !hcdBotBudgetSpent(hc, check) &&
+        (extra == NULL || !hcdBotBudgetSpent(hc, extra))) {
+        if (usbd == XHCI_USBD_STATUS_STALL_PID) {
+            return HCD_BOT_XFER_STALL;
+        }
+        return usbd == XHCI_USBD_STATUS_SUCCESS;
+    }
+    return 0;
 }
 
-/*
- * One command of the medium check: its CBW, its data IN (at most
- * XHCI_BOT_STASH_BYTES) and its CSW, each validated by the machine's
- * parsers; any STALL or failure fails the command. Returns 1 with the CSW's
- * status and the data's usable length (section 5.3.3). Work sequence only. IRQL:
- * PASSIVE_LEVEL; no lock held by the caller, none taken here (hcdBotXfer
- * takes the controller lock briefly).
- */
+/* Context: powered work; no locks held. Bound EP0 and endpoint recovery
+ * commands by the same absolute probe deadlines as the bulk transfers. */
+static ULONG hcdBotTimeLeft(PXHCI_CORE hc, PHCD_BOT_BUDGET cmd,
+                            PHCD_BOT_BUDGET check, PHCD_BOT_BUDGET extra)
+{
+    ULONG limit;
+    ULONG left;
+
+    limit = hcdBotBudgetLeft(hc, check);
+    left = hcdBotBudgetLeft(hc, cmd);
+    if (left < limit) {
+        limit = left;
+    }
+    if (extra != NULL) {
+        left = hcdBotBudgetLeft(hc, extra);
+        if (left < limit) {
+            limit = left;
+        }
+    }
+    return limit;
+}
+
+/* Context: powered work with client admission fenced; no locks held.
+ * BOT 5.3.2 and 5.3.3 require a data halt cleared before reading the CSW
+ * and allow one retry of a stalled CSW. xHCI 4.6.8 and 4.6.10 restart
+ * the halted endpoint at the software dequeue after the retired TD. */
+static ULONG hcdBotClearStall(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe,
+                              PHCD_BOT_BUDGET cmd, PHCD_BOT_BUDGET check,
+                              PHCD_BOT_BUDGET extra)
+{
+    XHCI_TRB trb;
+    RDCU_TOKEN token;
+    ULONG bytes;
+    ULONG pa;
+    ULONG dcs;
+    ULONG limit;
+
+    limit = hcdBotTimeLeft(hc, cmd, check, extra);
+    if (HcdBotProbeControl(hc, dev, 0x02, 1, 0, (USHORT)pipe->EndpointAddress,
+                           0, limit, &bytes) != HCD_CTL_DONE ||
+        XhciTrbResetEndpoint(&trb, dev->SlotId, pipe->Dci, 0) != XHCI_RING_OK ||
+        !HcdBotProbeCommand(hc, &trb, hcdBotTimeLeft(hc, cmd, check, extra))) {
+        return 0;
+    }
+    token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
+    pa = XhciRingDequeuePA(pipe->Ring);
+    dcs = XhciRingDequeueCycle(pipe->Ring);
+    RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
+    if (XhciTrbSetTrDequeue(&trb, dev->SlotId, pipe->Dci, pa, dcs) != XHCI_RING_OK ||
+        !HcdBotProbeCommand(hc, &trb, hcdBotTimeLeft(hc, cmd, check, extra))) {
+        return 0;
+    }
+    token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
+    pipe->Halted = 0;
+    pipe->SeqUsed = 0;
+    RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
+    return 1;
+}
+
+/* Context: powered work, no locks held; may wait. BOT 5.3 owns the
+ * transport from CBW publication through validated CSW. An interrupted
+ * sequence after publication leaves the device fenced for departure. */
 static ULONG hcdBotCommand(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                            const UCHAR *cdb, ULONG cdbLength,
                            ULONG dataLength, PHCD_BOT_BUDGET check,
@@ -562,161 +663,458 @@ static ULONG hcdBotCommand(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG data;
     ULONG residue;
     ULONG tag;
+    ULONG answer;
 
     s = (PUCHAR)hc->ScratchVa;
     pin = dev->Pipes[dev->BotDciIn];
     pout = dev->Pipes[dev->BotDciOut];
     if (s == NULL || pin == NULL || pout == NULL ||
-        dataLength > XHCI_BOT_STASH_BYTES) {
+        dataLength > HCD_SCRATCH_CONTROL_BYTES ||
+        hcdBotBudgetSpent(hc, check) ||
+        (extra != NULL && hcdBotBudgetSpent(hc, extra))) {
         return 0;
     }
     hcdBotBudgetStart(hc, &cmd, HCD_BOT_XFER_MS);
     tag = HCD_BOT_TAG_BASE | (++hc->BotTag & 0xFFFFUL);
     XhciBotBuildCbw(s + HCD_BOT_AT_CBW, tag, dataLength, dataLength != 0,
                     cdb, cdbLength);
-    if (!hcdBotXfer(hc, dev, pout, HCD_BOT_AT_CBW, XHCI_BOT_CBW_BYTES, 0,
-                    &cmd, check, extra, &moved) ||
-        moved != XHCI_BOT_CBW_BYTES) {
+    answer = hcdBotXfer(hc, dev, pout, HCD_BOT_AT_CBW, XHCI_BOT_CBW_BYTES, 0,
+                       &cmd, check, extra, &moved);
+    if (answer != 1 || moved != XHCI_BOT_CBW_BYTES) {
+        if (answer == HCD_BOT_XFER_STALL) {
+            (VOID)hcdBotClearStall(hc, dev, pout, &cmd, check, extra);
+        }
         return 0;
     }
     data = 0;
     if (dataLength != 0) {
-        if (!hcdBotXfer(hc, dev, pin, HCD_BOT_AT_DATA, dataLength, 1,
-                        &cmd, check, extra, &data)) {
+        answer = hcdBotXfer(hc, dev, pin, HCD_BOT_AT_DATA, dataLength, 1,
+                           &cmd, check, extra, &data);
+        if (answer == HCD_BOT_XFER_STALL) {
+            answer = hcdBotClearStall(hc, dev, pin, &cmd, check, extra);
+        }
+        if (answer != 1) {
             return 0;
         }
     }
-    if (!hcdBotXfer(hc, dev, pin, HCD_BOT_AT_CSW, XHCI_BOT_CSW_BYTES, 1,
-                    &cmd, check, extra, &moved) ||
+    answer = hcdBotXfer(hc, dev, pin, HCD_BOT_AT_CSW, XHCI_BOT_CSW_BYTES, 1,
+                       &cmd, check, extra, &moved);
+    if (answer == HCD_BOT_XFER_STALL &&
+        hcdBotClearStall(hc, dev, pin, &cmd, check, extra)) {
+        answer = hcdBotXfer(hc, dev, pin, HCD_BOT_AT_CSW, XHCI_BOT_CSW_BYTES, 1,
+                           &cmd, check, extra, &moved);
+    }
+    if (answer != 1 ||
         !XhciBotParseCsw(s + HCD_BOT_AT_CSW, moved, tag, dataLength, status,
-                         &residue) ||
-        *status == 2) {
+                         &residue) || *status == 2) {
         return 0;
     }
+    dev->BotProbeFault = 0;
     *usable = XhciBotUsable(data, dataLength, residue);
     return 1;
 }
 
-/*
- * The bounded medium check, the class driver fenced by the latch: TEST UNIT READY,
- * REQUEST SENSE on its CHECK CONDITION (only the reset's attention read
- * past, up to four times; becoming ready retried every 500 ms within 10 s;
- * medium not present the no-medium answer; anything else fails), then READ
- * CAPACITY (10), and (16) when (10) reports the largest LBA; the answer
- * compared with the class driver's own last one, recorded at the decision.
- * Returns 1 for the same medium. Work sequence only, powered. Context: work
- * (it sleeps); no lock held by the caller, none taken here (the commands
- * take the controller lock briefly).
- */
-static ULONG hcdBotMediumCheck(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
-{
-    UCHAR cdb[16];
-    XHCI_BOT_CAP now;
-    HCD_BOT_BUDGET check;
-    HCD_BOT_BUDGET ready;
-    PUCHAR s;
-    ULONG attentions;
-    ULONG becoming;
-    ULONG status;
-    ULONG usable;
-    ULONG key;
-    ULONG asc;
-    ULONG ascq;
-    ULONG verdict;
-    ULONG i;
+#define HCD_BOT_PROBE_FAILED  0UL
+#define HCD_BOT_PROBE_DONE    1UL
+#define HCD_BOT_PROBE_SENSE   2UL
 
-    s = (PUCHAR)hc->ScratchVa;
-    if (s == NULL || hc->ScratchHeld != 0 || hc->ScratchTainted ||
-        dev->BotRecorded.Kind == XHCI_BOT_CAP_NONE) {
-        XHCI_DBG_VALUE("hcd: bot check, not begun, kind",
-                       dev->BotRecorded.Kind);
-        return 0;
-    }
-    now.Kind = XHCI_BOT_CAP_NONE;
-    attentions = 0;
-    becoming = 0;
-    hcdBotBudgetStart(hc, &check, HCD_BOT_CHECK_MS);
-    for (;;) {
-        if (hcdBotBudgetSpent(hc, &check) ||
-            (becoming && hcdBotBudgetSpent(hc, &ready))) {
-            return 0;
+typedef struct _HCD_BOT_SENSE {
+    ULONG Key;
+    ULONG Asc;
+    ULONG Ascq;
+} HCD_BOT_SENSE;
+
+/* Context: powered work, no locks held; may wait. A failed command's
+ * sense belongs to that command. Only reset attention may be retried. */
+static ULONG hcdBotProbe(PXHCI_CORE hc, PHCD_USB_DEVICE dev, const UCHAR *cdb,
+                         ULONG cdbLength, ULONG length, PHCD_BOT_BUDGET check,
+                         PHCD_BOT_BUDGET extra, PULONG bytes,
+                         HCD_BOT_SENSE *sense)
+{
+    static const UCHAR requestSense[6] = {XHCI_BOT_OP_REQUEST_SENSE, 0, 0, 0, 18, 0};
+    ULONG attempt;
+    ULONG status;
+
+    for (attempt = 0; attempt <= HCD_BOT_ATTENTIONS; attempt++) {
+        if (hcdBotBudgetSpent(hc, check) ||
+            (extra != NULL && hcdBotBudgetSpent(hc, extra))) {
+            return HCD_BOT_PROBE_FAILED;
         }
-        for (i = 0; i < sizeof(cdb); i++) {
-            cdb[i] = 0;
-        }
-        cdb[0] = (UCHAR)XHCI_BOT_OP_TEST_UNIT_READY;
-        if (!hcdBotCommand(hc, dev, cdb, 6, 0, &check,
-                           becoming ? &ready : NULL, &status, &usable)) {
-            return 0;
-        }
-        if (becoming && hcdBotBudgetSpent(hc, &ready)) {
-            /* Ready, or not, only past the retries' bound: not kept. */
-            return 0;
+        if (!hcdBotCommand(hc, dev, cdb, cdbLength, length, check, extra,
+                           &status, bytes)) {
+            return HCD_BOT_PROBE_FAILED;
         }
         if (status == 0) {
+            return HCD_BOT_PROBE_DONE;
+        }
+        if (!hcdBotCommand(hc, dev, requestSense, sizeof(requestSense), 18,
+                           check, extra, &status, bytes)) {
+            return HCD_BOT_PROBE_FAILED;
+        }
+        if (status != 0 ||
+            !XhciBotParseSense((PUCHAR)hc->ScratchVa, *bytes, &sense->Key,
+                               &sense->Asc, &sense->Ascq)) {
+            return HCD_BOT_PROBE_FAILED;
+        }
+        if (sense->Key != 6 || sense->Asc != 0x29) {
             break;
         }
-        cdb[0] = (UCHAR)XHCI_BOT_OP_REQUEST_SENSE;
-        cdb[4] = 18;
-        if (!hcdBotCommand(hc, dev, cdb, 6, 18, &check,
-                           becoming ? &ready : NULL, &status, &usable) ||
-            status != 0 ||
-            !XhciBotParseSense(s + HCD_BOT_AT_DATA, usable, &key, &asc,
-                               &ascq)) {
+    }
+    if (sense->Key == 2 && sense->Asc == 4 && sense->Ascq != 1) {
+        dev->BotCaptureWhy = XHCI_RKEEP_WHY_BOT_STOPPED;
+    }
+    return HCD_BOT_PROBE_SENSE;
+}
+
+/* Context: powered work, no locks held. Main and becoming-ready deadlines
+ * apply to every command including REQUEST SENSE. */
+static ULONG hcdBotReady(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                         PHCD_BOT_BUDGET check, PXHCI_BOT_CAP cap)
+{
+    static const UCHAR tur[6] = {XHCI_BOT_OP_TEST_UNIT_READY, 0, 0, 0, 0, 0};
+    HCD_BOT_BUDGET ready;
+    PHCD_BOT_BUDGET extra;
+    HCD_BOT_SENSE sense;
+    ULONG answer;
+    ULONG bytes;
+
+    extra = NULL;
+    for (;;) {
+        answer = hcdBotProbe(hc, dev, tur, sizeof(tur), 0, check,
+                             extra, &bytes, &sense);
+        if (answer == HCD_BOT_PROBE_DONE) {
+            return 1;
+        }
+        if (answer == HCD_BOT_PROBE_FAILED) {
             return 0;
         }
-        verdict = XhciBotTurSense(key, asc, ascq);
-        XHCI_DBG_VALUE("hcd: bot check, sense key/asc/ascq",
-                       (key << 16) | (asc << 8) | ascq);
-        if (verdict == XHCI_BOT_TUR_NO_MEDIUM) {
-            now.Kind = XHCI_BOT_CAP_NO_MEDIUM;
-            return XhciBotSameMedium(&dev->BotRecorded, &now);
+        switch (XhciBotTurSense(sense.Key, sense.Asc, sense.Ascq)) {
+        case XHCI_BOT_TUR_NO_MEDIUM:
+            cap->Kind = XHCI_BOT_CAP_NO_MEDIUM;
+            return 1;
+        case XHCI_BOT_TUR_BECOMING:
+            if (extra == NULL) {
+                hcdBotBudgetStart(hc, &ready, HCD_BOT_READY_MS);
+                extra = &ready;
+            }
+            if (!hcdBotSleep(hc, HCD_BOT_READY_STEP_MS, check, extra, NULL)) {
+                return 0;
+            }
+            break;
+        default:
+            return 0;
         }
-        if (verdict == XHCI_BOT_TUR_RETRY && attentions < HCD_BOT_ATTENTIONS) {
-            attentions++;
+    }
+}
+
+#define HCD_BOT_VPD_ALLOC 255UL
+
+/* Context: powered work, no locks held; may wait. SPC INQUIRY vital
+ * product data header gives the length after its four-byte header. */
+static ULONG hcdBotVpd(PXHCI_CORE hc, PHCD_USB_DEVICE dev, UCHAR page,
+                       PHCD_BOT_BUDGET check, PULONG length)
+{
+    UCHAR cdb[6] = {0x12, 1, 0, 0, HCD_BOT_VPD_ALLOC, 0};
+    HCD_BOT_SENSE sense;
+    PUCHAR s;
+    ULONG bytes;
+    ULONG answer;
+
+    cdb[2] = page;
+    *length = 0;
+    answer = hcdBotProbe(hc, dev, cdb, sizeof(cdb), HCD_BOT_VPD_ALLOC, check, NULL,
+                         &bytes, &sense);
+    if (answer == HCD_BOT_PROBE_SENSE && sense.Key == 5 &&
+        (sense.Asc == 0x20 || sense.Asc == 0x24)) {
+        return 1;
+    }
+    s = (PUCHAR)hc->ScratchVa;
+    if (answer != HCD_BOT_PROBE_DONE || bytes < 4 || s[1] != page) {
+        return 0;
+    }
+    *length = ((ULONG)s[2] << 8) | s[3];
+    if (page != 0 && bytes == HCD_BOT_VPD_ALLOC && *length > bytes - 4) {
+        /* A full bounded read can identify an oversized optional page,
+         * but it cannot provide serial bytes safe to compare. */
+        *length = 0;
+    }
+    return *length <= bytes - 4;
+}
+
+/* Context: powered work, no locks held; may wait. USB 2.0 9.6.7:
+ * read the full string in the language that returned the bus identity. */
+static ULONG hcdBotUsbSerial(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                             PHCD_BOT_BUDGET check, PXHCI_BOT_ID id)
+{
+    PUCHAR s;
+    ULONG bytes;
+    ULONG index;
+    ULONG outcome;
+    ULONG i;
+
+    index = dev->DeviceDesc[16];
+    if (!index || !dev->SerialLang) {
+        return 0;
+    }
+    s = (PUCHAR)hc->ScratchVa;
+    outcome = HcdBotProbeControl(hc, dev, 0x80, 6,
+               (USHORT)(0x0300 | index), (USHORT)dev->SerialLang,
+               XHCI_BOT_ID_BYTES, hcdBotBudgetLeft(hc, check), &bytes);
+    /* A retired STALL only makes this identity unavailable. The normal
+     * EP0 work will recover the halt if the slot survives. */
+    if (outcome != HCD_CTL_DONE || bytes < 4 || s[1] != 3 || s[0] < 4 ||
+        (s[0] & 1) || s[0] > bytes) {
+        return 0;
+    }
+    id->Length = s[0] - 2;
+    for (i = 0; i < id->Length; i++) {
+        id->Serial[i] = s[i + 2];
+    }
+    id->Source = XHCI_BOT_ID_USB;
+    return 1;
+}
+
+/* Context: powered work, no locks held; may wait. Pick the first
+ * usable serial source and copy it before scratch gets reused. */
+static ULONG hcdBotSerial(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                          PHCD_BOT_BUDGET check, PXHCI_BOT_ID id)
+{
+    static const UCHAR inquiry[6] = {0x12, 0, 0, 0, 36, 0};
+    HCD_BOT_SENSE sense;
+    PUCHAR data;
+    ULONG length;
+    ULONG pages;
+    ULONG spaces;
+    ULONG zeroes;
+    ULONG i;
+
+    data = (PUCHAR)hc->ScratchVa;
+    if (hcdBotProbe(hc, dev, inquiry, sizeof(inquiry), 36, check, NULL,
+                    &length, &sense) != HCD_BOT_PROBE_DONE ||
+        length < 5 || data[4] < 1) {
+        return 0;
+    }
+    id->Rmb = (data[1] & 0x80) != 0;
+    if (!hcdBotVpd(hc, dev, 0, check, &length)) {
+        return 0;
+    }
+    data += 4;
+    pages = 0;
+    for (i = 0; i < length; i++) {
+        if (data[i] == 0x80) {
+            pages |= 1;
+        } else if (data[i] == 0x83) {
+            pages |= 2;
+        }
+    }
+    if (pages & 1) {
+        if (!hcdBotVpd(hc, dev, 0x80, check, &length)) {
+            return 0;
+        }
+        spaces = zeroes = 0;
+        for (i = 0; i < length; i++) {
+            spaces += data[i] == ' ';
+            zeroes += data[i] == 0;
+        }
+        if (spaces != length && zeroes != length) {
+            id->Source = XHCI_BOT_ID_80H;
+            id->Length = length;
+        }
+    }
+    if (!id->Source && (pages & 2)) {
+        if (!hcdBotVpd(hc, dev, 0x83, check, &length)) {
+            return 0;
+        }
+        if (length) {
+            id->Source = XHCI_BOT_ID_83H;
+            id->Length = length;
+        }
+    }
+    if (!id->Source) {
+        return hcdBotUsbSerial(hc, dev, check, id);
+    }
+    for (i = 0; i < id->Length; i++) {
+        id->Serial[i] = data[i];
+    }
+    return 1;
+}
+
+/* Context: powered work, no locks held; may wait. SBC READ CAPACITY
+ * (10/16) and READ (10) sample the full logical block at LBA 0. */
+static ULONG hcdBotSample(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                          PHCD_BOT_BUDGET check, PXHCI_BOT_ID id)
+{
+    static const UCHAR cap10[10] = {XHCI_BOT_OP_READ_CAPACITY10};
+    static const UCHAR cap16[16] = {XHCI_BOT_OP_SERVICE_IN16,
+        XHCI_BOT_SA_READ_CAPACITY16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32};
+    static const UCHAR read0[10] = {0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+    HCD_BOT_SENSE sense;
+    PUCHAR s;
+    ULONG bytes;
+    ULONG block;
+
+    s = (PUCHAR)hc->ScratchVa;
+    id->Cap.Kind = XHCI_BOT_CAP_NONE;
+    id->Source = id->Length = id->Crc = 0;
+    if (s == NULL || hc->ScratchHeld || hc->ScratchTainted ||
+        !hcdBotReady(hc, dev, check, &id->Cap) ||
+        !hcdBotSerial(hc, dev, check, id)) {
+        return 0;
+    }
+    if (id->Cap.Kind == XHCI_BOT_CAP_NO_MEDIUM) {
+        return 1;
+    }
+    if (hcdBotProbe(hc, dev, cap10, sizeof(cap10), 8, check, NULL,
+                    &bytes, &sense) != HCD_BOT_PROBE_DONE ||
+        !XhciBotParseCapacity(s, bytes, 0, &id->Cap)) {
+        return 0;
+    }
+    if (id->Cap.LastLbaLo == 0xFFFFFFFFUL &&
+        (hcdBotProbe(hc, dev, cap16, sizeof(cap16), 32, check, NULL,
+                     &bytes, &sense) != HCD_BOT_PROBE_DONE ||
+         !XhciBotParseCapacity(s, bytes, 1, &id->Cap))) {
+        return 0;
+    }
+    block = id->Cap.BlockLength;
+    if (!block || block > HCD_SCRATCH_CONTROL_BYTES ||
+        hcdBotProbe(hc, dev, read0, sizeof(read0), block, check, NULL,
+                    &bytes, &sense) != HCD_BOT_PROBE_DONE || bytes != block) {
+        return 0;
+    }
+    id->Crc = XhciBotBlockCrc(s, block);
+    return 1;
+}
+
+/* Context: powered work, no locks held; may wait. The original sample
+ * belongs to this sleep and the wake probe cannot replace it. */
+static ULONG hcdBotMediumCheck(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    HCD_BOT_BUDGET check;
+    XHCI_BOT_ID now;
+    const XHCI_BOT_ID *was;
+    ULONG i;
+
+    was = &dev->BotRecorded;
+    hcdBotBudgetStart(hc, &check, HCD_BOT_CHECK_MS);
+    if (!was->Source || !hcdBotSample(hc, dev, &check, &now) ||
+        !XhciBotSameMedium(&was->Cap, &now.Cap) || was->Crc != now.Crc ||
+        was->Rmb != now.Rmb || was->Source != now.Source ||
+        was->Length != now.Length) {
+        return 0;
+    }
+    for (i = 0; i < was->Length; i++) {
+        if (was->Serial[i] != now.Serial[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Context: powered work, no locks held; may wait. A single deadline is
+ * consumed across all eligible root devices. Ordinary and probe transfers
+ * cannot share a queue between the latch and the wake decision. */
+VOID XhciBotCaptureSleep(PXHCI_CORE hc)
+{
+    HCD_BOT_BUDGET check;
+    PHCD_USB_DEVICE dev;
+    PHCD_PORT port;
+    XHCI_BOT_ID id = {{0, 0, 0, 0}, 0, 0, 0, 0, {0}};
+    RDCU_TOKEN token;
+    ULONG i;
+    ULONG dci;
+    ULONG good;
+
+    hc->BotSleepGen++;
+    for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {
+        dev = hc->Ports[i].Device;
+        if (dev != NULL) {
+            dev->BotCaptureWhy = XHCI_RKEEP_WHY_BOT_STATE;
+        }
+    }
+    if (!hc->ResumeKeepOn || !(hc->ResumeKeepBot & hc->BotSleepMask)) {
+        return;
+    }
+    hcdBotBudgetStart(hc, &check, HCD_BOT_CHECK_MS);
+    for (i = 0; i < XHCI_MAX_ROOT_PORTS && !hcdBotBudgetSpent(hc, &check); i++) {
+        port = &hc->Ports[i];
+        dev = port->Device;
+        if (dev == NULL || !dev->BotShape || !HcdEnumBotCaptureEligible(hc, port)) {
             continue;
         }
-        if (verdict == XHCI_BOT_TUR_BECOMING) {
-            if (!becoming) {
-                becoming = 1;
-                hcdBotBudgetStart(hc, &ready, HCD_BOT_READY_MS);
+        token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
+        if (dev->BotFenced || !hcdBotIdleLocked(hc, dev)) {
+            RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
+            continue;
+        }
+        dev->BotCaptureGen = hc->BotSleepGen;
+        dev->BotCaptureConnect = port->ConnectGen;
+        dev->BotRecorded.Source = 0;
+        dev->BotProbeFault = 0;
+        dev->BotCapturePaused = 1;
+        dev->BotFenced = dev->BotCapturing = dev->BotLatch = 1;
+        HcdIoPipePauseLocked(&dev->Ep0Pipe);
+        for (dci = 2; dci < 32; dci++) {
+            if (dev->Pipes[dci] != NULL) {
+                HcdIoPipePauseLocked(dev->Pipes[dci]);
             }
-            if (!hcdBotBudgetSpent(hc, &ready)) {
-                if (!hcdBotSleep(hc, HCD_BOT_READY_STEP_MS, &check, &ready, NULL)) {
-                    return 0;
-                }
-                continue;
-            }
         }
-        return 0;
-    }
-    for (i = 0; i < sizeof(cdb); i++) {
-        cdb[i] = 0;
-    }
-    cdb[0] = (UCHAR)XHCI_BOT_OP_READ_CAPACITY10;
-    if (!hcdBotCommand(hc, dev, cdb, 10, 8, &check, NULL, &status,
-                       &usable) ||
-        status != 0 ||
-        !XhciBotParseCapacity(s + HCD_BOT_AT_DATA, usable, 0, &now)) {
-        return 0;
-    }
-    if (now.LastLbaLo == 0xFFFFFFFFUL) {
-        for (i = 0; i < sizeof(cdb); i++) {
-            cdb[i] = 0;
+        RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
+        good = hcdBotSample(hc, dev, &check, &id);
+        token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
+        dev->BotCapturing = 0;
+        if (good && dev->BotLatch && hcdBotIdleLocked(hc, dev) &&
+            port->Device == dev && port->ConnectGen == dev->BotCaptureConnect) {
+            dev->BotRecorded = id;
         }
-        cdb[0] = (UCHAR)XHCI_BOT_OP_SERVICE_IN16;
-        cdb[1] = (UCHAR)XHCI_BOT_SA_READ_CAPACITY16;
-        cdb[13] = 32;
-        if (!hcdBotCommand(hc, dev, cdb, 16, 32, &check, NULL, &status,
-                           &usable) ||
-            status != 0 ||
-            !XhciBotParseCapacity(s + HCD_BOT_AT_DATA, usable, 1, &now)) {
-            return 0;
+        RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
+        if (dev->BotCaptureWhy == XHCI_RKEEP_WHY_BOT_STOPPED) {
+            XhciLogNote(&hc->Hc, "bot.capture.stopped", dev->Location);
         }
     }
-    XHCI_DBG_VALUE("hcd: bot check, capacity low/block",
-                   now.LastLbaLo);
-    return XhciBotSameMedium(&dev->BotRecorded, &now);
+}
+
+/* Context: work, controller lock held. Replay supplies its own pause. */
+VOID XhciBotReplayPauseLocked(PHCD_USB_DEVICE dev)
+{
+    ULONG dci;
+    PHCD_PIPE pipe;
+
+    if (!dev->BotCapturePaused) {
+        return;
+    }
+    dev->BotCapturePaused = 0;
+    for (dci = 1; dci < 32; dci++) {
+        pipe = dci == 1 ? &dev->Ep0Pipe : dev->Pipes[dci];
+        if (pipe != NULL) {
+            HcdIoPipeUnpauseLocked(pipe);
+        }
+    }
+}
+
+/* Context: work under the power gate, no locks held. Release only
+ * the pause owned by the sleep capture. */
+VOID XhciBotFinishSleep(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    RDCU_TOKEN token;
+    ULONG dci;
+    PHCD_PIPE pipe;
+
+    token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
+    if (!dev->BotFenced || dev->BotProbeFault) {
+        RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
+        return;
+    }
+    dev->BotFenced = 0;
+    dev->BotLatch = 0;
+    dev->BotRecorded.Source = 0;
+    XhciBotReplayPauseLocked(dev);
+    RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
+    for (dci = 1; dci < 32; dci++) {
+        pipe = dci == 1 ? &dev->Ep0Pipe : dev->Pipes[dci];
+        if (pipe != NULL) {
+            HcdIoPipeRelease(hc, pipe);
+        }
+    }
 }
 
 /*
@@ -749,7 +1147,7 @@ ULONG XhciBotReopen(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     unique = RdcuSvcSerialHold((RDCU_HOST *)hc->Host, RdcuXhciDevHandle(dev));
     ok = 0;
     token = RdcuSvcCtlLock((RDCU_HOST *)hc->Host);
-    if (unique && dev->BotLatch && !dev->BotXferArmed &&
+    if (unique && dev->BotLatch && !dev->BotProbeFault && !dev->BotXferArmed &&
         HcdIoDeviceIdleLocked(dev) &&
         XhciCfgQueueIdleLocked(dev) &&
         RdcuSvcDevRequestsIdle((RDCU_HOST *)hc->Host, RdcuXhciDevHandle(dev)) &&
@@ -765,6 +1163,10 @@ ULONG XhciBotReopen(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     }
     dev->BotLatch = 0;
     dev->BotKeeping = 0;
+    if (ok) {
+        dev->BotFenced = 0;
+    }
+    dev->BotRecorded.Source = 0;
     RdcuSvcCtlUnlock((RDCU_HOST *)hc->Host, token);
     RdcuSvcSerialUnhold((RDCU_HOST *)hc->Host);
     XhciLogNote(&hc->Hc, "bot.reopen", (dev->Location << 8) | ok);
@@ -792,6 +1194,7 @@ ULONG XhciBotRestore(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
         return 0;
     }
     same = hcdBotMediumCheck(hc, dev);
+    dev->BotRecorded.Source = 0;
     XhciLogNote(&hc->Hc, "bot.medium", (dev->Location << 8) | same);
     return same;
 }

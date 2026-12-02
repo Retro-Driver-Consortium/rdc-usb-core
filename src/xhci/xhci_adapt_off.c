@@ -188,10 +188,17 @@ ULONG hcdSysUnitsNow(VOID)
 
 /* ---- Way 4: the features off of the second part (question 1195) ------- */
 
-/* Work, no lock held or taken. The off host uses its short sleep. */
+/* Work, no lock held or taken. Keep the host's normal sleep and use
+ * short stalls only if cancelled. The contract clock can be coarser
+ * than the requested delay. */
 VOID HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
 {
-    (VOID)RdcuSvcSleep(host, ms);
+    if (RdcuSvcSleep(host, ms) == RDCU_WAIT_CANCELLED) {
+        while (ms != 0) {
+            RdcuSvcStall(1000);
+            ms--;
+        }
+    }
 }
 
 /*
@@ -268,7 +275,7 @@ void HcdCfgSelectSource(struct _HCD_CONTROLLER *hc,
  * repair, a device kept across a resume and across its link's recovery,
  * the flapping link's fallback, and the version floor at 0.96. The
  * Bulk-Only keep's default is that of every system but Windows 2000
- * (XhciBotKeepDefault(0)). The bus driver's own words (its wide map, its
+ * (XhciBotKeepDefault(XHCI_BOT_POLICY_OFF)). The bus driver's own words (its wide map, its
  * firmware tables, its URB policies) have no counterpart here. With no
  * root hub of the host's own, the start is told to enumerate the root
  * ports itself (RootPortsAtStart; design record 0075). Context: work; the
@@ -321,7 +328,7 @@ VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
         ext, (ULONG)start->Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value);
     core->StreamDeqRepair = 1;
     core->ResumeKeepOn = 1;
-    core->ResumeKeepBot = XhciBotKeepDefault(0);
+    core->ResumeKeepBot = XhciBotKeepDefault(XHCI_BOT_POLICY_OFF);
     core->LinkKeepOn = 1;
     core->SsFlapFallback = 1;
     ext->HciAccept096Value = 0xFFFFFFFFUL;

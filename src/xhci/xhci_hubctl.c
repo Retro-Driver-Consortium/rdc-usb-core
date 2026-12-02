@@ -1133,6 +1133,25 @@ static VOID hcdHubRearmLater(PHCD_HUB hub, PHCD_PORT q, ULONG n)
     hcdHubRearmTick(hub);
 }
 
+/* A timed-out reset remains eligible while it trains, but a replacement
+ * or a power loss ends the old send. Context: serialized work. */
+static ULONG hcdHubFlapState(PHCD_PORT q, ULONG status, ULONG change)
+{
+    ULONG state;
+
+    if ((status & XHCI_SSHUB_PORT_POWER) == 0 ||
+        (change & XHCI_SSHUB_C_PORT_CONNECTION) != 0 ||
+        XhciSsHubPortEmpty(status)) {
+        return XHCI_SSHUB_SEND_ENDED;
+    }
+    state = XhciSsHubSendState(status);
+    if (state != XHCI_SSHUB_SEND_DONE && q->HubSsDisableTraining &&
+        HcdSsHubTraining(status)) {
+        return XHCI_SSHUB_SEND_OWED;
+    }
+    return state;
+}
+
 /*
  * The given-up SuperSpeed hub ports whose wait has run out, put back to
  * RxDetect - SET_FEATURE(PORT_LINK_STATE) with RxDetect (5) in wIndex bits
@@ -1182,7 +1201,7 @@ static VOID hcdHubRearmPorts(PXHCI_CORE hc, PHCD_HUB hub)
         if (q->Device != NULL) {
             state = XHCI_SSHUB_SEND_ENDED;
         } else if (HcdHubPortStatus(hc, hub, n, &status, &change)) {
-            state = XhciSsHubSendState(status);
+            state = hcdHubFlapState(q, status, change);
         }
         if (state == XHCI_SSHUB_SEND_DONE) {
             /* The hub applied an earlier request whose completion failed:
@@ -1196,7 +1215,7 @@ static VOID hcdHubRearmPorts(PXHCI_CORE hc, PHCD_HUB hub)
              * device's budgets go with it, as HcdSsHubPortLook's empty
              * reading clears them, so the next device starts afresh even
              * when no empty reading came between. */
-            hub->DisablePorts &= ~(1UL << n);
+            HcdHubFlapCancel(hub, q, n);
             hcdHubPortGone(q);
             continue;
         }
@@ -1244,7 +1263,6 @@ static VOID hcdHubRearmPorts(PXHCI_CORE hc, PHCD_HUB hub)
  * that doubles with each give-up in a row. */
 ULONG HcdHubPortDisable(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
 {
-    PHCD_PORT q;
     ULONG ok;
     ULONG bytes;
     ULONG stalled;
@@ -1280,6 +1298,14 @@ static VOID hcdHubPortGone(PHCD_PORT q)
     q->Link.WarmResets = 0;
     q->Link.GaveUp = 0;
     XhciLinkFlapInit(&q->Flap);
+}
+
+/* Retire a superseded disable without affecting an accepted send's
+ * RxDetect re-arm. Context: serialized work. */
+VOID HcdHubFlapCancel(PHCD_HUB hub, PHCD_PORT q, ULONG n)
+{
+    hub->DisablePorts &= ~(1UL << n);
+    q->HubSsDisableTraining = 0;
     XhciLinkDisableInit(&q->HubSsDisable);
 }
 
@@ -1300,12 +1326,13 @@ static VOID hcdHubFlapOutcome(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
     ULONG answered;
     ULONG status;
     ULONG change;
+    ULONG state;
 
     status = 0;
     change = 0;
     switch (XhciLinkDisableOutcome(&q->HubSsDisable, ok)) {
     case XHCI_DISABLE_DONE:
-        hub->DisablePorts &= ~(1UL << n);
+        HcdHubFlapCancel(hub, q, n);
         hcdHubFlapNote(hc, hub, n, 2, q);
         break;
     case XHCI_DISABLE_RETRY:
@@ -1314,12 +1341,13 @@ static VOID hcdHubFlapOutcome(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
         hcdHubRearmTick(hub);
         break;
     default:
-        hub->DisablePorts &= ~(1UL << n);
         /* The last request may have applied though its completion failed:
          * a port left in SS.Disabled is re-armed on its schedule. */
         answered = HcdHubPortStatus(hc, hub, n, &status, &change);
-        if (answered &&
-            XhciSsHubSendState(status) == XHCI_SSHUB_SEND_ENDED) {
+        state = answered ? hcdHubFlapState(q, status, change)
+                         : XHCI_SSHUB_SEND_OWED;
+        HcdHubFlapCancel(hub, q, n);
+        if (state == XHCI_SSHUB_SEND_ENDED) {
             /* The device left meanwhile, or a replacement connected:
              * nothing to give up, and the departed device's budgets go
              * with it, as at the retry's own reading. */
@@ -1349,7 +1377,7 @@ static VOID hcdHubFlapOutcome(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
  * while the send is pending (a polled hub's looks) attempts nothing and
  * restarts no count. Thread only, powered.
  */
-VOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
+VOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, ULONG training)
 {
     PHCD_PORT q;
 
@@ -1360,6 +1388,7 @@ VOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
                               (hub->DisablePorts & (1UL << n)) != 0)) {
         return;
     }
+    q->HubSsDisableTraining = training;
     hcdHubFlapOutcome(hc, hub, n, q, HcdHubPortDisable(hc, hub, n));
 }
 
@@ -1846,6 +1875,8 @@ VOID HcdHubFree(PXHCI_CORE hc, PHCD_HUB hub)
         q->Number = n;
         /* A SuperSpeed hub's port state is not the next hub's. */
         q->HubSsRecover = 0;
+        q->HubSsResetChecks = 0;
+        q->HubSsDisableTraining = 0;
         q->HubSsRearmWait = 0;
         q->HubSsRearms = 0;
         q->HubSsSeen = 0;

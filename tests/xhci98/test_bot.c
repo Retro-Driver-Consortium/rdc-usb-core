@@ -718,7 +718,9 @@ static void test_keep_default(void)
 {
     CHECK_EQ(XhciBotKeepDefault(1), XHCI_BOT_KEEP_HIBERNATE,
              "2000: after a hibernation");
-    CHECK_EQ(XhciBotKeepDefault(0), 0, "any other Windows: none");
+    CHECK_EQ(XhciBotKeepDefault(0), 0, "98 SE and ME: off");
+    CHECK_EQ(XhciBotKeepDefault(2), XHCI_BOT_KEEP_STANDBY,
+             "XP through 10: standby");
     CHECK_EQ(XhciBotKeepDefault(1) & XHCI_BOT_KEEP_STANDBY, 0,
              "2000: not after a standby");
     CHECK_EQ(XHCI_BOT_KEEP_MASK,

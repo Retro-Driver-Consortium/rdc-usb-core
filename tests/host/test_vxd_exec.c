@@ -766,7 +766,6 @@ static void test_lock(void)
 
 int main(void)
 {
-    (void)fake_timers_of;       /* the periodic time-out not run: each pump called by the test */
     (void)fake_run_ms;
     test_deferred();
     test_parked_sleep();

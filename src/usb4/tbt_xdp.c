@@ -11,6 +11,9 @@
  */
 
 #include "tbt_xdp.h"
+#ifndef XHCI_HOST_TEST
+#include "rdcuhost.h"
+#endif
 
 /* ---------------------------------------------------------------------- */
 /* UUIDs                                                                  */
@@ -925,6 +928,69 @@ static ULONG tbtNextSn(PTBT_XDP_PEER p)
     return sn;
 }
 
+#define TBT_XDP_GENERATION_SLOTS 8
+
+static struct {
+    TBT_UUID Local;
+    ULONG Last;
+} tbtGenerations[TBT_XDP_GENERATION_SLOTS];
+static ULONG tbtGenerationCount;
+static ULONG tbtGenerationNext;
+static ULONG tbtGenerationRetired;
+#ifndef XHCI_HOST_TEST
+static volatile RDCU_U32 tbtGenerationBusy;
+#else
+/* Single-threaded host test only, between peer initializations. */
+VOID TbtXdpTestResetGenerations(VOID)
+{
+    tbtGenerationCount = 0;
+    tbtGenerationNext = 0;
+    tbtGenerationRetired = 0;
+}
+#endif
+
+/* CM thread only, no lock held. Each peer retains the generation of its own
+ * block for repeat reads and fragments. Only allocations share this table. */
+static ULONG tbtNextGeneration(const TBT_UUID *local, ULONG candidate)
+{
+    ULONG slot;
+    ULONG minimum;
+
+#ifndef XHCI_HOST_TEST
+    while (RdcuSvcAtomicXchg(&tbtGenerationBusy, 1) != 0) {
+        /* No calls or waits in the other thread's critical section. */
+    }
+#endif
+    for (slot = 0; slot < tbtGenerationCount; slot++) {
+        if (TbtUuidEqual(local, &tbtGenerations[slot].Local)) {
+            break;
+        }
+    }
+    if (slot < tbtGenerationCount) {
+        minimum = tbtGenerations[slot].Last + 1;
+    } else if (tbtGenerationCount < TBT_XDP_GENERATION_SLOTS) {
+        tbtGenerationCount++;
+        minimum = 0;
+    } else {
+        slot = tbtGenerationNext;
+        tbtGenerationNext = (slot + 1) % TBT_XDP_GENERATION_SLOTS;
+        /* A returning UUID must also advance if its entry was replaced. */
+        if (tbtGenerationRetired < tbtGenerations[slot].Last) {
+            tbtGenerationRetired = tbtGenerations[slot].Last;
+        }
+        minimum = tbtGenerationRetired + 1;
+    }
+    if (candidate < minimum) {
+        candidate = minimum;
+    }
+    tbtGenerations[slot].Local = *local;
+    tbtGenerations[slot].Last = candidate;
+#ifndef XHCI_HOST_TEST
+    (VOID)RdcuSvcAtomicXchg(&tbtGenerationBusy, 0);
+#endif
+    return candidate;
+}
+
 static VOID tbtBuildLocal(PTBT_XDP_PEER p)
 {
     p->LocalWords = TbtXdpPropsBuild(&p->LocalProps, p->LocalBlock,
@@ -1157,6 +1223,7 @@ VOID TbtXdpPeerInit(PTBT_XDP_PEER peer, const TBT_XDP_OPS *ops,
                     const ULONG *hopsInUse4)
 {
     ULONG i;
+    ULONG clock;
 
     tbtXdpZero(peer, sizeof(*peer));
     peer->Ops = *ops;
@@ -1183,8 +1250,12 @@ VOID TbtXdpPeerInit(PTBT_XDP_PEER peer, const TBT_XDP_OPS *ops,
     for (i = 0; i < 6; i++) {
         peer->Mac[i] = mac6[i];
     }
-    /* IDS 2.5: a fresh value at each start of the protocol. */
-    peer->LocalGeneration = ops->NowMs(ops->Context) ^ 0x5A5A0000UL;
+    /* IDS 2.5: seed in 16 ms units. The boot clock advances across image
+     * restarts until its 32-bit millisecond count wraps (about 49.7 days). */
+    clock = ops->BootMs != NULL ? ops->BootMs(ops->Context) :
+                                ops->NowMs(ops->Context);
+    peer->LocalGeneration = tbtNextGeneration(&peer->Local,
+                            0x5A5A0000UL + (clock >> 4));
     peer->NextRequestId = 1;
     tbtBuildLocal(peer);
 }
@@ -2094,7 +2165,7 @@ VOID TbtXdpPeerSetNetWanted(PTBT_XDP_PEER p, BOOLEAN wanted, ULONG prtcstns)
     if (!changed) {
         return;
     }
-    p->LocalGeneration++;
+    p->LocalGeneration = tbtNextGeneration(&p->Local, p->LocalGeneration + 1);
     tbtBuildLocal(p);
     if (p->HaveRemote && p->State != TBT_XDP_S_IDLE &&
         p->State != TBT_XDP_S_LOOP) {

@@ -480,8 +480,11 @@ static VOID xhciAdaptLeaveLocked(PXHCI_ADAPT_CTL obj, PXHCI_ADAPT_NODE node)
  * driver's fill makes (rdc-usb-windows's hcdFill): the page offset of the
  * first byte, from PageOffset for Pages or from DevAddr, and the first
  * chunk's plan; then XhciXferStart. A fill that refuses ends the record
- * through the done list with its status, so its callback runs from the
- * next pass. An isochronous record's transfer names its record's list of
+ * through the done list with its status, so an eligible completion pass
+ * calls it back. A refusal inside submit can ask for one extra DPC per
+ * client resubmit. Keep that request so callbacks stay out of the submit
+ * call chain and the queue still drains if an active pass has already
+ * checked it. An isochronous record's transfer names its record's list of
  * USBD statuses (Core[HCD_XFER_ISO_USBD]), as the bus driver's does.
  * Context: deferred or work; no lock held; the record is the caller's.
  */
@@ -641,6 +644,9 @@ static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
         /* Absent: the absence a reset or a cycle told inside its call
          * (record 0071, section 3.5), before the core's teardown. */
         refused = RDCU_E_GONE;
+    } else if (p->Device->BotFenced || p->Device->ResumePortFence) {
+        p->Device->BotLatch = 0;
+        refused = RDCU_E_REFUSED;
     } else if (!xhciAdaptSubmitPasses(p)) {
         /* A port reset's gate: the device's transfers refused until its
          * End (record 0071, section 3.5). */
@@ -734,14 +740,16 @@ static ULONG xhciAdaptMarkLocked(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
 /*
  * The hardware part of `count` cancels of one pipe (record 0061, section
  * 6), in work context: the configuration's abort, hcdCfgAbort, whose answer
- * is taken as the part's end either way; a pass run for the adapter's own
- * ends; then the gate's count let go, and when it reaches zero the gated
- * transfers not cancelled placed in their order, each given a record or
- * queued, the claimed ones started once the lock is let go. The caller
- * counts itself in the pipe's Users across the call. Context: work; no
- * lock held. May wait (the abort's own waits).
+ * ends the part either way and is returned; a pass run for the adapter's
+ * own ends; then the gate's count let go, and when it reaches zero the
+ * gated transfers not cancelled placed in their order, each given a record
+ * or queued, the claimed ones started once the lock is let go. A failed
+ * abort leaves the pipe paused for the recovery it requested. Gated
+ * transfers placed here wait behind that pause. The caller counts itself
+ * in the pipe's Users across the call.
+ * Context: work; no lock held. May wait (the abort's own waits).
  */
-static VOID xhciAdaptHardware(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
+static LONG xhciAdaptHardware(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
                               ULONG count)
 {
     PXHCI_ADAPT_NODE node;
@@ -749,9 +757,10 @@ static VOID xhciAdaptHardware(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
     LIST_ENTRY go;
     XHCI_LOCK_WORD w;
     PHCD_PIPE p;
+    LONG usbd;
 
     p = ph->Pipe;
-    (VOID)hcdCfgAbort(obj->Core, p->Device, p, HCD_USBD_CANCELED);
+    usbd = hcdCfgAbort(obj->Core, p->Device, p, HCD_USBD_CANCELED);
     HcdIoDeferred((struct _HCD_CONTROLLER *)(PVOID)obj->Host);
     InitializeListHead(&go);
     xhciAdaptLock(obj, &w);
@@ -765,6 +774,7 @@ static VOID xhciAdaptHardware(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
     }
     xhciAdaptUnlock(obj, w);
     xhciAdaptGoAll(obj, &go);
+    return usbd;
 }
 
 /* A closed controller or empty completion queues need no request.
@@ -977,8 +987,11 @@ static RDCU_STATUS xhciAdaptWaitSet(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
 
 /* RdcuXferCancel's core part: the set marked, the hardware part done here,
  * and the wait, counted in the pipe's Users throughout so the pipe is not
- * freed under them. Context: work; no lock held. May wait. */
-static RDCU_STATUS xhciAdaptXferCancel(RDCU_PIPE *pipe)
+ * freed under them. With `failFast`, a hardware part that failed answers
+ * RDCU_E_IO without the wait. The recovery that can drain the marked
+ * transfers needs this same work sequence (record 0095). RDCU_E_IO, like
+ * RDCU_E_CANCELLED, promises no drain. Context: work; no lock held. May wait. */
+static RDCU_STATUS xhciAdaptXferCancelIn(RDCU_PIPE *pipe, int failFast)
 {
     PHCD_PIPE_HOST ph;
     PXHCI_ADAPT_CTL obj;
@@ -986,6 +999,7 @@ static RDCU_STATUS xhciAdaptXferCancel(RDCU_PIPE *pipe)
     RDCU_STATUS status;
     ULONG marked;
     ULONG cutoff;
+    LONG usbd;
 
     ph = (PHCD_PIPE_HOST)(PVOID)pipe;
     obj = xhciAdaptPipeObj(ph);
@@ -997,12 +1011,23 @@ static RDCU_STATUS xhciAdaptXferCancel(RDCU_PIPE *pipe)
     cutoff = xhciAdaptMarkLocked(obj, ph, &marked);
     ph->Users++;
     xhciAdaptUnlock(obj, w);
-    xhciAdaptHardware(obj, ph, 1);
-    status = xhciAdaptWaitSet(obj, ph, cutoff);
+    usbd = xhciAdaptHardware(obj, ph, 1);
+    if (failFast && usbd != XHCI_USBD_STATUS_SUCCESS) {
+        status = RDCU_E_IO;
+    } else {
+        status = xhciAdaptWaitSet(obj, ph, cutoff);
+    }
     xhciAdaptLock(obj, &w);
     ph->Users--;
     xhciAdaptUnlock(obj, w);
     return status;
+}
+
+/* RdcuXferCancel: the work form, a failed hardware part answered at once
+ * (xhciAdaptXferCancelIn). Context: work; no lock held. May wait. */
+static RDCU_STATUS xhciAdaptXferCancel(RDCU_PIPE *pipe)
+{
+    return xhciAdaptXferCancelIn(pipe, 1);
 }
 
 /* RdcuPipeClose's drain (design record 0071, section 3.2; xhci_adapt.h):
@@ -1022,7 +1047,7 @@ RDCU_STATUS XhciAdaptPipeDrain(RDCU_PIPE *pipe)
     xhciAdaptLock(obj, &w);
     before = ph->KeptSeen;
     xhciAdaptUnlock(obj, w);
-    status = xhciAdaptXferCancel(pipe);
+    status = xhciAdaptXferCancelIn(pipe, 0);
     xhciAdaptLock(obj, &w);
     after = ph->KeptSeen;
     xhciAdaptUnlock(obj, w);
@@ -1397,7 +1422,7 @@ static RDCU_U32 xhciAdaptCtlWork(RDCU_CTL *ctl, RDCU_U32 *not_before)
         ph->HwCount = 0;
         ph->Users++;
         xhciAdaptUnlock(obj, w);
-        xhciAdaptHardware(obj, ph, count);
+        (VOID)xhciAdaptHardware(obj, ph, count);
         xhciAdaptLock(obj, &w);
         ph->Users--;
         xhciAdaptUnlock(obj, w);
@@ -2584,7 +2609,7 @@ VOID HcdCtlKeptEnd(struct _HCD_CONTROLLER *hc)
                 break;
             }
             xhciAdaptUnlock(obj, w);
-            (VOID)RdcuSvcSleep(obj->Host, 1);
+            HcdIoWaitTick(hc);
         }
         RdcuKeptEnd(&obj->Core->Kept, obj->Host);
         xhciAdaptLock(obj, &w);
@@ -2604,7 +2629,7 @@ VOID HcdCtlKeptEnd(struct _HCD_CONTROLLER *hc)
             break;
         }
         xhciAdaptUnlock(obj, w);
-        (VOID)RdcuSvcSleep(obj->Host, 1);
+        HcdIoWaitTick(hc);
     }
     RdcuKeptEnd(&obj->Core->Kept, obj->Host);
     xhciAdaptLock(obj, &w);
@@ -2901,11 +2926,16 @@ ULONG HcdIoCancelsRunning(struct _HCD_CONTROLLER *hc)
     return 0;
 }
 
-/* One millisecond's wait of the work context, ended early by the cancel
- * word, as the contract's sleep is. Context: work; no lock held. */
+/* A poll for another owner's progress must yield even during cancellation.
+ * Context: work; no lock held. */
 VOID HcdIoWaitTick(struct _HCD_CONTROLLER *hc)
 {
-    (VOID)RdcuSvcSleep((RDCU_HOST *)(PVOID)hc, 1);
+    RDCU_HOST *host;
+
+    host = (RDCU_HOST *)(PVOID)hc;
+    if (RdcuSvcSleep(host, 1) == RDCU_WAIT_CANCELLED) {
+        HcdSuspDelay(host, 1);
+    }
 }
 
 /* A contract host parks no request on a child: nothing to release.
@@ -3202,6 +3232,7 @@ static RDCU_STATUS xhciAdaptPowerSuspend(PXHCI_ADAPT_CTL obj)
     xhciAdaptLock(obj, &w);
     XhciTickBarLocked(core);
     xhciAdaptUnlock(obj, w);
+    XhciBotCaptureSleep(core);
     HcdPollRevoke(core);
     (VOID)HcdPollContain(core);
     xhciAdaptLock(obj, &w);
@@ -3214,6 +3245,62 @@ static RDCU_STATUS xhciAdaptPowerSuspend(PXHCI_ADAPT_CTL obj)
     obj->Suspended = 1;
     if (!core->QuirkPowerOwned) core->QuirkPowerAllowed = 0;
     return RDCU_OK;
+}
+
+/* Context: powered work, power gate held; no lock held on entry.
+ * Save CSC before port work can acknowledge it. A probe interrupted
+ * mid-command also needs a departure, even on an unchanged port. */
+static ULONG xhciAdaptResumePorts(PXHCI_ADAPT_CTL obj, ULONG restored)
+{
+    PXHCI_CORE core;
+    PHCD_PORT p;
+    PHCD_USB_DEVICE dev;
+    XHCI_LOCK_WORD w;
+    ULONG i;
+    ULONG dci;
+    ULONG portsc;
+    ULONG pending;
+
+    core = obj->Core;
+    pending = 0;
+    for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {
+        p = &core->Ports[i];
+        dev = p->Device;
+        if (dev == NULL) {
+            p->ResumeDevice = NULL;
+            continue;
+        }
+        if (p->ResumeDevice == dev && p->ResumeConnectGen == p->ConnectGen &&
+            p->ResumeMarkGen == core->MarkGen && dev->ResumePortFence) {
+            pending = 1;
+            continue;
+        }
+        portsc = 0;
+        if (restored && core->ResumeKeepOn &&
+            XhciPortIsManaged(&core->Hc.PortMap, p->PortId)) {
+            portsc = XhciReadPortsc(&core->Hc, p->PortId);
+        }
+        p->ResumeDevice = NULL;
+        p->ResumeCsc = portsc != 0xFFFFFFFFUL && (portsc & XHCI_PORTSC_CSC);
+        if (!p->ResumeCsc && !dev->BotProbeFault) {
+            XhciBotFinishSleep(core, dev);
+            continue;
+        }
+        xhciAdaptLock(obj, &w);
+        p->ResumeDevice = dev;
+        p->ResumeConnectGen = p->ConnectGen;
+        p->ResumeMarkGen = core->MarkGen;
+        dev->ResumePortFence = 1;
+        HcdIoPipePauseLocked(&dev->Ep0Pipe);
+        for (dci = 2; dci < 32; dci++) {
+            if (dev->Pipes[dci] != NULL) {
+                HcdIoPipePauseLocked(dev->Pipes[dci]);
+            }
+        }
+        xhciAdaptUnlock(obj, w);
+        pending = 1;
+    }
+    return pending;
 }
 
 /*
@@ -3289,6 +3376,7 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
         core->ResumeInvalidating = 1;
         core->ResumeSlotsInvalidated = 0;
         core->ResumeKeepReady = 0;
+        core->ResumePortReady = 0;
         if (XhciResumeController(ext) != MP_STATUS_SUCCESS) {
             core->ResumeInvalidating = 0;
             core->QuirkPowerAllowed = 0;
@@ -3312,9 +3400,13 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
                 HcdEnumLeftRestored(core);
             }
             core->ResumeKeepReady = core->ResumeSlotsInvalidated;
-            core->ResumeKeepPending =
-                (core->ResumeKeepReady && core->ResumeKeepOn) ? 1L : 0L;
             if (!core->ResumeKeepReady) {
+                core->ResumePortReady =
+                    xhciAdaptResumePorts(obj, ext->Quirk.Restores != restores);
+            }
+            core->ResumeKeepPending = core->ResumePortReady ||
+                (core->ResumeKeepReady && core->ResumeKeepOn) ? 1L : 0L;
+            if (!core->ResumeKeepReady && !core->ResumePortReady) {
                 xhciAdaptLock(obj, &w);
                 core->ResumePhase = XHCI_RETRY_RESUME_RUNNING;
                 core->MarkGen++;
@@ -3373,9 +3465,10 @@ static RDCU_BOOL xhciAdaptPowerShutdown(PXHCI_ADAPT_CTL obj)
  * (XhciTolHaltProven). Otherwise RDCU_FALSE, the host told RdcuSvcDmaKeep
  * once for the run, by the exchange of HaltKept. A controller whose window
  * no start has given, or whose release has taken it back, runs no
- * lifetime: RDCU_TRUE, unless its memory is already kept. Takes no lock of
- * the contract's, touches only USBCMD and USBSTS, frees nothing and ends
- * no transfer. Context: work or the host's own thread, beside another
+ * lifetime: RDCU_TRUE, unless its memory is already kept. Close admission
+ * and drain command turns as in record 0056, section 5.7, before clearing
+ * R/S. Take no lock: the work thread may be held inside it. Frees nothing
+ * and ends no transfer. Context: work or the host's own thread, beside another
  * entry of the controller; never beside the start, the stop, the release
  * or another halt. Stalls, never sleeps.
  */
@@ -3390,6 +3483,13 @@ static RDCU_BOOL xhciAdaptPowerHalt(PXHCI_ADAPT_CTL obj)
     if (!obj->Mapped) {
         return (obj->Core->CommonBufferPinned || obj->HaltKept) ? RDCU_FALSE
                                                                  : RDCU_TRUE;
+    }
+    (VOID)RdcuSvcAtomicXchg((volatile RDCU_U32 *)&ext->CommandHalted, 1);
+    for (waited = 0; ext->CommandUsers != 0; waited++) {
+        if (waited >= 100UL) {
+            goto keep;
+        }
+        RdcuSvcStall(10);
     }
     usbcmd = XhciReadOp(ext, XHCI_OP_USBCMD);
     if (usbcmd != 0xFFFFFFFFUL) {
@@ -3410,6 +3510,7 @@ static RDCU_BOOL xhciAdaptPowerHalt(PXHCI_ADAPT_CTL obj)
             RdcuSvcStall(1000);
         }
     }
+keep:
     if (RdcuSvcAtomicXchg(&obj->HaltKept, 1) == 0) {
         RdcuSvcDmaKeep(obj->Host);
     }

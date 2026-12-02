@@ -697,8 +697,9 @@ void RdcuSvcXhciSuspCommit(RDCU_HOST *host, RDCU_DEV *dev,
 void RdcuSvcXhciSuspPublish(RDCU_HOST *host, RDCU_DEV *dev,
                            RDCU_XHCI_SUSP_RECEIPT *receipt);
 
-/* xHCI part list (a). Work, no lock held. A short relative sample
-   delay. The elapsed clock, not this call, bounds the sample loop. */
+/* xHCI part list (a). Work, no lock held. The cancel word does not
+   end this relative delay. The standalone link uses bounded stalls
+   after cancellation. The elapsed clock bounds the sample loop. */
 void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms);
 
 /* Start/work, no lock on entry, before suspend service or notifications.

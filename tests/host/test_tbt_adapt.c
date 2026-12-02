@@ -34,6 +34,7 @@
 #include "fakehost.h"
 #include "../../src/usb4/rdcutbt.c"
 #include "u4_fakefab.h"
+#define TBT_FAKE_DIRECT_IO
 #include "tbt_fake.h"
 
 static int Fails;
@@ -422,6 +423,7 @@ static void test_fields(void)
     h->Sleep(h->Context, 3);
     CHECK(SleptMs == s + 3, "Sleep reaches RdcuSvcSleep");
     CHECK(StallSum < 0xFFFFFFFFUL && h->NowMs(h->Context) == RdcuSvcClockMs(), "NowMs");
+    CHECK(h->BootMs == NULL, "no boot clock in the Tier A contract");
     h->Log(h->Context, "a.label", 0x1234ABCDUL);
     CHECK(strcmp(FhLogLast, "cm: a.label 1234abcd") == 0, "Log: one line");
     FhLogDrop = RDCU_TRUE;

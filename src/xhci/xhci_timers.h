@@ -85,6 +85,10 @@ typedef struct _XHCI_TIMERS {
     ULONG RunsEmpty;                /* runs that served nothing             */
     ULONG RunsOwed;
     XHCI_TIMER Timer[XHCI_TIMER_COUNT];
+#if defined(XHCI_FLAVOUR_QEMU)
+    ULONG WatchdogMute;
+    ULONG WatchdogMutedArms;
+#endif
 } XHCI_TIMERS, *PXHCI_TIMERS;
 
 /* What a made arm was given, under the table lock: its number in the
@@ -93,6 +97,17 @@ typedef struct _XHCI_TIMER_ARMED {
     ULONG Sequence;
     ULONG Deadline;
 } XHCI_TIMER_ARMED;
+
+#if defined(XHCI_FLAVOUR_QEMU)
+#define XHCI_TIMER_ARM_MUTED 3UL
+/* Context: work; timer lock released on entry. */
+VOID XhciTimerMuteWatchdog(PXHCI_TIMERS t, ULONG mute);
+/* Context: deferred or work; timer and controller locks released. */
+ULONG XhciTimerArmWatchdog(PXHCI_TIMERS t, ULONG milliseconds,
+                           const VOID *context, ULONG contextLength,
+                           XHCI_TIMER_FIRE *fire, XHCI_TIMER_OLDER *older,
+                           XHCI_TIMER_ARMED *armed);
+#endif
 
 /* The rung a watched sequence last armed (issue 0012; record 0034, section
  * 4.6): written under the owner's lock when an arm is made, read under it,
@@ -197,7 +212,7 @@ typedef struct _XHCI_DEFER {
 } XHCI_DEFER;
 
 #define XHCI_DEFER_NONE     0UL     /* nothing to do                          */
-#define XHCI_DEFER_ARM      1UL     /* arm the timer for *delay ms            */
+#define XHCI_DEFER_ARM      1UL     /* arm for *delay ms, at least one       */
 #define XHCI_DEFER_EARLIER  2UL     /* cancel the timer; then report the
                                      * cancel's answer to XhciDeferCancelled  */
 #define XHCI_DEFER_CANCEL   3UL     /* at the close: cancel the timer and

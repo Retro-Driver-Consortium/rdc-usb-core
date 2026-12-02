@@ -118,7 +118,6 @@ static void test_figures(void)
 
 int main(void)
 {
-    (void)fake_timers_of;       /* the fake's time-outs, not used here */
     (void)fake_run_ms;
     test_e9();
     test_com();

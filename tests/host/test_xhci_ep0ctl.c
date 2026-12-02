@@ -98,6 +98,8 @@ static ULONG Acked, ReplayCalls, FinalPortsc, RankAfterAddress;
 static ULONG ConnectAt, DisconnectAt, PortAfterReset, RestoreSpeed;
 static ULONG WithdrawPending, WithdrawReads, ReleasedRef;
 static ULONG SuspGone, SuspSamples;
+static ULONG LocalResume, LocalQuiet, LocalSettle, RetainedOwner, LoggedWhy;
+static HCD_USB_DEVICE Sibling;
 static UCHAR RestoreDescriptor[18];
 static UCHAR SavedConfig[] = { 9, HCD_DESC_CONFIGURATION, 9, 0, 0, 1, 0, 128, 50 };
 static UCHAR RestoreConfig[sizeof(SavedConfig)];
@@ -143,6 +145,7 @@ static LONG XferStatus;
 static ULONG XferBytes;
 static ULONG XferMarkAt;        /* an xfer wait (1-based) that marks a cycle */
 static ULONG Sleeps, SleepMs, SleepBad, SleepTotal;
+static ULONG CancelWord, DelayCalls, DelayMs;
 
 /* Counting stubs. */
 static ULONG Drains, DrainPendings, IoDeferreds, IoGone, CfgGone, PipeInits,
@@ -169,6 +172,7 @@ static void reset_fake(void)
     memset((void *)Common, 0, sizeof(Common));
     memset(CmdAnswerFor, 0, sizeof(CmdAnswerFor));
     Core.Host = (PVOID)&HostToken;
+    Core.Hc.StartEpoch = 1;
     Real = 1000;
     Base = 0;
     Tick = 1;
@@ -182,6 +186,7 @@ static void reset_fake(void)
     XferWaits = XferBadSlice = XferAfter = XferNever = XferBytes = XferMarkAt = 0;
     XferStatus = XHCI_USBD_STATUS_SUCCESS;
     Sleeps = SleepMs = SleepBad = SleepTotal = 0;
+    CancelWord = DelayCalls = DelayMs = 0;
     Drains = DrainPendings = IoDeferreds = IoGone = CfgGone = PipeInits = 0;
     SuspInits = HostBytesAsked = Pauses = Resumes = Doorbells = 0;
     HostBytes = 64;
@@ -203,6 +208,8 @@ static void reset_fake(void)
     ConnectAt = DisconnectAt = PortAfterReset = RestoreSpeed = 0;
     WithdrawPending = WithdrawReads = ReleasedRef = 0;
     SuspGone = SuspSamples = 0;
+    LocalResume = LocalQuiet = LocalSettle = RetainedOwner = LoggedWhy = 0;
+    memset(&Sibling, 0, sizeof(Sibling));
     Core.ScratchPa = 0x00123000UL;
     Core.Hc.CommandState = XHCI_CMD_STATE_IDLE;
     Core.Hc.Layout.Ep0RingTrbs = 16;
@@ -252,6 +259,7 @@ static void cmd_complete(void)
     Core.CmdDoneCode = CmdCode;
     Core.CmdDoneControl = CmdControl;
     CmdPending = 0;
+    Core.Hc.CommandState = XHCI_CMD_STATE_IDLE;
 }
 
 static ULONG timed_out(ULONG ms)
@@ -276,7 +284,7 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
         }
         SliceWaits++;
         LastSlice = ms;
-        if (ms != XHCI_ENUM_BUSY_SLICE_MS && !Core.IsolationApplies)
+        if (ms > XHCI_ENUM_BUSY_SLICE_MS)
             BadSlice++;
         if (CmdPending && !CmdNever && !CmdAtZero && CmdSlices++ >= CmdAfter) {
             cmd_complete();
@@ -314,8 +322,19 @@ RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
     Sleeps++;
     SleepMs = ms;
     SleepTotal += ms;
+    if (CancelWord != RDCU_CANCEL_NONE)
+        return RDCU_WAIT_CANCELLED;
     Real += ms;
     return RDCU_WAIT_ELAPSED;
+}
+
+void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
+{
+    host_is(host);
+    CHECK(LockDepth == 0 && ms == 1, "the unlocked 1 ms delay seam");
+    DelayCalls++;
+    DelayMs += ms;
+    Real += ms;
 }
 
 /* The deadlines' and the waiter's units' own calls. */
@@ -393,7 +412,6 @@ ULONG XhciCommandSubmit(PXHCI_EXTENSION ext, const XHCI_TRB *command,
 {
     ULONG type;
 
-    (void)ext;
     (void)armMode;
     type = XHCI_TRB_GET_TYPE(command->Control);
     SubmitAt = RdcuSvcClockMs();
@@ -409,6 +427,12 @@ ULONG XhciCommandSubmit(PXHCI_EXTENSION ext, const XHCI_TRB *command,
     CmdPa = CmdNext;
     CmdNext += 0x10;
     *trbPA = CmdPa;
+    ext->CommandGeneration++;
+    ext->CommandKey.Epoch = ext->StartEpoch;
+    ext->CommandKey.Generation = ext->CommandGeneration;
+    ext->CommandKey.PA = CmdPa;
+    ext->CommandState = XHCI_CMD_STATE_PENDING;
+    ext->CommandAbortOrigin = 0;
     CmdCode = CmdAnswerFor[type & 63] != 0 ? CmdAnswerFor[type & 63] : XHCI_CC_SUCCESS;
     CmdControl = 0x55;
     if (RestoreTest && type == XHCI_TRB_TYPE_ENABLE_SLOT) {
@@ -419,6 +443,34 @@ ULONG XhciCommandSubmit(PXHCI_EXTENSION ext, const XHCI_TRB *command,
     CmdPending = 1;
     CmdSlices = 0;
     return XHCI_CMD_OK;
+}
+
+/* Context: work; controller lock held. */
+ULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext)
+{
+    return !ext->ControllerFailed;
+}
+
+ULONG XhciCommandKeyMatchesLocked(PXHCI_EXTENSION ext,
+                                  const XHCI_COMMAND_KEY *key)
+{
+    return key->Epoch == ext->StartEpoch &&
+           key->Generation == ext->CommandGeneration &&
+           key->PA == ext->CommandKey.PA;
+}
+
+ULONG xhciCommandAbortRungLocked(PXHCI_EXTENSION ext,
+                                const XHCI_COMMAND_KEY *key, ULONG origin)
+{
+    CHECK(LockDepth == 1 && XhciCommandKeyMatchesLocked(ext, key),
+          "fallback abort keeps the submitted identity");
+    if (ext->CommandState != XHCI_CMD_STATE_PENDING) {
+        return 0;
+    }
+    ext->CommandState = XHCI_CMD_STATE_ABORTING;
+    ext->CommandAbortOrigin = origin;
+    ext->CommandAbortAt = RdcuSvcClockMs();
+    return 1;
 }
 
 static ULONG TimeoutMs = 3000;
@@ -445,6 +497,9 @@ VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
     if (strcmp(label, "enum.config.short") == 0) {
         ConfigNote = value;
     }
+    if (LocalResume && strcmp(label, "resume.keep.port") == 0) {
+        LoggedWhy = value & 0xFFUL;
+    }
 }
 
 VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *label, ULONG value)
@@ -463,13 +518,6 @@ VOID HcdSvcRequestResetWhy(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
     (void)extra;
     Resets++;
     LastWhy = reason;
-}
-
-VOID HcdSvcWhyPlaceLocked(PXHCI_EXTENSION ext, ULONG slot, PXHCI_RESET_REC place)
-{
-    (void)ext;
-    (void)slot;
-    memset(place, 0, sizeof(*place));
 }
 
 VOID HcdStrictBefore(PXHCI_STRICT_RUN hc, const XHCI_TRB *trb, PHCD_STRICT_SNAP snap)
@@ -683,9 +731,65 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
         Acked++;
 }
 
+/* Context: powered work, no lock held. */
+RDCU_U32 RdcuSvcDevClientState(RDCU_HOST *h, RDCU_DEV *d)
+{
+    host_is(h);
+    (void)d;
+    CHECK(LocalResume && !LockDepth, "observe the client outside locks");
+    return RDCU_DEV_CLIENT_STARTED;
+}
+
+/* Context: powered work, no lock held. */
+ULONG XhciBotFlags(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(LocalResume && hc == &Core && dev == &Dev,
+          "resume eligibility asks only the changed device");
+    return 0;
+}
+
+/* Context: powered work, no lock held. */
+VOID HcdCfgResumeQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(LocalResume && hc == &Core && dev == &Dev &&
+          CmdTypes[0] == XHCI_TRB_TYPE_DISABLE_SLOT && Submits == 1 &&
+          Common[6] == 0 && !LockDepth, "disable proof precedes quiet and DCBAA release");
+    dev->Ep0Pipe.Paused++;
+    LocalQuiet++;
+}
+
+/* Context: powered work, no lock held. */
+VOID HcdCfgResumeSettle(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(LocalResume && hc == &Core && dev == &Dev &&
+          LocalQuiet == 1 && RetainedOwner == 3 && !LockDepth,
+          "settle while the old slot still owns its pool index");
+    LocalSettle++;
+}
+
+/* Context: powered work, controller lock held. Non-storage fixture. */
+VOID XhciBotReplayPauseLocked(PHCD_USB_DEVICE dev)
+{
+    CHECK(LocalResume && dev == &Dev && LockDepth == 1, "no capture pause");
+}
+
+/* Context: powered work, controller lock held. */
+VOID HcdIoPipeUnpauseLocked(PHCD_PIPE pipe)
+{
+    CHECK(LocalResume && LockDepth == 1 && pipe == &Dev.Ep0Pipe && pipe->Paused == 2,
+          "replay retains its own reference");
+    pipe->Paused--;
+}
+
 /* Context: work under the controller lock. */
 ULONG XhciPoolRehome(PXHCI_RING_POOL pool, ULONG from, ULONG to)
 {
+    if (LocalResume) {
+        CHECK(pool == &Core.Hc.RingPool && LockDepth == 1 &&
+              RetainedOwner == from && LocalSettle == 1, "transfer uninterrupted ring ownership");
+        RetainedOwner = to;
+        return 1;
+    }
     CHECK(RestoreTest && pool == &Core.Hc.RingPool && LockDepth == 1 &&
               from == HCD_RKEEP_REF_BASE && to == 1 &&
               Dev.SlotId == to && Core.SlotDevice[to] == &Dev,
@@ -696,6 +800,10 @@ ULONG XhciPoolRehome(PXHCI_RING_POOL pool, ULONG from, ULONG to)
 /* Context: work under the controller lock. */
 ULONG XhciPoolDeviceCount(const XHCI_RING_POOL *pool, ULONG ref)
 {
+    if (LocalResume) {
+        CHECK(pool == &Core.Hc.RingPool && LockDepth == 1, "read ring ownership");
+        return RetainedOwner == ref;
+    }
     CHECK(RestoreTest && pool == &Core.Hc.RingPool && LockDepth == 1 &&
               ref == HCD_RKEEP_REF_BASE, "inspect the reservation under lock");
     return 0;
@@ -1072,11 +1180,12 @@ static void case_command_timeout(ULONG start, ULONG tick, const char *name)
     CmdNever = 1;
     code = run_command();
     CHECK(code == 0, "a command that never completes answers 0");
-    /* each slice advances the real clock 1 ms: the first clock value at or
-     * past the arm plus the latched timeout ends the wait, never before */
-    CHECK(SliceWaits == ((TimeoutMs + tick - 1) / tick) * tick,
-          "slices until the latched timeout is due on the clock");
-    CHECK(BadSlice == 0, "each slice XHCI_ENUM_BUSY_SLICE_MS");
+    /* One millisecond per slice, with each deadline rounded by the
+     * clock independently. */
+    CHECK(SliceWaits == ((TimeoutMs + tick - 1) / tick) * tick +
+                        ((HCD_COMMAND_ABORT_WINDOW_MS + tick - 1) / tick) * tick,
+          "slices through the timeout and the fixed abort window");
+    CHECK(BadSlice == 0, "slices stay within XHCI_ENUM_BUSY_SLICE_MS");
     CHECK(ZeroLooks == 1, "one zero-time look after the deadline");
     CHECK(Resets == 1 && LastWhy == XHCI_WHY_CMD_NO_VERDICT, "the reset asked, no verdict");
     CHECK(Core.EnumCommandsTimedOut == 1, "counted timed out");
@@ -1141,8 +1250,9 @@ static void case_isolated(void)
     code = run_command();
     CHECK(code == 0, "no verdict answers 0");
     CHECK(Core.CmdVerdictWaits == 1, "the verdict's phase entered once");
-    CHECK(Real - t0 == TimeoutMs + HCD_COMMAND_VERDICT_MS,
-          "given up at the latched timeout plus the verdict's bound");
+    CHECK(Real - t0 == TimeoutMs + HCD_COMMAND_VERDICT_MS +
+                          HCD_COMMAND_ABORT_WINDOW_MS,
+          "nominal give-up followed by the full abort window");
     CHECK(Resets == 1 && LastWhy == XHCI_WHY_CMD_NO_VERDICT, "the reset asked, no verdict");
     verdict = HCD_COMMAND_VERDICT_MS;
     CHECK(verdict == XHCI_COMMAND_ABORT_MS * (XHCI_COMMAND_ABORT_WAITS + 1UL) + 1000UL,
@@ -1157,7 +1267,8 @@ static void case_isolated(void)
     SubmitDelay = 50;
     code = run_command();
     CHECK(code == 0, "given up at the bound");
-    CHECK(Real - SubmitAt == AgeMs, "the bound runs from the clock read before the doorbell");
+    CHECK(Real - SubmitAt == AgeMs + HCD_COMMAND_ABORT_WINDOW_MS,
+          "the pre-doorbell bound starts a separate abort window");
     CHECK(Core.CmdVerdictWaits == 1, "the verdict's phase had begun");
     AgeMs = 0;
 }
@@ -1333,6 +1444,15 @@ static void case_quiet(void)
     QuietClearsAfter = 3;
     CHECK(control_in(18, &bytes) == HCD_CTL_DONE, "sent once quiet");
     CHECK(Sleeps == 3 && IoDeferreds == 3, "a sleep and a completion pass per look");
+
+    Case = "endpoint 0 quiet wait with cancellation set";
+    reset_fake();
+    CancelWord = RDCU_CANCEL_STOPPING;
+    Dev.Ep0Queue.Count = 1;
+    QuietClearsAfter = 3;
+    CHECK(hcdEp0Quiet(&Core, &Dev) != 0, "quiet after its last client transfer");
+    CHECK(Sleeps == 3 && IoDeferreds == 3, "three cancelled tries and completion passes");
+    CHECK(DelayCalls == 3 && DelayMs == 3, "one real 1 ms delay per cancelled try");
 }
 
 static void case_presence(void)
@@ -1747,6 +1867,81 @@ static void case_empty_config(void)
           XHCI_FUNC_NO_SPLIT && split.Count == 0, "empty configuration stays whole");
 }
 
+/* Context: powered work, no lock held. */
+static PHCD_PORT setup_live_restore(void)
+{
+    PHCD_PORT port;
+
+    setup_restore(XHCI_SPEED_HIGH, XHCI_PLS_U0, 10);
+    LocalResume = 1;
+    port = &Core.Ports[0];
+    port->ResumeDevice = &Dev;
+    port->ResumeCsc = 1;
+    Portsc |= XHCI_PORTSC_CSC;
+    Dev.ResumeRef = 0;
+    Dev.SlotId = 3;
+    Dev.Presented = Dev.ResumePortFence = Dev.Ep0Pipe.Paused = 1;
+    Dev.Susp.State = XHCI_SUSP_ACTIVE;
+    port->Enum.PdoExists = 1;
+    RetainedOwner = 3;
+    Core.SlotDevice[3] = &Dev;
+    Common[6] = 0x3000;
+    Sibling.SlotId = 2;
+    Sibling.ResumeEpoch = 4;
+    Sibling.Ep0Queue.Count = 1;
+    Core.Ports[1].PortId = 2;
+    Core.Ports[1].Device = &Sibling;
+    Core.SlotDevice[2] = &Sibling;
+    Core.ResumeKeepOn = Core.ResumeKeepReady = Core.ResumeKeepPending = 1;
+    Core.ResumePhase = XHCI_RETRY_RESUME_PENDING;
+    return port;
+}
+
+/* Context: powered work, no lock held. Drive the real port-local pass
+ * through Disable Slot, shared replay and the departure fallback. */
+static void case_live_restore(void)
+{
+    PHCD_PORT port;
+
+    Case = "successful CSC replay with an unchanged sibling";
+    port = setup_live_restore();
+    hcdResumePorts(&Core);
+    CHECK(Submits == 3 && CmdTypes[0] == XHCI_TRB_TYPE_DISABLE_SLOT &&
+          CmdTypes[1] == XHCI_TRB_TYPE_ENABLE_SLOT &&
+          CmdTypes[2] == XHCI_TRB_TYPE_ADDRESS_DEVICE, "disable before replay");
+    CHECK(port->Device == &Dev && Dev.Presented && Dev.ResumeEpoch == 1 &&
+          !Dev.ResumePortFence && !port->ResumeDevice && ReplayCalls == 1 &&
+          RetainedOwner == Dev.SlotId && Core.ResumeKept == 1,
+          "same presentation, rings rehomed and epoch advanced");
+    CHECK(Core.Ports[1].Device == &Sibling && Core.SlotDevice[2] == &Sibling &&
+          Sibling.ResumeEpoch == 4 && Sibling.Ep0Queue.Count == 1,
+          "sibling stays on its original slot with I/O queued");
+
+    Case = "CSC identity mismatch hands the port back for ordinary enumeration";
+    port = setup_live_restore();
+    RestoreDescriptor[17] ^= 1;
+    hcdResumePorts(&Core);
+    CHECK(!port->Device && !ReplayCalls && Core.ResumeKeepFailed == 1 &&
+          (Core.PortChange[0] & 1) && Core.SlotDevice[2] == &Sibling,
+          "withdraw old presentation and leave only this port for inspection");
+
+    Case = "unproven Disable Slot pins the record and its rings";
+    port = setup_live_restore();
+    CmdAnswerFor[XHCI_TRB_TYPE_DISABLE_SLOT] = XHCI_CC_TRB_ERROR;
+    hcdResumePorts(&Core);
+    CHECK(!port->Device && Core.SlotDevice[3] == &Dev && Dev.Gone &&
+          Common[6] && RetainedOwner == 3 && !LocalQuiet && !IoGone &&
+          Submits == 1 && Resets == 1, "preserve hardware ownership on failed proof");
+
+    Case = "selective suspend still refuses the changed port";
+    port = setup_live_restore();
+    Dev.Susp.State = XHCI_SUSP_SUSPENDED;
+    hcdResumePorts(&Core);
+    CHECK(!port->Device && !ReplayCalls && !LocalQuiet &&
+          LoggedWhy == XHCI_RKEEP_WHY_SUSPENDED && Core.ResumeKeepRefused == 1,
+          "WHY_SUSPENDED and ordinary departure");
+}
+
 int main(void)
 {
     case_get_config();
@@ -1776,6 +1971,7 @@ int main(void)
     case_restore_link();
     case_restore_identity_and_change();
     case_restore_quarantine();
+    case_live_restore();
     Case = "the rest of the enumeration";
     CHECK(RestStrayCalls == 0, "no stray call of the calls this suite does not drive");
     if (RestStrayCalls != 0)

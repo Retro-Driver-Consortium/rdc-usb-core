@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include "xhci_msg4.h"
 #include "xhci.h"
+#define XHCI_TEST_EQ_ONLY
 #include "../xhci98/test_harness.h"
 
 static void test_window(void)

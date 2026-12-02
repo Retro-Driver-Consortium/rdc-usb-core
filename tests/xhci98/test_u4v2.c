@@ -1417,7 +1417,6 @@ static void test_elr_unread(void)
 /* Parts 3 and 6: the clears. */
 static void test_elr_clears(void)
 {
-    TBT_U4_CONFIG c;
     unsigned long deferred;
     LONG rc;
     int d;
@@ -1531,7 +1530,6 @@ static void test_elr_clears(void)
     CHECK(!elrOf(0), "stop, HELD: the host end cleared");
     CHECK(elrOf(d) && port(1)->ElrDev, "the device end left, owned");
     CHECK_EQ(writesTo(d, TBT_CS_ADAPTER, 1, P19), 0, "nothing written to the device");
-    (void)c;
 }
 
 /* Part 7: a predecessor's bit at the adoption, the depth-1 link set again. */

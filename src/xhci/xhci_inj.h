@@ -373,6 +373,10 @@ VOID XhciInjCommandEvent(XHCI_TRB *ev, ULONG pa, ULONG cc);
  * the port switchover's.
  */
 #define XHCI_INJ_QUERY_STOP      45UL /* 0x2D */
+#if defined(XHCI_FLAVOUR_QEMU)
+/* Hex 2E: mute future command and abort watchdog arms until cleared. */
+#define XHCI_INJ_CMD_TIMER_MUTE 46UL
+#endif
 #define XHCI_INJ_QS_HOLD(arg)    ((arg) & 0x0FUL)
 #define XHCI_INJ_QS_DELAY(arg)   (((arg) >> 4) & 0x07UL)
 #define XHCI_INJ_QS_WINDOW       0x80UL

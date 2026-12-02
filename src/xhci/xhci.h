@@ -5295,6 +5295,13 @@ typedef struct _XHCI_DEVICE {
     XHCI_ENDPOINT_RECORD Endpoints[XHCI_MAX_DEVICE_ENDPOINTS];
 } XHCI_DEVICE, *PXHCI_DEVICE;
 
+/* Retained until the next issuance, including while Ring Stopped is owed. */
+typedef struct _XHCI_COMMAND_KEY {
+    ULONG Epoch;
+    ULONG Generation;
+    ULONG PA;
+} XHCI_COMMAND_KEY;
+
 typedef struct _XHCI_EXTENSION {
     ULONG Signature;
 
@@ -6113,6 +6120,13 @@ typedef struct _XHCI_EXTENSION {
      * DIRQL and cannot take the DISPATCH-level controller lock.
      */
     volatile ULONG InterruptDeliverySuppressed;
+    XHCI_COMMAND_KEY CommandKey;
+    ULONG CommandAbortOrigin;
+    ULONG CommandAbortAt;
+    ULONG CommandWaitWindow;
+    ULONG CommandResetDeferred;
+    volatile ULONG CommandHalted; /* explicit halt admission gate */
+    volatile ULONG CommandUsers;  /* turns that the host halt drains */
     ULONG StartEpoch;               /* 0 = zeroed and not yet started       */
     ULONG CommandState;             /* XHCI_CMD_STATE_*                     */
     ULONG CommandGeneration;        /* 0 = no command issued in this start  */

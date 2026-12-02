@@ -14270,6 +14270,14 @@ static ULONG tbtU4XdNow(PVOID context)
     return tbtU4XdMs(((PTBT_U4_XD)context)->Cm);
 }
 
+/* CM thread, no lock held. Bound only when the host supplies BootMs. */
+static ULONG tbtU4XdBootMs(PVOID context)
+{
+    const TBT_U4CM *cm = ((PTBT_U4_XD)context)->Cm;
+
+    return cm->Host->BootMs(cm->Host->Context);
+}
+
 static VOID tbtU4XdLog(PVOID context, const char *label, ULONG value)
 {
     PTBT_U4_XD x = (PTBT_U4_XD)context;
@@ -14750,6 +14758,9 @@ static BOOLEAN tbtU4XdBegin(PTBT_U4CM cm, PTBT_U4_PORT p, PTBT_U4_XD x)
     ops.Context = x;
     ops.Send = tbtU4XdSend;
     ops.NowMs = tbtU4XdNow;
+    if (cm->Host->BootMs != NULL) {
+        ops.BootMs = tbtU4XdBootMs;
+    }
     ops.Log = tbtU4XdLog;
     ops.LinkRead = tbtU4XdLinkRead;
     ops.LinkSetTarget = tbtU4XdLinkSetTarget;

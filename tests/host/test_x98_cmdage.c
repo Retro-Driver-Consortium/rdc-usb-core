@@ -59,7 +59,11 @@ static PXHCI_EXTENSION reset_fake(void)
     ext = &Core.Hc;
     ext->Signature = XHCI_EXTENSION_SIGNATURE;
     ext->HcInfoStatus = XHCI_HC_OK;
-    ext->Flags = XHCI_EXT_FLAG_INITIALIZED;
+    ext->TrailingSignature = XHCI_EXTENSION_TRAILING;
+    ext->StartEpoch = 1;
+    ext->PollClockSynced = 1;
+    ext->Flags = XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_STARTED |
+                 XHCI_EXT_FLAG_RUNNING;
     AbortsWritten = 0;
     Usbsts = 0;
     LockDepth = LockFaults = 0;
@@ -100,11 +104,19 @@ RDCU_TOKEN RdcuSvcCtlLock(RDCU_HOST *host)
     return 0;
 }
 
+RDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)
+{
+    if (LockDepth != 1)
+        LockFaults++;
+    *p += delta;
+    return *p;
+}
+
 void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
 {
     (void)host;
     (void)token;
-    if (LockDepth-- != 1)
+    if (LockDepth-- != 1 || Core.Hc.CommandUsers != 0)
         LockFaults++;
 }
 
@@ -117,8 +129,28 @@ VOID XhciLogAppend(PXHCI_LOG log, const char *label, ULONG value,
     (void)hasValue;
 }
 
+RDCU_U32 RdcuSvcClockMs(void)
+{
+    return Core.Hc.PollClockMs;
+}
+
+VOID HcdSvcRequestResetWhy(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
+                           ULONG port, ULONG extra)
+{
+    (void)ext;
+    (void)slot;
+    (void)port;
+    (void)extra;
+    CHECK(reason == XHCI_WHY_HEALTH && LockDepth == 0,
+          "age requests reset after dropping the controller lock");
+}
+
 static ULONG poll_at(PXHCI_EXTENSION ext, ULONG ms)
 {
+    ext->CommandKey.Epoch = ext->StartEpoch;
+    ext->CommandKey.Generation = ext->CommandGeneration;
+    ext->CommandKey.PA = 0x1000;
+    ext->CommandTrbPA = ext->CommandKey.PA;
     ext->PollClockMs = ms;
     return XhciControllerHealthPoll(ext);
 }
@@ -153,7 +185,7 @@ static void case_age_ladder(void)
     CHECK(r == 0 && ext->CommandAgeResets == 0,
           "the aborted command given its own budget");
     r = poll_at(ext, 1000 + 2 * age);
-    CHECK(r == 1 && ext->CommandAgeResets == 1,
+    CHECK(r == 0 && ext->CommandAgeResets == 1,
           "still outstanding a budget after the abort: the reset asked for");
     r = poll_at(ext, 1000 + 3 * age);
     CHECK(r == 0 && ext->CommandAgeResets == 1 && AbortsWritten == 1,
@@ -210,7 +242,7 @@ static void case_age_skip(void)
     r = poll_at(ext, abortAt + age - 1);
     CHECK(r == 0 && ext->CommandAgeResets == 0, "under the second budget nothing");
     r = poll_at(ext, abortAt + age + 911);
-    CHECK(r == 1 && ext->CommandAgeResets == 1,
+    CHECK(r == 0 && ext->CommandAgeResets == 1,
           "the first poll past the second budget asks for the reset");
 }
 

@@ -121,3 +121,29 @@ duplicate callback.
 The MSVC 6.0 x86 adapter passed 1,862 checks. The BOT and pipe adapter
 companions passed 513 and 541 checks. The device adapter and staging
 copy suites also passed. All five builds reported zero warnings.
+
+## Kept end with cancellation set
+
+The same fixture held the serialized gate and the at-once pass for
+three polls each with the cancel word set. On 12f78c3d the kept end
+completed in both cases, but neither case called the host delay seam.
+Both cases made three 1 ms delay calls on the changed adapter and
+completed the kept end once. The MSVC 6.0 x86 adapter passed 1,870
+checks. BOT passed 513 and pipes passed 541. The device adapter,
+staging copy and controller suites also passed. All six built
+without warnings.
+
+## Timer shutdown and EP0 quiet with cancellation set
+
+The MSVC 6.0 x86 controller and EP0 fixtures linked the adapter's
+HcdIoWaitTick with their modelled host services. The timer owner and
+EP0 queue each became idle after three cancelled tries. Neither case
+called the delay seam with the controller, enumeration and adapter
+sources from `12f78c3d`. Each called it once per try, for 1 ms each
+time, with `77a1d950`. The uncancelled timer tick took one contract
+sleep and made no fallback call on either set of sources.
+
+All 159 MSVC 6.0 x86 host suites passed. Three suites repeated
+baseline build warnings (test_isoslice, test_xhci_hubctl and
+test_x98_speedhub). The controller suite reported zero failures,
+and the EP0 suite passed 1,747 checks. Both built without warnings.

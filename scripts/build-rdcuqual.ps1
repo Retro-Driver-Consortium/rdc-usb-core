@@ -242,6 +242,13 @@ if ($FixtureUsb3) {
     if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
+# The staged host runner checks its PE manifest before launching each image.
+$hostScripts = Join-Path $Out "scripts"
+New-Item -ItemType Directory -Path $hostScripts -Force | Out-Null
+foreach ($f in @("host-test.rc", "host-test.manifest", "check_host_manifest.py", "run-host-image.cmd")) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $hostScripts
+}
+
 # build.cmd reads WATCOM; set it for the child alone.
 $cmd = "set `"WATCOM=$Watcom`"&& call `"$qualOut\build.cmd`""
 & cmd.exe /d /c $cmd

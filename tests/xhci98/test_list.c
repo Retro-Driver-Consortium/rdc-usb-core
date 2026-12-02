@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include "xhci_list.h"
+#define XHCI_TEST_CHECK_ONLY
 #include "test_harness.h"
 
 typedef struct _TEST_REC {

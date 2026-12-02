@@ -672,6 +672,12 @@ static void testEngine(void)
     Core.Hc.CommandRing.Base = CommandTrbs;
     Core.Hc.CommandRing.BasePA = 0x3000;
     Core.Hc.CommandRing.Trbs = sizeof(CommandTrbs) / sizeof(CommandTrbs[0]);
+    Core.Hc.CommandTrbPA += 16;
+    XhciTestCmdAbortWritten(&Core.Hc);
+    CHECK(Core.TestEngine.Hang.HeldPA == 0x3000 && Core.TestEngine.HangEvN == 0);
+    Core.Hc.CommandTrbPA = 0x3000;
+    Core.TestEngine.Hang.HeldPA = 0x3000;
+    Core.TestEngine.HangEvN = 0;
     XhciTestCmdAbortWritten(&Core.Hc);
     CHECK(Core.TestEngine.Hang.HeldPA == 0 && Core.TestEngine.HangEvN != 0);
     CHECK(XhciTestEventTake(&Core.Hc, &command));
@@ -1074,6 +1080,70 @@ static void testPrePass(void)
 }
 
 /* Context: standalone producer/consumer test sequence, no lock. */
+static ULONG TimerDelivery;
+static ULONG TimerRuns;
+static ULONG TimerLocked;
+
+RDCU_TOKEN HcdTimerLock(PVOID host)
+{
+    CHECK(host == HOST && TimerLocked == 0);
+    TimerLocked = 1;
+    return 1;
+}
+
+VOID HcdTimerUnlock(PVOID host, RDCU_TOKEN token)
+{
+    CHECK(host == HOST && token == 1 && TimerLocked == 1);
+    TimerLocked = 0;
+}
+
+void RdcuSvcDeferAt(RDCU_HOST *host, RDCU_U32 ms)
+{
+    CHECK(host == HOST && TimerLocked == 0);
+    (void)ms;
+    TimerDelivery++;
+}
+
+static VOID fakeWatchdog(PVOID owner, PVOID context)
+{
+    CHECK(owner == &Core && context != NULL && TimerLocked == 0);
+    TimerRuns++;
+    CHECK(XhciTimerArmWatchdog(&Core.Timers, 50, NULL, 0, fakeWatchdog,
+                               NULL, NULL) == XHCI_TIMER_ARM_MUTED);
+}
+
+static void testCommandTimerMute(void)
+{
+    XHCI_TIMER *watchdog;
+    ULONG asks;
+
+    startBulk();
+    XhciTimersOpen(&Core.Timers, HOST, &Core, 10);
+    watchdog = &Core.Timers.Timer[XHCI_TIMER_WATCHDOG];
+    TimerDelivery = TimerRuns = TimerLocked = 0;
+    CHECK(XhciTimerArmWatchdog(&Core.Timers, 50, NULL, 0, fakeWatchdog,
+                               NULL, NULL) == XHCI_TIMER_ARM_MADE);
+    asks = TimerDelivery;
+    feedFault(1, XHCI_INJ_CMD_TIMER_MUTE, 0);
+    CHECK(Core.Timers.WatchdogMute);
+    CHECK(XhciTimerArmWatchdog(&Core.Timers, 20, NULL, 0, fakeWatchdog,
+                               NULL, NULL) == XHCI_TIMER_ARM_MUTED);
+    CHECK(watchdog->Armed && watchdog->Arms == 1 && watchdog->Refused == 0);
+    CHECK(Core.Timers.WatchdogMutedArms == 1 && TimerDelivery == asks);
+    feedFault(2, XHCI_INJ_BULK_STOP, 0);
+    XhciTestService(&Core);
+    CHECK(Commands == 1 && Core.Timers.WatchdogMute);
+    Now += 50;
+    XhciTimersRun(&Core.Timers);
+    CHECK(TimerRuns == 1 && !watchdog->Armed && watchdog->Arms == 1);
+    CHECK(Core.Timers.WatchdogMutedArms == 2 && TimerDelivery == asks);
+    feedFault(3, XHCI_INJ_CLEAR, 0);
+    CHECK(!Core.Timers.WatchdogMute && !watchdog->Armed);
+    CHECK(XhciTimerArmWatchdog(&Core.Timers, 50, NULL, 0, fakeWatchdog,
+                               NULL, NULL) == XHCI_TIMER_ARM_MADE);
+    CHECK(watchdog->Armed && watchdog->Arms == 2 && TimerDelivery == asks + 1);
+}
+
 int main(void)
 {
     RDCU_XHCI_TEST_START input;
@@ -1083,6 +1153,7 @@ int main(void)
     unsigned i;
 
     Core.Host = HOST;
+    XhciTimersOpen(&Core.Timers, HOST, &Core, 10);
     memset(&input, 0, sizeof(input));
     CHECK(RdcuXhciTestStart(CTL, RDCU_NULL) == RDCU_E_PARAM);
     CHECK(RdcuXhciTestStart(CTL, &input) == RDCU_E_PARAM);
@@ -1161,6 +1232,7 @@ int main(void)
     testEndpointAndCommand();
     testPrePass();
 
+    testCommandTimerMute();
     printf("test_xhci_testctl: %u checks, %u failures\n", Checks, Failures);
     return Failures ? 1 : 0;
 }

@@ -2,6 +2,598 @@
   "about": "The code changes made to files that arrived whole in candidate/xhci98 (now in src/ and tests/xhci98: src-xhci98.json with src/ARRIVAL-xhci98.tsv, tests-xhci98.json with tests/xhci98/ARRIVAL.tsv) after their arrival, as Phase 4 adapts the xHCI core in place (docs/roadmap.md, tasks 4.2 and 4.3; record 0030, section 2): regions and entries in the form of permitted-differences.json, each with its reason and the design record that decided it ('record'). The former comparison applied them with the arrival's permitted differences as one list. Record 0087 retired that comparison. A region here may not overlap a region there.",
   "entries": [
     {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": " * from here, so a disable that lands late lands on a held port. With no hold\n * to be had, or RdcUsbSsFlapFallback 0, the record stops and *act becomes the\n * give-up, as every later failure's does until a fresh attach. Either way the\n * warm reset's charge to the warm resets' budget is taken back. Thread only,\n * powered.\n */\nstatic VOID hcdLinkFlap(PXHCI_CORE hc, PHCD_PORT p,",
+      "arrived": " * from here, so a disable that lands late lands on a held port. With no hold\n * to be had, or RdcUsbSsFlapFallback 0, the record stops and *act becomes the\n * the give-up, as every later failure's does until a fresh attach. A\n * pending warm reset's charge is taken back. An exhausted consecutive\n * budget also qualifies for a send. Thread only, powered.\n */\nstatic VOID hcdLinkFlap(PXHCI_CORE hc, PHCD_PORT p,",
+      "count": 1,
+      "reason": "Use the existing flap hold and PED path when the consecutive warm-reset budget gives up on a paired root link.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    map = &hc->Hc.PortMap;\n    verdict = XhciLinkFlapFailure(&p->Flap, HcdTolNow(hc->Host));\n    if (verdict == XHCI_FLAP_WARM) {\n        XhciLogNote(&hc->Hc, \"link.flap\",\n                    (p->PortId << 24) | (1UL << 16) | p->Flap.Count);\n        return;\n    }\n    XhciLinkRefund(&p->Link);\n    /* F8: RdcUsbSsFlapFallback 0 keeps the warm resets 3.4.x made, bounded:\n     * the failure past the limit is given up instead of sent. */",
+      "arrived": "    map = &hc->Hc.PortMap;\n    verdict = XhciLinkFlapFailure(&p->Flap, HcdTolNow(hc->Host));\n    if (act->Kind == XHCI_LINK_ACT_GIVE_UP) {\n        if (verdict != XHCI_FLAP_STOPPED) {\n            verdict = XHCI_FLAP_SEND;\n        }\n    } else {\n        if (verdict == XHCI_FLAP_WARM) {\n            XhciLogNote(&hc->Hc, \"link.flap\",\n                        (p->PortId << 24) | (1UL << 16) | p->Flap.Count);\n            return;\n        }\n        XhciLinkRefund(&p->Link);\n    }\n    /* F8: RdcUsbSsFlapFallback 0 keeps the warm resets 3.4.x made, bounded:\n     * the failure past the limit is given up instead of sent. */",
+      "count": 1,
+      "reason": "Use the existing flap hold and PED path when the consecutive warm-reset budget gives up on a paired root link.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        }\n    }\n    /* The warm reset about to be written for a failed link is counted; past\n     * the limit the link is sent to USB 2.0 (a hold claimed now, PED written\n     * below) or, with no hold to be had, given up. */\n    if (act.Kind == XHCI_LINK_ACT_WARM_RESET && !stuck &&\n        XhciPortIsUsb3(&ext->PortMap, p->PortId) &&\n        (XhciLinkClassify(portsc) == XHCI_LINK_ERROR ||",
+      "arrived": "        }\n    }\n    /* Either budget can send a failed link to USB 2.0. The consecutive\n     * budget's give-up is already final when there is no fallback path. */\n    if ((act.Kind == XHCI_LINK_ACT_WARM_RESET ||\n         (act.Kind == XHCI_LINK_ACT_GIVE_UP && hc->SsFlapFallback &&\n          ext->PortMap.Companion[p->PortId - 1] != XHCI_PORT_NO_COMPANION)) &&\n        !stuck &&\n        XhciPortIsUsb3(&ext->PortMap, p->PortId) &&\n        (XhciLinkClassify(portsc) == XHCI_LINK_ERROR ||",
+      "count": 1,
+      "reason": "Use the existing flap hold and PED path when the consecutive warm-reset budget gives up on a paired root link.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    XHCI_SSHUB_LINK HubSsLink;\n    ULONG HubSsRecover;     /* its link wants a warm reset once the device\n                             * it held is torn down (HcdSsHubPortRecover) */\n    /* Given up and left in SS.Disabled (HcdHubPortDisable), which detects\n     * nothing: re-armed to RxDetect after HubSsRearmWait more ticks of its\n     * hub's re-arm timer, the wait doubling with each re-arm in a row",
+      "arrived": "    XHCI_SSHUB_LINK HubSsLink;\n    ULONG HubSsRecover;     /* its link wants a warm reset once the device\n                             * it held is torn down (HcdSsHubPortRecover) */\n    ULONG HubSsResetChecks; /* deferred looks after a warm reset; work only */\n    ULONG HubSsDisableTraining; /* pending disable may still see training */\n    /* Given up and left in SS.Disabled (HcdHubPortDisable), which detects\n     * nothing: re-armed to RxDetect after HubSsRearmWait more ticks of its\n     * hub's re-arm timer, the wait doubling with each re-arm in a row",
+      "count": 1,
+      "reason": "Keep the deferred look count and the eligibility of pending training-expiry disables on the port.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.h",
+      "source": "#include \"xhci.h\"\n#include \"xhci_core.h\"\n#include \"xhci_hub.h\"\n\n/* The SuperSpeed half of a USB 3 hub. Context: work, the controller's\n * thread. */",
+      "arrived": "#include \"xhci.h\"\n#include \"xhci_core.h\"\n#include \"xhci_hub.h\"\n\n/* Context: any. Decode a link still resetting or training. */\nULONG HcdSsHubTraining(ULONG status);\n\n/* The SuperSpeed half of a USB 3 hub. Context: work, the controller's\n * thread. */",
+      "count": 1,
+      "reason": "Share the training status predicate with the hub disable retry.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "    hcdHubRearmTick(hub);\n}\n\n/*\n * The given-up SuperSpeed hub ports whose wait has run out, put back to\n * RxDetect - SET_FEATURE(PORT_LINK_STATE) with RxDetect (5) in wIndex bits",
+      "arrived": "    hcdHubRearmTick(hub);\n}\n\n/* A timed-out reset remains eligible while it trains, but a replacement\n * or a power loss ends the old send. Context: serialized work. */\nstatic ULONG hcdHubFlapState(PHCD_PORT q, ULONG status, ULONG change)\n{\n    ULONG state;\n\n    if ((status & XHCI_SSHUB_PORT_POWER) == 0 ||\n        (change & XHCI_SSHUB_C_PORT_CONNECTION) != 0 ||\n        XhciSsHubPortEmpty(status)) {\n        return XHCI_SSHUB_SEND_ENDED;\n    }\n    state = XhciSsHubSendState(status);\n    if (state != XHCI_SSHUB_SEND_DONE && q->HubSsDisableTraining &&\n        HcdSsHubTraining(status)) {\n        return XHCI_SSHUB_SEND_OWED;\n    }\n    return state;\n}\n\n/*\n * The given-up SuperSpeed hub ports whose wait has run out, put back to\n * RxDetect - SET_FEATURE(PORT_LINK_STATE) with RxDetect (5) in wIndex bits",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "        if (q->Device != NULL) {\n            state = XHCI_SSHUB_SEND_ENDED;\n        } else if (HcdHubPortStatus(hc, hub, n, &status, &change)) {\n            state = XhciSsHubSendState(status);\n        }\n        if (state == XHCI_SSHUB_SEND_DONE) {\n            /* The hub applied an earlier request whose completion failed:",
+      "arrived": "        if (q->Device != NULL) {\n            state = XHCI_SSHUB_SEND_ENDED;\n        } else if (HcdHubPortStatus(hc, hub, n, &status, &change)) {\n            state = hcdHubFlapState(q, status, change);\n        }\n        if (state == XHCI_SSHUB_SEND_DONE) {\n            /* The hub applied an earlier request whose completion failed:",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "             * device's budgets go with it, as HcdSsHubPortLook's empty\n             * reading clears them, so the next device starts afresh even\n             * when no empty reading came between. */\n            hub->DisablePorts &= ~(1UL << n);\n            hcdHubPortGone(q);\n            continue;\n        }",
+      "arrived": "             * device's budgets go with it, as HcdSsHubPortLook's empty\n             * reading clears them, so the next device starts afresh even\n             * when no empty reading came between. */\n            HcdHubFlapCancel(hub, q, n);\n            hcdHubPortGone(q);\n            continue;\n        }",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "    q->Link.WarmResets = 0;\n    q->Link.GaveUp = 0;\n    XhciLinkFlapInit(&q->Flap);\n    XhciLinkDisableInit(&q->HubSsDisable);\n}\n",
+      "arrived": "    q->Link.WarmResets = 0;\n    q->Link.GaveUp = 0;\n    XhciLinkFlapInit(&q->Flap);\n}\n\n/* Retire a superseded disable without affecting an accepted send's\n * RxDetect re-arm. Context: serialized work. */\nVOID HcdHubFlapCancel(PHCD_HUB hub, PHCD_PORT q, ULONG n)\n{\n    hub->DisablePorts &= ~(1UL << n);\n    q->HubSsDisableTraining = 0;\n    XhciLinkDisableInit(&q->HubSsDisable);\n}\n",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "    ULONG answered;\n    ULONG status;\n    ULONG change;\n\n    status = 0;\n    change = 0;\n    switch (XhciLinkDisableOutcome(&q->HubSsDisable, ok)) {\n    case XHCI_DISABLE_DONE:\n        hub->DisablePorts &= ~(1UL << n);\n        hcdHubFlapNote(hc, hub, n, 2, q);\n        break;\n    case XHCI_DISABLE_RETRY:",
+      "arrived": "    ULONG answered;\n    ULONG status;\n    ULONG change;\n    ULONG state;\n\n    status = 0;\n    change = 0;\n    switch (XhciLinkDisableOutcome(&q->HubSsDisable, ok)) {\n    case XHCI_DISABLE_DONE:\n        HcdHubFlapCancel(hub, q, n);\n        hcdHubFlapNote(hc, hub, n, 2, q);\n        break;\n    case XHCI_DISABLE_RETRY:",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "        hcdHubRearmTick(hub);\n        break;\n    default:\n        hub->DisablePorts &= ~(1UL << n);\n        /* The last request may have applied though its completion failed:\n         * a port left in SS.Disabled is re-armed on its schedule. */\n        answered = HcdHubPortStatus(hc, hub, n, &status, &change);\n        if (answered &&\n            XhciSsHubSendState(status) == XHCI_SSHUB_SEND_ENDED) {\n            /* The device left meanwhile, or a replacement connected:\n             * nothing to give up, and the departed device's budgets go\n             * with it, as at the retry's own reading. */",
+      "arrived": "        hcdHubRearmTick(hub);\n        break;\n    default:\n        /* The last request may have applied though its completion failed:\n         * a port left in SS.Disabled is re-armed on its schedule. */\n        answered = HcdHubPortStatus(hc, hub, n, &status, &change);\n        state = answered ? hcdHubFlapState(q, status, change)\n                         : XHCI_SSHUB_SEND_OWED;\n        HcdHubFlapCancel(hub, q, n);\n        if (state == XHCI_SSHUB_SEND_ENDED) {\n            /* The device left meanwhile, or a replacement connected:\n             * nothing to give up, and the departed device's budgets go\n             * with it, as at the retry's own reading. */",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": " * while the send is pending (a polled hub's looks) attempts nothing and\n * restarts no count. Thread only, powered.\n */\nVOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)\n{\n    PHCD_PORT q;\n",
+      "arrived": " * while the send is pending (a polled hub's looks) attempts nothing and\n * restarts no count. Thread only, powered.\n */\nVOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, ULONG training)\n{\n    PHCD_PORT q;\n",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "                              (hub->DisablePorts & (1UL << n)) != 0)) {\n        return;\n    }\n    hcdHubFlapOutcome(hc, hub, n, q, HcdHubPortDisable(hc, hub, n));\n}\n",
+      "arrived": "                              (hub->DisablePorts & (1UL << n)) != 0)) {\n        return;\n    }\n    q->HubSsDisableTraining = training;\n    hcdHubFlapOutcome(hc, hub, n, q, HcdHubPortDisable(hc, hub, n));\n}\n",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "        q->Number = n;\n        /* A SuperSpeed hub's port state is not the next hub's. */\n        q->HubSsRecover = 0;\n        q->HubSsRearmWait = 0;\n        q->HubSsRearms = 0;\n        q->HubSsSeen = 0;",
+      "arrived": "        q->Number = n;\n        /* A SuperSpeed hub's port state is not the next hub's. */\n        q->HubSsRecover = 0;\n        q->HubSsResetChecks = 0;\n        q->HubSsDisableTraining = 0;\n        q->HubSsRearmWait = 0;\n        q->HubSsRearms = 0;\n        q->HubSsSeen = 0;",
+      "count": 1,
+      "reason": "Retire training eligibility with the disable send and cancel sends for departed or replaced devices or unpowered ports.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.h",
+      "source": "VOID HcdHubRearm(PXHCI_CORE hc, PHCD_HUB hub);\nVOID HcdHubXferRetired(PXHCI_CORE hc, PHCD_USB_DEVICE dev);\nULONG HcdHubPortDisable(PXHCI_CORE hc, PHCD_HUB hub, ULONG n);\nVOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n);\nULONG HcdHubPathPresent(PXHCI_CORE hc, PHCD_PORT q);\nVOID HcdHubClearTt(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                   ULONG endpointAddress, ULONG type, ULONG addressZero);",
+      "arrived": "VOID HcdHubRearm(PXHCI_CORE hc, PHCD_HUB hub);\nVOID HcdHubXferRetired(PXHCI_CORE hc, PHCD_USB_DEVICE dev);\nULONG HcdHubPortDisable(PXHCI_CORE hc, PHCD_HUB hub, ULONG n);\nVOID HcdHubFlapCancel(PHCD_HUB hub, PHCD_PORT q, ULONG n);\nVOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, ULONG training);\nULONG HcdHubPathPresent(PXHCI_CORE hc, PHCD_PORT q);\nVOID HcdHubClearTt(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                   ULONG endpointAddress, ULONG type, ULONG addressZero);",
+      "count": 1,
+      "reason": "Share cancellation and the training eligibility of the bounded SS.Disabled send.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "#define HCD_SSHUB_WARM_WAIT_MS      1000UL\n#define HCD_SSHUB_POLL_STEP_MS      10UL\n#define HCD_SSHUB_RESET_RECOVERY_MS 10UL\n\nstatic PHCD_HUB hcdSsHubPartner(PXHCI_CORE hc, PHCD_HUB hub);\n",
+      "arrived": "#define HCD_SSHUB_WARM_WAIT_MS      1000UL\n#define HCD_SSHUB_POLL_STEP_MS      10UL\n#define HCD_SSHUB_RESET_RECOVERY_MS 10UL\n#define HCD_SSHUB_RESET_CHECKS      3UL\n\nstatic PHCD_HUB hcdSsHubPartner(PXHCI_CORE hc, PHCD_HUB hub);\n",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "        q = HcdHubPort(hc, hub, n);\n        XhciLinkInit(&q->Link);\n        XhciLinkFlapInit(&q->Flap);\n        XhciLinkDisableInit(&q->HubSsDisable);\n        q->HubSsRecover = 0;\n        b = (PUCHAR)&q->HubSsLink;\n        for (i = 0; i < sizeof(q->HubSsLink); i++) {\n            b[i] = 0;",
+      "arrived": "        q = HcdHubPort(hc, hub, n);\n        XhciLinkInit(&q->Link);\n        XhciLinkFlapInit(&q->Flap);\n        HcdHubFlapCancel(hub, q, n);\n        q->HubSsRecover = 0;\n        q->HubSsResetChecks = 0;\n        b = (PUCHAR)&q->HubSsLink;\n        for (i = 0; i < sizeof(q->HubSsLink); i++) {\n            b[i] = 0;",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "        hcdSsHubDelay(hc, HCD_SSHUB_POLL_STEP_MS);\n        waited += HCD_SSHUB_POLL_STEP_MS;\n    }\n}\n\n/* A SuperSpeedPlus hub's extended port status: dwExtPortStatus, decoded",
+      "arrived": "        hcdSsHubDelay(hc, HCD_SSHUB_POLL_STEP_MS);\n        waited += HCD_SSHUB_POLL_STEP_MS;\n    }\n}\n\n/* USB 3.2 sections 7.4.2 and 7.5: an in-flight reset or training may\n * still settle without another reset. Context: any, pure status decode. */\nULONG HcdSsHubTraining(ULONG status)\n{\n    ULONG link;\n\n    link = XhciSsHubLinkState(status);\n    return (status & XHCI_SSHUB_PORT_RESET) != 0 ||\n           link == XHCI_SSHUB_LINK_POLLING || link == XHCI_SSHUB_LINK_RECOVERY ||\n           link == XHCI_SSHUB_LINK_HOT_RESET;\n}\n\n/* A SuperSpeedPlus hub's extended port status: dwExtPortStatus, decoded",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "    }\n    q->Link.WarmResets = 0;\n    q->Link.GaveUp = 0;\n    /* An enumeration after a recovery that timed out with the link still\n     * training: this reset's recovered connection ends that recovery's\n     * disconnect, as HcdSsHubPortRecover's own success does. */",
+      "arrived": "    }\n    q->Link.WarmResets = 0;\n    q->Link.GaveUp = 0;\n    q->HubSsResetChecks = 0;\n    HcdHubFlapCancel(hub, q, n);\n    /* An enumeration after a recovery that timed out with the link still\n     * training: this reset's recovered connection ends that recovery's\n     * disconnect, as HcdSsHubPortRecover's own success does. */",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "    hcdSsHubReadExt(hc, hub, n, q);\n    hcdSsHubDelay(hc, HCD_SSHUB_RESET_RECOVERY_MS);\n    return 1;\n}\n\n/*",
+      "arrived": "    hcdSsHubReadExt(hc, hub, n, q);\n    hcdSsHubDelay(hc, HCD_SSHUB_RESET_RECOVERY_MS);\n    return 1;\n}\n\n/* Record a terminal link failure once. Context: serialized work. */\nstatic VOID hcdSsHubStop(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, PHCD_PORT q)\n{\n    if (XhciLinkFlapStop(&q->Flap)) {\n        hc->Counters.SsHubLinksGivenUp++;\n        XhciLogNote(&hc->Hc, \"link.flap.hub\",\n                    ((hub->Index & 0xFFUL) << 24) | ((n & 0xFFUL) << 16) |\n                        (3UL << 8) | (q->Flap.Count & 0xFFUL));\n    }\n}\n\n/* No second warm reset while the old one still owns the link. USB 3.2\n * 10.16.2.10 permits SS.Disabled during training. Context: powered work. */\nstatic VOID hcdSsHubTrainingExpired(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,\n                                   PHCD_PORT q)\n{\n    /* Expiry retires the deferred looks. Teardown, an attached device,\n     * a stopped flap or a location hold already owns the next action. */\n    if (hub->Device == NULL || hub->Draining || q->Device != NULL ||\n        q->Flap.Stopped || HcdTolHeldUnanswered(hc, q)) {\n        return;\n    }\n    if (hc->SsFlapFallback && hcdSsHubPartner(hc, hub) != NULL) {\n        HcdHubFlapSend(hc, hub, n, 1);\n    } else {\n        hcdSsHubStop(hc, hub, n, q);\n    }\n}\n\n/*",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "    ULONG status;\n    ULONG change;\n    ULONG acked;\n\n    d->Clear = 0;\n    d->Disconnect = 0;",
+      "arrived": "    ULONG status;\n    ULONG change;\n    ULONG acked;\n    ULONG empty;\n\n    d->Clear = 0;\n    d->Disconnect = 0;",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "    d->Retry = 0;\n    d->GaveUp = 0;\n    d->Disabled = 0;\n    if (!HcdHubPortStatus(hc, hub, n, &status, &change)) {\n        return 0;\n    }\n    q = HcdHubPort(hc, hub, n);\n    XhciSsHubPortDecide(state, status, change, &sd);\n    acked = hcdSsHubClear(hc, hub, n, sd.Clear);\n    if (XhciSuspOwnsPort(hc, q)) {\n        /* A device selective suspend holds (XhciSuspOwnsPort): its link in\n         * U3 is not resumed here, and a finished U3",
+      "arrived": "    d->Retry = 0;\n    d->GaveUp = 0;\n    d->Disabled = 0;\n    q = HcdHubPort(hc, hub, n);\n    if (!HcdHubPortStatus(hc, hub, n, &status, &change)) {\n        if (q->HubSsResetChecks != 0 && --q->HubSsResetChecks != 0) {\n            hub->Changed |= 1UL << n;\n        }\n        return 0;\n    }\n    empty = XhciSsHubPortEmpty(status);\n    /* A look can consume the connection change before the retry tick. */\n    if (empty ||\n        ((hub->DisablePorts & (1UL << n)) != 0 &&\n         ((status & XHCI_SSHUB_PORT_POWER) == 0 ||\n          (change & XHCI_SSHUB_C_PORT_CONNECTION) != 0))) {\n        HcdHubFlapCancel(hub, q, n);\n        q->Link.WarmResets = 0;\n        q->Link.GaveUp = 0;\n        XhciLinkFlapInit(&q->Flap);\n    }\n    XhciSsHubPortDecide(state, status, change, &sd);\n    acked = hcdSsHubClear(hc, hub, n, sd.Clear);\n    if (q->HubSsResetChecks != 0) {\n        if ((status & XHCI_SSHUB_PORT_POWER) != 0 &&\n            !empty && XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED &&\n            HcdSsHubTraining(status)) {\n            /* The old reset still owns the port. A training sample is\n             * neither a connect nor another failed recovery. */\n            if (--q->HubSsResetChecks != 0) {\n                hub->Changed |= 1UL << n;\n            } else {\n                hcdSsHubTrainingExpired(hc, hub, n, q);\n            }\n            return 1;\n        }\n        q->HubSsResetChecks = 0;\n        if (XhciSsHubResetProgress(status, change, NULL) ==\n            XHCI_HUB_RESET_ENABLED) {\n            q->Link.WarmResets = 0;\n            q->Link.GaveUp = 0;\n        }\n        if ((status & XHCI_SSHUB_PORT_POWER) == 0 ||\n            XhciSsHubLinkState(status) == XHCI_SSHUB_LINK_DISABLED ||\n            empty) {\n            sd.Connect = 0;\n            sd.WarmReset = 0;\n        }\n    }\n    if (XhciSuspOwnsPort(hc, q)) {\n        /* A device selective suspend holds (XhciSuspOwnsPort): its link in\n         * U3 is not resumed here, and a finished U3",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "    if ((status & XHCI_SSHUB_PORT_CONNECTION) != 0) {\n        q->HubSsSeen = 1;\n    }\n    if (XhciSsHubPortEmpty(status)) {\n        /* Nothing on the port: the next device starts with a full warm\n         * budget. The re-arm waits restart only when a device was seen\n         * since the last re-arm and has gone - not on the empty read that\n         * follows the driver's own RxDetect while the receiver is being\n         * detected. */\n        q->Link.WarmResets = 0;\n        q->Link.GaveUp = 0;\n        /* And its failures counted afresh, a send to the USB 2.0 half\n         * still pending for the device that left ended. */\n        XhciLinkFlapInit(&q->Flap);\n        hub->DisablePorts &= ~(1UL << n);\n        XhciLinkDisableInit(&q->HubSsDisable);\n        if (q->HubSsSeen) {\n            q->HubSsRearms = 0;\n            q->HubSsSeen = 0;\n        }\n    }\n    if (sd.OverCurrent) {\n        XHCI_DBG_VALUE(\"hcd: SS hub port over-current, hub/port/status\",",
+      "arrived": "    if ((status & XHCI_SSHUB_PORT_CONNECTION) != 0) {\n        q->HubSsSeen = 1;\n    }\n    /* An empty read just after our RxDetect can still be detecting the\n     * receiver. Restart the backoff only after a device was seen. */\n    if (empty && q->HubSsSeen) {\n        q->HubSsRearms = 0;\n        q->HubSsSeen = 0;\n    }\n    if (sd.OverCurrent) {\n        XHCI_DBG_VALUE(\"hcd: SS hub port over-current, hub/port/status\",",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "                       (n << 8) | XhciSsHubLinkState(status));\n    }\n    return 1;\n}\n\n/*",
+      "arrived": "                       (n << 8) | XhciSsHubLinkState(status));\n    }\n    return 1;\n}\n\n/* A new bounded sequence of reads, serviced by the normal hub work.\n * Context: serialized work. */\nstatic VOID hcdSsHubDeferLook(PHCD_HUB hub, PHCD_PORT q, ULONG n)\n{\n    q->HubSsResetChecks = HCD_SSHUB_RESET_CHECKS;\n    hub->Changed |= 1UL << n;\n}\n\n/*",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "    /* As HcdSsHubPortReset: an older reset's change cleared first, so the\n     * one that ends this warm reset is its own, and a clear the hub\n     * refuses sends nothing and charges nothing. */\n    if (!HcdHubPortStatus(hc, hub, n, &status, &change)) {\n        return 0;\n    }\n    stale = change & (XHCI_SSHUB_C_PORT_RESET | XHCI_SSHUB_C_BH_PORT_RESET);\n    if (stale != 0 && hcdSsHubClear(hc, hub, n, stale) != stale) {",
+      "arrived": "    /* As HcdSsHubPortReset: an older reset's change cleared first, so the\n     * one that ends this warm reset is its own, and a clear the hub\n     * refuses sends nothing and charges nothing. */\n    if (q->Flap.Stopped || (hub->DisablePorts & (1UL << n)) != 0 ||\n        !HcdHubPortStatus(hc, hub, n, &status, &change)) {\n        return 0;\n    }\n    if ((status & XHCI_SSHUB_PORT_POWER) == 0) {\n        return 0;\n    }\n    if (HcdSsHubTraining(status)) {\n        if (!XhciSsHubPortEmpty(status) &&\n            XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED) {\n            hcdSsHubDeferLook(hub, q, n);\n        }\n        return 0;\n    }\n    XhciSsHubPortDecide(XHCI_ENUM_EMPTY, status, change, &after);\n    if (!after.WarmReset) {\n        if (XhciSsHubResetProgress(status, change, NULL) ==\n            XHCI_HUB_RESET_ENABLED) {\n            q->Link.WarmResets = 0;\n            q->Link.GaveUp = 0;\n        }\n        return after.Connect &&\n               XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED;\n    }\n    stale = change & (XHCI_SSHUB_C_PORT_RESET | XHCI_SSHUB_C_BH_PORT_RESET);\n    if (stale != 0 && hcdSsHubClear(hc, hub, n, stale) != stale) {",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "    if (verdict == XHCI_FLAP_SEND) {\n        /* Sent, or pending on the hub's re-arm tick if the request failed,\n         * or given up after the last try (HcdHubFlapSend). */\n        HcdHubFlapSend(hc, hub, n);\n        return 0;\n    }\n    if (verdict == XHCI_FLAP_STOPPED) {\n        if (XhciLinkFlapStop(&q->Flap)) {\n            hc->Counters.SsHubLinksGivenUp++;\n            XhciLogNote(&hc->Hc, \"link.flap.hub\",\n                        ((hub->Index & 0xFFUL) << 24) |\n                            ((n & 0xFFUL) << 16) | (3UL << 8) |\n                            (q->Flap.Count & 0xFFUL));\n        }\n        return 0;\n    }\n    XhciLogNote(&hc->Hc, \"link.flap.hub\",",
+      "arrived": "    if (verdict == XHCI_FLAP_SEND) {\n        /* Sent, or pending on the hub's re-arm tick if the request failed,\n         * or given up after the last try (HcdHubFlapSend). */\n        HcdHubFlapSend(hc, hub, n, 0);\n        return 0;\n    }\n    if (verdict == XHCI_FLAP_STOPPED) {\n        hcdSsHubStop(hc, hub, n, q);\n        return 0;\n    }\n    XhciLogNote(&hc->Hc, \"link.flap.hub\",",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "                         (change & XHCI_SSHUB_C_PORT_CONNECTION) != 0);\n    }\n    XhciSsHubPortDecide(XHCI_ENUM_EMPTY, status, 0, &after);\n    return after.Connect;\n}\n\n/*",
+      "arrived": "                         (change & XHCI_SSHUB_C_PORT_CONNECTION) != 0);\n    }\n    XhciSsHubPortDecide(XHCI_ENUM_EMPTY, status, 0, &after);\n    if ((status & XHCI_SSHUB_PORT_POWER) != 0 &&\n        (after.WarmReset ||\n         (progress == XHCI_HUB_RESET_PENDING && HcdSsHubTraining(status)))) {\n        /* Clearing the completion can take away the last interrupt.\n         * Leave the port marked for a fresh read after this pass. */\n        hcdSsHubDeferLook(hub, q, n);\n        return 0;\n    }\n    return progress != XHCI_HUB_RESET_PENDING && after.Connect &&\n           XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED;\n}\n\n/*",
+      "count": 1,
+      "reason": "Continue bounded training looks, refill the consecutive budget on enabled U0 and retire superseded disables.",
+      "record": "record 0100"
+    },
+    {
+        "file": "src/xhci/xhci_bot.c",
+        "source": "}\n\n/* xhci_bot.h: the default is Windows 2000's hibernation alone, the one case\n * read with the drive kept and its copies whole; the others stay off until\n * they are read. */\nULONG XhciBotKeepDefault(ULONG isW2k)\n{\n    return isW2k ? XHCI_BOT_KEEP_HIBERNATE : 0UL;\n}",
+        "arrived": "}\n\n/* Context: any; pure host-policy lookup. */\nULONG XhciBotKeepDefault(ULONG policy)\n{\n    if (policy == XHCI_BOT_POLICY_XP_TO_10) {\n        return XHCI_BOT_KEEP_STANDBY;\n    }\n    return policy == XHCI_BOT_POLICY_2000 ? XHCI_BOT_KEEP_HIBERNATE : 0UL;\n}\n\n/* Context: any; the caller owns the validated block for the duration. */\nULONG XhciBotBlockCrc(const UCHAR *block, ULONG length)\n{\n    ULONG crc;\n    ULONG i;\n    ULONG bit;\n\n    crc = 0xFFFFFFFFUL;\n    for (i = 0; i < length + 4; i++) {\n        crc ^= i < length ? block[i] :\n               (UCHAR)(length >> (8UL * (length + 3UL - i)));\n        for (bit = 0; bit < 8; bit++) {\n            crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320UL : 0UL);\n        }\n    }\n    return crc ^ 0xFFFFFFFFUL;\n}",
+        "count": 1,
+        "reason": "Resolve Bulk-Only keep from the host policy and compute the shared LBA 0 CRC.",
+        "record": "record 0094"
+    },
+    {
+        "file": "src/xhci/xhci_bot.h",
+        "source": "    ULONG LastLbaHi;\n    ULONG BlockLength;\n} XHCI_BOT_CAP;\n\ntypedef struct _XHCI_BOT {",
+        "arrived": "    ULONG LastLbaHi;\n    ULONG BlockLength;\n} XHCI_BOT_CAP, *PXHCI_BOT_CAP;\n\ntypedef struct _XHCI_BOT {",
+        "count": 1,
+        "reason": "Declare the keep policies and the strong media sample without enlarging the observer stash.",
+        "record": "record 0094"
+    },
+    {
+        "file": "src/xhci/xhci_bot.h",
+        "source": "                     const UCHAR *cdb, ULONG cdbLength);\n\n/* The medium check's comparison: 1 when `now` matches the class driver's\n * own `recorded` answer (the same size, or no medium both times); 0 when\n * either is NONE or they differ. */\nULONG XhciBotSameMedium(const XHCI_BOT_CAP *recorded,\n                        const XHCI_BOT_CAP *now);",
+        "arrived": "                     const UCHAR *cdb, ULONG cdbLength);\n\n/* Context: any. Compare the sampled capacities, including no medium. */\nULONG XhciBotSameMedium(const XHCI_BOT_CAP *recorded,\n                        const XHCI_BOT_CAP *now);",
+        "count": 1,
+        "reason": "Declare the keep policies and the strong media sample without enlarging the observer stash.",
+        "record": "record 0094"
+    },
+    {
+        "file": "src/xhci/xhci_bot.h",
+        "source": "ULONG XhciBotTurSense(ULONG key, ULONG asc, ULONG ascq);\n\n/* RdcUsbResumeKeepBot's bits, and its value when none is set: after a\n * hibernation on Windows 2000 (`isW2k`: WDM 1.10 and not 1.20),\n * nothing on any other Windows. The INFs write no value, so this is the\n * default an install runs with. */\n#define XHCI_BOT_KEEP_HIBERNATE  1UL\n#define XHCI_BOT_KEEP_STANDBY    2UL\n#define XHCI_BOT_KEEP_MASK       3UL\n/* Context: any. */\nULONG XhciBotKeepDefault(ULONG isW2k);\n\n#endif /* XHCI_BOT_H */",
+        "arrived": "ULONG XhciBotTurSense(ULONG key, ULONG asc, ULONG ascq);\n\n/* RdcUsbResumeKeepBot sleep-class mask. */\n#define XHCI_BOT_KEEP_HIBERNATE  1UL\n#define XHCI_BOT_KEEP_STANDBY    2UL\n#define XHCI_BOT_KEEP_MASK       3UL\n/* Host policy for an absent or mistyped value. */\n#define XHCI_BOT_POLICY_OFF       0UL\n#define XHCI_BOT_POLICY_2000      1UL\n#define XHCI_BOT_POLICY_XP_TO_10  2UL\n/* Context: any; pure host-policy lookup. */\nULONG XhciBotKeepDefault(ULONG policy);\n\n/* Context: any; pure CRC over a validated block of at most 4096 bytes. */\nULONG XhciBotBlockCrc(const UCHAR *block, ULONG length);\n\n#define XHCI_BOT_ID_USB  1UL\n#define XHCI_BOT_ID_80H  2UL\n#define XHCI_BOT_ID_83H  3UL\n#define XHCI_BOT_ID_BYTES 255UL\ntypedef struct _XHCI_BOT_ID {\n    XHCI_BOT_CAP Cap;\n    ULONG Crc;\n    ULONG Rmb;\n    ULONG Source;\n    ULONG Length;\n    UCHAR Serial[XHCI_BOT_ID_BYTES];\n} XHCI_BOT_ID, *PXHCI_BOT_ID;\n\n#endif /* XHCI_BOT_H */",
+        "count": 1,
+        "reason": "Declare the keep policies and the strong media sample without enlarging the observer stash.",
+        "record": "record 0094"
+    },
+    {
+        "file": "src/xhci/xhci_enum.h",
+        "source": "#define XHCI_RKEEP_WHY_BOT_SHAPE    13UL  /* storage not on UAS and not the\n                                           * Bulk-Only shape kept            */\n#define XHCI_RKEEP_WHY_BOT_STATE    14UL  /* the Bulk-Only transport not\n                                           * between commands, or not idle",
+        "arrived": "#define XHCI_RKEEP_WHY_BOT_SHAPE    13UL  /* storage not on UAS and not the\n                                           * Bulk-Only shape kept            */\n#define XHCI_RKEEP_WHY_BOT_STOPPED 15UL  /* disk stopped by the class */\n#define XHCI_RKEEP_WHY_BOT_STATE    14UL  /* the Bulk-Only transport not\n                                           * between commands, or not idle",
+        "count": 1,
+        "reason": "Give the stopped-drive keep refusal its own logged reason.",
+        "record": "record 0094"
+    },
+    {
+        "file": "tests/xhci98/test_bot.c",
+        "source": "    CHECK_EQ(XhciBotKeepDefault(1), XHCI_BOT_KEEP_HIBERNATE,\n             \"2000: after a hibernation\");\n    CHECK_EQ(XhciBotKeepDefault(0), 0, \"any other Windows: none\");\n    CHECK_EQ(XhciBotKeepDefault(1) & XHCI_BOT_KEEP_STANDBY, 0,\n             \"2000: not after a standby\");",
+        "arrived": "    CHECK_EQ(XhciBotKeepDefault(1), XHCI_BOT_KEEP_HIBERNATE,\n             \"2000: after a hibernation\");\n    CHECK_EQ(XhciBotKeepDefault(0), 0, \"98 SE and ME: off\");\n    CHECK_EQ(XhciBotKeepDefault(2), XHCI_BOT_KEEP_STANDBY,\n             \"XP through 10: standby\");\n    CHECK_EQ(XhciBotKeepDefault(1) & XHCI_BOT_KEEP_STANDBY, 0,\n             \"2000: not after a standby\");",
+        "count": 1,
+        "reason": "Exercise the default for each Windows policy.",
+        "record": "record 0094"
+    },
+    {
+        "file": "src/xhci/xhci_hubctl.c",
+        "source": "ULONG HcdHubPortDisable(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)\n{\n    PHCD_PORT q;\n    ULONG ok;\n    ULONG bytes;",
+        "arrived": "ULONG HcdHubPortDisable(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)\n{\n    ULONG ok;\n    ULONG bytes;",
+        "count": 1,
+        "reason": "Remove the unused local from HcdHubPortDisable.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/host/test_xhci_msg4.c",
+        "source": "#include \"xhci_msg4.h\"\n#include \"xhci.h\"\n#include \"../xhci98/test_harness.h\"\n",
+        "arrived": "#include \"xhci_msg4.h\"\n#include \"xhci.h\"\n#define XHCI_TEST_EQ_ONLY\n#include \"../xhci98/test_harness.h\"\n",
+        "count": 1,
+        "reason": "Select the equality-check implementation used by the message suite.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "static ULONG resetRequests;\nstatic ULONG whyStaged;\nstatic ULONG lockWord;\n\nstatic volatile XHCI_TRB *ringTrb(ULONG index)",
+        "arrived": "static ULONG resetRequests;\nstatic ULONG whyStaged;\n\nstatic volatile XHCI_TRB *ringTrb(ULONG index)",
+        "count": 1,
+        "reason": "Remove the unused lock word from the command suite.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_harness.h",
+        "source": " * nothing to link. This file contains no expectations of its own: it only\n * counts and reports.\n *\n * C89, no framework.",
+        "arrived": " * nothing to link. This file contains no expectations of its own: it only\n * counts and reports.\n *\n * Suites using just one check form select XHCI_TEST_CHECK_ONLY or\n * XHCI_TEST_EQ_ONLY before including this header.\n *\n * C89, no framework.",
+        "count": 1,
+        "reason": "Allow suites that use only one check form to compile just that implementation.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_harness.h",
+        "source": " * what makes a failure readable without opening the file.\n */\n#define CHECK(cond, what) \\\n    check_impl(((cond) != 0), (what), __FILE__, __LINE__)",
+        "arrived": " * what makes a failure readable without opening the file.\n */\n#ifndef XHCI_TEST_EQ_ONLY\n#define CHECK(cond, what) \\\n    check_impl(((cond) != 0), (what), __FILE__, __LINE__)",
+        "count": 1,
+        "reason": "Allow suites that use only one check form to compile just that implementation.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_harness.h",
+        "source": "}\n\n/*\n * `unsigned long` is 32 bits on both architectures MSVC targets, so on the",
+        "arrived": "}\n\n#endif\n\n#ifndef XHCI_TEST_CHECK_ONLY\n/*\n * `unsigned long` is 32 bits on both architectures MSVC targets, so on the",
+        "count": 1,
+        "reason": "Allow suites that use only one check form to compile just that implementation.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_harness.h",
+        "source": "}\n\n#endif /* XHCI_TEST_HARNESS_H */",
+        "arrived": "}\n\n#endif\n\n#endif /* XHCI_TEST_HARNESS_H */",
+        "count": 1,
+        "reason": "Allow suites that use only one check form to compile just that implementation.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_pirq.c",
+        "source": "#include <stdio.h>\n#include \"xhci_pirq.h\"\n#include \"test_harness.h\"\n",
+        "arrived": "#include <stdio.h>\n#include \"xhci_pirq.h\"\n#define XHCI_TEST_EQ_ONLY\n#include \"test_harness.h\"\n",
+        "count": 1,
+        "reason": "Select the equality-check implementation used by the routing suite.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_quirk.c",
+        "source": "#include \"xhci_types.h\"\n#include \"xhci_quirk.h\"\n#include \"test_harness.h\"\n",
+        "arrived": "#include \"xhci_types.h\"\n#include \"xhci_quirk.h\"\n#define XHCI_TEST_EQ_ONLY\n#include \"test_harness.h\"\n",
+        "count": 1,
+        "reason": "Select the equality-check implementation used by the quirk suite.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_strict.c",
+        "source": "#include \"xhci.h\"\n#include \"xhci_strict.h\"\n#include \"test_harness.h\"\n",
+        "arrived": "#include \"xhci.h\"\n#include \"xhci_strict.h\"\n#define XHCI_TEST_EQ_ONLY\n#include \"test_harness.h\"\n",
+        "count": 1,
+        "reason": "Select the equality-check implementation used by the strictness suite.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_hw.c",
+        "source": "#include \"tbt_hw.h\"\n#include \"cm_vals.h\"\n#include \"tbt_fake.h\"\n#include \"test_harness.h\"",
+        "arrived": "#include \"tbt_hw.h\"\n#include \"cm_vals.h\"\n#define TBT_FAKE_PCI_CONFIG\n#include \"tbt_fake.h\"\n#include \"test_harness.h\"",
+        "count": 1,
+        "reason": "Select the fake configuration-space callbacks used by the host-interface suite.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_icm.c",
+        "source": "#include <string.h>\n#include \"tbt_icm.h\"\n#include \"tbt_fake.h\"\n#include \"test_harness.h\"",
+        "arrived": "#include <string.h>\n#include \"tbt_icm.h\"\n#define TBT_FAKE_TRACE_MARKS\n#include \"tbt_fake.h\"\n#include \"test_harness.h\"",
+        "count": 1,
+        "reason": "Select trace markers and remove dead mailbox and wait-test variables.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_icm.c",
+        "source": "}\n\nstatic unsigned long xdMboxFrom;\n\nstatic void test_xd_frames(void)",
+        "arrived": "}\n\n\nstatic void test_xd_frames(void)",
+        "count": 1,
+        "reason": "Select trace markers and remove dead mailbox and wait-test variables.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_icm.c",
+        "source": "static void test_xd_order_in_wait(void)\n{\n    TBT_ICM_ANNOUNCE a;\n    TBT_FRAME f;\n\n    xdSetup(GEN_AR);\n    xdBind();",
+        "arrived": "static void test_xd_order_in_wait(void)\n{\n    xdSetup(GEN_AR);\n    xdBind();",
+        "count": 1,
+        "reason": "Select trace markers and remove dead mailbox and wait-test variables.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_icm.c",
+        "source": "    CHECK(TbtIcmPeer(&g_icm, 0) == NULL, \"nothing acted on in the wait\");\n    CHECK_EQ(g_icm.QueueCount, 2, \"both queued, in order\");\n    (void)a;\n    (void)f;\n    idle(1000);\n    CHECK(TbtIcmPeer(&g_icm, 0) == NULL, \"the later device ended the host's record\");",
+        "arrived": "    CHECK(TbtIcmPeer(&g_icm, 0) == NULL, \"nothing acted on in the wait\");\n    CHECK_EQ(g_icm.QueueCount, 2, \"both queued, in order\");\n    idle(1000);\n    CHECK(TbtIcmPeer(&g_icm, 0) == NULL, \"the later device ended the host's record\");",
+        "count": 1,
+        "reason": "Select trace markers and remove dead mailbox and wait-test variables.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_ring.c",
+        "source": "#include <string.h>\n#include \"tbt_ring.h\"\n#include \"tbt_fake.h\"\n#include \"test_harness.h\"",
+        "arrived": "#include <string.h>\n#include \"tbt_ring.h\"\n#define TBT_FAKE_TRACE_MARKS\n#define TBT_FAKE_RAW_QUEUE\n#include \"tbt_fake.h\"\n#include \"test_harness.h\"",
+        "count": 1,
+        "reason": "Select the trace and raw-queue helpers and remove dead flood-test variables.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_ring.c",
+        "source": "    ULONG out[1];\n    LONG rc;\n    ULONG i;\n    ULONG ev[2] = { 0x01000099UL, 0 };\n\n    /* A clock that never moves still ends the wait: the waits asked for",
+        "arrived": "    ULONG out[1];\n    LONG rc;\n\n    /* A clock that never moves still ends the wait: the waits asked for",
+        "count": 1,
+        "reason": "Select the trace and raw-queue helpers and remove dead flood-test variables.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_tbt_ring.c",
+        "source": "    g_fake.ClockStopped = 1;\n    g_fake.FloodPdf = TBT_PDF_ICM_EVENT;\n    (void)i;\n    (void)ev;\n    rc = TbtRingCtlRead(&g_ring, &root, TBT_CS_ROUTER, 0, 0, 1, out, 100, 0);\n    CHECK_EQ(rc, TBT_E_TIMEOUT, \"flood: the wait still ends\");",
+        "arrived": "    g_fake.ClockStopped = 1;\n    g_fake.FloodPdf = TBT_PDF_ICM_EVENT;\n    rc = TbtRingCtlRead(&g_ring, &root, TBT_CS_ROUTER, 0, 0, 1, out, 100, 0);\n    CHECK_EQ(rc, TBT_E_TIMEOUT, \"flood: the wait still ends\");",
+        "count": 1,
+        "reason": "Select the trace and raw-queue helpers and remove dead flood-test variables.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_u4v2.c",
+        "source": "static void test_elr_clears(void)\n{\n    TBT_U4_CONFIG c;\n    unsigned long deferred;\n    LONG rc;",
+        "arrived": "static void test_elr_clears(void)\n{\n    unsigned long deferred;\n    LONG rc;",
+        "count": 1,
+        "reason": "Remove the unused config local from the ELR clear test.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_u4v2.c",
+        "source": "    CHECK(elrOf(d) && port(1)->ElrDev, \"the device end left, owned\");\n    CHECK_EQ(writesTo(d, TBT_CS_ADAPTER, 1, P19), 0, \"nothing written to the device\");\n    (void)c;\n}\n",
+        "arrived": "    CHECK(elrOf(d) && port(1)->ElrDev, \"the device end left, owned\");\n    CHECK_EQ(writesTo(d, TBT_CS_ADAPTER, 1, P19), 0, \"nothing written to the device\");\n}\n",
+        "count": 1,
+        "reason": "Remove the unused config local from the ELR clear test.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/u4_fakefab.c",
+        "source": "    FAB_ADP *ad = &r->Adp[a];\n    unsigned long old = ad->Cs[addr];\n    int pr;\n    unsigned pa;\n    int d;",
+        "arrived": "    FAB_ADP *ad = &r->Adp[a];\n    unsigned long old = ad->Cs[addr];\n    unsigned pa;\n    int d;",
+        "count": 1,
+        "reason": "Remove unused locals and their dummy references in the fabric model.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/u4_fakefab.c",
+        "source": "        return;\n    }\n    (void)pr;\n    ad->Cs[addr] = v;\n}",
+        "arrived": "        return;\n    }\n    ad->Cs[addr] = v;\n}",
+        "count": 1,
+        "reason": "Remove unused locals and their dummy references in the fabric model.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/u4_fakefab.c",
+        "source": "{\n    int a = fabPortLane0(f, port);\n    int dev = f->R[0].Adp[a].Peer;\n    unsigned i;\n    int pr;\n    unsigned pa;\n\n    fabDisconnect(f, 0, (unsigned)a);",
+        "arrived": "{\n    int a = fabPortLane0(f, port);\n    unsigned i;\n\n    fabDisconnect(f, 0, (unsigned)a);",
+        "count": 1,
+        "reason": "Remove unused locals and their dummy references in the fabric model.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/u4_fakefab.c",
+        "source": "        }\n    }\n    (void)dev;\n    (void)pr;\n    (void)pa;\n    if ((f->R[0].Adp[a].Cs[5] & 0x80000000UL) == 0) {\n        fabHotPlug(f, 0, (unsigned long)a, 1);",
+        "arrived": "        }\n    }\n    if ((f->R[0].Adp[a].Cs[5] & 0x80000000UL) == 0) {\n        fabHotPlug(f, 0, (unsigned long)a, 1);",
+        "count": 1,
+        "reason": "Remove unused locals and their dummy references in the fabric model.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "}\n\nstatic void fakeTraceMark(const char *name)\n{",
+        "arrived": "}\n\n#ifdef TBT_FAKE_TRACE_MARKS\nstatic void fakeTraceMark(const char *name)\n{",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "    }\n}\n\n/* Spec 6.4.2.2 Table 6-1, written separately from the driver's. */",
+        "arrived": "    }\n}\n\n#endif\n\n/* Spec 6.4.2.2 Table 6-1, written separately from the driver's. */",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "}\n\n/* Queue raw bytes with an arbitrary reported length (malformed cases). */\nstatic void fakeQueueRaw(unsigned long pdf, unsigned long len,",
+        "arrived": "}\n\n#ifdef TBT_FAKE_RAW_QUEUE\n/* Queue raw bytes with an arbitrary reported length (malformed cases). */\nstatic void fakeQueueRaw(unsigned long pdf, unsigned long len,",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "    fr->Len = len;\n}\n\n/* Spec 12.4.2.2: a packet takes the descriptor at the Producer Index if one",
+        "arrived": "    fr->Len = len;\n}\n\n#endif\n\n/* Spec 12.4.2.2: a packet takes the descriptor at the Producer Index if one",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "}\n\nstatic ULONG fakeNowMs(PVOID ctx)\n{",
+        "arrived": "}\n\n#ifndef TBT_FAKE_DIRECT_IO\nstatic ULONG fakeNowMs(PVOID ctx)\n{",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "};\n\n/* An Alpine Ridge at rest (ICM-PROTOCOL.md 2.1 [obs]). */\nstatic void fakeReset(void)",
+        "arrived": "};\n\n#endif\n\n/* An Alpine Ridge at rest (ICM-PROTOCOL.md 2.1 [obs]). */\nstatic void fakeReset(void)",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "}\n\n/* The NHI's configuration space (VS_CAP_* live at 0xC8..0xFC). */\nstatic ULONG fakeCfgRead(PVOID ctx, ULONG off)",
+        "arrived": "}\n\n#ifdef TBT_FAKE_PCI_CONFIG\n/* The NHI's configuration space (VS_CAP_* live at 0xC8..0xFC). */\nstatic ULONG fakeCfgRead(PVOID ctx, ULONG off)",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/tbt_fake.h",
+        "source": "}\n\n#endif /* TBT_FAKE_H */",
+        "arrived": "}\n\n#endif\n\n#endif /* TBT_FAKE_H */",
+        "count": 1,
+        "reason": "Compile the optional fake host helpers only in the suites that use them.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_topo.c",
+        "source": " * driver runs (xhci_hub.c took another shape, held by test_hub.c): those\n * checks are of the table alone.\n *\n * KNOWN GAPS. Where xhci_topo.c does not yet do what the bus's design\n * says, the vector is a KNOWN_GAP rather than a CHECK: it prints what the\n * design expects and is counted apart, and it does not fail the suite. The\n * expected value is still the design's - a gap is a statement that the code\n * is behind, never that the design is wrong. A gap that starts to hold says\n * so loudly, and should then become a CHECK.\n *\n * Build and run:  test\\run-host-tests.cmd",
+        "arrived": " * driver runs (xhci_hub.c took another shape, held by test_hub.c): those\n * checks are of the table alone.\n *\n * Build and run:  test\\run-host-tests.cmd",
+        "count": 1,
+        "reason": "Remove the unused known-gap bookkeeping after all vectors became ordinary checks.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_topo.c",
+        "source": "{\n    return XhciTopoObserveReply(t, s, data, length, &lastGone);\n}\n\n/* ------------------------------------------------------------------ */\n/* Known gaps (see the file header)                                    */\n/* ------------------------------------------------------------------ */\n\nstatic int gapsOpen;\nstatic int gapsHeld;\n\n#define KNOWN_GAP(holds, id, what) \\\n    knownGapImpl(((holds) != 0), (id), (what), __LINE__)\n\nstatic void knownGapImpl(int holds, const char *id, const char *what,\n                         int line)\n{\n    if (holds) {\n        gapsHeld++;\n        printf(\"NOTE test_topo.c:%d: known gap %s now holds - make it a \"\n               \"CHECK and take it off the list: %s\\n\", line, id, what);\n        return;\n    }\n    gapsOpen++;\n    printf(\"KNOWN GAP test_topo.c:%d: %s: %s\\n\", line, id, what);\n}\n",
+        "arrived": "{\n    return XhciTopoObserveReply(t, s, data, length, &lastGone);\n}\n",
+        "count": 1,
+        "reason": "Remove the unused known-gap bookkeeping after all vectors became ordinary checks.",
+        "record": "record 0091"
+    },
+    {
+        "file": "tests/xhci98/test_topo.c",
+        "source": "    CHECK(claimCallsEver >= 5, \"the claim identity measured real claims\");\n\n    /* Reported, never counted as failures (see the file header). */\n    printf(\"%d known gaps open, %d now holding\\n\", gapsOpen, gapsHeld);\n    printf(\"%d checks, %d failures\\n\", checks, failures);\n    return failures;",
+        "arrived": "    CHECK(claimCallsEver >= 5, \"the claim identity measured real claims\");\n\n    printf(\"%d checks, %d failures\\n\", checks, failures);\n    return failures;",
+        "count": 1,
+        "reason": "Remove the unused known-gap bookkeeping after all vectors became ordinary checks.",
+        "record": "record 0091"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "setlocal\n\nset REPO=%~dp0..",
+      "arrived": "setlocal DisableDelayedExpansion\n\nset REPO=%~dp0..",
+      "count": 1,
+      "reason": "Keep the literal exclamation mark in the resource compiler warning pattern when cmd enables delayed expansion.",
+      "record": "record 0092"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "cl /nologo /W3 /WX /Za /DXHCI_HOST_TEST %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC%",
+      "arrived": "call :manifestobj IX86 || goto suitebuilderr\n\"%HOSTTEST_CL%\" /nologo /W3 /WX /Za /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC% ..\\host\\testmain.c \"%EXE%.res.obj\"",
+      "count": 1,
+      "reason": "Every host suite enters through tests/host/testmain.c to set the process-local Windows and CRT error policy before running its test body. The executable links a per-image manifest resource object.",
+      "record": "record 0048, section 8 (host suite runner); maintainer direction for host-test crash-dialog suppression; record 0092"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "cl /nologo /W3 /WX /DXHCI_HOST_TEST %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC%",
+      "arrived": "call :manifestobj X64 || goto suitebuilderr\n\"%HOSTTEST_CL%\" /nologo /W3 /WX /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC% ..\\host\\testmain.c \"%EXE%.res.obj\" /link /MANIFEST:NO",
+      "count": 1,
+      "reason": "Every host suite enters through tests/host/testmain.c to set the process-local Windows and CRT error policy before running its test body. The executable links a per-image manifest resource object.",
+      "record": "record 0048, section 8 (host suite runner); maintainer direction for host-test crash-dialog suppression; record 0092"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "\"%~dp0%EXE%\" > \"%OUT%\" 2>&1",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0%EXE%\" > \"%OUT%\" 2>&1",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "rem The run's directory, and test\\out\\ with it once no other run holds one\nrem (rd refuses a directory that is not empty).",
+      "arrived": "rem VC6's linker converts .res through temporary filenames shared by parallel\nrem children. Convert it here into a resource object unique to this image.\n:manifestobj\nset \"HOSTTEST_CL=\"\nfor %%I in (cl.exe) do set \"HOSTTEST_CL=%%~$PATH:I\"\nif not defined HOSTTEST_CL exit /b 1\nrc /i\"%~dp0..\\..\\scripts\" /fo\"%EXE%.res\" \"%~dp0..\\..\\scripts\\host-test.rc\" > \"%EXE%.rc.log\" 2>&1\nset \"RESOURCE_EXIT=%ERRORLEVEL%\"\ntype \"%EXE%.rc.log\"\nfindstr /i /r /c:\"\\<warning:\" /c:\"\\<warning[!]*[ \t][ \t]*RC[0-9][0-9]*[ \t]*:\" /c:\"\\<warning[!]*[ \t][ \t]*[CDW][0-9][0-9]*[ \t]*:\" /c:\"\\<warning[!]*[ \t][ \t]*LNK[0-9][0-9]*[ \t]*:\" \"%EXE%.rc.log\" >nul\nif not \"%ERRORLEVEL%\"==\"1\" exit /b 1\nif not \"%RESOURCE_EXIT%\"==\"0\" exit /b 1\nfor %%I in (\"%HOSTTEST_CL%\") do \"%%~dpICVTRES.EXE\" /nologo /machine:%~1 /out:\"%EXE%.res.obj\" \"%EXE%.res\" > \"%EXE%.cvtres.log\" 2>&1\nset \"RESOURCE_EXIT=%ERRORLEVEL%\"\ntype \"%EXE%.cvtres.log\"\nfindstr /i /r /c:\"\\<warning:\" /c:\"\\<warning[!]*[ \t][ \t]*RC[0-9][0-9]*[ \t]*:\" /c:\"\\<warning[!]*[ \t][ \t]*[CDW][0-9][0-9]*[ \t]*:\" /c:\"\\<warning[!]*[ \t][ \t]*LNK[0-9][0-9]*[ \t]*:\" /c:\"\\<warning[!]*[ \t][ \t]*CVT[0-9][0-9]*[ \t]*:\" \"%EXE%.cvtres.log\" >nul\nif not \"%ERRORLEVEL%\"==\"1\" exit /b 1\nexit /b %RESOURCE_EXIT%\n\nrem The run's directory, and test\\out\\ with it once no other run holds one\nrem (rd refuses a directory that is not empty).",
+      "count": 1,
+      "reason": "Use the CVTRES beside cl.exe to avoid the VC6 linker's shared temporary filenames. Reject warnings from the resource compiler and converter.",
+      "record": "record 0092"
+    },
+    {
+      "file": "tests/xhci98/run-host-tests.cmd",
+      "source": "if exist \"%RUNDIR%\\%~1.exe\" del \"%RUNDIR%\\%~1.exe\"",
+      "arrived": "if exist \"%RUNDIR%\\%~1.exe.rc.log\" del \"%RUNDIR%\\%~1.exe.rc.log\"\nif exist \"%RUNDIR%\\%~1.exe.res\" del \"%RUNDIR%\\%~1.exe.res\" & if exist \"%RUNDIR%\\%~1.exe\" del \"%RUNDIR%\\%~1.exe\"",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
       "file": "src/usb4/cm_dsd.h",
       "source": "#include \"../xhci_compat.h\"",
       "arrived": "#include \"rdcutypes.h\"",
@@ -450,20 +1042,268 @@
       "record": "roadmap task 4.9"
     },
     {
-      "source": "cl /nologo /W3 /WX /Za /DXHCI_HOST_TEST %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC%",
-      "arrived": "cl /nologo /W3 /WX /Za /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC% ..\\host\\testmain.c",
-      "reason": "Every host suite enters through tests/host/testmain.c to set the process-local Windows and CRT error policy before running its test body.",
-      "record": "record 0048, section 8 (host suite runner); maintainer direction for host-test crash-dialog suppression",
+      "file": "src/usb4/tbt_xdp.c",
+      "source": "\n#include \"tbt_xdp.h\"\n\n/* ---------------------------------------------------------------------- */",
+      "arrived": "\n#include \"tbt_xdp.h\"\n#ifndef XHCI_HOST_TEST\n#include \"rdcuhost.h\"\n#endif\n\n/* ---------------------------------------------------------------------- */",
       "count": 1,
-      "file": "tests/xhci98/run-host-tests.cmd"
+      "reason": "Use the host atomic exchange contract in the image build.",
+      "record": "record 0101"
     },
     {
-      "source": "cl /nologo /W3 /WX /DXHCI_HOST_TEST %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC%",
-      "arrived": "cl /nologo /W3 /WX /DXHCI_HOST_TEST /Dmain=RdcuTestMain %XHCI_HOST_TEST_DEFINES% /Fe%EXE% /Fo%RUNDIR%\\ %SRC% ..\\host\\testmain.c",
-      "reason": "Every host suite enters through tests/host/testmain.c to set the process-local Windows and CRT error policy before running its test body.",
-      "record": "record 0048, section 8 (host suite runner); maintainer direction for host-test crash-dialog suppression",
+      "file": "src/usb4/tbt_xdp.c",
+      "source": "}\n\nstatic VOID tbtBuildLocal(PTBT_XDP_PEER p)\n{",
+      "arrived": "}\n\n#define TBT_XDP_GENERATION_SLOTS 8\n\nstatic struct {\n    TBT_UUID Local;\n    ULONG Last;\n} tbtGenerations[TBT_XDP_GENERATION_SLOTS];\nstatic ULONG tbtGenerationCount;\nstatic ULONG tbtGenerationNext;\nstatic ULONG tbtGenerationRetired;\n#ifndef XHCI_HOST_TEST\nstatic volatile RDCU_U32 tbtGenerationBusy;\n#endif\n\n/* CM thread only, no lock held. Each peer retains the generation of its own\n * block for repeat reads and fragments. Only allocations share this table. */\nstatic ULONG tbtNextGeneration(const TBT_UUID *local, ULONG candidate)\n{\n    ULONG slot;\n    ULONG minimum;\n\n#ifndef XHCI_HOST_TEST\n    while (RdcuSvcAtomicXchg(&tbtGenerationBusy, 1) != 0) {\n        /* No calls or waits in the other thread's critical section. */\n    }\n#endif\n    for (slot = 0; slot < tbtGenerationCount; slot++) {\n        if (TbtUuidEqual(local, &tbtGenerations[slot].Local)) {\n            break;\n        }\n    }\n    if (slot < tbtGenerationCount) {\n        minimum = tbtGenerations[slot].Last + 1;\n    } else if (tbtGenerationCount < TBT_XDP_GENERATION_SLOTS) {\n        tbtGenerationCount++;\n        minimum = 0;\n    } else {\n        slot = tbtGenerationNext;\n        tbtGenerationNext = (slot + 1) % TBT_XDP_GENERATION_SLOTS;\n        /* A returning UUID must also advance if its entry was replaced. */\n        if (tbtGenerationRetired < tbtGenerations[slot].Last) {\n            tbtGenerationRetired = tbtGenerations[slot].Last;\n        }\n        minimum = tbtGenerationRetired + 1;\n    }\n    if (candidate < minimum) {\n        candidate = minimum;\n    }\n    tbtGenerations[slot].Local = *local;\n    tbtGenerations[slot].Last = candidate;\n#ifndef XHCI_HOST_TEST\n    (VOID)RdcuSvcAtomicXchg(&tbtGenerationBusy, 0);\n#endif\n    return candidate;\n}\n\nstatic VOID tbtBuildLocal(PTBT_XDP_PEER p)\n{",
       "count": 1,
-      "file": "tests/xhci98/run-host-tests.cmd"
+      "reason": "Allocate local property generations by UUID with an eviction floor.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.c",
+      "source": "        peer->Mac[i] = mac6[i];\n    }\n    /* IDS 2.5: a fresh value at each start of the protocol. */\n    peer->LocalGeneration = ops->NowMs(ops->Context) ^ 0x5A5A0000UL;\n    peer->NextRequestId = 1;\n    tbtBuildLocal(peer);",
+      "arrived": "        peer->Mac[i] = mac6[i];\n    }\n    /* IDS 2.5: a fresh value, also newer than a surviving peer's cache. */\n    peer->LocalGeneration = tbtNextGeneration(&peer->Local,\n                             ops->NowMs(ops->Context) ^ 0x5A5A0000UL);\n    peer->NextRequestId = 1;\n    tbtBuildLocal(peer);",
+      "count": 1,
+      "reason": "Allocate a fresh generation at peer initialization.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.c",
+      "source": "        return;\n    }\n    p->LocalGeneration++;\n    tbtBuildLocal(p);\n    if (p->HaveRemote && p->State != TBT_XDP_S_IDLE &&",
+      "arrived": "        return;\n    }\n    p->LocalGeneration = tbtNextGeneration(&p->Local, p->LocalGeneration + 1);\n    tbtBuildLocal(p);\n    if (p->HaveRemote && p->State != TBT_XDP_S_IDLE &&",
+      "count": 1,
+      "reason": "Advance the shared UUID generation when local properties change.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.h",
+      "source": " *\n * IRQL and locking: every function that takes a TBT_XDP_PEER runs at\n * PASSIVE_LEVEL on the connection-manager thread only, and calls its TBT_XDP_OPS from there; no lock is taken. The packet,\n * block, UUID, MAC and HopID functions are pure and callable at any IRQL.\n */\n",
+      "arrived": " *\n * IRQL and locking: every function that takes a TBT_XDP_PEER runs at\n * PASSIVE_LEVEL on the connection-manager thread only, and calls its\n * TBT_XDP_OPS from there. Init and local property changes serialize generation\n * allocation across those threads. The packet, block, UUID, MAC and HopID\n * functions are pure and callable at any IRQL.\n */\n",
+      "count": 1,
+      "reason": "Describe the context and serialization of generation allocation.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "}\n\nstatic void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n                     const TBT_UUID *self, const TBT_UUID *remote)\n{\n    TBT_XDP_OPS ops;",
+      "arrived": "}\n\nstatic void sideInitNet(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n                        const TBT_UUID *self, const TBT_UUID *remote,\n                        BOOLEAN network)\n{\n    TBT_XDP_OPS ops;",
+      "count": 1,
+      "reason": "Allow the peer test fixture to choose its initial network property.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    l.DeviceRevision = 1;\n    l.MaxHopId = 31;\n    l.Network = TRUE;\n    l.Prtcstns = TBT_NET_STNS_E2E | TBT_NET_STNS_FRAME_ID;\n    rt.Hi = 0;",
+      "arrived": "    l.DeviceRevision = 1;\n    l.MaxHopId = 31;\n    l.Network = network;\n    l.Prtcstns = TBT_NET_STNS_E2E | TBT_NET_STNS_FRAME_ID;\n    rt.Hi = 0;",
+      "count": 1,
+      "reason": "Build the selected initial property block in the peer fixture.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    TbtXdpPeerInit(&s->Peer, &ops, &rt, self, remote, firmware, bond, &l,\n                   mac, 63, NULL);\n}\n",
+      "arrived": "    TbtXdpPeerInit(&s->Peer, &ops, &rt, self, remote, firmware, bond, &l,\n                   mac, 63, NULL);\n}\n\nstatic void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n                     const TBT_UUID *self, const TBT_UUID *remote)\n{\n    sideInitNet(s, idx, firmware, bond, self, remote, TRUE);\n}\n",
+      "count": 1,
+      "reason": "Keep the existing peer fixture default.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "static SIDE gA;\nstatic SIDE gB;\n\nstatic void uuids(TBT_UUID *lo, TBT_UUID *hi)",
+      "arrived": "static SIDE gA;\nstatic SIDE gB;\n\nstatic ULONG readLocal(SIDE *s, BOOLEAN network)\n{\n    ULONG req[TBT_XDP_MAX_WORDS];\n    ULONG block[TBT_XDP_LOCAL_MAX];\n    TBT_XDP_PKT pkt;\n    TBT_XDP_REMOTE remote;\n    ULONG offset = 0;\n    ULONG total = 0;\n    ULONG generation = 0;\n    ULONG words;\n    ULONG kind;\n    LONG rc;\n    int valid;\n\n    do {\n        s->Out.Count = 0;\n        words = TbtXdpBuildPropsRequest(req, &s->Peer.Route, 0, &s->Peer.Remote,\n                                        &s->Peer.Local, offset);\n        CHECK(TbtXdpPeerOnPacket(&s->Peer, TBT_PDF_XDOMAIN_REQ, req, words),\n              \"local properties request taken\");\n        CHECK_EQ(s->Out.Count, 1, \"one local properties response\");\n        if (s->Out.Count != 1) {\n            return 0;\n        }\n        kind = TbtXdpDecode(s->Out.Pdf[0], s->Out.Dw[0], s->Out.Words[0], &pkt);\n        valid = kind == TBT_XDP_K_DISCOVERY && pkt.Response &&\n                pkt.Type == TBT_XDP_PROPS_RESP && pkt.Offset == offset &&\n                pkt.BlockSize <= TBT_XDP_LOCAL_MAX && pkt.DataWords != 0 &&\n                offset + pkt.DataWords <= pkt.BlockSize;\n        CHECK(valid, \"valid properties fragment\");\n        if (!valid) {\n            return 0;\n        }\n        if (offset == 0) {\n            generation = pkt.Generation;\n            total = pkt.BlockSize;\n        }\n        CHECK_EQ(pkt.BlockSize, total, \"block size held across fragments\");\n        CHECK_EQ(pkt.Generation, generation, \"generation held across fragments\");\n        memcpy(block + offset, pkt.Data, pkt.DataWords * sizeof(block[0]));\n        offset += pkt.DataWords;\n    } while (offset < total);\n    rc = TbtXdpPropsParse(block, total, &remote);\n    CHECK_EQ(rc, TBT_OK, \"parse the reassembled local block\");\n    if (rc == TBT_OK) {\n        CHECK_EQ(remote.Network, network, \"network directory in local response\");\n    }\n    return generation;\n}\n\nstatic void test_local_generation(void)\n{\n    TBT_UUID local = { { 0x100UL, 1, 2, 3 } };\n    TBT_UUID other = { { 0x100UL, 1, 2, 4 } };\n    TBT_UUID remote = { { 0x200UL, 1, 2, 3 } };\n    ULONG first;\n    ULONG again;\n    ULONG restart;\n    ULONG network;\n    ULONG withdrawn;\n    ULONG independent;\n\n    gNow = 0x8CUL;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    first = readLocal(&gA, FALSE);\n    CHECK_EQ(first, 0x5A5A008CUL, \"first UUID uses the clock seed\");\n    CHECK_EQ(readLocal(&gA, FALSE), first, \"repeat read of the same block\");\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    again = readLocal(&gA, FALSE);\n    CHECK(again > first, \"identical re-init advances the local generation\");\n\n    gNow = 0x7DUL;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    restart = readLocal(&gA, FALSE);\n    TbtXdpPeerSetNetWanted(&gA.Peer, TRUE, 3);\n    network = readLocal(&gA, TRUE);\n    printf(\"XDomain generation sequence: %08lx %08lx %08lx %08lx\\n\",\n           first, again, restart, network);\n    CHECK(restart > again, \"lower clock on re-init advances the local generation\");\n    CHECK(network > first && network > restart,\n          \"network generation supersedes the cached root\");\n\n    gNow = 1;\n    sideInitNet(&gB, 2, TRUE, FALSE, &other, &remote, FALSE);\n    independent = readLocal(&gB, FALSE);\n    CHECK_EQ(independent, 0x5A5A0001UL, \"different UUID uses its own clock seed\");\n    TbtXdpPeerSetNetWanted(&gA.Peer, FALSE, 0);\n    withdrawn = readLocal(&gA, FALSE);\n    CHECK(withdrawn > network, \"withdrawal advances the local generation\");\n    CHECK_EQ(readLocal(&gB, FALSE), independent, \"other UUID's block is stable\");\n\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, TRUE);\n    CHECK(readLocal(&gA, TRUE) > withdrawn, \"different block at re-init advances\");\n    gNow = 0;\n    sideInitNet(&gB, 2, TRUE, FALSE, &other, &remote, FALSE);\n    CHECK_EQ(readLocal(&gB, FALSE), independent + 1, \"other UUID advances independently\");\n}\n\nstatic void test_generation_replacement(void)\n{\n    TBT_UUID local = { { 0x300UL, 1, 2, 0 } };\n    TBT_UUID remote = { { 0x200UL, 1, 2, 3 } };\n    ULONG before[9];\n    ULONG i;\n\n    for (i = 0; i < 9; i++) {\n        gNow = 0x800UL + i;\n        local.Dw[3] = i;\n        sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n        before[i] = readLocal(&gA, FALSE);\n    }\n    gNow = 0;\n    for (i = 7; i < 9; i++) {\n        local.Dw[3] = i;\n        sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n        CHECK_EQ(readLocal(&gA, FALSE), before[i] + 1, \"recent UUID survives replacement\");\n    }\n    local.Dw[3] = 0;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    CHECK(readLocal(&gA, FALSE) > before[0], \"evicted UUID advances on return\");\n}\n\nstatic void uuids(TBT_UUID *lo, TBT_UUID *hi)",
+      "count": 1,
+      "reason": "Read wire generations across rebuilds, UUIDs and entry replacement.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    test_packets();\n    test_mac_hop();\n    test_software_pair();\n    test_firmware_pair();",
+      "arrived": "    test_packets();\n    test_mac_hop();\n    test_local_generation();\n    test_generation_replacement();\n    test_software_pair();\n    test_firmware_pair();",
+      "count": 1,
+      "reason": "Run generation regression cases before the existing peer scenarios.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_ring.h",
+      "source": "     * the core ends at once, so no sequence keeps polling a register the\n     * gate refuses. NULL: never. */\n    BOOLEAN (*Cancelled)(PVOID context);\n} TBT_HOST, *PTBT_HOST;\n\n/* ---------------------------------------------------------------------- */\n",
+      "arrived": "     * the core ends at once, so no sequence keeps polling a register the\n     * gate refuses. NULL: never. */\n    BOOLEAN (*Cancelled)(PVOID context);\n    /* Milliseconds since OS boot, wrapping at 2^32. The CM thread calls\n     * it with no lock held. NULL if the host has no such clock. */\n    ULONG (*BootMs)(PVOID context);\n} TBT_HOST, *PTBT_HOST;\n\n/* ---------------------------------------------------------------------- */\n",
+      "count": 1,
+      "reason": "Let a CM host supply a boot-relative clock across image restarts.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.h",
+      "source": "    VOID  (*ServiceDown)(PVOID context, BOOLEAN peerGone);\n    /* The peer's block has been read (or read again). */\n    VOID  (*PeerReady)(PVOID context, const TBT_XDP_REMOTE *remote);\n} TBT_XDP_OPS, *PTBT_XDP_OPS;\n\ntypedef struct _TBT_XDP_COUNTERS {\n",
+      "arrived": "    VOID  (*ServiceDown)(PVOID context, BOOLEAN peerGone);\n    /* The peer's block has been read (or read again). */\n    VOID  (*PeerReady)(PVOID context, const TBT_XDP_REMOTE *remote);\n    /* Optional TBT_HOST.BootMs, sampled on init by the CM thread. */\n    ULONG (*BootMs)(PVOID context);\n} TBT_XDP_OPS, *PTBT_XDP_OPS;\n\ntypedef struct _TBT_XDP_COUNTERS {\n",
+      "count": 1,
+      "reason": "Pass the optional boot clock to the peer and expose the image reset only to host tests.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.h",
+      "source": "    BOOLEAN LoginIdLogged;      /* \"cm.net.login.id\" written this login */\n} TBT_XDP_PEER, *PTBT_XDP_PEER;\n\n/* Prepare a peer: `local` this domain's UUID; `remote` NULL under the\n * software CM (the UUID step finds it) or the firmware CM's connected\n * event's. The local block is built from `props`. */\n",
+      "arrived": "    BOOLEAN LoginIdLogged;      /* \"cm.net.login.id\" written this login */\n} TBT_XDP_PEER, *PTBT_XDP_PEER;\n\n#ifdef XHCI_HOST_TEST\n/* Single-threaded host test only, between peer initializations. */\nVOID TbtXdpTestResetGenerations(VOID);\n#endif\n\n/* Prepare a peer: `local` this domain's UUID; `remote` NULL under the\n * software CM (the UUID step finds it) or the firmware CM's connected\n * event's. The local block is built from `props`. */\n",
+      "count": 1,
+      "reason": "Pass the optional boot clock to the peer and expose the image reset only to host tests.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_icm.c",
+      "source": "    return tbtIcmXdNowMs(((PTBT_ICM_XD)context)->Icm);\n}\n\n/* The ICM's own inter-domain counters: beside a\n * record's, at the Login's minute unanswered and at a record's end. */\nstatic VOID tbtIcmXdLogCounters(PTBT_ICM icm)\n",
+      "arrived": "    return tbtIcmXdNowMs(((PTBT_ICM_XD)context)->Icm);\n}\n\n/* CM thread, no lock held. Bound only when the host supplies BootMs. */\nstatic ULONG tbtIcmXdBootMs(PVOID context)\n{\n    const TBT_ICM *icm = ((PTBT_ICM_XD)context)->Icm;\n\n    return icm->Host->BootMs(icm->Host->Context);\n}\n\n/* The ICM's own inter-domain counters: beside a\n * record's, at the Login's minute unanswered and at a record's end. */\nstatic VOID tbtIcmXdLogCounters(PTBT_ICM icm)\n",
+      "count": 1,
+      "reason": "Bind firmware-CM peers to the optional host boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_icm.c",
+      "source": "    ops.Context = x;\n    ops.Send = tbtIcmXdSend;\n    ops.NowMs = tbtIcmXdNow;\n    ops.Log = tbtIcmXdLog;\n    ops.ServiceUp = tbtIcmXdUp;\n    ops.ServiceDown = tbtIcmXdDown;\n",
+      "arrived": "    ops.Context = x;\n    ops.Send = tbtIcmXdSend;\n    ops.NowMs = tbtIcmXdNow;\n    if (icm->Host->BootMs != NULL) {\n        ops.BootMs = tbtIcmXdBootMs;\n    }\n    ops.Log = tbtIcmXdLog;\n    ops.ServiceUp = tbtIcmXdUp;\n    ops.ServiceDown = tbtIcmXdDown;\n",
+      "count": 1,
+      "reason": "Bind firmware-CM peers to the optional host boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_u4cm.c",
+      "source": "    return tbtU4XdMs(((PTBT_U4_XD)context)->Cm);\n}\n\nstatic VOID tbtU4XdLog(PVOID context, const char *label, ULONG value)\n{\n    PTBT_U4_XD x = (PTBT_U4_XD)context;\n",
+      "arrived": "    return tbtU4XdMs(((PTBT_U4_XD)context)->Cm);\n}\n\n/* CM thread, no lock held. Bound only when the host supplies BootMs. */\nstatic ULONG tbtU4XdBootMs(PVOID context)\n{\n    const TBT_U4CM *cm = ((PTBT_U4_XD)context)->Cm;\n\n    return cm->Host->BootMs(cm->Host->Context);\n}\n\nstatic VOID tbtU4XdLog(PVOID context, const char *label, ULONG value)\n{\n    PTBT_U4_XD x = (PTBT_U4_XD)context;\n",
+      "count": 1,
+      "reason": "Bind software-CM peers to the optional host boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_u4cm.c",
+      "source": "    ops.Context = x;\n    ops.Send = tbtU4XdSend;\n    ops.NowMs = tbtU4XdNow;\n    ops.Log = tbtU4XdLog;\n    ops.LinkRead = tbtU4XdLinkRead;\n    ops.LinkSetTarget = tbtU4XdLinkSetTarget;\n",
+      "arrived": "    ops.Context = x;\n    ops.Send = tbtU4XdSend;\n    ops.NowMs = tbtU4XdNow;\n    if (cm->Host->BootMs != NULL) {\n        ops.BootMs = tbtU4XdBootMs;\n    }\n    ops.Log = tbtU4XdLog;\n    ops.LinkRead = tbtU4XdLinkRead;\n    ops.LinkSetTarget = tbtU4XdLinkSetTarget;\n",
+      "count": 1,
+      "reason": "Bind software-CM peers to the optional host boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.c",
+      "source": "static ULONG tbtGenerationRetired;\n#ifndef XHCI_HOST_TEST\nstatic volatile RDCU_U32 tbtGenerationBusy;\n#endif\n\n/* CM thread only, no lock held. Each peer retains the generation of its own\n",
+      "arrived": "static ULONG tbtGenerationRetired;\n#ifndef XHCI_HOST_TEST\nstatic volatile RDCU_U32 tbtGenerationBusy;\n#else\n/* Single-threaded host test only, between peer initializations. */\nVOID TbtXdpTestResetGenerations(VOID)\n{\n    tbtGenerationCount = 0;\n    tbtGenerationNext = 0;\n    tbtGenerationRetired = 0;\n}\n#endif\n\n/* CM thread only, no lock held. Each peer retains the generation of its own\n",
+      "count": 1,
+      "reason": "Seed peer creation from the additive boot-relative clock and let host tests simulate an empty image table.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.c",
+      "source": "                    const ULONG *hopsInUse4)\n{\n    ULONG i;\n\n    tbtXdpZero(peer, sizeof(*peer));\n    peer->Ops = *ops;\n",
+      "arrived": "                    const ULONG *hopsInUse4)\n{\n    ULONG i;\n    ULONG clock;\n\n    tbtXdpZero(peer, sizeof(*peer));\n    peer->Ops = *ops;\n",
+      "count": 1,
+      "reason": "Seed peer creation from the additive boot-relative clock and let host tests simulate an empty image table.",
+      "record": "record 0101"
+    },
+    {
+      "file": "src/usb4/tbt_xdp.c",
+      "source": "    for (i = 0; i < 6; i++) {\n        peer->Mac[i] = mac6[i];\n    }\n    /* IDS 2.5: a fresh value, also newer than a surviving peer's cache. */\n    peer->LocalGeneration = tbtNextGeneration(&peer->Local,\n                             ops->NowMs(ops->Context) ^ 0x5A5A0000UL);\n    peer->NextRequestId = 1;\n    tbtBuildLocal(peer);\n}\n",
+      "arrived": "    for (i = 0; i < 6; i++) {\n        peer->Mac[i] = mac6[i];\n    }\n    /* IDS 2.5: seed in 16 ms units. The boot clock advances across image\n     * restarts until its 32-bit millisecond count wraps (about 49.7 days). */\n    clock = ops->BootMs != NULL ? ops->BootMs(ops->Context) :\n                                ops->NowMs(ops->Context);\n    peer->LocalGeneration = tbtNextGeneration(&peer->Local,\n                            0x5A5A0000UL + (clock >> 4));\n    peer->NextRequestId = 1;\n    tbtBuildLocal(peer);\n}\n",
+      "count": 1,
+      "reason": "Seed peer creation from the additive boot-relative clock and let host tests simulate an empty image table.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "} SIDE;\n\nstatic ULONG gNow;\n\nstatic ULONG fNow(PVOID c) { (void)c; return gNow; }\n\nstatic LONG fSend(PVOID c, ULONG pdf, const ULONG *dw, ULONG words)\n{\n",
+      "arrived": "} SIDE;\n\nstatic ULONG gNow;\nstatic ULONG gBootMs;\n\nstatic ULONG fNow(PVOID c) { (void)c; return gNow; }\nstatic ULONG fBootMs(PVOID c) { (void)c; return gBootMs; }\n\nstatic LONG fSend(PVOID c, ULONG pdf, const ULONG *dw, ULONG words)\n{\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    }\n}\n\nstatic void sideInitNet(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n                        const TBT_UUID *self, const TBT_UUID *remote,\n                        BOOLEAN network)\n{\n    TBT_XDP_OPS ops;\n    TBT_XDP_LOCAL l;\n",
+      "arrived": "    }\n}\n\nstatic void sideInitClock(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n                          const TBT_UUID *self, const TBT_UUID *remote,\n                          BOOLEAN network, ULONG (*bootMs)(PVOID))\n{\n    TBT_XDP_OPS ops;\n    TBT_XDP_LOCAL l;\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    ops.Context = s;\n    ops.Send = fSend;\n    ops.NowMs = fNow;\n    ops.Log = fLog;\n    if (!firmware) {\n        ops.LinkRead = fLinkRead;\n",
+      "arrived": "    ops.Context = s;\n    ops.Send = fSend;\n    ops.NowMs = fNow;\n    ops.BootMs = bootMs;\n    ops.Log = fLog;\n    if (!firmware) {\n        ops.LinkRead = fLinkRead;\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    mac[0] = 0x02;\n    TbtXdpPeerInit(&s->Peer, &ops, &rt, self, remote, firmware, bond, &l,\n                   mac, 63, NULL);\n}\n\nstatic void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n",
+      "arrived": "    mac[0] = 0x02;\n    TbtXdpPeerInit(&s->Peer, &ops, &rt, self, remote, firmware, bond, &l,\n                   mac, 63, NULL);\n}\n\nstatic void sideInitNet(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n                        const TBT_UUID *self, const TBT_UUID *remote,\n                        BOOLEAN network)\n{\n    sideInitClock(s, idx, firmware, bond, self, remote, network, NULL);\n}\n\nstatic void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    gNow = 0x8CUL;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    first = readLocal(&gA, FALSE);\n    CHECK_EQ(first, 0x5A5A008CUL, \"first UUID uses the clock seed\");\n    CHECK_EQ(readLocal(&gA, FALSE), first, \"repeat read of the same block\");\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    again = readLocal(&gA, FALSE);\n",
+      "arrived": "    gNow = 0x8CUL;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    first = readLocal(&gA, FALSE);\n    CHECK_EQ(first, 0x5A5A0008UL, \"first UUID uses the elapsed clock seed in 16 ms units\");\n    CHECK_EQ(readLocal(&gA, FALSE), first, \"repeat read of the same block\");\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    again = readLocal(&gA, FALSE);\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    gNow = 1;\n    sideInitNet(&gB, 2, TRUE, FALSE, &other, &remote, FALSE);\n    independent = readLocal(&gB, FALSE);\n    CHECK_EQ(independent, 0x5A5A0001UL, \"different UUID uses its own clock seed\");\n    TbtXdpPeerSetNetWanted(&gA.Peer, FALSE, 0);\n    withdrawn = readLocal(&gA, FALSE);\n    CHECK(withdrawn > network, \"withdrawal advances the local generation\");\n",
+      "arrived": "    gNow = 1;\n    sideInitNet(&gB, 2, TRUE, FALSE, &other, &remote, FALSE);\n    independent = readLocal(&gB, FALSE);\n    CHECK_EQ(independent, 0x5A5A0000UL, \"different UUID uses its own clock seed\");\n    TbtXdpPeerSetNetWanted(&gA.Peer, FALSE, 0);\n    withdrawn = readLocal(&gA, FALSE);\n    CHECK(withdrawn > network, \"withdrawal advances the local generation\");\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    local.Dw[3] = 0;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    CHECK(readLocal(&gA, FALSE) > before[0], \"evicted UUID advances on return\");\n}\n\nstatic void uuids(TBT_UUID *lo, TBT_UUID *hi)\n",
+      "arrived": "    local.Dw[3] = 0;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    CHECK(readLocal(&gA, FALSE) > before[0], \"evicted UUID advances on return\");\n}\n\nstatic void test_generation_image_restart(void)\n{\n    TBT_UUID local = { { 0x400UL, 1, 2, 3 } };\n    TBT_UUID remote = { { 0x200UL, 1, 2, 3 } };\n    ULONG before;\n    ULONG after;\n    ULONG oldBefore;\n    ULONG oldAfter;\n\n    TbtXdpTestResetGenerations();\n    gNow = 0x9CUL;\n    /* The later sample turns on bit 17 after shifting right by 4.\n     * That bit is set in the base, so XOR would step backwards. */\n    gBootMs = 0x1FFFC0UL;\n    oldBefore = gNow ^ 0x5A5A0000UL;\n    sideInitClock(&gA, 1, TRUE, FALSE, &local, &remote, FALSE, fBootMs);\n    CHECK_EQ(readLocal(&gA, FALSE), 0x5A5BFFFCUL, \"seed uses boot clock\");\n    TbtXdpPeerSetNetWanted(&gA.Peer, TRUE, 3);\n    before = readLocal(&gA, TRUE);\n\n    TbtXdpTestResetGenerations();\n    gNow = 0x8CUL;\n    gBootMs = 0x200080UL;\n    oldAfter = gNow ^ 0x5A5A0000UL;\n    sideInitClock(&gA, 1, TRUE, FALSE, &local, &remote, FALSE, fBootMs);\n    after = readLocal(&gA, FALSE);\n    CHECK_EQ(after, 0x5A5C0008UL, \"restart seeds from advanced boot clock\");\n    CHECK(after > before, \"generation advances across image restart\");\n    CHECK(oldAfter < oldBefore, \"old elapsed clock XOR seed regresses after reset\");\n    printf(\"XDomain image restart: %08lx -> %08lx (old seed %08lx -> %08lx)\\n\",\n           before, after, oldBefore, oldAfter);\n    TbtXdpTestResetGenerations();\n}\n\nstatic void uuids(TBT_UUID *lo, TBT_UUID *hi)\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    test_mac_hop();\n    test_local_generation();\n    test_generation_replacement();\n    test_software_pair();\n    test_firmware_pair();\n    test_firmware_nudge();\n",
+      "arrived": "    test_mac_hop();\n    test_local_generation();\n    test_generation_replacement();\n    test_generation_image_restart();\n    test_software_pair();\n    test_firmware_pair();\n    test_firmware_nudge();\n",
+      "count": 1,
+      "reason": "Exercise the additive seed and the same UUID across an image reset with an advancing boot clock.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_icm.c",
+      "source": "\nstatic TBT_HOST g_xdHost;\n\nstatic void xdCancelOnTx(FAKE *fk, unsigned long pdf, const unsigned long *dw,\n                         unsigned long words)\n{\n",
+      "arrived": "\nstatic TBT_HOST g_xdHost;\n\nstatic ULONG xdBootMs(PVOID context)\n{\n    return context == &g_fake ? 0x200000UL : 0;\n}\n\nstatic void test_xd_boot_clock(void)\n{\n    const TBT_XDP_PEER *peer;\n\n    TbtXdpTestResetGenerations();\n    xdSetup(GEN_AR);\n    g_xdHost = g_fakeHost;\n    g_xdHost.Context = &g_fake;\n    g_xdHost.BootMs = xdBootMs;\n    TbtIcmInit(&g_icm, rowFor(GEN_AR), &g_ring, &g_xdHost, 0);\n    TbtIcmSetNetConfig(&g_icm, TRUE, 0);\n    TbtIcmSetNet(&g_icm, &g_xdNet);\n    xdBind();\n    xdPlug();\n    xdIdle(50);\n    peer = TbtIcmPeer(&g_icm, 0);\n    CHECK(peer != NULL && peer->LocalGeneration >= 0x5A5C0000UL,\n          \"firmware CM seeds the peer from the host boot clock\");\n    TbtXdpTestResetGenerations();\n}\n\nstatic void xdCancelOnTx(FAKE *fk, unsigned long pdf, const unsigned long *dw,\n                         unsigned long words)\n{\n",
+      "count": 1,
+      "reason": "Verify that the firmware CM seeds a peer from the clock supplied by its host.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_icm.c",
+      "source": "    RUN_VEC(test_xd_rediscover);\n    RUN_VEC(test_xd_identity);\n    RUN_VEC(test_xd_fence);\n    RUN_VEC(test_xd_cancel_in_approve);\n    RUN_VEC(test_xd_order_after_wait);\n    RUN_VEC(test_xd_purge);\n",
+      "arrived": "    RUN_VEC(test_xd_rediscover);\n    RUN_VEC(test_xd_identity);\n    RUN_VEC(test_xd_fence);\n    RUN_VEC(test_xd_boot_clock);\n    RUN_VEC(test_xd_cancel_in_approve);\n    RUN_VEC(test_xd_order_after_wait);\n    RUN_VEC(test_xd_purge);\n",
+      "count": 1,
+      "reason": "Verify that the firmware CM seeds a peer from the clock supplied by its host.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_u4xd.c",
+      "source": "}\n\n/* ------------------------------------------------------------------------ */\n\n/* RdcUsbCmNet 0: the port stays UNSUPPORTED as before\n * the feature, nothing is sent, and the peer's requests go unanswered. */\n",
+      "arrived": "}\n\n/* ------------------------------------------------------------------------ */\n\nstatic ULONG xdBootMs(PVOID context)\n{\n    return context == &g_fab ? 0x200000UL : 0;\n}\n\nstatic void test_boot_clock(void)\n{\n    const TBT_XDP_PEER *peer;\n\n    TbtXdpTestResetGenerations();\n    setup(1, 1);\n    g_fab.Host.BootMs = xdBootMs;\n    TbtU4NetWanted(&g_cm, TRUE, 7);\n    plug(&g_lp[0], 0x00008822UL, 1);\n    pump(10);\n    peer = TbtU4Peer(&g_cm, 1);\n    CHECK(peer != NULL && peer->LocalGeneration >= 0x5A5C0000UL,\n          \"software CM seeds the peer from the host boot clock\");\n    TbtXdpTestResetGenerations();\n}\n\n/* RdcUsbCmNet 0: the port stays UNSUPPORTED as before\n * the feature, nothing is sent, and the peer's requests go unanswered. */\n",
+      "count": 1,
+      "reason": "Verify that the software CM seeds a peer from the clock supplied by its host.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_u4xd.c",
+      "source": "\nint main(void)\n{\n    RUN_VEC(test_off);\n    RUN_VEC(test_low_bonded_service);\n    RUN_VEC(test_credit_clamp);\n",
+      "arrived": "\nint main(void)\n{\n    RUN_VEC(test_boot_clock);\n    RUN_VEC(test_off);\n    RUN_VEC(test_low_bonded_service);\n    RUN_VEC(test_credit_clamp);\n",
+      "count": 1,
+      "reason": "Verify that the software CM seeds a peer from the clock supplied by its host.",
+      "record": "record 0101"
+    },
+    {
+      "file": "tests/xhci98/test_tbt_xdp.c",
+      "source": "    CHECK(oldAfter < oldBefore, \"old elapsed clock XOR seed regresses after reset\");\n    printf(\"XDomain image restart: %08lx -> %08lx (old seed %08lx -> %08lx)\\n\",\n           before, after, oldBefore, oldAfter);\n    TbtXdpTestResetGenerations();\n}\n\n",
+      "arrived": "    CHECK(oldAfter < oldBefore, \"old elapsed clock XOR seed regresses after reset\");\n    printf(\"XDomain image restart: %08lx -> %08lx (old seed %08lx -> %08lx)\\n\",\n           before, after, oldBefore, oldAfter);\n\n    TbtXdpTestResetGenerations();\n    gNow = 0x9CUL;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    before = readLocal(&gA, FALSE);\n    TbtXdpTestResetGenerations();\n    gNow = 0x8CUL;\n    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);\n    after = readLocal(&gA, FALSE);\n    CHECK_EQ(before, 0x5A5A0009UL, \"no boot clock: first seed uses NowMs\");\n    CHECK_EQ(after, 0x5A5A0008UL, \"no boot clock: reseed after image reset uses NowMs\");\n    TbtXdpTestResetGenerations();\n}\n\n",
+      "count": 1,
+      "reason": "Exercise the elapsed-clock fallback after clearing an image table when the boot clock is absent.",
+      "record": "record 0101"
     }
   ],
   "regions": [
@@ -1433,6 +2273,32 @@
       "file": "tests/xhci98/test_xfer.c",
       "kind": "code",
       "lines": [
+        5788,
+        5788
+      ],
+      "source_sha1": "f7da8ba3ccd909c7347637c20a84353e02407f59",
+      "source_first_line": "    test_event_error_on_status();",
+      "arrived": "    test_event_error_on_status();\n    test_event_stream_halt_on_live_td(XHCI_CC_INVALID_STREAM_ID,\n                                      \"code 34 leaves OrphanedGroups unchanged\");\n    test_event_stream_halt_on_live_td(XHCI_CC_INVALID_STREAM_TYPE,\n                                      \"code 10 leaves OrphanedGroups unchanged\");",
+      "reason": "Run the live TD checks for both stream halt codes.",
+      "record": "record 0098"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        3196,
+        3196
+      ],
+      "source_sha1": "454fa94265c555fa2a8843befba1d2609ff9358d",
+      "source_first_line": "/* Codes 26-28 arrive after a Stop Endpoint: software stopped the ring, and",
+      "arrived": "/* Match each stream halt to a live Normal TD with a successor on the ring. */\nstatic void test_event_stream_halt_on_live_td(ULONG code,\n                                               const char *orphanCheck)\n{\n    XFER_FIXTURE fix;\n    XHCI_XFER_EVENT_RESULT result;\n\n    fixture_init(&fix, 32);\n    CHECK_EQ(fixture_submit_interrupt(&fix, 0, 8), XHCI_XFER_OK, \"first TD\");\n    CHECK_EQ(fixture_submit_interrupt(&fix, 1, 8), XHCI_XFER_OK, \"second TD\");\n    CHECK_EQ(deliver(&fix, fix.transfers[0].LastIndex, code, 8, &result),\n             XHCI_XFER_OK, \"delivered stream halt\");\n    CHECK_EQ(result.Matched, 1, \"stream halt matched the live TD\");\n    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"stream halt completed\");\n    CHECK_EQ(result.CompletedCount, 1, \"only the matched TD completed\");\n    CHECK(result.Completed == &fix.transfers[0], \"the matched TD completed\");\n    CHECK_EQ((ULONG)fix.transfers[0].UsbdStatus, WANT_USBD_INTERNAL_HC_ERROR,\n             \"stream halt completed with an internal host controller error\");\n    CHECK_EQ(result.NeedsRecovery, 1, \"stream halt needs recovery\");\n    CHECK_EQ(fix.queue.Count, 1, \"the next TD remains queued\");\n    CHECK_EQ(fix.ring.Dequeue, fix.transfers[1].FirstIndex,\n             \"dequeue advanced to the next TD\");\n    CHECK_EQ(fix.queue.OrphanedGroups, 0, orphanCheck);\n    CHECK_EQ(fix.queue.Recoveries, 1, \"stream halt recovery counted\");\n}\n\n/* Codes 26-28 arrive after a Stop Endpoint: software stopped the ring, and",
+      "reason": "Check matched Invalid Stream Type and Invalid Stream ID events complete the same way, advance past the TD and leave the orphan counter unchanged.",
+      "record": "record 0098"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
         96,
         96
       ],
@@ -1550,6 +2416,32 @@
       "file": "src/xhci/xhci_xfer.c",
       "kind": "code",
       "lines": [
+        2591,
+        2595
+      ],
+      "source_sha1": "67c51a2d5c6cc78e7f009db6b0837d393e6cbf91",
+      "source_first_line": "        if (completion.NeedsRecovery) {",
+      "arrived": "    }\n\n    /*\n     * Invalid Stream Type halts the endpoint (xHCI 4.12.2.1).\n     * Its event has no valid TD pointer (4.17.4, 4.11.3.1), so\n     * the ring classifier refuses it. If the pointer matched a TD\n     * anyway, the explicit dequeue placement below is expected recovery.\n     */\n    if ((haveCompletion && completion.NeedsRecovery) ||\n        completionCode == XHCI_CC_INVALID_STREAM_TYPE) {\n        result->NeedsRecovery = 1;\n        queue->Recoveries++;\n    }",
+      "reason": "Count a matched Invalid Stream Type halt as expected recovery before explicitly placing the dequeue, while keeping the code ineligible for ring retirement.",
+      "record": "record 0098"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "kind": "code",
+      "lines": [
+        176,
+        177
+      ],
+      "source_sha1": "060247346055a922e910f33a6425d9f745850d75",
+      "source_first_line": "    case XHCI_CC_TRB_ERROR:",
+      "arrived": "    case XHCI_CC_TRB_ERROR:\n    case XHCI_CC_INVALID_STREAM_ID:\n    case XHCI_CC_INVALID_STREAM_TYPE:",
+      "reason": "Decode Invalid Stream Type like Invalid Stream ID so an unattributed event on a stream ring reaches the endpoint drain.",
+      "record": "record 0098"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "kind": "code",
+      "lines": [
         2011,
         2012
       ],
@@ -1597,6 +2489,19 @@
       "arrived": "                (wholeTdIsData && endCode == XHCI_CC_SHORT_PACKET)) ? 1 : 0;",
       "reason": "A Success event that left bytes on a data TRB of a transfer (a residue measured inside the data range) is read as Short Packet for the retire decision alone: XhciXferEvent's mid-TD deferral and its end-of-transfer test take the effective code endCode, every counter keeping the code as it came.",
       "record": "record 0070, section 2"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "kind": "code",
+      "lines": [
+        369,
+        376
+      ],
+      "source_sha1": "949fc78c3bbb47b6478aa244dcc2b772f272bb3e",
+      "source_first_line": "            if (xferOk != ringOk) {",
+      "arrived": "            if (code == XHCI_CC_INVALID_STREAM_TYPE) {\n                CHECK_EQ(xferOk, 1, \"Invalid Stream Type is decoded for recovery\");\n                CHECK_EQ(ringOk, 0, \"Invalid Stream Type cannot retire a TD\");\n            } else if (xferOk != ringOk) {\n                agree = 0;\n                CHECK_EQ(xferOk, ringOk,\n                         \"the two decoders disagree about a completion code\");\n            }\n        }\n        CHECK_EQ(seen, 256, \"all 256 completion codes were compared\");\n        CHECK(agree, \"the two decoders agree on the other 255 completion codes\");",
+      "reason": "Check that Invalid Stream Type is recognized for recovery and rejected for TD retirement while the other 255 codes still agree.",
+      "record": "record 0098"
     },
     {
       "file": "tests/xhci98/test_xfer.c",
@@ -2493,6 +3398,590 @@
       "arrived": "static void test_short_reads(void)\n{\n    XHCI_ENUM_PORT p;\n    XHCI_ENUM_ACTION a;\n    XHCI_ENUM_EVENT e;\n\n    drive_full(&p, 5, &a);\n    e = full_event(5, 1);\n    e.Bytes = 7;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_DESCRIPTOR, \"7 of 8 bytes\");\n\n    drive_full(&p, 7, &a);\n    e = full_event(7, 1);\n    e.Bytes = 17;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_DESCRIPTOR, \"17 of 18 bytes\");\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_DISABLE_SLOT, \"the slot given back\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Bytes = 8;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_CONFIG, \"8 of 9 configuration bytes\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Value = 8;\n    step(&p, e, &a);\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"length raised to the header size\");\n    CHECK_EQ(p.ConfigLength, 9, \"nine bytes are already available\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Value = 9;\n    step(&p, e, &a);\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"complete header needs no second read\");\n\n    drive_full(&p, 9, &a);\n    e = full_event(9, 1);\n    e.Bytes = 33;\n    step(&p, e, &a);\n    CHECK_EQ(p.ConfigLength, 33, \"33 of 34 bytes kept\");\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"short reply reaches presentation\");\n\n    drive_full(&p, 8, &a);\n    e = full_event(8, 1);\n    e.Value = 65535;\n    step(&p, e, &a);\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_GET_CONFIG, \"second read for 65,535 bytes\");\n    CHECK_EQ(a.Length, 65535, \"full 16-bit length\");\n    e = full_event(9, 1);\n    e.Bytes = 65535;\n    step(&p, e, &a);\n    CHECK_EQ(p.ConfigLength, 65535, \"full length kept\");\n    CHECK_EQ(a.Kind, XHCI_ENUM_ACT_CREATE_PDO, \"large reply reaches presentation\");\n\n    drive_full(&p, 9, &a);\n    e = full_event(9, 1);\n    e.Bytes = 35;\n    step(&p, e, &a);\n    CHECK_EQ(p.FailCause, XHCI_ENUM_FAIL_CONFIG, \"35 of 34 bytes\");\n}\n",
       "reason": "Exercise configuration sizing, the one-read case, and successful short completions.",
       "record": "record 0089"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "}\n\nint main(void)\n{\n    test_completion_first();\n    test_aborted_stopped_same();",
+        "arrived": "}\n\n/* Bring the logical clock to a crossing without waiting a host interval. */\nstatic ULONG agePoll(ULONG advance)\n{\n    hwMfindex = (hwMfindex + (advance << XHCI_MFINDEX_FRAME_SHIFT)) &\n                 XHCI_MFINDEX_MASK;\n    return XhciControllerHealthPoll(&gExt);\n}\n\nstatic void test_abort_age_origin(void)\n{\n    ULONG index;\n    ULONG origin;\n    ULONG rung;\n\n    for (origin = 0; origin < 3; origin++) {\n        reset();\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        gCore.CommandAgeMs = 100;\n        hwClockMs = 1000;\n        hwMfindex = 0;\n        hwWedged = 1;\n        index = submit(T_NOOP_CMD);\n        (VOID)agePoll(0);\n        (VOID)agePoll(75);\n        if (origin == 0) {\n            (VOID)agePoll(25);\n            fireTimer();\n            CHECK_EQ(gExt.CommandsTimedOut, 0, \"age makes the COMMAND callback stale\");\n        } else if (origin == 1) {\n            fireTimer();\n        } else {\n            postAborted(index);\n            (VOID)drain();\n            fireTimer();\n        }\n        rung = origin == 0 ? 100 : 75;\n        CHECK_EQ(gExt.CommandState, XHCI_CMD_STATE_ABORTING, \"every origin keeps stop owed\");\n        CHECK_EQ(gExt.CommandAgeStamp, rung, \"each origin restamps at its transition\");\n        CHECK_EQ(hwAborts, origin == 2 ? 0 : 1, \"at most one software CA\");\n        CHECK_EQ(agePoll(99), 0, \"no age reset inside the new interval\");\n        CHECK_EQ(gExt.CommandAgeResets, 0, \"second crossing still pending\");\n        (VOID)agePoll(1);\n        CHECK_EQ(gExt.CommandAgeResets, 1, \"age reset when Ring Stopped remains owed\");\n    }\n    hwClockMs = 0;\n    hwMfindex = 0;\n}\n\nstatic void test_age_bad_sample(void)\n{\n    reset();\n    gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n    gCore.CommandAgeMs = 100;\n    hwWedged = 1;\n    hwMfindex = 0;\n    (VOID)submit(T_NOOP_CMD);\n    (VOID)agePoll(0);\n    gExt.PollClockMs = 100;\n    hwMfindex = 0xFFFFFFFFUL;\n    (VOID)XhciControllerHealthPoll(&gExt);\n    CHECK_EQ(hwAborts, 0, \"unreadable MFINDEX cannot trigger age\");\n    CHECK_EQ(gExt.PollClockSynced, 0, \"unreadable sample drops sync\");\n    hwMfindex = 500UL << XHCI_MFINDEX_FRAME_SHIFT;\n    (VOID)XhciControllerHealthPoll(&gExt);\n    CHECK_EQ(gExt.PollClockMs, 100, \"first sample seeds, without counting the gap\");\n    CHECK_EQ(hwAborts, 1, \"valid sample permits the crossing\");\n    hwMfindex = 0;\n}\n\nint main(void)\n{\n    test_abort_age_origin();\n    test_age_bad_sample();\n    test_completion_first();\n    test_aborted_stopped_same();",
+        "count": 1,
+        "reason": "Check that watchdog and event aborts refresh command age and an unreadable clock cannot trigger an escalation.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci.h",
+        "source": "} XHCI_DEVICE, *PXHCI_DEVICE;\n\ntypedef struct _XHCI_EXTENSION {\n    ULONG Signature;",
+        "arrived": "} XHCI_DEVICE, *PXHCI_DEVICE;\n\n/* Retained until the next issuance, including while Ring Stopped is owed. */\ntypedef struct _XHCI_COMMAND_KEY {\n    ULONG Epoch;\n    ULONG Generation;\n    ULONG PA;\n} XHCI_COMMAND_KEY;\n\ntypedef struct _XHCI_EXTENSION {\n    ULONG Signature;",
+        "count": 1,
+        "reason": "Implement command recovery and timer admission.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci.h",
+        "source": "     */\n    volatile ULONG InterruptDeliverySuppressed;\n    ULONG StartEpoch;               /* 0 = zeroed and not yet started       */\n    ULONG CommandState;             /* XHCI_CMD_STATE_*                     */",
+        "arrived": "     */\n    volatile ULONG InterruptDeliverySuppressed;\n    XHCI_COMMAND_KEY CommandKey;\n    ULONG CommandAbortOrigin;\n    ULONG CommandAbortAt;\n    ULONG CommandWaitWindow;\n    ULONG CommandResetDeferred;\n    ULONG CommandHalted;           /* explicit halt admission gate */\n    ULONG StartEpoch;               /* 0 = zeroed and not yet started       */\n    ULONG CommandState;             /* XHCI_CMD_STATE_*                     */",
+        "count": 1,
+        "reason": "Implement command recovery and timer admission.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "#include \"rdcuhost.h\"\n#include \"xhci_core.h\"\n\n/* Forward: armed by the submit, and by the timeout for its own second rung. */",
+        "arrived": "#include \"rdcuhost.h\"\n#include \"xhci_core.h\"\n#include \"xhci_reset.h\"\n\n/* Forward: armed by the submit, and by the timeout for its own second rung. */",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "     */\n    UNREFERENCED_PARAMETER(mode);\n    answer = XhciTimerArm(&XhciCoreFromExt(ext)->Timers, XHCI_TIMER_WATCHDOG,\n                          milliseconds, context, contextLength, callback,",
+        "arrived": "     */\n    UNREFERENCED_PARAMETER(mode);\n#if defined(XHCI_FLAVOUR_QEMU)\n    what = (const XHCI_COMMAND_TIMEOUT *)context;\n    if (what != NULL && contextLength == sizeof(*what) &&\n        (what->Phase == XHCI_CMD_PHASE_COMMAND ||\n         what->Phase == XHCI_CMD_PHASE_ABORT)) {\n        answer = XhciTimerArmWatchdog(&XhciCoreFromExt(ext)->Timers,\n                                     milliseconds, context, contextLength,\n                                     callback, XhciCmdTimerOlder, &armed);\n        if (answer == XHCI_TIMER_ARM_MUTED) {\n            return XHCI_ARM_MADE;\n        }\n    } else\n#endif\n    answer = XhciTimerArm(&XhciCoreFromExt(ext)->Timers, XHCI_TIMER_WATCHDOG,\n                          milliseconds, context, contextLength, callback,",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": " * service to fall back to. The HCD's service makes a refusal rare by\n * superseding the pending arm (hcd_svc.c), and the thread's own command wait\n * and the 32 s age detector stand behind it. `mode` (XHCI_ARM_*) is passed\n * through and changes nothing under the HCD: the miniport's Version 300 tier\n * latched a DEFER context's arm as owed, and that latch left with it.\n *",
+        "arrived": " * service to fall back to. The HCD's service makes a refusal rare by\n * superseding the pending arm (hcd_svc.c), and the thread's own command wait\n * and the age step on the tolerance clock and health poll stand behind it.\n * `mode` (XHCI_ARM_*) is passed through and changes nothing under the HCD: the miniport's Version 300 tier\n * latched a DEFER context's arm as owed, and that latch left with it.\n *",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    context = *what;\n\n    /* The HCD's service answers MADE or REFUSED (XhciAsyncTimerArm). A\n     * refusal is a command already on the ring running untimed: counted in\n     * CommandTimerFailures. */\n    answer = XhciAsyncTimerArm(ext, mode, milliseconds, &context,\n                               sizeof(context), xhciCommandTimeout);",
+        "arrived": "    context = *what;\n\n    /* A refusal leaves a command on the ring without a watchdog.\n     * A QEMU test mute is intentionally reported as MADE. */\n    answer = XhciAsyncTimerArm(ext, mode, milliseconds, &context,\n                               sizeof(context), xhciCommandTimeout);",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    ext->CommandControl = 0;\n    ext->CommandGeneration = 0;\n    ext->CommandAbortedPA = 0;\n    ext->ControllerFailed = 0;",
+        "arrived": "    ext->CommandControl = 0;\n    ext->CommandGeneration = 0;\n    ext->CommandKey.PA = 0;\n    ext->CommandAbortOrigin = 0;\n    ext->CommandWaitWindow = 0;\n    ext->CommandResetDeferred = 0;\n    ext->CommandHalted = 0;\n    ext->CommandAbortedPA = 0;\n    ext->ControllerFailed = 0;",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    XhciSlotCommandLost(ext);\n    ext->CommandGeneration++;\n#if defined(XHCI_FLAVOUR_QEMU)\n    /* The injection's addresses go with the ring. */",
+        "arrived": "    XhciSlotCommandLost(ext);\n    ext->CommandGeneration++;\n    ext->CommandKey.PA = 0;\n    ext->CommandAbortOrigin = 0;\n    ext->CommandWaitWindow = 0;\n    ext->CommandResetDeferred = 0;\n#if defined(XHCI_FLAVOUR_QEMU)\n    /* The injection's addresses go with the ring. */",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": " * the default used. Context: work, at a start, before the command ring\n * runs: the caller has the core's state to itself (no command submitted,\n * no watchdog armed, no health poll running for this controller), so the\n * two words are written without the controller lock. IRQL: PASSIVE_LEVEL\n * on the Windows host. */",
+        "arrived": " * the default used. Context: work, at a start, before the command ring\n * runs: the caller has the core's state to itself (no command submitted,\n * no watchdog armed, no tolerance tick or health poll running), so the\n * two words are written without the controller lock. IRQL: PASSIVE_LEVEL\n * on the Windows host. */",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "}\n\n/* IRQL: DISPATCH_LEVEL. See the contract in src/xhci_hw.h. */\nULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)\n{",
+        "arrived": "}\n\n/* Context: deferred or work; controller lock held. The watchdog also\n * covers startup, before STARTED is published. */\nULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext)\n{\n    return ext->Signature == XHCI_EXTENSION_SIGNATURE &&\n           ext->TrailingSignature == XHCI_EXTENSION_TRAILING &&\n           !XhciCoreFromExt(ext)->CtlClosed &&\n           ext->HcInfoStatus == XHCI_HC_OK && !ext->ControllerFailed &&\n           !ext->RemovedLatch && !ext->CommandHalted &&\n           (ext->Flags & (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING |\n                          XHCI_EXT_FLAG_SUSPENDED)) ==\n               (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING);\n}\n\n/* Context: deferred or work; controller lock held. */\nULONG XhciCommandKeyMatchesLocked(PXHCI_EXTENSION ext,\n                                  const XHCI_COMMAND_KEY *key)\n{\n    return key->Epoch != 0 && key->Epoch == ext->StartEpoch &&\n           key->Generation == ext->CommandGeneration && key->PA != 0 &&\n           key->Epoch == ext->CommandKey.Epoch &&\n           key->Generation == ext->CommandKey.Generation &&\n           key->PA == ext->CommandKey.PA;\n}\n\n/* Context: deferred or work; controller lock held. */\nstatic VOID xhciCommandAbortOriginLocked(PXHCI_EXTENSION ext, ULONG origin)\n{\n    ext->CommandAbortOrigin = origin;\n    ext->CommandAbortAt = RdcuSvcClockMs();\n    ext->CommandState = XHCI_CMD_STATE_ABORTING;\n    ext->CommandAgeGeneration = ext->CommandGeneration;\n    ext->CommandAgeStamp = ext->PollClockMs;\n    ext->CommandAgeEscalated = 0;\n    XhciLogNoteLocked(ext, \"cmd.abort.origin\", origin);\n    XhciLogNoteLocked(ext, \"cmd.abort.at\", ext->CommandAbortAt);\n}\n\n/* Context: deferred or work; controller lock held. */\nULONG xhciCommandAbortRungLocked(PXHCI_EXTENSION ext,\n                                const XHCI_COMMAND_KEY *key, ULONG origin)\n{\n    ULONG crcr;\n\n    if (!XhciCommandRecoveryOpenLocked(ext) ||\n        !XhciCommandKeyMatchesLocked(ext, key) ||\n        ext->CommandState != XHCI_CMD_STATE_PENDING ||\n        ext->CommandTrbPA != key->PA) {\n        return 0;\n    }\n    xhciCommandAbortOriginLocked(ext, origin);\n    /* CA is ignored with CRR clear, but the zero pointer in the write\n     * would then repoint the ring (xHCI 1.2, 4.6.1.2 and Table 5-24). */\n    crcr = 0;\n    if (!XhciWriteCrcrAbort(ext, &crcr)) {\n        ext->CommandAbortsNotWritten++;\n        XHCI_DBG_VALUE_CHANGED(\"command: abort not written, CRCR\", crcr);\n    }\n#if defined(XHCI_FLAVOUR_QEMU)\n    XhciTestCmdAbortWritten(ext);\n#endif\n    return 1;\n}\n\n/* Context: deferred or work; controller lock held. */\nstatic ULONG xhciCommandAgeAdmittedLocked(PXHCI_EXTENSION ext)\n{\n    return XhciCommandRecoveryOpenLocked(ext) &&\n           (ext->Flags & XHCI_EXT_FLAG_STARTED) != 0;\n}\n\n/* Context: deferred or work; controller lock held, valid sample taken.\n * PollClockMs is logical time, shared by the tolerance tick and the\n * health poll. The nominal budget clears the watchdog's three abort\n * intervals by 12 seconds. Delivery lateness and MFINDEX rate can change\n * their real-time order. */\nstatic ULONG xhciCommandAgeStepLocked(PXHCI_EXTENSION ext,\n                                      XHCI_COMMAND_RESET *claim)\n{\n    if (ext->CommandState == XHCI_CMD_STATE_IDLE ||\n        ext->CommandAgeGeneration != ext->CommandGeneration) {\n        ext->CommandAgeStamp = ext->PollClockMs;\n        ext->CommandAgeEscalated = 0;\n        ext->CommandAgeGeneration = ext->CommandGeneration;\n        return 0;\n    }\n    if (ext->PollClockMs - ext->CommandAgeStamp < XhciCommandAgeMs(ext)) {\n        return 0;\n    }\n    if (ext->CommandState == XHCI_CMD_STATE_PENDING) {\n        if (xhciCommandAbortRungLocked(ext, &ext->CommandKey, XHCI_ABORT_AGE)) {\n            ext->CommandAgeAborts++;\n            XhciLogNoteLocked(ext, \"cmd.age.abort\",\n                              (ext->CommandOwnerOp << 16) | ext->CommandOwner);\n        }\n        return 0;\n    }\n    if (ext->CommandState != XHCI_CMD_STATE_ABORTING ||\n        ext->CommandAgeEscalated ||\n        ((ext->CommandAbortOrigin == XHCI_ABORT_WAITER || ext->CommandWaitWindow) &&\n         (LONG)(RdcuSvcClockMs() - ext->CommandAbortAt) <\n             (LONG)HCD_COMMAND_ABORT_WINDOW_MS)) {\n        return 0;\n    }\n    ext->CommandAgeEscalated = 1;\n    claim->Key = ext->CommandKey;\n    claim->Reason = XHCI_WHY_HEALTH;\n    claim->Extra = 0;\n    claim->Isolated = 0;\n    HcdSvcWhyPlaceLocked(ext, 0, &claim->Place);\n    XhciLogNoteLocked(ext, \"cmd.age.reset\",\n                      (ext->CommandOwnerOp << 16) | ext->CommandOwner);\n    return 1;\n}\n\n/* Context: deferred; timer and controller locks released on entry. */\nVOID XhciCommandAgeTick(PXHCI_EXTENSION ext)\n{\n    XHCI_LOCK_WORD oldIrql;\n    XHCI_COMMAND_RESET claim;\n    ULONG nominate;\n\n    nominate = 0;\n    XhciControllerLockAcquire(ext, &oldIrql);\n    if (xhciCommandAgeAdmittedLocked(ext)) {\n        XhciPollClockAdvance(ext);\n        if (ext->PollClockSynced) {\n            nominate = xhciCommandAgeStepLocked(ext, &claim);\n        }\n    }\n    XhciControllerLockRelease(ext, oldIrql);\n    if (nominate) {\n        (VOID)HcdSvcRequestCommandReset(ext, &claim);\n    }\n}\n\n/* Context: work; controller lock released on entry. */\nULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)\n{",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    ULONG usbsts;\n    ULONG escalate;\n\n    if (ext == NULL || ext->Signature != XHCI_EXTENSION_SIGNATURE) {",
+        "arrived": "    ULONG usbsts;\n    ULONG escalate;\n    ULONG nominate;\n    XHCI_COMMAND_RESET claim;\n\n    if (ext == NULL || ext->Signature != XHCI_EXTENSION_SIGNATURE) {",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "     */\n    XhciFrameSample(ext);\n    /*\n     * This has to be before every detector below: this is the clock they are\n     * all measured on. Beside XhciFrameSample rather than inside it because the\n     * two axes answer different questions and must not share an admission\n     * gate - see XhciPollClockAdvance in src/xhci_init.c.\n     */\n    XhciPollClockAdvance(ext);\n    usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);\n#if defined(XHCI_FLAVOUR_QEMU)",
+        "arrived": "     */\n    XhciFrameSample(ext);\n    usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);\n#if defined(XHCI_FLAVOUR_QEMU)",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    }\n\n    /*\n     * The command that lost its watchdog.\n     *\n     * Under the miniport, UsbPortRequestAsyncCallback \"returns 0 on success\n     * **and** 0 when its pool allocation fails\", so a command could be\n     * enqueued, doorbelled, and left with nothing scheduled to time it. The\n     * HCD's service reports a refusal (XhciAsyncTimerArm), but a timer that\n     * is armed and never fires is still possible, so the measure stays. The\n     * engine allows one outstanding command, so that state is not a slow command\n     * - it is an engine that answers XHCI_CMD_BUSY to everything, for the life of\n     * the driver, with no path that ever notices.\n     *\n     * This poll is the independent age measure that closes it, and **it is\n     * measured in milliseconds on PollClockMs rather than counted in polls**.\n     * The poll-count form argued its own error direction safe - \"usbport's\n     * timer is nominally 500 ms, so a slower poll only makes this fire later,\n     * never sooner - and firing sooner is the only way it could break a command\n     * that was going to complete\" - and named only one of the two directions.\n     * **The E460 polls this miniport at 36-80 ms**, so 64 polls was 2.3-5.1 s\n     * rather than 32 s - at or under XHCI_COMMAND_TIMEOUT_MS, the 5 s watchdog\n     * this was sized to sit 12 s behind. Firing sooner is exactly what it did:\n     * `CommandTimeoutArrivals` 633 of `CommandsIssued` 635 with\n     * `CommandsTimedOut` 0, because every watchdog arrived and found a\n     * generation this detector had already moved on.\n     *\n     * The threshold clears the whole watchdog ladder by construction: 5,000 ms\n     * for the command, then XHCI_COMMAND_ABORT_WAITS + 1 intervals of 5,000 ms\n     * for the abort, is 20 s of legitimate lateness against 32 s here. So this\n     * cannot pre-empt a ladder that is working; it can only catch one that was\n     * never armed - which is now a statement about time rather than about\n     * somebody else's timer, and is asserted below.\n     *\n     * The generation is what the stamp belongs to, not the state, because two\n     * commands can be issued between two polls and the second must not inherit\n     * the first's age.\n     */\n    if (ext->CommandState == XHCI_CMD_STATE_IDLE) {\n        ext->CommandAgeStamp = ext->PollClockMs;\n        ext->CommandAgeEscalated = 0;\n        ext->CommandAgeGeneration = ext->CommandGeneration;\n    } else {\n        if (ext->CommandAgeGeneration != ext->CommandGeneration) {\n            ext->CommandAgeGeneration = ext->CommandGeneration;\n            ext->CommandAgeStamp = ext->PollClockMs;\n            ext->CommandAgeEscalated = 0;\n        }\n\n        /*\n         * Exactly on the crossing, so one over-age command produces one action.\n         * The escalation queues a DPC; more polls can run before it lands, and\n         * re-requesting on each of them would be asking usbport to re-enter a\n         * callback that has already been told.\n         *\n         * **A clock cannot deliver that with the equality test the poll count\n         * used**, because it advances by whatever the period happened to be and\n         * may step straight over the threshold. Rung 1 gets it by re-stamping -\n         * which is also how the second interval is measured from the abort - and\n         * rung 2 by an explicit latch, cleared wherever the stamp is re-taken.\n         *\n         * **This enters the recovery ladder at rung 1, not at the end of it.**\n         * An earlier form asked for a controller reset outright, and the wedged\n         * E460 is what that reads like from the counters: `CommandAgeResets 1`\n         * with `CommandsTimedOut`, `CommandAbortWaits` and\n         * `CommandAbortsNotWritten` all **0** - so nothing had ever written CA,\n         * and a single Stop Endpoint that would not complete took the whole\n         * controller out of service without the specification's own remedy\n         * being tried once.\n         *\n         * That was wrong on its own terms rather than only in hindsight. This\n         * detector's entire premise, argued three paragraphs up, is that\n         * reaching it means the *watchdog was never armed* - and the answer to a\n         * ladder that never ran is to run it, not to skip to what it would have\n         * ended in. \"If software doesn't see CRR negated in a timely manner ...\n         * then it should assume that there are larger problems with the xHC and\n         * assert HCRST\" (4.6.1.2, p.94) is the escalation *after* an abort, and\n         * an abort is what had never been attempted.\n         *\n         * So the two rungs are separated by the same interval, measured by\n         * re-stamping: an over-age PENDING command is aborted, and only an\n         * over-age ABORTING one - a ring that has been told to stop and has not\n         * - reaches the reset. The generation is deliberately left alone, so a\n         * *different* command arriving in between still re-stamps through the\n         * branch above.\n         *\n         * The margin argument that keeps this from pre-empting a working ladder\n         * is unchanged and now covers both rungs: 32 s to the abort against a\n         * legitimate worst case of 20 s for the whole watchdog ladder, and 64 s\n         * to the reset, at the default timeout; a timeout set at the start moves\n         * the backstop with it (XhciCommandAgeMs), the margin kept.\n         */\n        if ((ext->PollClockMs - ext->CommandAgeStamp) >= XhciCommandAgeMs(ext)) {\n            if (ext->CommandState == XHCI_CMD_STATE_PENDING) {\n                ULONG crcr;\n\n                crcr = 0;\n                ext->CommandAgeAborts++;\n                ext->CommandState = XHCI_CMD_STATE_ABORTING;\n                if (!XhciWriteCrcrAbort(ext, &crcr)) {\n                    ext->CommandAbortsNotWritten++;\n                }\n                ext->CommandAgeStamp = ext->PollClockMs;\n                ext->CommandAgeEscalated = 0;\n                XHCI_DBG_VALUE(\"check: command outstanding past every watchdog \"\n                               \"interval - aborting, TRB\", ext->CommandTrbPA);\n                /* A log-ring record beside `cmd.timeout`: this is the same rung\n                 * reached by the other route, and a ring that shows one and not\n                 * the other is a watchdog that never armed. */\n                XhciLogNoteLocked(ext, \"cmd.age.abort\",\n                                  (ext->CommandOwnerOp << 16) |\n                                      ext->CommandOwner);\n            } else if (!ext->CommandAgeEscalated) {\n                ext->CommandAgeEscalated = 1;\n                ext->CommandAgeResets++;\n                escalate = 1;\n                /* Recorded in a release build. */\n                XhciLogNoteLocked(ext, \"cmd.age.reset\",\n                                  (ext->CommandOwnerOp << 16) |\n                                      ext->CommandOwner);\n                XHCI_DBG_VALUE(\"check: aborted command outstanding past every \"\n                               \"watchdog interval - requesting controller \"\n                               \"reset, TRB\", ext->CommandTrbPA);\n            }\n        }\n    }\n\n    XhciControllerLockRelease(ext, oldIrql);\n\n    return escalate;",
+        "arrived": "    }\n\n    nominate = 0;\n    if (!escalate && (usbsts & XHCI_USBSTS_HCH) == 0 &&\n        xhciCommandAgeAdmittedLocked(ext)) {\n        XhciPollClockAdvance(ext);\n        if (ext->PollClockSynced) {\n            nominate = xhciCommandAgeStepLocked(ext, &claim);\n        }\n    }\n    XhciControllerLockRelease(ext, oldIrql);\n    if (nominate) {\n        (VOID)HcdSvcRequestCommandReset(ext, &claim);\n    }\n\n    return escalate;",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    armed.Phase = XHCI_CMD_PHASE_COMMAND;\n    armed.Attempt = 0;\n\n    XhciControllerLockAcquire(ext, &oldIrql);\n\n    if (ext->ControllerFailed) {\n        /*\n         * The recovery ladder ended on this controller. Nothing may go out - not",
+        "arrived": "    armed.Phase = XHCI_CMD_PHASE_COMMAND;\n    armed.Attempt = 0;\n    armed.PA = 0;\n\n    XhciControllerLockAcquire(ext, &oldIrql);\n\n    if (ext->ControllerFailed || ext->CommandHalted || ext->RemovedLatch ||\n        XhciCoreFromExt(ext)->CtlClosed) {\n        /*\n         * The recovery ladder ended on this controller. Nothing may go out - not",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "            ext->CommandState = XHCI_CMD_STATE_PENDING;\n            ext->CommandTrbPA = issuedPA;\n            ext->CommandType = type;\n            ext->CommandControl = command->Control;",
+        "arrived": "            ext->CommandState = XHCI_CMD_STATE_PENDING;\n            ext->CommandTrbPA = issuedPA;\n            armed.PA = issuedPA;\n            ext->CommandKey.Epoch = armed.Epoch;\n            ext->CommandKey.Generation = armed.Generation;\n            ext->CommandKey.PA = issuedPA;\n            ext->CommandAbortOrigin = 0;\n            ext->CommandWaitWindow = 0;\n            ext->CommandResetDeferred = 0;\n            ext->CommandType = type;\n            ext->CommandControl = command->Control;",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    ext->LastCommandTrbPA = pointer;\n    ext->CommandCompletionCode = XHCI_CC_COMMAND_ABORTED;\n    /* Kept for the Command Ring Stopped that ends this abort, which may name\n     * this same TRB, still unfetched and executable (xhciCommandRingStopped).\n     * Only the current abort's. */\n    if (ext->CommandState == XHCI_CMD_STATE_ABORTING) {\n        ext->CommandAbortedPA = pointer;\n        ext->CommandAbortedGen = ext->CommandGeneration;\n    } else {\n        ext->CommandAbortedPA = 0;\n    }\n    xhciCommandEndOutstanding(ext);",
+        "arrived": "    ext->LastCommandTrbPA = pointer;\n    ext->CommandCompletionCode = XHCI_CC_COMMAND_ABORTED;\n    if (ext->CommandState == XHCI_CMD_STATE_PENDING) {\n        /* An unsolicited abort still owes Ring Stopped. Preserve the\n         * existing distinction from an abort initiated by this driver\n         * when classifying the stop and publishing a clean verdict. */\n        ext->CommandAbortedPA = 0;\n        xhciCommandAbortOriginLocked(ext, XHCI_ABORT_EVENT);\n    } else {\n        ext->CommandAbortedPA = pointer;\n        ext->CommandAbortedGen = ext->CommandGeneration;\n    }\n    xhciCommandEndOutstanding(ext);",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "     * be left waiting in. */\n    XhciSlotCommandLost(ext);\n\n    /*\n     * Reaching here with the state still PENDING means something asserted CA\n     * that was not this driver's timeout - there is no other way for the xHC to\n     * produce this code. Either way a Command Ring Stopped event is now on its\n     * way and the doorbell must stay silent until it arrives.\n     */\n    ext->CommandState = XHCI_CMD_STATE_ABORTING;\n}\n",
+        "arrived": "     * be left waiting in. */\n    XhciSlotCommandLost(ext);\n}\n",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": " * the controller may be in D3 by now.\n *\n * IRQL: DISPATCH_LEVEL. No usbport lock on NT 5.x; on NT 6.x usbport's\n * timer-list lock from the timer DPC, or none from Windows 7's StopController -\n * an XHCI_ARM_DEFER context either way.\n */\nstatic VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)",
+        "arrived": " * the controller may be in D3 by now.\n *\n * Context: deferred; timer and controller locks released on entry.\n */\nstatic VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    ULONG action;\n    ULONG crcr;\n    ULONG stuckSlot;\n    ULONG stuckRung;\n\n    ext = (PXHCI_EXTENSION)miniPortExtension;\n    timeout = (PXHCI_COMMAND_TIMEOUT)context;\n    stuckSlot = 0;\n    stuckRung = 0;\n\n    /*",
+        "arrived": "    ULONG action;\n    ULONG crcr;\n    XHCI_COMMAND_KEY key;\n    XHCI_COMMAND_RESET claim;\n\n    ext = (PXHCI_EXTENSION)miniPortExtension;\n    timeout = (PXHCI_COMMAND_TIMEOUT)context;\n\n\n    /*",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    armed.Phase = XHCI_CMD_PHASE_ABORT;\n    armed.Attempt = 0;\n\n    XhciControllerLockAcquire(ext, &oldIrql);",
+        "arrived": "    armed.Phase = XHCI_CMD_PHASE_ABORT;\n    armed.Attempt = 0;\n    armed.PA = timeout->PA;\n    key.Epoch = timeout->Epoch;\n    key.Generation = timeout->Generation;\n    key.PA = timeout->PA;\n\n    XhciControllerLockAcquire(ext, &oldIrql);",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "        /* The ladder ended. Nothing may write CRCR or ask for a second reset. */\n        ext->CommandsAfterFailure++;\n    } else if (timeout->Generation != ext->CommandGeneration ||\n        (ext->Flags & XHCI_EXT_FLAG_INITIALIZED) == 0) {\n        ext->CommandStaleCallbacks++;\n    } else if (timeout->Phase == XHCI_CMD_PHASE_COMMAND &&\n               ext->CommandState == XHCI_CMD_STATE_PENDING) {\n        /*\n         * Rung 1: abort - and the write is now gated on the read it needs anyway.\n         *\n         * The old form wrote CA as a bare literal on the argument that a read\n         * could preserve nothing: RCS, CS and CA all \"always return '0'\" and the\n         * pointer field does too (Table 5-24, p.367). That enumeration is\n         * accurate and it is incomplete - **bits 5:4 are RsvdP**, they are the\n         * only bits of this register a read can carry anything in, and \"software\n         * shall preserve the value read for writes to bits\" (5.1.1, p.338). So\n         * the operand comes from a read, through the same helper the two\n         * pointer-writing sites use.\n         *\n         * The same read then answers a second question the literal form could\n         * not ask. CA \"is ignored by the xHC if Command Ring Running (CRR) =\n         * '0'\" (p.367), so on a stopped ring the write achieves nothing - except\n         * that the *pointer* half is not ignored there: \"If the CRCR is written\n         * while the Command Ring is stopped (CRR = '0'), the value of this field\n         * shall be used to fetch the first Command TRB the next time the Host\n         * Controller Doorbell register is written\" (p.368). A CA write composed\n         * with a zero pointer, on a ring that is already stopped, therefore\n         * repoints the command ring at physical address 0. So the write is made\n         * only while CRR is set, which is exactly when it does anything; a\n         * stopped ring falls through to the same ABORT phase with nothing\n         * written, and rung 2's own CRR read then bounds it.\n         */\n        ext->CommandsTimedOut++;\n        ext->CommandState = XHCI_CMD_STATE_ABORTING;\n        if (!XhciWriteCrcrAbort(ext, &crcr)) {\n            ext->CommandAbortsNotWritten++;\n            XHCI_DBG_VALUE_CHANGED(\"command: abort not written, CRCR\", crcr);\n        }\n        armed.Epoch = ext->StartEpoch;\n        armed.Generation = ext->CommandGeneration;",
+        "arrived": "        /* The ladder ended. Nothing may write CRCR or ask for a second reset. */\n        ext->CommandsAfterFailure++;\n    } else if (!XhciCommandRecoveryOpenLocked(ext) ||\n               !XhciCommandKeyMatchesLocked(ext, &key)) {\n        ext->CommandStaleCallbacks++;\n    } else if (timeout->Phase == XHCI_CMD_PHASE_COMMAND &&\n               xhciCommandAbortRungLocked(ext, &key, XHCI_ABORT_WATCHDOG)) {\n        ext->CommandsTimedOut++;\n        armed.Epoch = ext->StartEpoch;\n        armed.Generation = ext->CommandGeneration;",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "                          (XHCI_TRB_GET_SLOT_ID(ext->CommandControl) << 16) |\n                          (XHCI_TRB_GET_EP_ID(ext->CommandControl) << 8));\n#if defined(XHCI_FLAVOUR_QEMU)\n        /* QEMU ignores the abort written: a command the layer withheld has its\n         * outcome acted out instead. */\n        XhciTestCmdAbortWritten(ext);\n#endif\n    } else if (timeout->Phase == XHCI_CMD_PHASE_ABORT &&\n               ext->CommandState == XHCI_CMD_STATE_ABORTING) {\n        /*\n         * Rung 2 or 3, and the *only* thing decided here is how much longer to",
+        "arrived": "                          (XHCI_TRB_GET_SLOT_ID(ext->CommandControl) << 16) |\n                          (XHCI_TRB_GET_EP_ID(ext->CommandControl) << 8));\n    } else if (timeout->Phase == XHCI_CMD_PHASE_ABORT &&\n               ext->CommandState == XHCI_CMD_STATE_ABORTING &&\n               ext->CommandAbortOrigin == XHCI_ABORT_WATCHDOG) {\n        /*\n         * Rung 2 or 3, and the *only* thing decided here is how much longer to",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "        if ((crcr & XHCI_CRCR_CRR) != 0 ||\n            timeout->Attempt >= XHCI_COMMAND_ABORT_WAITS) {\n            ext->CommandResetRequests++;\n            action = XHCI_CMD_ACTION_RESET;\n            stuckSlot = XHCI_TRB_GET_SLOT_ID(ext->CommandControl);\n            stuckRung = timeout->Attempt + 2UL;\n            /* Recorded in a release build. */\n            XhciLogNoteLocked(ext, \"cmd.abort.stuck\", crcr);",
+        "arrived": "        if ((crcr & XHCI_CRCR_CRR) != 0 ||\n            timeout->Attempt >= XHCI_COMMAND_ABORT_WAITS) {\n            action = XHCI_CMD_ACTION_RESET;\n            claim.Key = key;\n            claim.Reason = XHCI_WHY_ENGINE_ABORT_STUCK;\n            claim.Extra = timeout->Attempt + 2UL;\n            claim.Isolated = 0;\n            HcdSvcWhyPlaceLocked(ext, XHCI_TRB_GET_SLOT_ID(ext->CommandControl),\n                                 &claim.Place);\n            /* Recorded in a release build. */\n            XhciLogNoteLocked(ext, \"cmd.abort.stuck\", crcr);",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    } else {\n        ext->CommandStaleCallbacks++;\n    }\n",
+        "arrived": "    } else {\n        ext->CommandStaleCallbacks++;\n        if (timeout->Phase == XHCI_CMD_PHASE_COMMAND &&\n            ext->CommandAbortOrigin == XHCI_ABORT_WAITER) {\n            XhciLogNoteLocked(ext, \"cmd.timer.stale\", timeout->PA);\n        }\n    }\n",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "\n    if (action == XHCI_CMD_ACTION_ARM) {\n        /*\n         * A timer callback is an XHCI_ARM_DEFER context: on NT 6.x it holds\n         * usbport's timer-list lock when the timer DPC delivers it and none\n         * when Windows 7's StopController runs it early, and nothing tells the\n         * two apart. The next UNLOCKED context arms the next rung; it is a net,\n         * and XHCI_COMMAND_AGE_MS clears the delay.\n         */\n        xhciArmCommandTimer(ext, XHCI_ARM_DEFER, XHCI_COMMAND_ABORT_MS,\n                            &armed);",
+        "arrived": "\n    if (action == XHCI_CMD_ACTION_ARM) {\n        /* Rearm with the controller and timer locks released. */\n        xhciArmCommandTimer(ext, XHCI_ARM_DEFER, XHCI_COMMAND_ABORT_MS,\n                            &armed);",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "        XHCI_DBG_VALUE_CHANGED(\"command: ring will not stop - requesting \"\n                               \"controller reset, CRCR\", crcr);\n        XhciRequestControllerResetWhy(ext, XHCI_WHY_ENGINE_ABORT_STUCK,\n                                      stuckSlot, stuckRung);\n    }\n}",
+        "arrived": "        XHCI_DBG_VALUE_CHANGED(\"command: ring will not stop - requesting \"\n                               \"controller reset, CRCR\", crcr);\n        (VOID)HcdSvcRequestCommandReset(ext, &claim);\n    }\n}",
+        "count": 1,
+        "reason": "Share abort admission, origin, and command age across deferred callbacks and work, and nominate command-scoped resets.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_hw.h",
+        "source": "\n/*\n * Advance the health poll's own millisecond clock, XHCI_EXTENSION.PollClockMs,\n * from MFINDEX. Called once per health poll, and it is the only writer.\n *\n * **This is the clock every age and stall threshold in this driver is measured\n * on**, and it exists because the poll counts those thresholds used to be\n * expressed in are a measure of somebody else's timer rather than of time: the\n * E460 polls this miniport at 36-80 ms, so a 64-poll budget sized to be 32 s\n * was 2.3-5.1 s - at or under the 5 s watchdog it was meant to sit far\n * behind.\n *\n * **A second entry point rather than an output of XhciFrameSample**, which is\n * next to it in the poll and reads the same register. The two axes answer\n * different questions and must not share an admission gate: the published frame\n * axis refuses while it is unsynced or non-congruent, because a Frame ID taken\n * from an axis in that state names the wrong frame - but a watchdog clock that\n * stopped whenever an isochronous Frame ID became unclaimable would be a\n * watchdog that stops for reasons that have nothing to do with it.\n *\n * IRQL: DISPATCH_LEVEL, controller lock held.\n */\nVOID XhciPollClockAdvance(PXHCI_EXTENSION ext);",
+        "arrived": "\n/*\n * Advance the logical poll clock from MFINDEX in the health poll and\n * tolerance tick. It has its own admission, separate from frame-axis\n * reconstruction. An unreadable sample drops synchronization.\n * Context: work or deferred; controller lock held.\n */\nVOID XhciPollClockAdvance(PXHCI_EXTENSION ext);",
+        "count": 1,
+        "reason": "Declare the internal command identity, abort and age interfaces.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_hw.h",
+        "source": "ULONG XhciCommandAgeMs(PXHCI_EXTENSION ext);\n\n/*\n * The same detector one layer up: how long a *device* command could survive",
+        "arrived": "ULONG XhciCommandAgeMs(PXHCI_EXTENSION ext);\n\n#define XHCI_ABORT_WATCHDOG 1UL\n#define XHCI_ABORT_AGE      2UL\n#define XHCI_ABORT_WAITER   3UL\n#define XHCI_ABORT_EVENT    4UL\n\n#define HCD_COMMAND_ABORT_WINDOW_MS \\\n    ((XHCI_COMMAND_ABORT_WAITS + 1UL) * XHCI_COMMAND_ABORT_MS)\n\n/* Context: deferred or work; controller lock held. */\nULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext);\nULONG XhciCommandKeyMatchesLocked(PXHCI_EXTENSION ext,\n                                  const XHCI_COMMAND_KEY *key);\nULONG xhciCommandAbortRungLocked(PXHCI_EXTENSION ext,\n                                const XHCI_COMMAND_KEY *key, ULONG origin);\n\n/* Context: deferred; no lock held. */\nVOID XhciCommandAgeTick(PXHCI_EXTENSION ext);\n\n/*\n * The same detector one layer up: how long a *device* command could survive",
+        "count": 1,
+        "reason": "Declare the internal command identity, abort and age interfaces.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_hw.h",
+        "source": "    ULONG Phase;\n    ULONG Attempt;      /* abort intervals already waited                   */\n} XHCI_COMMAND_TIMEOUT, *PXHCI_COMMAND_TIMEOUT;\n",
+        "arrived": "    ULONG Phase;\n    ULONG Attempt;      /* abort intervals already waited                   */\n    ULONG PA;\n} XHCI_COMMAND_TIMEOUT, *PXHCI_COMMAND_TIMEOUT;\n",
+        "count": 1,
+        "reason": "Declare the internal command identity, abort and age interfaces.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_hw.h",
+        "source": "\n/* What XhciAsyncTimerArm did. */\n#define XHCI_ARM_MADE       0UL   /* a timer is scheduled                    */\n#define XHCI_ARM_OWED       1UL   /* DEFER on the 300 tier: the caller latches */\n#define XHCI_ARM_REFUSED    2UL   /* no service, or Ex answered an error     */",
+        "arrived": "\n/* What XhciAsyncTimerArm did. */\n#define XHCI_ARM_MADE       0UL   /* armed or intentionally muted in QEMU */\n#define XHCI_ARM_OWED       1UL   /* DEFER on the 300 tier: the caller latches */\n#define XHCI_ARM_REFUSED    2UL   /* no service, or Ex answered an error     */",
+        "count": 1,
+        "reason": "Declare the internal command identity, abort and age interfaces.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_hw.h",
+        "source": "\n/*\n * The one place a timer is armed. `context` is copied by usbport, so a stack\n * local is correct. On the 300 tier a nonzero NTSTATUS from Ex - its pool\n * allocation failing - is REFUSED and counted in `AsyncArmsRefused`, which the\n * legacy service could never report; on the 200 tier the legacy service's\n * answer still means nothing and is discarded.\n *\n * IRQL: <= DISPATCH_LEVEL. Call with the controller lock **released**.\n */\nULONG XhciAsyncTimerArm(PXHCI_EXTENSION ext,",
+        "arrived": "\n/*\n * Arm the watchdog and publish its rung for a real arm. The timer table\n * copies the context. A QEMU mute also returns MADE, without arming or\n * publishing a rung. Refusals are counted in AsyncArmsRefused.\n * Context: deferred or work; controller and timer locks released.\n */\nULONG XhciAsyncTimerArm(PXHCI_EXTENSION ext,",
+        "count": 1,
+        "reason": "Declare the internal command identity, abort and age interfaces.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_init.c",
+        "source": "     * A poll that reaches a controller it cannot read therefore refuses Frame IDs\n     * instead of letting the reconstruction answer from an axis nothing\n     * refreshed. What it does *not* cover is the poll never running at all: that\n     * is the same condition the poll's progress detector and age detector\n     * already rest on, and it is named rather than defended against twice.\n     */\n    ext->FrameSampleStale = 1;",
+        "arrived": "     * A poll that reaches a controller it cannot read therefore refuses Frame IDs\n     * instead of letting the reconstruction answer from an axis nothing\n     * refreshed. Frame-axis sampling has its own deferred timer. Command age\n     * samples on the tolerance tick as well as on the health poll.\n     */\n    ext->FrameSampleStale = 1;",
+        "count": 1,
+        "reason": "Document the shared poll clock and clear the test mute before recovery reinitializes the controller.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_init.c",
+        "source": "\n/*\n * The health poll's millisecond clock.\n *\n * **A separate axis from the published frame number above, deliberately.** That",
+        "arrived": "\n/*\n * The logical millisecond clock shared by the health poll and tolerance tick.\n *\n * **A separate axis from the published frame number above, deliberately.** That",
+        "count": 1,
+        "reason": "Document the shared poll clock and clear the test mute before recovery reinitializes the controller.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_init.c",
+        "source": " * unmeasured interval is simply not counted. Late again, never early.\n *\n * IRQL: DISPATCH_LEVEL, controller lock **held**. See xhci_hw.h.\n */\nVOID XhciPollClockAdvance(PXHCI_EXTENSION ext)",
+        "arrived": " * unmeasured interval is simply not counted. Late again, never early.\n *\n * Context: work or deferred; controller lock held.\n */\nVOID XhciPollClockAdvance(PXHCI_EXTENSION ext)",
+        "count": 1,
+        "reason": "Document the shared poll clock and clear the test mute before recovery reinitializes the controller.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_init.c",
+        "source": "        return;\n    }\n    /*\n     * XHCI_EXT_FLAG_RUNNING as well as INITIALIZED, which the poll's own gate\n     * does not require: MFINDEX does not count on a halted xHC, so a reading\n     * taken there is not a time. It is not a case that leaves a live watchdog\n     * with a frozen clock - a command can only be submitted on a running\n     * controller (xhciCommandSubmitEx), and the transition that stops one\n     * runs through XhciControllerBeginQuiesce, which invalidates the outstanding\n     * command and moves the generation on.\n     */\n    if (ext->HcInfoStatus != XHCI_HC_OK || ext->ControllerFailed ||\n        (ext->Flags & (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) !=",
+        "arrived": "        return;\n    }\n    /* Software RUNNING is necessary for an advancing MFINDEX.\n     * The command age callers separately check admission, and the\n     * health poll can use this clock for its other detectors. */\n    if (ext->HcInfoStatus != XHCI_HC_OK || ext->ControllerFailed ||\n        (ext->Flags & (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING)) !=",
+        "count": 1,
+        "reason": "Document the shared poll clock and clear the test mute before recovery reinitializes the controller.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_init.c",
+        "source": "    XhciSlotDeferredWorkForced(ext, XHCI_ARM_DEFER);\n\n    ext->InitBelowPassive = 1;\n    status = XhciInitController(ext, NULL);",
+        "arrived": "    XhciSlotDeferredWorkForced(ext, XHCI_ARM_DEFER);\n\n#if defined(XHCI_FLAVOUR_QEMU)\n    XhciTimerMuteWatchdog(&XhciCoreFromExt(ext)->Timers, 0);\n#endif\n    ext->InitBelowPassive = 1;\n    status = XhciInitController(ext, NULL);",
+        "count": 1,
+        "reason": "Document the shared poll clock and clear the test mute before recovery reinitializes the controller.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_inj.c",
+        "source": "    t->Seq = seq;\n    fault = XHCI_INJ_GET_FAULT(value);\n    if ((fault >= XHCI_INJ_LOST_IRQ && fault <= XHCI_INJ_LAST_BUILT) ||\n        fault == XHCI_INJ_QUERY_STOP ||",
+        "arrived": "    t->Seq = seq;\n    fault = XHCI_INJ_GET_FAULT(value);\n#if defined(XHCI_FLAVOUR_QEMU)\n    if (fault == XHCI_INJ_CMD_TIMER_MUTE) {\n        return XHCI_INJ_TAKE_FIRE;\n    }\n#endif\n    if ((fault >= XHCI_INJ_LOST_IRQ && fault <= XHCI_INJ_LAST_BUILT) ||\n        fault == XHCI_INJ_QUERY_STOP ||",
+        "count": 1,
+        "reason": "Recognize the watchdog timer mute in the QEMU flavour.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_inj.c",
+        "source": "ULONG XhciInjNeedsLive(ULONG fault)\n{\n    return ((fault >= XHCI_INJ_LOST_IRQ && fault <= XHCI_INJ_LAST_BUILT &&\n             fault != XHCI_INJ_OC_RELEASE) ||",
+        "arrived": "ULONG XhciInjNeedsLive(ULONG fault)\n{\n#if defined(XHCI_FLAVOUR_QEMU)\n    if (fault == XHCI_INJ_CMD_TIMER_MUTE) {\n        return 1;\n    }\n#endif\n    return ((fault >= XHCI_INJ_LOST_IRQ && fault <= XHCI_INJ_LAST_BUILT &&\n             fault != XHCI_INJ_OC_RELEASE) ||",
+        "count": 1,
+        "reason": "Recognize the watchdog timer mute in the QEMU flavour.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_inj.h",
+        "source": " */\n#define XHCI_INJ_QUERY_STOP      45UL /* 0x2D */\n#define XHCI_INJ_QS_HOLD(arg)    ((arg) & 0x0FUL)\n#define XHCI_INJ_QS_DELAY(arg)   (((arg) >> 4) & 0x07UL)",
+        "arrived": " */\n#define XHCI_INJ_QUERY_STOP      45UL /* 0x2D */\n#if defined(XHCI_FLAVOUR_QEMU)\n/* Hex 2E: mute future command and abort watchdog arms until cleared. */\n#define XHCI_INJ_CMD_TIMER_MUTE 46UL\n#endif\n#define XHCI_INJ_QS_HOLD(arg)    ((arg) & 0x0FUL)\n#define XHCI_INJ_QS_DELAY(arg)   (((arg) >> 4) & 0x07UL)",
+        "count": 1,
+        "reason": "Assign injection code 46 to the QEMU-flavour watchdog timer mute.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "    (void)ext;\n    if (barOffset == OPS + XHCI_OP_CRCR) {\n        return hwCrr ? CRCR_CRR : 0UL;\n    }\n    if (barOffset == OPS + XHCI_OP_USBSTS) {",
+        "arrived": "    (void)ext;\n    if (barOffset == OPS + XHCI_OP_CRCR) {\n        return hwCrr == 0xFFFFFFFFUL ? hwCrr : (hwCrr ? CRCR_CRR : 0UL);\n    }\n    if (barOffset == OPS + XHCI_OP_USBSTS) {",
+        "count": 1,
+        "reason": "Check that watchdog and event aborts refresh command age and an unreadable clock cannot trigger an escalation.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "}\n\nstatic void test_age_bad_sample(void)\n{",
+        "arrived": "}\n\nstatic void test_event_origin_stop(void)\n{\n    ULONG index;\n\n    reset();\n    hwWedged = 1;\n    hwClockMs = 800;\n    index = submit(T_NOOP_CMD);\n    postAborted(index);\n    (VOID)drain();\n    CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_EVENT, \"event owns the abort\");\n    CHECK_EQ(gExt.CommandAbortAt, 800, \"event takes the host-time stamp\");\n    hwCrr = 0;\n    postStopped(index + 1UL);\n    CHECK_EQ(drain(), 0, \"matching stop retires an event-origin abort\");\n    CHECK_EQ(slotAbortEnded, 0, \"unsolicited abort retains the legacy stop verdict\");\n    CHECK_EQ(hwAborts, 0, \"no software CA follows an event-origin abort\");\n    hwClockMs = 0;\n}\n\nstatic void test_age_bad_sample(void)\n{",
+        "count": 1,
+        "reason": "Check that watchdog and event aborts refresh command age and an unreadable clock cannot trigger an escalation.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "}\n\nint main(void)\n{\n    test_abort_age_origin();\n    test_age_bad_sample();\n    test_completion_first();\n    test_aborted_stopped_same();",
+        "arrived": "}\n\nstatic void ageTick(ULONG advance)\n{\n    hwMfindex = (hwMfindex + (advance << XHCI_MFINDEX_FRAME_SHIFT)) &\n                 XHCI_MFINDEX_MASK;\n    XhciCommandAgeTick(&gExt);\n}\n\nstatic void test_deferred_command_age(void)\n{\n    ULONG stopped;\n    ULONG index;\n\n    for (stopped = 0; stopped < 2; stopped++) {\n        reset();\n        hwClockMs = 2000;\n        hwMfindex = 0;\n        hwWedged = 1;\n        gCore.CommandAgeMs = 100;\n        index = submit(T_NOOP_CMD);\n        timerCount = 0;\n        ageTick(0);\n        ageTick(100);\n        CHECK_EQ(hwAborts, 0, \"startup command is not aged before admission\");\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        ageTick(0);\n        ageTick(100);\n        CHECK_EQ(hwAborts, 1, \"deferred clock alone aborts the admitted startup No Op\");\n        CHECK_EQ(gExt.CommandAbortAt, 2000, \"real-time attempt stamp\");\n        CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_AGE, \"deferred age owns rung 1\");\n        if (stopped) {\n            hwCrr = 0;\n            postAborted(index);\n            postStopped(index + 1UL);\n            (VOID)drain();\n        }\n        ageTick(99);\n        CHECK_EQ(resetRequests, 0, \"no reset before second crossing\");\n        ageTick(1);\n        ageTick(100);\n        CHECK_EQ(resetRequests, stopped ? 0 : 1,\n                 \"only a ring still owing stop can reset, once\");\n    }\n    hwClockMs = 0;\n    hwMfindex = 0;\n}\n\nstatic void test_age_admission(void)\n{\n    ULONG gate;\n\n    for (gate = 0; gate < 8; gate++) {\n        reset();\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        gCore.CtlClosed = 0;\n        gCore.CommandAgeMs = 100;\n        hwWedged = 1;\n        hwMfindex = 0;\n        (VOID)submit(T_NOOP_CMD);\n        ageTick(0);\n        gExt.PollClockMs = 100;\n        switch (gate) {\n        case 0: gExt.CommandHalted = 1; break;\n        case 1: gExt.RemovedLatch = 1; break;\n        case 2: gExt.Flags |= XHCI_EXT_FLAG_SUSPENDED; break;\n        case 3: gCore.CtlClosed = 1; break;\n        case 4: gExt.ControllerFailed = 1; break;\n        case 5: gExt.Flags &= ~XHCI_EXT_FLAG_INITIALIZED; break;\n        case 6: gExt.HcInfoStatus = XHCI_HC_OK + 1; break;\n        case 7: gExt.Flags &= ~XHCI_EXT_FLAG_RUNNING; break;\n        }\n        ageTick(1);\n        CHECK_EQ(gExt.PollClockMs, 100, \"closed gate declines the sample\");\n        CHECK_EQ(hwAborts, 0, \"closed gate declines CA\");\n        gCore.CtlClosed = 0;\n    }\n    hwMfindex = 0;\n}\n\nstatic void test_waiter_keeps_window(void)\n{\n    XHCI_LOCK_WORD lock;\n    ULONG index;\n    ULONG attempt;\n    ULONG reads[2];\n\n    reads[0] = 0;\n    reads[1] = 0xFFFFFFFFUL;\n    for (attempt = 0; attempt < 2; attempt++) {\n        reset();\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        gCore.CommandAgeMs = 100;\n        hwWedged = 1;\n        hwClockMs = 1000;\n        hwMfindex = 0;\n        index = submit(T_NOOP_CMD);\n        ageTick(10);\n        hwCrr = reads[attempt];\n        XhciControllerLockAcquire(&gExt, &lock);\n        CHECK_EQ(xhciCommandAbortRungLocked(&gExt, &gExt.CommandKey,\n                                            XHCI_ABORT_WAITER), 1,\n                 \"waiter claims rung 1 even if CA cannot be written\");\n        XhciControllerLockRelease(&gExt, lock);\n        fireTimer();\n        CHECK_EQ(gExt.CommandStaleCallbacks, 1, \"late watchdog is stale\");\n        CHECK_EQ(gExt.CommandsTimedOut, 0, \"late watchdog never claims rung 1\");\n        CHECK_EQ(hwAborts, 0, \"CRR clear or invalid means no CA write\");\n        CHECK_EQ(gExt.CommandAbortsNotWritten, 1, \"refused CA accounted once\");\n        postAborted(index);\n        (VOID)drain();\n        CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_WAITER, \"event preserves the origin\");\n        CHECK_EQ(gExt.CommandAbortAt, 1000, \"event preserves the real-time stamp\");\n        ageTick(100);\n        ageTick(100);\n        CHECK_EQ(resetRequests, 0, \"accelerated age cannot cut the waiter window short\");\n        hwClockMs += HCD_COMMAND_ABORT_WINDOW_MS;\n        ageTick(1);\n        CHECK_EQ(resetRequests, 1, \"age can enforce overdue Ring Stopped after the window\");\n    }\n    hwClockMs = 0;\n    hwMfindex = 0;\n}\n\nint main(void)\n{\n    test_abort_age_origin();\n    test_age_bad_sample();\n    test_event_origin_stop();\n    test_deferred_command_age();\n    test_age_admission();\n    test_waiter_keeps_window();\n    test_completion_first();\n    test_aborted_stopped_same();",
+        "count": 1,
+        "reason": "Check that watchdog and event aborts refresh command age and an unreadable clock cannot trigger an escalation.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/run-host-tests.cmd",
+        "source": "rem slot layer - with a modelled controller that executes the command ring.\nrem It links the pure files the two reach.\ncall :run test_cmd \"test_cmd.c ..\\..\\src\\xhci\\xhci_ring.c ..\\..\\src\\xhci\\xhci_xfer.c ..\\..\\src\\xhci\\xhci_tol.c ..\\..\\src\\xhci\\xhci_log.c ..\\..\\src\\xhci\\xhci_xpipe.c ..\\..\\src\\xhci\\xhci_caps.c ..\\..\\src\\xhci\\xhci_mem.c ..\\..\\src\\xhci\\xhci_port.c ..\\..\\src\\xhci\\xhci_quirk.c ..\\..\\src\\xhci\\xhci_stage.c ..\\..\\src\\xhci\\xhci_cmdtimer.c ..\\..\\src\\xhci\\xhci_frameax.c\"\ncall :run test_caps \"test_caps.c ..\\..\\src\\xhci\\xhci_caps.c\"\nrem test_port links xhci_caps.c too: the root-hub map is derived from the",
+        "arrived": "rem slot layer - with a modelled controller that executes the command ring.\nrem It links the pure files the two reach.\ncall :run test_cmd \"test_cmd.c ..\\..\\src\\xhci\\xhci_ring.c ..\\..\\src\\xhci\\xhci_xfer.c ..\\..\\src\\xhci\\xhci_tol.c ..\\..\\src\\xhci\\xhci_log.c ..\\..\\src\\xhci\\xhci_xpipe.c ..\\..\\src\\xhci\\xhci_caps.c ..\\..\\src\\xhci\\xhci_mem.c ..\\..\\src\\xhci\\xhci_port.c ..\\..\\src\\xhci\\xhci_quirk.c ..\\..\\src\\xhci\\xhci_stage.c ..\\..\\src\\xhci\\xhci_cmdtimer.c ..\\..\\src\\xhci\\xhci_frameax.c ..\\host\\xhci_cmdreset_fake.c\"\ncall :run test_caps \"test_caps.c ..\\..\\src\\xhci\\xhci_caps.c\"\nrem test_port links xhci_caps.c too: the root-hub map is derived from the",
+        "count": 1,
+        "reason": "Implement command recovery and timer admission.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    if (ext->CommandState != XHCI_CMD_STATE_ABORTING ||\n        ext->CommandAgeEscalated ||\n        ((ext->CommandAbortOrigin == XHCI_ABORT_WAITER || ext->CommandWaitWindow) &&\n         (LONG)(RdcuSvcClockMs() - ext->CommandAbortAt) <\n             (LONG)HCD_COMMAND_ABORT_WINDOW_MS)) {\n        return 0;\n    }",
+        "arrived": "    if (ext->CommandState != XHCI_CMD_STATE_ABORTING ||\n        ext->CommandAgeEscalated ||\n        XHCI_COMMAND_WAIT_WINDOW_ACTIVE(ext)) {\n        return 0;\n    }",
+        "count": 1,
+        "reason": "Check hardware halt and unreadable status before command aging, sample before the health detectors, and share the waiter window predicate.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "}\n\n/* Context: deferred; timer and controller locks released on entry. */\nVOID XhciCommandAgeTick(PXHCI_EXTENSION ext)",
+        "arrived": "}\n\n/* Context: deferred or work; controller lock held. An all-ones status\n * also has HCH set. Neither reading can anchor the next valid sample. */\nstatic VOID xhciCommandPollSampleLocked(PXHCI_EXTENSION ext, ULONG usbsts)\n{\n    if ((usbsts & XHCI_USBSTS_HCH) != 0) {\n        ext->PollClockSynced = 0;\n        ext->PollClockStalls++;\n    } else {\n        XhciPollClockAdvance(ext);\n    }\n}\n\n/* Context: deferred; timer and controller locks released on entry. */\nVOID XhciCommandAgeTick(PXHCI_EXTENSION ext)",
+        "count": 1,
+        "reason": "Check hardware halt and unreadable status before command aging, sample before the health detectors, and share the waiter window predicate.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    XhciControllerLockAcquire(ext, &oldIrql);\n    if (xhciCommandAgeAdmittedLocked(ext)) {\n        XhciPollClockAdvance(ext);\n        if (ext->PollClockSynced) {\n            nominate = xhciCommandAgeStepLocked(ext, &claim);",
+        "arrived": "    XhciControllerLockAcquire(ext, &oldIrql);\n    if (xhciCommandAgeAdmittedLocked(ext)) {\n        xhciCommandPollSampleLocked(ext, XhciReadOp(ext, XHCI_OP_USBSTS));\n        if (ext->PollClockSynced) {\n            nominate = xhciCommandAgeStepLocked(ext, &claim);",
+        "count": 1,
+        "reason": "Check hardware halt and unreadable status before command aging, sample before the health detectors, and share the waiter window predicate.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "     */\n    if (ext->HcInfoStatus != XHCI_HC_OK || ext->ControllerFailed ||\n        (ext->Flags & XHCI_EXT_FLAG_INITIALIZED) == 0) {\n        XhciControllerLockRelease(ext, oldIrql);",
+        "arrived": "     */\n    if (ext->HcInfoStatus != XHCI_HC_OK || ext->ControllerFailed ||\n        ext->RemovedLatch || ext->CommandHalted ||\n        (ext->Flags & XHCI_EXT_FLAG_INITIALIZED) == 0) {\n        XhciControllerLockRelease(ext, oldIrql);",
+        "count": 1,
+        "reason": "Check hardware halt and unreadable status before command aging, sample before the health detectors, and share the waiter window predicate.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "#endif\n    ext->LastCheckStatus = usbsts;\n\n    if (usbsts == 0xFFFFFFFFUL) {",
+        "arrived": "#endif\n    ext->LastCheckStatus = usbsts;\n    xhciCommandPollSampleLocked(ext, usbsts);\n\n    if (usbsts == 0xFFFFFFFFUL) {",
+        "count": 1,
+        "reason": "Check hardware halt and unreadable status before command aging, sample before the health detectors, and share the waiter window predicate.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "\n    nominate = 0;\n    if (!escalate && (usbsts & XHCI_USBSTS_HCH) == 0 &&\n        xhciCommandAgeAdmittedLocked(ext)) {\n        XhciPollClockAdvance(ext);\n        if (ext->PollClockSynced) {\n            nominate = xhciCommandAgeStepLocked(ext, &claim);\n        }\n    }\n    XhciControllerLockRelease(ext, oldIrql);",
+        "arrived": "\n    nominate = 0;\n    if (!escalate && ext->PollClockSynced &&\n        xhciCommandAgeAdmittedLocked(ext)) {\n        nominate = xhciCommandAgeStepLocked(ext, &claim);\n    }\n    XhciControllerLockRelease(ext, oldIrql);",
+        "count": 1,
+        "reason": "Check hardware halt and unreadable status before command aging, sample before the health detectors, and share the waiter window predicate.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_hw.h",
+        "source": "    ((XHCI_COMMAND_ABORT_WAITS + 1UL) * XHCI_COMMAND_ABORT_MS)\n\n/* Context: deferred or work; controller lock held. */\nULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext);",
+        "arrived": "    ((XHCI_COMMAND_ABORT_WAITS + 1UL) * XHCI_COMMAND_ABORT_MS)\n\n/* Context: deferred or work; controller lock held. */\n#define XHCI_COMMAND_WAIT_WINDOW_ACTIVE(ext) \\\n    (((ext)->CommandAbortOrigin == XHCI_ABORT_WAITER || \\\n      (ext)->CommandWaitWindow) && \\\n     (LONG)(RdcuSvcClockMs() - (ext)->CommandAbortAt) < \\\n         (LONG)HCD_COMMAND_ABORT_WINDOW_MS)\n\n/* Context: deferred or work; controller lock held. */\nULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext);",
+        "count": 1,
+        "reason": "Share the wrap-safe waiter window predicate between age nomination and reset commit.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "    (void)port;\n    (void)extra;\n    resetRequests++;\n}",
+        "arrived": "    (void)port;\n    (void)extra;\n    CHECK(lockDepth == 0, \"command reset handoff runs unlocked\");\n    resetRequests++;\n}",
+        "count": 1,
+        "reason": "Cover hardware halt and unreadable status, first-tick admission, the unlocked handoff, and expiry at the wrapped deadline.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "    gExt.PollClockMs = 100;\n    hwMfindex = 0xFFFFFFFFUL;\n    (VOID)XhciControllerHealthPoll(&gExt);\n    CHECK_EQ(hwAborts, 0, \"unreadable MFINDEX cannot trigger age\");\n    CHECK_EQ(gExt.PollClockSynced, 0, \"unreadable sample drops sync\");\n    hwMfindex = 500UL << XHCI_MFINDEX_FRAME_SHIFT;\n    (VOID)XhciControllerHealthPoll(&gExt);\n    CHECK_EQ(gExt.PollClockMs, 100, \"first sample seeds, without counting the gap\");\n    CHECK_EQ(hwAborts, 1, \"valid sample permits the crossing\");",
+        "arrived": "    gExt.PollClockMs = 100;\n    hwMfindex = 0xFFFFFFFFUL;\n    XhciCommandAgeTick(&gExt);\n    CHECK_EQ(hwAborts, 0, \"unreadable MFINDEX cannot trigger age\");\n    CHECK_EQ(gExt.PollClockSynced, 0, \"unreadable sample drops sync\");\n    hwMfindex = 500UL << XHCI_MFINDEX_FRAME_SHIFT;\n    XhciCommandAgeTick(&gExt);\n    CHECK_EQ(gExt.PollClockMs, 100, \"first sample seeds, without counting the gap\");\n    CHECK_EQ(hwAborts, 1, \"valid sample permits the crossing\");",
+        "count": 1,
+        "reason": "Cover hardware halt and unreadable status, first-tick admission, the unlocked handoff, and expiry at the wrapped deadline.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        ageTick(0);\n        ageTick(100);\n        CHECK_EQ(hwAborts, 1, \"deferred clock alone aborts the admitted startup No Op\");",
+        "arrived": "        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        ageTick(0);\n        CHECK_EQ(hwAborts, 0, \"first admitted tick only stamps the command\");\n        ageTick(100);\n        CHECK_EQ(hwAborts, 1, \"deferred clock alone aborts the admitted startup No Op\");",
+        "count": 1,
+        "reason": "Cover hardware halt and unreadable status, first-tick admission, the unlocked handoff, and expiry at the wrapped deadline.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "    ULONG gate;\n\n    for (gate = 0; gate < 8; gate++) {\n        reset();\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;",
+        "arrived": "    ULONG gate;\n\n    for (gate = 0; gate < 10; gate++) {\n        reset();\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;",
+        "count": 1,
+        "reason": "Cover hardware halt and unreadable status, first-tick admission, the unlocked handoff, and expiry at the wrapped deadline.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "        case 6: gExt.HcInfoStatus = XHCI_HC_OK + 1; break;\n        case 7: gExt.Flags &= ~XHCI_EXT_FLAG_RUNNING; break;\n        }\n        ageTick(1);",
+        "arrived": "        case 6: gExt.HcInfoStatus = XHCI_HC_OK + 1; break;\n        case 7: gExt.Flags &= ~XHCI_EXT_FLAG_RUNNING; break;\n        case 8: hwUsbsts = XHCI_USBSTS_HCH; break;\n        case 9: hwUsbsts = 0xFFFFFFFFUL; break;\n        }\n        ageTick(1);",
+        "count": 1,
+        "reason": "Cover hardware halt and unreadable status, first-tick admission, the unlocked handoff, and expiry at the wrapped deadline.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "    ULONG index;\n    ULONG attempt;\n    ULONG reads[2];\n\n    reads[0] = 0;\n    reads[1] = 0xFFFFFFFFUL;\n    for (attempt = 0; attempt < 2; attempt++) {\n        reset();\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        gCore.CommandAgeMs = 100;\n        hwWedged = 1;\n        hwClockMs = 1000;\n        hwMfindex = 0;\n        index = submit(T_NOOP_CMD);",
+        "arrived": "    ULONG index;\n    ULONG attempt;\n    ULONG start;\n    ULONG reads[3];\n\n    reads[0] = 0;\n    reads[1] = 0xFFFFFFFFUL;\n    reads[2] = 1;\n    for (attempt = 0; attempt < 3; attempt++) {\n        reset();\n        gExt.Flags |= XHCI_EXT_FLAG_STARTED;\n        gCore.CommandAgeMs = 100;\n        hwWedged = 1;\n        start = attempt == 2 ? 0xFFFFF000UL : 1000UL;\n        hwClockMs = start;\n        hwMfindex = 0;\n        index = submit(T_NOOP_CMD);",
+        "count": 1,
+        "reason": "Cover hardware halt and unreadable status, first-tick admission, the unlocked handoff, and expiry at the wrapped deadline.",
+        "record": "record 0099"
+    },
+    {
+        "file": "tests/xhci98/test_cmd.c",
+        "source": "        CHECK_EQ(xhciCommandAbortRungLocked(&gExt, &gExt.CommandKey,\n                                            XHCI_ABORT_WAITER), 1,\n                 \"waiter claims rung 1 even if CA cannot be written\");\n        XhciControllerLockRelease(&gExt, lock);\n        fireTimer();\n        CHECK_EQ(gExt.CommandStaleCallbacks, 1, \"late watchdog is stale\");\n        CHECK_EQ(gExt.CommandsTimedOut, 0, \"late watchdog never claims rung 1\");\n        CHECK_EQ(hwAborts, 0, \"CRR clear or invalid means no CA write\");\n        CHECK_EQ(gExt.CommandAbortsNotWritten, 1, \"refused CA accounted once\");\n        postAborted(index);\n        (VOID)drain();\n        CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_WAITER, \"event preserves the origin\");\n        CHECK_EQ(gExt.CommandAbortAt, 1000, \"event preserves the real-time stamp\");\n        ageTick(100);\n        ageTick(100);\n        CHECK_EQ(resetRequests, 0, \"accelerated age cannot cut the waiter window short\");\n        hwClockMs += HCD_COMMAND_ABORT_WINDOW_MS;\n        ageTick(1);\n        CHECK_EQ(resetRequests, 1, \"age can enforce overdue Ring Stopped after the window\");\n    }",
+        "arrived": "        CHECK_EQ(xhciCommandAbortRungLocked(&gExt, &gExt.CommandKey,\n                                            XHCI_ABORT_WAITER), 1,\n                 \"waiter claims rung 1 with or without a CA write\");\n        XhciControllerLockRelease(&gExt, lock);\n        fireTimer();\n        CHECK_EQ(gExt.CommandStaleCallbacks, 1, \"late watchdog is stale\");\n        CHECK_EQ(gExt.CommandsTimedOut, 0, \"late watchdog never claims rung 1\");\n        CHECK_EQ(hwAborts, attempt == 2, \"only valid CRR permits a CA write\");\n        CHECK_EQ(gExt.CommandAbortsNotWritten, attempt != 2, \"refused CA accounted once\");\n        postAborted(index);\n        (VOID)drain();\n        CHECK_EQ(gExt.CommandAbortOrigin, XHCI_ABORT_WAITER, \"event preserves the origin\");\n        CHECK_EQ(gExt.CommandAbortAt, start, \"event preserves the real-time stamp\");\n        hwClockMs = start + HCD_COMMAND_ABORT_WINDOW_MS - 1UL;\n        ageTick(100);\n        CHECK_EQ(gExt.PollClockMs - gExt.CommandAgeStamp, 100,\n                 \"logical age is due before the real-time deadline\");\n        CHECK_EQ(resetRequests, 0, \"no age reset one millisecond before the deadline\");\n        hwClockMs++;\n        ageTick(0);\n        CHECK_EQ(resetRequests, 1, \"age can enforce overdue Ring Stopped after the window\");\n    }",
+        "count": 1,
+        "reason": "Cover hardware halt and unreadable status, first-tick admission, the unlocked handoff, and expiry at the wrapped deadline.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci.h",
+        "source": "    ULONG CommandWaitWindow;\n    ULONG CommandResetDeferred;\n    ULONG CommandHalted;           /* explicit halt admission gate */\n    ULONG StartEpoch;               /* 0 = zeroed and not yet started       */\n    ULONG CommandState;             /* XHCI_CMD_STATE_*                     */",
+        "arrived": "    ULONG CommandWaitWindow;\n    ULONG CommandResetDeferred;\n    volatile ULONG CommandHalted; /* explicit halt admission gate */\n    volatile ULONG CommandUsers;  /* turns that the host halt drains */\n    ULONG StartEpoch;               /* 0 = zeroed and not yet started       */\n    ULONG CommandState;             /* XHCI_CMD_STATE_*                     */",
+        "count": 1,
+        "reason": "Keep the atomic halt gate and the count of command turns to drain.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_hw.h",
+        "source": "         (LONG)HCD_COMMAND_ABORT_WINDOW_MS)\n\n/* Context: deferred or work; controller lock held. */\nULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext);",
+        "arrived": "         (LONG)HCD_COMMAND_ABORT_WINDOW_MS)\n\n/* Context: deferred or work; controller lock held. Count a turn before\n * checking CommandHalted. The host halt sets it before draining turns\n * without the lock, so even a paused work thread cannot block the halt. */\n#define XHCI_COMMAND_TURN_BEGIN(ext) \\\n    ((VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&(ext)->CommandUsers, 1))\n#define XHCI_COMMAND_TURN_END(ext) \\\n    ((VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&(ext)->CommandUsers, -1))\n\n/* Context: deferred or work; controller lock held. */\nULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext);",
+        "count": 1,
+        "reason": "Count command turns using the existing atomic host service.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    ext->CommandResetDeferred = 0;\n    ext->CommandHalted = 0;\n    ext->CommandAbortedPA = 0;\n    ext->ControllerFailed = 0;",
+        "arrived": "    ext->CommandResetDeferred = 0;\n    ext->CommandHalted = 0;\n    ext->CommandUsers = 0;\n    ext->CommandAbortedPA = 0;\n    ext->ControllerFailed = 0;",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    ULONG crcr;\n\n    if (!XhciCommandRecoveryOpenLocked(ext) ||\n        !XhciCommandKeyMatchesLocked(ext, key) ||\n        ext->CommandState != XHCI_CMD_STATE_PENDING ||\n        ext->CommandTrbPA != key->PA) {\n        return 0;\n    }",
+        "arrived": "    ULONG crcr;\n\n    XHCI_COMMAND_TURN_BEGIN(ext);\n    if (!XhciCommandRecoveryOpenLocked(ext) ||\n        !XhciCommandKeyMatchesLocked(ext, key) ||\n        ext->CommandState != XHCI_CMD_STATE_PENDING ||\n        ext->CommandTrbPA != key->PA) {\n        XHCI_COMMAND_TURN_END(ext);\n        return 0;\n    }",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    XhciTestCmdAbortWritten(ext);\n#endif\n    return 1;\n}",
+        "arrived": "    XhciTestCmdAbortWritten(ext);\n#endif\n    XHCI_COMMAND_TURN_END(ext);\n    return 1;\n}",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    nominate = 0;\n    XhciControllerLockAcquire(ext, &oldIrql);\n    if (xhciCommandAgeAdmittedLocked(ext)) {\n        xhciCommandPollSampleLocked(ext, XhciReadOp(ext, XHCI_OP_USBSTS));",
+        "arrived": "    nominate = 0;\n    XhciControllerLockAcquire(ext, &oldIrql);\n    XHCI_COMMAND_TURN_BEGIN(ext);\n    if (xhciCommandAgeAdmittedLocked(ext)) {\n        xhciCommandPollSampleLocked(ext, XhciReadOp(ext, XHCI_OP_USBSTS));",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "        }\n    }\n    XhciControllerLockRelease(ext, oldIrql);\n    if (nominate) {",
+        "arrived": "        }\n    }\n    XHCI_COMMAND_TURN_END(ext);\n    XhciControllerLockRelease(ext, oldIrql);\n    if (nominate) {",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    escalate = 0;\n    XhciControllerLockAcquire(ext, &oldIrql);\n\n    /*",
+        "arrived": "    escalate = 0;\n    XhciControllerLockAcquire(ext, &oldIrql);\n    XHCI_COMMAND_TURN_BEGIN(ext);\n\n    /*",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "        ext->RemovedLatch || ext->CommandHalted ||\n        (ext->Flags & XHCI_EXT_FLAG_INITIALIZED) == 0) {\n        XhciControllerLockRelease(ext, oldIrql);\n        return 0;",
+        "arrived": "        ext->RemovedLatch || ext->CommandHalted ||\n        (ext->Flags & XHCI_EXT_FLAG_INITIALIZED) == 0) {\n        XHCI_COMMAND_TURN_END(ext);\n        XhciControllerLockRelease(ext, oldIrql);\n        return 0;",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "         */\n        ext->HealthPollsDead++;\n        XhciControllerLockRelease(ext, oldIrql);\n        return 0;",
+        "arrived": "         */\n        ext->HealthPollsDead++;\n        XHCI_COMMAND_TURN_END(ext);\n        XhciControllerLockRelease(ext, oldIrql);\n        return 0;",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "        nominate = xhciCommandAgeStepLocked(ext, &claim);\n    }\n    XhciControllerLockRelease(ext, oldIrql);\n    if (nominate) {",
+        "arrived": "        nominate = xhciCommandAgeStepLocked(ext, &claim);\n    }\n    XHCI_COMMAND_TURN_END(ext);\n    XhciControllerLockRelease(ext, oldIrql);\n    if (nominate) {",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "\n    XhciControllerLockAcquire(ext, &oldIrql);\n\n    if (ext->ControllerFailed || ext->CommandHalted || ext->RemovedLatch ||",
+        "arrived": "\n    XhciControllerLockAcquire(ext, &oldIrql);\n    XHCI_COMMAND_TURN_BEGIN(ext);\n\n    if (ext->ControllerFailed || ext->CommandHalted || ext->RemovedLatch ||",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    }\n\n    XhciControllerLockRelease(ext, oldIrql);\n",
+        "arrived": "    }\n\n    XHCI_COMMAND_TURN_END(ext);\n    XhciControllerLockRelease(ext, oldIrql);\n",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "     */\n    ext->CommandTimeoutArrivals++;\n\n    if (ext->ControllerFailed) {",
+        "arrived": "     */\n    ext->CommandTimeoutArrivals++;\n    XHCI_COMMAND_TURN_BEGIN(ext);\n\n    if (ext->ControllerFailed) {",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
+    },
+    {
+        "file": "src/xhci/xhci_cmd.c",
+        "source": "    }\n\n    XhciControllerLockRelease(ext, oldIrql);\n",
+        "arrived": "    }\n\n    XHCI_COMMAND_TURN_END(ext);\n    XhciControllerLockRelease(ext, oldIrql);\n",
+        "count": 1,
+        "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
+        "record": "record 0099"
     }
   ]
 }

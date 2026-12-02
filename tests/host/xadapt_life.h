@@ -99,12 +99,14 @@ extern ULONG LifeHaltOnClear;           /* R/S cleared sets HCH */
 extern ULONG LifeResetCompletes;        /* HCRST clears itself and CNR */
 extern MPSTATUS LifeResumeAnswer;       /* XhciResumeController */
 extern ULONG LifeResumeReinit;          /* the resume reinitialized */
+extern ULONG LifeResumeCsc;
 extern ULONG LifeResumeRestore;         /* the resume restored */
 extern ULONG LifeShutAttempted;         /* HcdQuirkShutdownRun's answer */
 
 extern ULONG LifeSeq;                   /* advanced by each stamped call */
 extern ULONG LifeCmdWrites;
 extern ULONG LifeCmdLast;               /* the last value written to USBCMD */
+extern ULONG LifeCmdHalted;             /* command gate at the write */
 extern int LifeCmdCtx;                  /* the context of that write */
 extern ULONG LifeImanWrites;
 extern ULONG LifeImanLast;

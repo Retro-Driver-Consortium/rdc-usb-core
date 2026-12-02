@@ -7,6 +7,7 @@ Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = (ROOT / "src/common/rdcuhcwin.c").read_text("ascii")
@@ -37,6 +38,15 @@ def run():
             env["INCLUDE"] = str(base / "h") + os.pathsep + str(base / "h/nt")
         work = ROOT / "out/hcwin-mutations" / kit
         work.mkdir(parents=True, exist_ok=True)
+        scripts = ROOT / "scripts"
+        rc = scripts / "host-test.rc"
+        res = work / "host-test.res"
+        if kit == "msvc6":
+            command = [str(base / "Common/MSDev98/Bin/RC.EXE"), "/i" + str(scripts), "/fo" + str(res), str(rc)]
+        else:
+            command = [str(bindir / "wrc.exe"), "-q", "-r", "-bt=nt", "-i=" + str(scripts),
+                       "-fo=" + str(res), str(rc)]
+        subprocess.run(command, cwd=work, env=env, check=True)
         for name, edits in MUTATIONS.items():
             text = SOURCE
             for old, new in edits:
@@ -50,11 +60,13 @@ def run():
                 args = ["/nologo", "/W3", "/Za", "/Fe" + str(exe)] + ["/I" + str(i) for i in incs]
             else:
                 args = ["-zq", "-w3", "-bt=nt", "-fe=" + str(exe)] + ["-i=" + str(i) for i in incs]
-            build = subprocess.run([str(compiler)] + args + [str(ROOT / "tests/host/test_hcwin.c"), str(src)], cwd=work, env=env, capture_output=True, text=True)
+            build = subprocess.run([str(compiler)] + args + [str(ROOT / "tests/host/test_hcwin.c"), str(src), str(res)], cwd=work, env=env, capture_output=True, text=True)
             if build.returncode:
                 print(kit, name, "BUILD FAILED", build.stdout, build.stderr)
                 failures += 1
                 continue
+            subprocess.run([sys.executable, "-I", "-B",
+                            str(scripts / "check_host_manifest.py"), str(exe)], check=True)
             result = subprocess.run([str(exe)], cwd=work, capture_output=True, text=True, timeout=30)
             print(kit, name, result.stdout.splitlines()[-1], "rejected" if result.returncode == 1 else "NOT REJECTED")
             failures += result.returncode != 1

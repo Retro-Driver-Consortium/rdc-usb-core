@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include "xhci_pirq.h"
+#define XHCI_TEST_EQ_ONLY
 #include "test_harness.h"
 
 #define FAKE_LOG 32

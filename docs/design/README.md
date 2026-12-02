@@ -109,3 +109,11 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0087](0087-snapshot-arrival-provenance.md) | Record arrivals by snapshot and file hashes and check them locally | Agreed by the maintainers |
 | [0089](0089-full-configuration-descriptors.md) | Full USB configuration descriptor reads through 65,535 bytes across UHCI, OHCI, EHCI and xHCI | Proposed; the maintainers chose the behaviour and release 1 timing in questions 1580-1581 |
 | [0090](0090-xhci-empty-completion-requests.md) | Stop empty completion requests from continuing to queue deferred entries during a submit | Agreed |
+| [0091](0091-host-test-warnings.md) | Require warning-free Windows host-test builds | Agreed by the maintainers in the release warning cleanup request |
+| [0092](0092-host-test-manifests.md) | Embed and verify Windows host-test process manifests | Required by the maintainers |
+| [0094](0094-xhci-storage-standby-keep.md) | Strong Bulk-Only identity and standby default, with per-port keep after successful xHCI Restore State | Proposed implementation of maintainers' decisions D3 and D4 |
+| [0095](0095-xhci-abort-failed-stop.md) | Report a failed xHCI work-form abort without waiting for the recovery drain | Contract 0.38, Windows pairing and release 3 DOS adapter handling owed |
+| [0098](0098-xhci-invalid-stream-type-drain.md) | Drain the xHCI endpoint on an unattributed Invalid Stream Type | Agreed by the maintainers for finding X24.1 |
+| [0099](0099-xhci-command-age-off-thread.md) | Age outstanding xHCI commands on the core's tolerance clock as well as in the work pre-pass, and abort before the waiter's reset | Proposed implementation of the maintainers' decision to fix it in the core with option C; implemented; host suites, the four-toolchain build and six emulator guest readings (XP and Windows 7 x64) recorded in testing/0099-command-recovery.md; no real-hardware reading. |
+| [0100](0100-xhci-link-recovery-continuation.md) | Continue xHCI SuperSpeed link recovery at the port budget | Agreed under the maintainers' standing decision |
+| [0101](0101-xdomain-local-generation-monotonic.md) | Keep XDomain local property generations increasing | Agreed under the overnight rule |

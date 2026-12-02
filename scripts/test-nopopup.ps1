@@ -5,6 +5,7 @@
 param([string]$Out = "")
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 if ($Out -eq "") { $Out = Join-Path $root "out\nopopup-proof" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -42,9 +43,9 @@ try {
         }
         if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe }
         if ($kit -eq "ow") {
-            & wcl386 -zq -w3 -bt=nt -dmain=RdcuTestMain -dRDCU_TEST_MAIN_ARGS "-fe=$exe" "-fo=$dir\" @src *> $log
+            Invoke-HostTestWcl $exe -zq -w3 -bt=nt -dmain=RdcuTestMain -dRDCU_TEST_MAIN_ARGS "-fe=$exe" "-fo=$dir\" @src *> $log
         } else {
-            & cl -nologo -W3 -WX -Dmain=RdcuTestMain -DRDCU_TEST_MAIN_ARGS "-Fe$exe" "-Fo$dir\" @src *> $log
+            Invoke-HostTestCl $exe -nologo -W3 -WX -Dmain=RdcuTestMain -DRDCU_TEST_MAIN_ARGS "-Fe$exe" "-Fo$dir\" @src *> $log
         }
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
             Get-Content $log
@@ -54,6 +55,7 @@ try {
             $seen = @{}
             $samples = 0
             $psi = New-Object System.Diagnostics.ProcessStartInfo
+            Assert-HostTestManifest $Exe
             $psi.FileName = $exe
             $psi.Arguments = $mode
             $psi.UseShellExecute = $false

@@ -22,7 +22,16 @@ RDCU_BOOL XhciCfgQueueIdleLocked(PHCD_USB_DEVICE dev)
 static XHCI_CORE Core;
 static RDCU_HOST Host;
 static int Checks, Fails;
-#define CHECK(c) do { Checks++; if (!(c)) { Fails++; printf("FAIL %d\n", __LINE__); } } while (0)
+#define CHECK(c) check((c) != 0, __LINE__)
+
+static void check(int condition, int line)
+{
+    Checks++;
+    if (!condition) {
+        Fails++;
+        printf("FAIL %d\n", line);
+    }
+}
 static ULONG CoreIdle = 1;
 /* Context: deferred/work; controller lock held; never waits. */
 ULONG HcdIoDeviceIdleLocked(PHCD_USB_DEVICE dev)
@@ -40,10 +49,13 @@ RDCU_DEV *RdcuXhciDevHandle(PHCD_USB_DEVICE dev)
    drain, and writes the same scratch a controller would write. */
 static HCD_USB_DEVICE MediumDev;
 static HCD_PIPE MediumIn, MediumOut;
-static UCHAR Scratch[HCD_SCRATCH_CONTROL_BYTES];
+static UCHAR Scratch[HCD_SCRATCH_BYTES];
 static ULONG Mode, Pending, Commands, Transfers, Resets, Replays, ReplayOk;
 static ULONG Unpaused, Released, Op, Tag, Wanted, TurCount, ClockTicks;
 static ULONG Reject, NeverDone, BadCsw, ShortData, DelayEach, Read16;
+static ULONG Block, Page, SerialByte, LastByte, Rmb, ReadError, LbaReads;
+static ULONG VpdStall, Vpd83, Blank80, VpdMalformed, NoVpd, UsbShort, UsbStall;
+static ULONG HaltClears, RecoveryCommands, Large83, StoppedAscq;
 /* Context: work; no lock held; the tolerance clock can intentionally stall. */
 ULONG HcdTolNow(struct _HCD_CONTROLLER *hc) { (void)hc; return ClockTicks; }
 /* Context: work; no lock held. */
@@ -65,7 +77,7 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
     s = Scratch + at;
     n = req->TransferLength;
     if (!in) {
-        Op = s[15]; Tag = (ULONG)s[4] | ((ULONG)s[5]<<8) |
+        Op = s[15]; Page = s[17]; Tag = (ULONG)s[4] | ((ULONG)s[5]<<8) |
              ((ULONG)s[6]<<16) | ((ULONG)s[7]<<24);
         Wanted = (ULONG)s[8] | ((ULONG)s[9]<<8);
         Commands++;
@@ -78,28 +90,55 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
         if (BadCsw==2) { s[11]=1; }
         if (ShortData) { s[8]=(UCHAR)Wanted; }
         s[12]=(UCHAR)((Op == XHCI_BOT_OP_TEST_UNIT_READY &&
-            (Mode == 1 || Mode == 4 || (Mode == 5 && TurCount==1) ||
+            (Mode == 8 || Mode == 7 || Mode == 1 || Mode == 4 || (Mode == 5 && TurCount==1) ||
              (Mode == 2 && TurCount <= 4) ||
              (Mode == 3 && TurCount <= 5))) ? 1 : 0);
+        if (Op == 0x12 && Page == 0x80 && VpdStall) {
+            s[12]=1;
+        }
+        if (Op == 0x28 && ReadError) { s[12]=1; }
         if (BadCsw==3) { s[12]=2; }
         if (BadCsw==4) { n=12; }
     } else {
         for (i=0; i<n; i++) { s[i]=0; }
         if (Op == XHCI_BOT_OP_REQUEST_SENSE) {
             s[0]=0x70; s[7]=10;
-            s[2]=(UCHAR)(Mode==1 ? 2 : Mode==4 || Mode==5 ? 2 : 6);
-            s[12]=(UCHAR)(Mode==1 ? 0x3A : Mode==4 || Mode==5 ? 4 : 0x29);
-            s[13]=(UCHAR)(Mode==4 || Mode==5 ? 1 : 0);
+            s[2]=(UCHAR)(Mode==1 || Mode==8 ? 2 : Mode==4 || Mode==5 ? 2 : 6);
+            s[12]=(UCHAR)(Mode==1 ? 0x3A : Mode==4 || Mode==5 || Mode==8 ? 4 : Mode==7 ? 0x28 : 0x29);
+            s[13]=(UCHAR)(Mode==4 || Mode==5 ? 1 : Mode==8 ? StoppedAscq : 0);
+            if (VpdStall && HaltClears) { s[2]=5; s[12]=0x24; s[13]=0; }
         } else if (Op == XHCI_BOT_OP_READ_CAPACITY10) {
             if (Read16) { s[0]=s[1]=s[2]=s[3]=0xFF; }
             else { s[3]=(UCHAR)(Mode==6 ? 43 : 42); }
-            s[6]=2;
+            s[6]=(UCHAR)(Block>>8); s[7]=(UCHAR)Block;
         } else if (Op == XHCI_BOT_OP_SERVICE_IN16) {
-            s[7]=42; s[10]=2;
+            s[7]=42; s[10]=(UCHAR)(Block>>8); s[11]=(UCHAR)Block;
+        } else if (Op == 0x12) {
+            s[1]=(UCHAR)Page;
+            if (Page==0x80 || Page==0x83) {
+                s[3]=(UCHAR)(Page==0x83 && Large83 ? 252 : 1);
+                if (VpdMalformed) { s[3]=2; n=5; }
+                s[4]=(UCHAR)(Page==0x80 && Blank80 ? ' ' : SerialByte);
+            } else if (Wanted != 36) {
+                s[3]=(UCHAR)(NoVpd ? 0 : Vpd83 ? 2 : 1);
+                s[4]=0x80;
+                s[5]=0x83;
+            } else {
+                s[1]=(UCHAR)(Rmb ? 0x80 : 0);
+                s[4]=31;
+            }
+        } else if (Op == 0x28) {
+            LbaReads++;
+            s[n-1]=(UCHAR)LastByte;
         }
     }
     MediumDev.BotXfer.BytesTransferred = n;
     MediumDev.BotXfer.UsbdStatus = XHCI_USBD_STATUS_SUCCESS;
+    if (in && at == HCD_BOT_AT_DATA && Op == 0x12 && Page == 0x80 && VpdStall) {
+        MediumIn.Halted=1;
+        MediumDev.BotXfer.BytesTransferred=0;
+        MediumDev.BotXfer.UsbdStatus = XHCI_USBD_STATUS_STALL_PID;
+    }
     Pending=1;
     return XHCI_XFER_OK;
 }
@@ -136,12 +175,65 @@ ULONG HcdCfgResumeReplay(PXHCI_CORE core, PHCD_USB_DEVICE dev, ULONG unique)
   Replays++; return ReplayOk; }
 /* Context: work; serial hold then controller lock held. */
 VOID HcdIoPipeUnpauseLocked(PHCD_PIPE pipe)
-{ (void)pipe; CHECK(FhCtlHeld() && FhSerialHeld()); Unpaused++; }
+{ CHECK(FhCtlHeld()); if (pipe->Paused) { pipe->Paused--; } Unpaused++; }
 /* Context: work; no lock held; publication is over before any release. */
 VOID HcdIoPipeRelease(PXHCI_CORE core, PHCD_PIPE pipe)
 { (void)core; (void)pipe; CHECK(!FhCtlHeld() && !FhSerialHeld());
   CHECK(!MediumDev.BotLatch && !MediumDev.BotKeeping &&
-        MediumDev.Bot.State==XHCI_BOT_SYNC); Released++; }
+        XhciBotKeepable(&MediumDev.Bot)); Released++; }
+/* Context: powered work, no locks held. Probe control uses the same DMA. */
+ULONG HcdBotProbeControl(PXHCI_CORE hc, PHCD_USB_DEVICE dev, UCHAR type,
+                         UCHAR request, USHORT value, USHORT index,
+                         ULONG length, ULONG limit, PULONG bytes)
+{
+    (void)hc; (void)dev;
+    CHECK(limit && !FhCtlHeld());
+    *bytes = 0;
+    if (request == 1) {
+        CHECK(type == 2 && !length && MediumIn.Halted);
+        HaltClears++;
+    } else {
+        CHECK(type == 0x80 && request == 6 && value == 0x0301 && index == 0x0409);
+        if (UsbStall) {
+            MediumDev.Ep0Halted = 1;
+            return HCD_CTL_STALLED;
+        }
+        Scratch[0]=(UCHAR)(UsbShort ? 6 : 4);
+        Scratch[1]=3; Scratch[2]='U'; Scratch[3]=0;
+        *bytes=4;
+    }
+    return HCD_CTL_DONE;
+}
+
+/* Context: powered work, no locks held. */
+ULONG HcdBotProbeCommand(PXHCI_CORE hc, const XHCI_TRB *trb, ULONG limit)
+{
+    (void)hc; (void)trb;
+    CHECK(limit && HaltClears && MediumIn.Halted && !FhCtlHeld());
+    RecoveryCommands++;
+    return 1;
+}
+
+/* Context: powered work, no locks held. */
+ULONG HcdEnumBotCaptureEligible(PXHCI_CORE hc, PHCD_PORT p)
+{ (void)hc; return p->Device == &MediumDev; }
+
+/* Context: controller lock held. */
+VOID HcdIoPipePauseLocked(PHCD_PIPE pipe)
+{ CHECK(FhCtlHeld()); pipe->Paused++; }
+
+/* Context: any; the fake has no DMA ring. */
+ULONG XhciRingDequeuePA(const XHCI_RING *ring)
+{ (void)ring; return 0x1000; }
+ULONG XhciRingDequeueCycle(const XHCI_RING *ring)
+{ (void)ring; return 1; }
+
+/* Context: work, no locks held. */
+ULONG XhciTrbResetEndpoint(XHCI_TRB *trb, ULONG slot, ULONG ep, ULONG preserve)
+{ (void)trb; (void)slot; (void)ep; (void)preserve; return XHCI_RING_OK; }
+ULONG XhciTrbSetTrDequeue(XHCI_TRB *trb, ULONG slot, ULONG ep, ULONG pa, ULONG dcs)
+{ (void)trb; (void)slot; (void)ep; (void)pa; (void)dcs; return XHCI_RING_OK; }
+
 /* Context: work; no lock held. */
 static void mediumRig(void)
 {
@@ -154,13 +246,140 @@ static void mediumRig(void)
     Core.ScratchVa=Scratch; Core.ScratchPa=0x10000;
     MediumDev.BotDciIn=3; MediumDev.BotDciOut=4; MediumDev.Location=1;
     MediumDev.Pipes[3]=&MediumIn; MediumDev.Pipes[4]=&MediumOut;
-    MediumDev.BotRecorded.Kind=XHCI_BOT_CAP_SIZE;
-    MediumDev.BotRecorded.LastLbaLo=42; MediumDev.BotRecorded.BlockLength=512;
+    MediumDev.BotRecorded.Cap.Kind=XHCI_BOT_CAP_SIZE;
+    MediumDev.BotRecorded.Cap.LastLbaLo=42; MediumDev.BotRecorded.Cap.BlockLength=512;
     MediumIn.MaxPacketSize=MediumOut.MaxPacketSize=512;
     Mode=Pending=Commands=Transfers=Resets=Replays=Unpaused=Released=0;
     Reject=NeverDone=BadCsw=ShortData=DelayEach=Read16=ClockTicks=TurCount=0;
     ReplayOk=CoreIdle=1;
+    MediumDev.BotRecorded.Source=XHCI_BOT_ID_80H;
+    MediumDev.BotRecorded.Length=1;
+    MediumDev.BotRecorded.Serial[0]='A';
+    memset(Scratch,0,512);
+    MediumDev.BotRecorded.Crc=XhciBotBlockCrc(Scratch,512);
+    VpdStall=Vpd83=Blank80=VpdMalformed=NoVpd=UsbShort=UsbStall=HaltClears=RecoveryCommands=0;
+    Large83=0; StoppedAscq=2;
+    Block=512; SerialByte='A'; LastByte=Rmb=ReadError=LbaReads=0;
 }
+/* Context: work, no lock held. Capture is on the live slot. */
+static void captureRig(void)
+{
+    mediumRig();
+    Core.ResumeKeepOn=1;
+    Core.ResumeKeepBot=Core.BotSleepMask=XHCI_BOT_KEEP_STANDBY;
+    Core.Ports[0].Device=&MediumDev;
+    Core.Ports[0].ConnectGen=22;
+    Core.BotSleepGen=14;
+    MediumDev.SlotId=1;
+    MediumDev.BotShape=1;
+    MediumDev.Bot.State=XHCI_BOT_IDLE;
+    MediumDev.DeviceDesc[16]=1;
+    MediumDev.SerialLang=0x0409;
+    MediumDev.BotRecorded.Source=0;
+}
+
+/* Context: work; no lock held. */
+static void captured(void)
+{
+    XhciBotCaptureSleep(&Core);
+    CHECK(MediumDev.BotRecorded.Source && MediumDev.BotFenced &&
+          MediumDev.BotCaptureGen == 15 && MediumDev.BotCaptureConnect == 22);
+    CHECK(XhciBotLatch(&Core,&MediumDev) && !XhciBotLatch(&Core,&MediumDev));
+}
+
+/* Context: work; no lock held. */
+static void identityTests(void)
+{
+    ULONG i;
+    UCHAR cbw[31];
+    static const UCHAR inquiry[6] = {0x12, 0, 0, 0, 36, 0};
+    static const UCHAR csw[13] = {0x55,0x53,0x42,0x53,1,0,0,0,36,0,0,0,0};
+    static const ULONG blocks[] = {9, 512, 4096};
+    static const UCHAR vector[] = "123456789";
+
+    CHECK(XhciBotBlockCrc(vector,9)==0x8A1D76C4UL);
+    for (i=0; i<sizeof(blocks)/sizeof(blocks[0]); i++) {
+        captureRig();
+        Block=blocks[i];
+        captured();
+        CHECK(XhciBotRestore(&Core,&MediumDev));
+        CHECK(LbaReads == 2 && !Resets);
+    }
+    captureRig(); Block=4097; XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev) && !LbaReads);
+    captureRig(); Block=4096; captured(); LastByte=1;
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); captured(); SerialByte='B';
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); captured(); Rmb=1;
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); captured(); Mode=6;
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); captured(); Mode=7;
+    CHECK(!XhciBotRestore(&Core,&MediumDev) && TurCount==2);
+    captureRig(); captured(); ReadError=1;
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); Mode=8; XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev) &&
+          MediumDev.BotCaptureWhy==XHCI_RKEEP_WHY_BOT_STOPPED && !LbaReads);
+    XhciBotFinishSleep(&Core,&MediumDev);
+    Core.ResumeKeepBot=0;
+    XhciBotCaptureSleep(&Core);
+    CHECK(MediumDev.BotCaptureWhy==XHCI_RKEEP_WHY_BOT_STATE);
+    captureRig(); Mode=8; StoppedAscq=3; XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev) &&
+          MediumDev.BotCaptureWhy==XHCI_RKEEP_WHY_BOT_STOPPED && !LbaReads);
+    captureRig(); NeverDone=1; XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev) && Core.ScratchHeld==1 &&
+          !Core.ScratchTainted && !Resets && MediumDev.BotProbeFault);
+    captureRig(); Mode=1; captured();
+    CHECK(XhciBotRestore(&Core,&MediumDev) && !LbaReads);
+    captureRig(); Mode=1; captured(); Mode=0;
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); captured(); Mode=1;
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); VpdStall=1; captured();
+    CHECK(HaltClears==1 && RecoveryCommands==2 && !MediumIn.Halted &&
+          MediumDev.BotRecorded.Source==XHCI_BOT_ID_USB);
+    CHECK(XhciBotRestore(&Core,&MediumDev) && HaltClears==2 &&
+          RecoveryCommands==4 && XhciBotKeepable(&MediumDev.Bot));
+    captureRig(); NoVpd=1; captured(); NoVpd=0;
+    CHECK(!XhciBotRestore(&Core,&MediumDev));
+    captureRig(); NoVpd=UsbShort=1; XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev));
+    captureRig(); NoVpd=UsbStall=1; XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev) && !MediumDev.BotProbeFault &&
+          !Core.ScratchHeld && MediumDev.Ep0Halted);
+    /* The no-CSC restore finishes capture and leaves EP0 for normal recovery. */
+    XhciBotFinishSleep(&Core,&MediumDev);
+    CHECK(!MediumDev.BotFenced && !MediumDev.BotLatch &&
+          !MediumDev.BotCapturePaused && !MediumIn.Paused && !MediumOut.Paused &&
+          !MediumDev.Ep0Pipe.Paused && Released==3 && MediumDev.Ep0Halted);
+    captureRig(); VpdMalformed=1; XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev));
+    captureRig(); Vpd83=Blank80=1; captured();
+    CHECK(MediumDev.BotRecorded.Source==XHCI_BOT_ID_83H &&
+          XhciBotRestore(&Core,&MediumDev));
+    captureRig(); Vpd83=Blank80=Large83=1; captured();
+    CHECK(MediumDev.BotRecorded.Source==XHCI_BOT_ID_USB &&
+          XhciBotRestore(&Core,&MediumDev));
+    captureRig();
+    XhciBotBuildCbw(cbw,1,36,1,inquiry,sizeof(inquiry));
+    XhciBotSubmit(&MediumDev.Bot,0,31,cbw);
+    XhciBotComplete(&MediumDev.Bot,0,XHCI_BOT_XFER_OK,31,31,cbw);
+    XhciBotSubmit(&MediumDev.Bot,1,36,NULL);
+    XhciBotComplete(&MediumDev.Bot,1,XHCI_BOT_XFER_STALL,0,36,NULL);
+    XhciBotClearHalt(&MediumDev.Bot,1,1);
+    XhciBotSubmit(&MediumDev.Bot,1,13,NULL);
+    XhciBotComplete(&MediumDev.Bot,1,XHCI_BOT_XFER_OK,13,13,csw);
+    CHECK(XhciBotKeepable(&MediumDev.Bot) && !MediumIn.Halted);
+    captured();
+    CHECK(XhciBotRestore(&Core,&MediumDev));
+    captureRig(); XhciBotCaptureSleep(&Core);
+    XhciBotCaptureSleep(&Core);
+    CHECK(!XhciBotLatch(&Core,&MediumDev) && LbaReads==1);
+}
+
 #if defined(XHCI_FLAVOUR_QEMU)
 /* Context: work; no lock held. */
 static void delayRequest(RDCU_HOST *host, void *context)
@@ -173,23 +392,25 @@ static void mediumTests(void)
     HCD_BOT_BUDGET a,b,c;
     RDCU_TOKEN token;
     mediumRig(); CHECK(XhciBotRestore(&Core,&MediumDev));
-    CHECK(Replays==1 && Commands==2 && Transfers==5 && Resets==0);
+    CHECK(Replays==1 && Commands==6 && Transfers==17 && Resets==0);
+    MediumDev.BotRecorded.Source=XHCI_BOT_ID_80H;
     i=Core.BotTag; XhciBotValues(&Core,1,1,0);
-    CHECK(Core.BotTag==i && XhciBotRestore(&Core,&MediumDev) && Core.BotTag==i+2);
+    CHECK(Core.BotTag==i && XhciBotRestore(&Core,&MediumDev) && Core.BotTag==i+6);
     /* Each controller owns its own serialized command tags. */
     { static XHCI_CORE other; memset(&other,0,sizeof(other));
-      CHECK(other.BotTag==0 && Core.BotTag==4); }
+      CHECK(other.BotTag==0 && Core.BotTag==12); }
     mediumRig(); Read16=1; CHECK(XhciBotRestore(&Core,&MediumDev));
-    CHECK(Commands==3);
+    CHECK(Commands==7);
     for (i=1;i<=6;i++) {
         mediumRig(); Mode=i;
-        if (i==1) { MediumDev.BotRecorded.Kind=XHCI_BOT_CAP_NO_MEDIUM; }
+        if (i==1) { MediumDev.BotRecorded.Cap.Kind=XHCI_BOT_CAP_NO_MEDIUM;
+                    MediumDev.BotRecorded.Crc=0; }
         CHECK(hcdBotMediumCheck(&Core,&MediumDev)==((i==1 || i==2 || i==5)?1UL:0UL));
         if (i==2) { CHECK(TurCount==5); }
         if (i==3) { CHECK(TurCount==5); }
         if (i==4) { CHECK(Host.Sleeps>=20 && Host.Sleeps<130); }
     }
-    mediumRig(); MediumDev.BotRecorded.BlockLength=1024;
+    mediumRig(); MediumDev.BotRecorded.Cap.BlockLength=1024;
     CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
     for (i=1;i<=4;i++) {
         mediumRig(); BadCsw=i; CHECK(!hcdBotMediumCheck(&Core,&MediumDev));
@@ -389,8 +610,8 @@ static void latched(RDCU_HOST *host, void *context)
 {
     (void)host; (void)context;
     CHECK(LatchDev.BotLatch && LatchDev.BotKeeping);
-    CHECK(LatchDev.BotRecorded.LastLbaLo == 42 &&
-          LatchDev.BotRecorded.BlockLength == 512);
+    CHECK(LatchDev.BotRecorded.Cap.LastLbaLo == 42 &&
+          LatchDev.BotRecorded.Cap.BlockLength == 512);
     LatchDev.Bot.Cap.LastLbaLo = 99;
 }
 /* Context: work; no lock held; the real entries take the controller lock. */
@@ -446,14 +667,18 @@ static void latchTests(void)
     LatchDev.Location = HCD_PORT_COUNT + 1;
     CHECK(!XhciBotLatch(&Core, &LatchDev));
     LatchDev.Location = 33;
-    CHECK(!LatchDev.BotLatch && !LatchDev.BotKeeping &&
-          LatchDev.BotRecorded.Kind == XHCI_BOT_CAP_NONE);
+    CHECK(!LatchDev.BotLatch && !LatchDev.BotKeeping);
+    Core.Ports[32].Device=&LatchDev;
+    LatchDev.BotLatch=LatchDev.BotFenced=1;
+    LatchDev.BotRecorded.Cap=LatchDev.Bot.Cap;
+    LatchDev.BotRecorded.Source=XHCI_BOT_ID_80H;
+    LatchDev.BotCaptureGen=Core.BotSleepGen;
     SlowIdle = RDCU_FALSE;
     CHECK(!XhciBotLatch(&Core, &LatchDev));
     SlowIdle = RDCU_TRUE;
     FhCtlUnlockHook = latched;
     CHECK(XhciBotLatch(&Core, &LatchDev));
-    CHECK(LatchDev.BotRecorded.LastLbaLo == 42 && LatchDev.Bot.Cap.LastLbaLo == 99);
+    CHECK(LatchDev.BotRecorded.Cap.LastLbaLo == 42 && LatchDev.Bot.Cap.LastLbaLo == 99);
     CHECK(FhViolations() == 0);
 }
 
@@ -507,6 +732,7 @@ int main(void)
     observers();
     latchTests();
     mediumTests();
+    identityTests();
     printf("test_xhci_botctl: %d checks, %d failures\n", Checks, Fails);
     return Fails != 0;
 }

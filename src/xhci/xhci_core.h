@@ -64,6 +64,10 @@ typedef struct _HCD_PORT {
     XHCI_ENUM_PORT Enum;
     ULONG PortId;           /* 1-based location; a root port's number    */
     struct _HCD_USB_DEVICE *Device;
+    struct _HCD_USB_DEVICE *ResumeDevice; /* one post-restore pass */
+    ULONG ResumeConnectGen;
+    ULONG ResumeMarkGen;
+    ULONG ResumeCsc;
     ULONG AwaitSerial;      /* Gone: the PDO group whose deletion it
                              * waits for                                 */
     struct _HCD_HUB *Hub;   /* NULL for a root port                      */
@@ -87,6 +91,8 @@ typedef struct _HCD_PORT {
     XHCI_SSHUB_LINK HubSsLink;
     ULONG HubSsRecover;     /* its link wants a warm reset once the device
                              * it held is torn down (HcdSsHubPortRecover) */
+    ULONG HubSsResetChecks; /* deferred looks after a warm reset; work only */
+    ULONG HubSsDisableTraining; /* pending disable may still see training */
     /* Given up and left in SS.Disabled (HcdHubPortDisable), which detects
      * nothing: re-armed to RxDetect after HubSsRearmWait more ticks of its
      * hub's re-arm timer, the wait doubling with each re-arm in a row
@@ -319,6 +325,7 @@ typedef struct _HCD_HOLD_TO {
 typedef struct _XHCI_CORE {
     PVOID Host;             /* the host's handle, opaque to the core     */
     ULONG BotTag;           /* work sequence; survives start-value reset */
+    ULONG BotSleepGen;               /* each accepted system suspend */
     ULONG BotSleepMask;     /* portable sleep class; controller lock */
     RDCU_TOKEN CtlLockToken;    /* the controller lock's token, kept by
                                  * its holder from acquire to release */
@@ -353,6 +360,8 @@ typedef struct _XHCI_CORE {
     ULONG StopPreserve;             /* an orderly PnP STOP is under way: the
                                      * drop keeps stopped PDOs dormant    */
     ULONG RootHubStarted;           /* enumeration creates PDOs only then */
+    /* HcdEnumDetach reads this under the controller lock. If a worker exists,
+     * the host joins it before clearing this under that lock (record 0050). */
     volatile ULONG ThreadRunning;
     volatile ULONG ThreadStop;
     /* Enumeration (hcd_enum.c): the root ports, the device on each slot,
@@ -563,9 +572,10 @@ typedef struct _XHCI_CORE {
 
     ULONG ResumeInvalidating;
     ULONG ResumeSlotsInvalidated;
-    ULONG ResumeKeepReady;
-    /* Set with ResumeKeepReady by the resume, cleared by the thread once
-     * its pass has taken the invalidation (or by any other invalidation):
+    ULONG ResumeKeepReady;          /* confirmed resume invalidation */
+    ULONG ResumePortReady;          /* local pass after a restore */
+    /* Set by the resume for either pass, cleared once the thread has
+     * settled it (including when another invalidation supersedes it):
      * the D0 waits for it before it completes, so no function driver above
      * - started again only after its parent's D0 - submits to a device
      * the thread has not yet kept or dropped (hcd_power.c, hcdD0Finish). */

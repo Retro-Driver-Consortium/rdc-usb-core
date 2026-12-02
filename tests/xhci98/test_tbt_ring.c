@@ -23,6 +23,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "tbt_ring.h"
+#define TBT_FAKE_TRACE_MARKS
+#define TBT_FAKE_RAW_QUEUE
 #include "tbt_fake.h"
 #include "test_harness.h"
 
@@ -613,8 +615,6 @@ static void test_stopped_clock_and_flood(void)
     TBT_ROUTE root = { 0, 0 };
     ULONG out[1];
     LONG rc;
-    ULONG i;
-    ULONG ev[2] = { 0x01000099UL, 0 };
 
     /* A clock that never moves still ends the wait: the waits asked for
      * add up to the limit. */
@@ -630,8 +630,6 @@ static void test_stopped_clock_and_flood(void)
     readSetup(1);
     g_fake.ClockStopped = 1;
     g_fake.FloodPdf = TBT_PDF_ICM_EVENT;
-    (void)i;
-    (void)ev;
     rc = TbtRingCtlRead(&g_ring, &root, TBT_CS_ROUTER, 0, 0, 1, out, 100, 0);
     CHECK_EQ(rc, TBT_E_TIMEOUT, "flood: the wait still ends");
     CHECK_EQ(g_ring.Counters.Rx, TBT_WAIT_FRAME_BUDGET,

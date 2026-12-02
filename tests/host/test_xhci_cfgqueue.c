@@ -201,6 +201,31 @@ static void admission(void)
     CHECK(F.Dispatches == 1 && F.DoneCount == 1);
 }
 
+/* Context: host model on the serialized work sequence, no lock on entry. */
+static void abortStatus(void)
+{
+    CFG_REQUEST failed, succeeded;
+
+    cfgInit();
+    cfgOp(&failed, RDCU_XHCI_CFG_ABORT);
+    failed.Op.Pipe = RdcuXhciPipeHandle(&F.Pipe);
+    F.AbortStatus = RDCU_E_IO;
+    CHECK(cfgSubmit(&failed) == RDCU_OK);
+    XhciCfgQueueRun(&F.Core);
+    CHECK(F.DoneCount == 1 && F.DoneOrder[0] == &failed);
+    CHECK(F.Result[0].Status == RDCU_E_IO);
+    CHECK(F.Result[0].ExactStatus == (RDCU_U32)HCD_USBD_INTERNAL_HC_ERROR);
+
+    cfgOp(&succeeded, RDCU_XHCI_CFG_ABORT);
+    succeeded.Op.Pipe = RdcuXhciPipeHandle(&F.Pipe);
+    F.AbortStatus = RDCU_OK;
+    CHECK(cfgSubmit(&succeeded) == RDCU_OK);
+    XhciCfgQueueRun(&F.Core);
+    CHECK(F.DoneCount == 2 && F.DoneOrder[1] == &succeeded);
+    CHECK(F.Result[1].Status == RDCU_OK);
+    CHECK(F.Result[1].ExactStatus == 0);
+}
+
 int main(void)
 {
     order();
@@ -209,5 +234,6 @@ int main(void)
     contention();
     releases();
     admission();
+    abortStatus();
     return cfgReport();
 }

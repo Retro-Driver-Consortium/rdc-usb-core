@@ -14,6 +14,9 @@
  * nothing to link. This file contains no expectations of its own: it only
  * counts and reports.
  *
+ * Suites using just one check form select XHCI_TEST_CHECK_ONLY or
+ * XHCI_TEST_EQ_ONLY before including this header.
+ *
  * C89, no framework.
  *
  *   CHECK(cond, what)          a truth check
@@ -49,6 +52,7 @@ static int checks;
  * Both macros take a `what` the failure line prints: the third argument is
  * what makes a failure readable without opening the file.
  */
+#ifndef XHCI_TEST_EQ_ONLY
 #define CHECK(cond, what) \
     check_impl(((cond) != 0), (what), __FILE__, __LINE__)
 
@@ -62,6 +66,9 @@ static void check_impl(int cond, const char *what, const char *file,
     }
 }
 
+#endif
+
+#ifndef XHCI_TEST_CHECK_ONLY
 /*
  * `unsigned long` is 32 bits on both architectures MSVC targets, so on the
  * amd64 leg a pointer-sized operand (a `sizeof`, an offset past 4 GB, a
@@ -90,5 +97,7 @@ static void check_eq_impl(check_eq_t got, check_eq_t want,
         printf(CHECK_EQ_FMT, file, line, what, got, got, want, want);
     }
 }
+
+#endif
 
 #endif /* XHCI_TEST_HARNESS_H */

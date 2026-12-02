@@ -3014,6 +3014,14 @@ static ULONG tbtIcmXdNow(PVOID context)
     return tbtIcmXdNowMs(((PTBT_ICM_XD)context)->Icm);
 }
 
+/* CM thread, no lock held. Bound only when the host supplies BootMs. */
+static ULONG tbtIcmXdBootMs(PVOID context)
+{
+    const TBT_ICM *icm = ((PTBT_ICM_XD)context)->Icm;
+
+    return icm->Host->BootMs(icm->Host->Context);
+}
+
 /* The ICM's own inter-domain counters: beside a
  * record's, at the Login's minute unanswered and at a record's end. */
 static VOID tbtIcmXdLogCounters(PTBT_ICM icm)
@@ -3308,6 +3316,9 @@ static VOID tbtIcmXdBegin(PTBT_ICM icm, PTBT_ICM_XD x, ULONG slot,
     ops.Context = x;
     ops.Send = tbtIcmXdSend;
     ops.NowMs = tbtIcmXdNow;
+    if (icm->Host->BootMs != NULL) {
+        ops.BootMs = tbtIcmXdBootMs;
+    }
     ops.Log = tbtIcmXdLog;
     ops.ServiceUp = tbtIcmXdUp;
     ops.ServiceDown = tbtIcmXdDown;

@@ -110,10 +110,15 @@ ULONG XhciTimerCancel(PXHCI_TIMERS t, ULONG index)
     return answer;
 }
 
-ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
+/* Context: deferred or work; timer lock released on entry. */
+static ULONG xhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
                    const VOID *context, ULONG contextLength,
                    XHCI_TIMER_FIRE *fire, XHCI_TIMER_OLDER *older,
-                   XHCI_TIMER_ARMED *armed)
+                   XHCI_TIMER_ARMED *armed
+#if defined(XHCI_FLAVOUR_QEMU)
+                   , ULONG muteWatchdog
+#endif
+                   )
 {
     RDCU_TOKEN token;
     XHCI_TIMER *tm;
@@ -125,6 +130,13 @@ ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
     }
     tm = &t->Timer[index];
     token = HcdTimerLock(t->Host);
+#if defined(XHCI_FLAVOUR_QEMU)
+    if (muteWatchdog && t->WatchdogMute) {
+        xhciTimerCount(&t->WatchdogMutedArms);
+        HcdTimerUnlock(t->Host, token);
+        return XHCI_TIMER_ARM_MUTED;
+    }
+#endif
     if (t->Closed || tm->Shut || fire == NULL ||
         milliseconds > XHCI_TIMER_LIMIT_MS ||
         contextLength > XHCI_TIMER_CONTEXT_BYTES ||
@@ -166,6 +178,42 @@ ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
     }
     return answer;
 }
+
+/* Context: deferred or work; timer lock released on entry. */
+ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
+                   const VOID *context, ULONG contextLength,
+                   XHCI_TIMER_FIRE *fire, XHCI_TIMER_OLDER *older,
+                   XHCI_TIMER_ARMED *armed)
+{
+    return xhciTimerArm(t, index, milliseconds, context, contextLength,
+                        fire, older, armed
+#if defined(XHCI_FLAVOUR_QEMU)
+                        , 0
+#endif
+                        );
+}
+
+#if defined(XHCI_FLAVOUR_QEMU)
+/* Context: deferred or work; timer and controller locks released. */
+ULONG XhciTimerArmWatchdog(PXHCI_TIMERS t, ULONG milliseconds,
+                           const VOID *context, ULONG contextLength,
+                           XHCI_TIMER_FIRE *fire, XHCI_TIMER_OLDER *older,
+                           XHCI_TIMER_ARMED *armed)
+{
+    return xhciTimerArm(t, XHCI_TIMER_WATCHDOG, milliseconds,
+                        context, contextLength, fire, older, armed, 1);
+}
+
+/* Context: work; timer lock released on entry. This changes future arms. */
+VOID XhciTimerMuteWatchdog(PXHCI_TIMERS t, ULONG mute)
+{
+    RDCU_TOKEN token;
+
+    token = HcdTimerLock(t->Host);
+    t->WatchdogMute = mute;
+    HcdTimerUnlock(t->Host, token);
+}
+#endif
 
 VOID XhciTimersRun(PXHCI_TIMERS t)
 {
@@ -393,7 +441,9 @@ ULONG XhciDeferAsk(XHCI_DEFER *d, ULONG now, ULONG ms, PULONG delay)
     d->Pending = 1;
     d->InFlight++;
     d->Due = due;
-    *delay = ms;
+    /* Keep the requested deadline for ordering. A zero native delay
+     * would become an absolute time on Windows. */
+    *delay = (ms != 0) ? ms : 1UL;
     return XHCI_DEFER_ARM;
 }
 
@@ -413,7 +463,7 @@ ULONG XhciDeferCancelled(XHCI_DEFER *d, ULONG stopped, ULONG now,
     }
     /* The timer stopped: armed again, earlier, its count kept. */
     d->Asked = 0;
-    *delay = ((LONG)(d->Due - now) > 0) ? d->Due - now : 0UL;
+    *delay = ((LONG)(d->Due - now) > 0) ? d->Due - now : 1UL;
     return XHCI_DEFER_ARM;
 }
 
@@ -435,7 +485,7 @@ ULONG XhciDeferLeave(XHCI_DEFER *d, ULONG now, PULONG delay, PULONG idle)
         /* This delivery's count passes to the timer armed again. */
         d->Asked = 0;
         d->Pending = 1;
-        *delay = ((LONG)(d->Due - now) > 0) ? d->Due - now : 0UL;
+        *delay = ((LONG)(d->Due - now) > 0) ? d->Due - now : 1UL;
         *idle = 0;
         return XHCI_DEFER_ARM;
     }

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "tbt_icm.h"
+#define TBT_FAKE_TRACE_MARKS
 #include "tbt_fake.h"
 #include "test_harness.h"
 
@@ -3314,7 +3315,6 @@ static int xdUp(void)
     return p != NULL && p->NetState == TBT_NET_S_UP && g_xp.E.NetState == TBT_NET_S_UP;
 }
 
-static unsigned long xdMboxFrom;
 
 static void test_xd_frames(void)
 {
@@ -4122,9 +4122,6 @@ static void test_xd_replaces_device(void)
  * device's at the same place leave the device. */
 static void test_xd_order_in_wait(void)
 {
-    TBT_ICM_ANNOUNCE a;
-    TBT_FRAME f;
-
     xdSetup(GEN_AR);
     xdBind();
     xdConnectedEv(1, 0, 0, XD_OUR_ROUTE, &kXdFar, 100);
@@ -4133,8 +4130,6 @@ static void test_xd_order_in_wait(void)
     TbtIcmService(&g_icm);      /* the driver's own wait: both queued */
     CHECK(TbtIcmPeer(&g_icm, 0) == NULL, "nothing acted on in the wait");
     CHECK_EQ(g_icm.QueueCount, 2, "both queued, in order");
-    (void)a;
-    (void)f;
     idle(1000);
     CHECK(TbtIcmPeer(&g_icm, 0) == NULL, "the later device ended the host's record");
     CHECK_EQ(TbtIcmDeviceCount(&g_icm), 1, "the device stays");
@@ -4274,6 +4269,32 @@ static BOOLEAN xdCancelled(PVOID ctx)
 }
 
 static TBT_HOST g_xdHost;
+
+static ULONG xdBootMs(PVOID context)
+{
+    return context == &g_fake ? 0x200000UL : 0;
+}
+
+static void test_xd_boot_clock(void)
+{
+    const TBT_XDP_PEER *peer;
+
+    TbtXdpTestResetGenerations();
+    xdSetup(GEN_AR);
+    g_xdHost = g_fakeHost;
+    g_xdHost.Context = &g_fake;
+    g_xdHost.BootMs = xdBootMs;
+    TbtIcmInit(&g_icm, rowFor(GEN_AR), &g_ring, &g_xdHost, 0);
+    TbtIcmSetNetConfig(&g_icm, TRUE, 0);
+    TbtIcmSetNet(&g_icm, &g_xdNet);
+    xdBind();
+    xdPlug();
+    xdIdle(50);
+    peer = TbtIcmPeer(&g_icm, 0);
+    CHECK(peer != NULL && peer->LocalGeneration >= 0x5A5C0000UL,
+          "firmware CM seeds the peer from the host boot clock");
+    TbtXdpTestResetGenerations();
+}
 
 static void xdCancelOnTx(FAKE *fk, unsigned long pdf, const unsigned long *dw,
                          unsigned long words)
@@ -4612,6 +4633,7 @@ int main(void)
     RUN_VEC(test_xd_rediscover);
     RUN_VEC(test_xd_identity);
     RUN_VEC(test_xd_fence);
+    RUN_VEC(test_xd_boot_clock);
     RUN_VEC(test_xd_cancel_in_approve);
     RUN_VEC(test_xd_order_after_wait);
     RUN_VEC(test_xd_purge);

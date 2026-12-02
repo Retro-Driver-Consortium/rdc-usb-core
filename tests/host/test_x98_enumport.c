@@ -189,6 +189,14 @@ RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
     return 0;
 }
 
+/* This fixture's sleeps always elapse. */
+void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
+}
+
+
 VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, XHCI_LOCK_WORD *oldIrql)
 {
     (void)ext;

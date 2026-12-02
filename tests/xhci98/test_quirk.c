@@ -19,6 +19,7 @@
 #include <string.h>
 #include "xhci_types.h"
 #include "xhci_quirk.h"
+#define XHCI_TEST_EQ_ONLY
 #include "test_harness.h"
 
 #define CHECK_TRUE(cond, what) CHECK_EQ((cond) ? 1UL : 0UL, 1UL, what)

@@ -111,6 +111,7 @@ static ULONG SamplesUnderLock;
 static ULONG SamplesOn[2];
 static ULONG Peeks;
 static ULONG PeeksUnderLock;
+static ULONG AgeTicks;
 static ULONG Backstops;
 static ULONG BackstopSeenClock;
 static ULONG BackstopShutsTol;
@@ -203,6 +204,15 @@ VOID HcdPollPeekLocked(PXHCI_CORE hc)
         PeeksUnderLock++;
     }
     ev(EV_PEEK);
+}
+
+/* Deferred age entry, reached after the backstop and before rearm. */
+VOID XhciCommandAgeTick(PXHCI_EXTENSION ext)
+{
+    CHECK(ext == &CoreA.Hc || ext == &CoreB.Hc, "tick receives its controller");
+    CHECK(CtlDepth == 0 && Backstops == AgeTicks + 1,
+          "age runs unlocked after the backstop");
+    AgeTicks++;
 }
 
 VOID XhciCtlBackstopTick(PXHCI_CORE hc)
@@ -324,6 +334,7 @@ static void setup(void)
     Samples = SamplesUnderLock = 0;
     SamplesOn[0] = SamplesOn[1] = 0;
     Peeks = PeeksUnderLock = 0;
+    AgeTicks = 0;
     Backstops = 0;
     BackstopSeenClock = 0xFFFFFFFFUL;
     BackstopShutsTol = 0;
@@ -461,7 +472,8 @@ static void caseClock(void)
     CHECK(hc->Timers.Timer[XHCI_TIMER_TOL].Deadline ==
               1000 + 2 * XHCI_TOL_TICK_MS + 9 + XHCI_TOL_TICK_MS,
           "the period from the run, so one is credited at under its period at most");
-    CHECK(Samples == 0, "the sampler not touched by the clock");
+    CHECK(Samples == 0, "the frame sampler not touched by the clock");
+    CHECK(AgeTicks == 2, "deferred delivery ages commands without a work pass");
 }
 
 static void caseClockNoArm(void)

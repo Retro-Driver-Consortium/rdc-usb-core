@@ -686,9 +686,9 @@ static ULONG apart(ULONG a, ULONG b)
     return 1;
 }
 
-static const ULONG one[1] = { PORT_BDF };
-
 #if !defined(TEST_PCIHP_MODEL_ONLY)
+
+static const ULONG one[1] = { PORT_BDF };
 
 /* ---- the cases -------------------------------------------------------- */
 

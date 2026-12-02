@@ -178,6 +178,7 @@ static int RecoverUnderLock;
 static ULONG Usbsts, Usbcmd;
 static ULONG ResetClearsAfter;  /* sleeps after which HCRST reads clear */
 static ULONG Sleeps;
+static ULONG CancelWord, DelayCalls, DelayMs;
 static USHORT PciCmd;
 static int PciDead, PciStuck;
 static ULONG IsoAsked, IsoIsolated;
@@ -380,12 +381,29 @@ MPSTATUS XhciWritePciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
 VOID HcdSvcWaitMs(PXHCI_EXTENSION ext, ULONG milliseconds)
 {
     (void)ext;
-    (void)milliseconds;
+    (void)RdcuSvcSleep((RDCU_HOST *)Core.Host, milliseconds);
+}
+
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
     if (LockHeld)
         LockFaults++;
     Sleeps++;
+    if (CancelWord != RDCU_CANCEL_NONE)
+        return RDCU_WAIT_CANCELLED;
     if (Sleeps >= ResetClearsAfter)
         Usbcmd = 0;
+    return RDCU_WAIT_ELAPSED;
+}
+
+void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
+{
+    CHECK(host == (RDCU_HOST *)Core.Host && !LockHeld && ms == 1,
+          "the host's unlocked 1 ms delay seam");
+    DelayCalls++;
+    DelayMs += ms;
 }
 
 VOID XhciSlotInvalidateAll(PXHCI_EXTENSION ext, ULONG controllerStopped)
@@ -1793,6 +1811,25 @@ static void roles(void)
     CHECK(Opens == 2 && OpenRole == XHCI_POLL_ROLE_SERVE, "poll serves");
 }
 
+static void caseTimerShutWait(void)
+{
+    Case = "timer shutdown with cancellation set";
+    CancelWord = RDCU_CANCEL_STOPPING;
+    ShutBusy = 3;
+    Sleeps = DelayCalls = DelayMs = 0;
+    xhciCtlTimersShut(&Core, XHCI_TIMERS_CONTROLLER);
+    CHECK(Sleeps == 3 && ShutBusy == 0, "three cancelled tries before the timer is idle");
+    CHECK(DelayCalls == 3 && DelayMs == 3, "one real 1 ms delay per cancelled try");
+
+    Case = "timer shutdown with an uncancelled tick";
+    CancelWord = RDCU_CANCEL_NONE;
+    ShutBusy = 1;
+    Sleeps = DelayCalls = DelayMs = 0;
+    xhciCtlTimersShut(&Core, XHCI_TIMERS_CONTROLLER);
+    CHECK(Sleeps == 1 && ShutBusy == 0, "one uncancelled sleep");
+    CHECK(DelayCalls == 0, "the uncancelled sleep needs no extra delay");
+}
+
 int main(void)
 {
     roles();
@@ -1821,6 +1858,7 @@ int main(void)
     caseStartOk();
     caseStartFails();
     caseOwnership();
+    caseTimerShutWait();
     Case = "the enumeration's calls";
     CHECK(EnumNotCore == 0, "HcdEnumContain and HcdEnumDrop given the core's state");
     printf("test_xhci_ctl: %d failure(s)\n", Fails);

@@ -70,6 +70,7 @@
 #include "hcd_svc.h"
 #include "rdcuhost.h"
 #include "xhci_core.h"
+#include "xhci_reset.h"
 
 /* Forward: armed by the submit, and by the timeout for its own second rung. */
 static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context);
@@ -260,6 +261,19 @@ ULONG XhciAsyncTimerArm(PXHCI_EXTENSION ext,
      * refusal is reported, and it is counted.
      */
     UNREFERENCED_PARAMETER(mode);
+#if defined(XHCI_FLAVOUR_QEMU)
+    what = (const XHCI_COMMAND_TIMEOUT *)context;
+    if (what != NULL && contextLength == sizeof(*what) &&
+        (what->Phase == XHCI_CMD_PHASE_COMMAND ||
+         what->Phase == XHCI_CMD_PHASE_ABORT)) {
+        answer = XhciTimerArmWatchdog(&XhciCoreFromExt(ext)->Timers,
+                                     milliseconds, context, contextLength,
+                                     callback, XhciCmdTimerOlder, &armed);
+        if (answer == XHCI_TIMER_ARM_MUTED) {
+            return XHCI_ARM_MADE;
+        }
+    } else
+#endif
     answer = XhciTimerArm(&XhciCoreFromExt(ext)->Timers, XHCI_TIMER_WATCHDOG,
                           milliseconds, context, contextLength, callback,
                           XhciCmdTimerOlder, &armed);
@@ -300,8 +314,8 @@ ULONG XhciAsyncTimerArm(PXHCI_EXTENSION ext,
  * correctly issued, and the count is the record - there is no second timer
  * service to fall back to. The HCD's service makes a refusal rare by
  * superseding the pending arm (hcd_svc.c), and the thread's own command wait
- * and the 32 s age detector stand behind it. `mode` (XHCI_ARM_*) is passed
- * through and changes nothing under the HCD: the miniport's Version 300 tier
+ * and the age step on the tolerance clock and health poll stand behind it.
+ * `mode` (XHCI_ARM_*) is passed through and changes nothing under the HCD: the miniport's Version 300 tier
  * latched a DEFER context's arm as owed, and that latch left with it.
  *
  * IRQL: <= DISPATCH_LEVEL.
@@ -332,9 +346,8 @@ static VOID xhciArmCommandTimer(PXHCI_EXTENSION ext,
      */
     context = *what;
 
-    /* The HCD's service answers MADE or REFUSED (XhciAsyncTimerArm). A
-     * refusal is a command already on the ring running untimed: counted in
-     * CommandTimerFailures. */
+    /* A refusal leaves a command on the ring without a watchdog.
+     * A QEMU test mute is intentionally reported as MADE. */
     answer = XhciAsyncTimerArm(ext, mode, milliseconds, &context,
                                sizeof(context), xhciCommandTimeout);
     if (answer == XHCI_ARM_MADE || answer == XHCI_ARM_STALE) {
@@ -484,6 +497,12 @@ VOID XhciCommandInit(PXHCI_EXTENSION ext)
     ext->CommandType = 0;
     ext->CommandControl = 0;
     ext->CommandGeneration = 0;
+    ext->CommandKey.PA = 0;
+    ext->CommandAbortOrigin = 0;
+    ext->CommandWaitWindow = 0;
+    ext->CommandResetDeferred = 0;
+    ext->CommandHalted = 0;
+    ext->CommandUsers = 0;
     ext->CommandAbortedPA = 0;
     ext->ControllerFailed = 0;
 
@@ -536,6 +555,10 @@ static VOID xhciCommandInvalidateLocked(PXHCI_EXTENSION ext)
      * exactly the window a quiesce arriving mid-pump lands in. */
     XhciSlotCommandLost(ext);
     ext->CommandGeneration++;
+    ext->CommandKey.PA = 0;
+    ext->CommandAbortOrigin = 0;
+    ext->CommandWaitWindow = 0;
+    ext->CommandResetDeferred = 0;
 #if defined(XHCI_FLAVOUR_QEMU)
     /* The injection's addresses go with the ring. */
     XhciTestCmdRingReset(ext);
@@ -606,7 +629,7 @@ XHCI_C_ASSERT(command_timeout_default_is_the_contract_s,
  * returns whether the value was taken as given (1,000 to 60,000 ms) or
  * the default used. Context: work, at a start, before the command ring
  * runs: the caller has the core's state to itself (no command submitted,
- * no watchdog armed, no health poll running for this controller), so the
+ * no watchdog armed, no tolerance tick or health poll running), so the
  * two words are written without the controller lock. IRQL: PASSIVE_LEVEL
  * on the Windows host. */
 ULONG XhciCommandTimeoutSet(PXHCI_EXTENSION ext, ULONG milliseconds)
@@ -647,12 +670,165 @@ ULONG XhciCommandAgeMs(PXHCI_EXTENSION ext)
     return core->CommandAgeMs != 0 ? core->CommandAgeMs : XHCI_COMMAND_AGE_MS;
 }
 
-/* IRQL: DISPATCH_LEVEL. See the contract in src/xhci_hw.h. */
+/* Context: deferred or work; controller lock held. The watchdog also
+ * covers startup, before STARTED is published. */
+ULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext)
+{
+    return ext->Signature == XHCI_EXTENSION_SIGNATURE &&
+           ext->TrailingSignature == XHCI_EXTENSION_TRAILING &&
+           !XhciCoreFromExt(ext)->CtlClosed &&
+           ext->HcInfoStatus == XHCI_HC_OK && !ext->ControllerFailed &&
+           !ext->RemovedLatch && !ext->CommandHalted &&
+           (ext->Flags & (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING |
+                          XHCI_EXT_FLAG_SUSPENDED)) ==
+               (XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_RUNNING);
+}
+
+/* Context: deferred or work; controller lock held. */
+ULONG XhciCommandKeyMatchesLocked(PXHCI_EXTENSION ext,
+                                  const XHCI_COMMAND_KEY *key)
+{
+    return key->Epoch != 0 && key->Epoch == ext->StartEpoch &&
+           key->Generation == ext->CommandGeneration && key->PA != 0 &&
+           key->Epoch == ext->CommandKey.Epoch &&
+           key->Generation == ext->CommandKey.Generation &&
+           key->PA == ext->CommandKey.PA;
+}
+
+/* Context: deferred or work; controller lock held. */
+static VOID xhciCommandAbortOriginLocked(PXHCI_EXTENSION ext, ULONG origin)
+{
+    ext->CommandAbortOrigin = origin;
+    ext->CommandAbortAt = RdcuSvcClockMs();
+    ext->CommandState = XHCI_CMD_STATE_ABORTING;
+    ext->CommandAgeGeneration = ext->CommandGeneration;
+    ext->CommandAgeStamp = ext->PollClockMs;
+    ext->CommandAgeEscalated = 0;
+    XhciLogNoteLocked(ext, "cmd.abort.origin", origin);
+    XhciLogNoteLocked(ext, "cmd.abort.at", ext->CommandAbortAt);
+}
+
+/* Context: deferred or work; controller lock held. */
+ULONG xhciCommandAbortRungLocked(PXHCI_EXTENSION ext,
+                                const XHCI_COMMAND_KEY *key, ULONG origin)
+{
+    ULONG crcr;
+
+    XHCI_COMMAND_TURN_BEGIN(ext);
+    if (!XhciCommandRecoveryOpenLocked(ext) ||
+        !XhciCommandKeyMatchesLocked(ext, key) ||
+        ext->CommandState != XHCI_CMD_STATE_PENDING ||
+        ext->CommandTrbPA != key->PA) {
+        XHCI_COMMAND_TURN_END(ext);
+        return 0;
+    }
+    xhciCommandAbortOriginLocked(ext, origin);
+    /* CA is ignored with CRR clear, but the zero pointer in the write
+     * would then repoint the ring (xHCI 1.2, 4.6.1.2 and Table 5-24). */
+    crcr = 0;
+    if (!XhciWriteCrcrAbort(ext, &crcr)) {
+        ext->CommandAbortsNotWritten++;
+        XHCI_DBG_VALUE_CHANGED("command: abort not written, CRCR", crcr);
+    }
+#if defined(XHCI_FLAVOUR_QEMU)
+    XhciTestCmdAbortWritten(ext);
+#endif
+    XHCI_COMMAND_TURN_END(ext);
+    return 1;
+}
+
+/* Context: deferred or work; controller lock held. */
+static ULONG xhciCommandAgeAdmittedLocked(PXHCI_EXTENSION ext)
+{
+    return XhciCommandRecoveryOpenLocked(ext) &&
+           (ext->Flags & XHCI_EXT_FLAG_STARTED) != 0;
+}
+
+/* Context: deferred or work; controller lock held, valid sample taken.
+ * PollClockMs is logical time, shared by the tolerance tick and the
+ * health poll. The nominal budget clears the watchdog's three abort
+ * intervals by 12 seconds. Delivery lateness and MFINDEX rate can change
+ * their real-time order. */
+static ULONG xhciCommandAgeStepLocked(PXHCI_EXTENSION ext,
+                                      XHCI_COMMAND_RESET *claim)
+{
+    if (ext->CommandState == XHCI_CMD_STATE_IDLE ||
+        ext->CommandAgeGeneration != ext->CommandGeneration) {
+        ext->CommandAgeStamp = ext->PollClockMs;
+        ext->CommandAgeEscalated = 0;
+        ext->CommandAgeGeneration = ext->CommandGeneration;
+        return 0;
+    }
+    if (ext->PollClockMs - ext->CommandAgeStamp < XhciCommandAgeMs(ext)) {
+        return 0;
+    }
+    if (ext->CommandState == XHCI_CMD_STATE_PENDING) {
+        if (xhciCommandAbortRungLocked(ext, &ext->CommandKey, XHCI_ABORT_AGE)) {
+            ext->CommandAgeAborts++;
+            XhciLogNoteLocked(ext, "cmd.age.abort",
+                              (ext->CommandOwnerOp << 16) | ext->CommandOwner);
+        }
+        return 0;
+    }
+    if (ext->CommandState != XHCI_CMD_STATE_ABORTING ||
+        ext->CommandAgeEscalated ||
+        XHCI_COMMAND_WAIT_WINDOW_ACTIVE(ext)) {
+        return 0;
+    }
+    ext->CommandAgeEscalated = 1;
+    claim->Key = ext->CommandKey;
+    claim->Reason = XHCI_WHY_HEALTH;
+    claim->Extra = 0;
+    claim->Isolated = 0;
+    HcdSvcWhyPlaceLocked(ext, 0, &claim->Place);
+    XhciLogNoteLocked(ext, "cmd.age.reset",
+                      (ext->CommandOwnerOp << 16) | ext->CommandOwner);
+    return 1;
+}
+
+/* Context: deferred or work; controller lock held. An all-ones status
+ * also has HCH set. Neither reading can anchor the next valid sample. */
+static VOID xhciCommandPollSampleLocked(PXHCI_EXTENSION ext, ULONG usbsts)
+{
+    if ((usbsts & XHCI_USBSTS_HCH) != 0) {
+        ext->PollClockSynced = 0;
+        ext->PollClockStalls++;
+    } else {
+        XhciPollClockAdvance(ext);
+    }
+}
+
+/* Context: deferred; timer and controller locks released on entry. */
+VOID XhciCommandAgeTick(PXHCI_EXTENSION ext)
+{
+    XHCI_LOCK_WORD oldIrql;
+    XHCI_COMMAND_RESET claim;
+    ULONG nominate;
+
+    nominate = 0;
+    XhciControllerLockAcquire(ext, &oldIrql);
+    XHCI_COMMAND_TURN_BEGIN(ext);
+    if (xhciCommandAgeAdmittedLocked(ext)) {
+        xhciCommandPollSampleLocked(ext, XhciReadOp(ext, XHCI_OP_USBSTS));
+        if (ext->PollClockSynced) {
+            nominate = xhciCommandAgeStepLocked(ext, &claim);
+        }
+    }
+    XHCI_COMMAND_TURN_END(ext);
+    XhciControllerLockRelease(ext, oldIrql);
+    if (nominate) {
+        (VOID)HcdSvcRequestCommandReset(ext, &claim);
+    }
+}
+
+/* Context: work; controller lock released on entry. */
 ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
 {
     XHCI_LOCK_WORD oldIrql;
     ULONG usbsts;
     ULONG escalate;
+    ULONG nominate;
+    XHCI_COMMAND_RESET claim;
 
     if (ext == NULL || ext->Signature != XHCI_EXTENSION_SIGNATURE) {
         return 0;
@@ -660,6 +836,7 @@ ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
 
     escalate = 0;
     XhciControllerLockAcquire(ext, &oldIrql);
+    XHCI_COMMAND_TURN_BEGIN(ext);
 
     /*
      * The same two questions the ISR asks, in the same order and for the same
@@ -673,7 +850,9 @@ ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
      * to queue a DPC into a callback that has nothing left to do.
      */
     if (ext->HcInfoStatus != XHCI_HC_OK || ext->ControllerFailed ||
+        ext->RemovedLatch || ext->CommandHalted ||
         (ext->Flags & XHCI_EXT_FLAG_INITIALIZED) == 0) {
+        XHCI_COMMAND_TURN_END(ext);
         XhciControllerLockRelease(ext, oldIrql);
         return 0;
     }
@@ -688,13 +867,6 @@ ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
      * it often" is an observation about two binaries, not a bound.
      */
     XhciFrameSample(ext);
-    /*
-     * This has to be before every detector below: this is the clock they are
-     * all measured on. Beside XhciFrameSample rather than inside it because the
-     * two axes answer different questions and must not share an admission
-     * gate - see XhciPollClockAdvance in src/xhci_init.c.
-     */
-    XhciPollClockAdvance(ext);
     usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);
 #if defined(XHCI_FLAVOUR_QEMU)
     /* The injected all-ones read, met here at every RdcUsbTolerance value
@@ -702,6 +874,7 @@ ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
     usbsts = XhciTestUsbsts(XhciCoreFromExt(ext), usbsts);
 #endif
     ext->LastCheckStatus = usbsts;
+    xhciCommandPollSampleLocked(ext, usbsts);
 
     if (usbsts == 0xFFFFFFFFUL) {
         /*
@@ -714,6 +887,7 @@ ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
          * terminally failed on the evidence of one bad config of the bus.
          */
         ext->HealthPollsDead++;
+        XHCI_COMMAND_TURN_END(ext);
         XhciControllerLockRelease(ext, oldIrql);
         return 0;
     }
@@ -777,132 +951,16 @@ ULONG XhciControllerHealthPoll(PXHCI_EXTENSION ext)
         }
     }
 
-    /*
-     * The command that lost its watchdog.
-     *
-     * Under the miniport, UsbPortRequestAsyncCallback "returns 0 on success
-     * **and** 0 when its pool allocation fails", so a command could be
-     * enqueued, doorbelled, and left with nothing scheduled to time it. The
-     * HCD's service reports a refusal (XhciAsyncTimerArm), but a timer that
-     * is armed and never fires is still possible, so the measure stays. The
-     * engine allows one outstanding command, so that state is not a slow command
-     * - it is an engine that answers XHCI_CMD_BUSY to everything, for the life of
-     * the driver, with no path that ever notices.
-     *
-     * This poll is the independent age measure that closes it, and **it is
-     * measured in milliseconds on PollClockMs rather than counted in polls**.
-     * The poll-count form argued its own error direction safe - "usbport's
-     * timer is nominally 500 ms, so a slower poll only makes this fire later,
-     * never sooner - and firing sooner is the only way it could break a command
-     * that was going to complete" - and named only one of the two directions.
-     * **The E460 polls this miniport at 36-80 ms**, so 64 polls was 2.3-5.1 s
-     * rather than 32 s - at or under XHCI_COMMAND_TIMEOUT_MS, the 5 s watchdog
-     * this was sized to sit 12 s behind. Firing sooner is exactly what it did:
-     * `CommandTimeoutArrivals` 633 of `CommandsIssued` 635 with
-     * `CommandsTimedOut` 0, because every watchdog arrived and found a
-     * generation this detector had already moved on.
-     *
-     * The threshold clears the whole watchdog ladder by construction: 5,000 ms
-     * for the command, then XHCI_COMMAND_ABORT_WAITS + 1 intervals of 5,000 ms
-     * for the abort, is 20 s of legitimate lateness against 32 s here. So this
-     * cannot pre-empt a ladder that is working; it can only catch one that was
-     * never armed - which is now a statement about time rather than about
-     * somebody else's timer, and is asserted below.
-     *
-     * The generation is what the stamp belongs to, not the state, because two
-     * commands can be issued between two polls and the second must not inherit
-     * the first's age.
-     */
-    if (ext->CommandState == XHCI_CMD_STATE_IDLE) {
-        ext->CommandAgeStamp = ext->PollClockMs;
-        ext->CommandAgeEscalated = 0;
-        ext->CommandAgeGeneration = ext->CommandGeneration;
-    } else {
-        if (ext->CommandAgeGeneration != ext->CommandGeneration) {
-            ext->CommandAgeGeneration = ext->CommandGeneration;
-            ext->CommandAgeStamp = ext->PollClockMs;
-            ext->CommandAgeEscalated = 0;
-        }
-
-        /*
-         * Exactly on the crossing, so one over-age command produces one action.
-         * The escalation queues a DPC; more polls can run before it lands, and
-         * re-requesting on each of them would be asking usbport to re-enter a
-         * callback that has already been told.
-         *
-         * **A clock cannot deliver that with the equality test the poll count
-         * used**, because it advances by whatever the period happened to be and
-         * may step straight over the threshold. Rung 1 gets it by re-stamping -
-         * which is also how the second interval is measured from the abort - and
-         * rung 2 by an explicit latch, cleared wherever the stamp is re-taken.
-         *
-         * **This enters the recovery ladder at rung 1, not at the end of it.**
-         * An earlier form asked for a controller reset outright, and the wedged
-         * E460 is what that reads like from the counters: `CommandAgeResets 1`
-         * with `CommandsTimedOut`, `CommandAbortWaits` and
-         * `CommandAbortsNotWritten` all **0** - so nothing had ever written CA,
-         * and a single Stop Endpoint that would not complete took the whole
-         * controller out of service without the specification's own remedy
-         * being tried once.
-         *
-         * That was wrong on its own terms rather than only in hindsight. This
-         * detector's entire premise, argued three paragraphs up, is that
-         * reaching it means the *watchdog was never armed* - and the answer to a
-         * ladder that never ran is to run it, not to skip to what it would have
-         * ended in. "If software doesn't see CRR negated in a timely manner ...
-         * then it should assume that there are larger problems with the xHC and
-         * assert HCRST" (4.6.1.2, p.94) is the escalation *after* an abort, and
-         * an abort is what had never been attempted.
-         *
-         * So the two rungs are separated by the same interval, measured by
-         * re-stamping: an over-age PENDING command is aborted, and only an
-         * over-age ABORTING one - a ring that has been told to stop and has not
-         * - reaches the reset. The generation is deliberately left alone, so a
-         * *different* command arriving in between still re-stamps through the
-         * branch above.
-         *
-         * The margin argument that keeps this from pre-empting a working ladder
-         * is unchanged and now covers both rungs: 32 s to the abort against a
-         * legitimate worst case of 20 s for the whole watchdog ladder, and 64 s
-         * to the reset, at the default timeout; a timeout set at the start moves
-         * the backstop with it (XhciCommandAgeMs), the margin kept.
-         */
-        if ((ext->PollClockMs - ext->CommandAgeStamp) >= XhciCommandAgeMs(ext)) {
-            if (ext->CommandState == XHCI_CMD_STATE_PENDING) {
-                ULONG crcr;
-
-                crcr = 0;
-                ext->CommandAgeAborts++;
-                ext->CommandState = XHCI_CMD_STATE_ABORTING;
-                if (!XhciWriteCrcrAbort(ext, &crcr)) {
-                    ext->CommandAbortsNotWritten++;
-                }
-                ext->CommandAgeStamp = ext->PollClockMs;
-                ext->CommandAgeEscalated = 0;
-                XHCI_DBG_VALUE("check: command outstanding past every watchdog "
-                               "interval - aborting, TRB", ext->CommandTrbPA);
-                /* A log-ring record beside `cmd.timeout`: this is the same rung
-                 * reached by the other route, and a ring that shows one and not
-                 * the other is a watchdog that never armed. */
-                XhciLogNoteLocked(ext, "cmd.age.abort",
-                                  (ext->CommandOwnerOp << 16) |
-                                      ext->CommandOwner);
-            } else if (!ext->CommandAgeEscalated) {
-                ext->CommandAgeEscalated = 1;
-                ext->CommandAgeResets++;
-                escalate = 1;
-                /* Recorded in a release build. */
-                XhciLogNoteLocked(ext, "cmd.age.reset",
-                                  (ext->CommandOwnerOp << 16) |
-                                      ext->CommandOwner);
-                XHCI_DBG_VALUE("check: aborted command outstanding past every "
-                               "watchdog interval - requesting controller "
-                               "reset, TRB", ext->CommandTrbPA);
-            }
-        }
+    nominate = 0;
+    if (!escalate && ext->PollClockSynced &&
+        xhciCommandAgeAdmittedLocked(ext)) {
+        nominate = xhciCommandAgeStepLocked(ext, &claim);
     }
-
+    XHCI_COMMAND_TURN_END(ext);
     XhciControllerLockRelease(ext, oldIrql);
+    if (nominate) {
+        (VOID)HcdSvcRequestCommandReset(ext, &claim);
+    }
 
     return escalate;
 }
@@ -982,10 +1040,13 @@ static ULONG xhciCommandSubmitEx(PXHCI_EXTENSION ext,
     armed.Generation = 0;
     armed.Phase = XHCI_CMD_PHASE_COMMAND;
     armed.Attempt = 0;
+    armed.PA = 0;
 
     XhciControllerLockAcquire(ext, &oldIrql);
+    XHCI_COMMAND_TURN_BEGIN(ext);
 
-    if (ext->ControllerFailed) {
+    if (ext->ControllerFailed || ext->CommandHalted || ext->RemovedLatch ||
+        XhciCoreFromExt(ext)->CtlClosed) {
         /*
          * The recovery ladder ended on this controller. Nothing may go out - not
          * even from an idle engine, which is the state a stop leaves behind and
@@ -1032,6 +1093,13 @@ static ULONG xhciCommandSubmitEx(PXHCI_EXTENSION ext,
 
             ext->CommandState = XHCI_CMD_STATE_PENDING;
             ext->CommandTrbPA = issuedPA;
+            armed.PA = issuedPA;
+            ext->CommandKey.Epoch = armed.Epoch;
+            ext->CommandKey.Generation = armed.Generation;
+            ext->CommandKey.PA = issuedPA;
+            ext->CommandAbortOrigin = 0;
+            ext->CommandWaitWindow = 0;
+            ext->CommandResetDeferred = 0;
             ext->CommandType = type;
             ext->CommandControl = command->Control;
             ext->CommandsIssued++;
@@ -1078,6 +1146,7 @@ static ULONG xhciCommandSubmitEx(PXHCI_EXTENSION ext,
         }
     }
 
+    XHCI_COMMAND_TURN_END(ext);
     XhciControllerLockRelease(ext, oldIrql);
 
     if (status != XHCI_CMD_OK) {
@@ -1315,28 +1384,21 @@ static VOID xhciCommandAborted(PXHCI_EXTENSION ext, ULONG pointer)
 
     ext->LastCommandTrbPA = pointer;
     ext->CommandCompletionCode = XHCI_CC_COMMAND_ABORTED;
-    /* Kept for the Command Ring Stopped that ends this abort, which may name
-     * this same TRB, still unfetched and executable (xhciCommandRingStopped).
-     * Only the current abort's. */
-    if (ext->CommandState == XHCI_CMD_STATE_ABORTING) {
+    if (ext->CommandState == XHCI_CMD_STATE_PENDING) {
+        /* An unsolicited abort still owes Ring Stopped. Preserve the
+         * existing distinction from an abort initiated by this driver
+         * when classifying the stop and publishing a clean verdict. */
+        ext->CommandAbortedPA = 0;
+        xhciCommandAbortOriginLocked(ext, XHCI_ABORT_EVENT);
+    } else {
         ext->CommandAbortedPA = pointer;
         ext->CommandAbortedGen = ext->CommandGeneration;
-    } else {
-        ext->CommandAbortedPA = 0;
     }
     xhciCommandEndOutstanding(ext);
     /* Whatever this command was going to do for a device, it is not going to:
      * an aborted command's effect is unknown, which is not a state a slot can
      * be left waiting in. */
     XhciSlotCommandLost(ext);
-
-    /*
-     * Reaching here with the state still PENDING means something asserted CA
-     * that was not this driver's timeout - there is no other way for the xHC to
-     * produce this code. Either way a Command Ring Stopped event is now on its
-     * way and the doorbell must stay silent until it arrives.
-     */
-    ext->CommandState = XHCI_CMD_STATE_ABORTING;
 }
 
 /*
@@ -1737,9 +1799,7 @@ ULONG XhciCommandEvent(PXHCI_EXTENSION ext, const XHCI_TRB *event)
  * register** - which is what "post-stop callbacks do not touch MMIO" means when
  * the controller may be in D3 by now.
  *
- * IRQL: DISPATCH_LEVEL. No usbport lock on NT 5.x; on NT 6.x usbport's
- * timer-list lock from the timer DPC, or none from Windows 7's StopController -
- * an XHCI_ARM_DEFER context either way.
+ * Context: deferred; timer and controller locks released on entry.
  */
 static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
 {
@@ -1749,13 +1809,12 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
     XHCI_LOCK_WORD oldIrql;
     ULONG action;
     ULONG crcr;
-    ULONG stuckSlot;
-    ULONG stuckRung;
+    XHCI_COMMAND_KEY key;
+    XHCI_COMMAND_RESET claim;
 
     ext = (PXHCI_EXTENSION)miniPortExtension;
     timeout = (PXHCI_COMMAND_TIMEOUT)context;
-    stuckSlot = 0;
-    stuckRung = 0;
+
 
     /*
      * Only the two pointers are checked before the lock, because they are the
@@ -1777,6 +1836,10 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
     armed.Generation = 0;
     armed.Phase = XHCI_CMD_PHASE_ABORT;
     armed.Attempt = 0;
+    armed.PA = timeout->PA;
+    key.Epoch = timeout->Epoch;
+    key.Generation = timeout->Generation;
+    key.PA = timeout->PA;
 
     XhciControllerLockAcquire(ext, &oldIrql);
 
@@ -1805,46 +1868,17 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
      * into a structure this driver has not established is its own.
      */
     ext->CommandTimeoutArrivals++;
+    XHCI_COMMAND_TURN_BEGIN(ext);
 
     if (ext->ControllerFailed) {
         /* The ladder ended. Nothing may write CRCR or ask for a second reset. */
         ext->CommandsAfterFailure++;
-    } else if (timeout->Generation != ext->CommandGeneration ||
-        (ext->Flags & XHCI_EXT_FLAG_INITIALIZED) == 0) {
+    } else if (!XhciCommandRecoveryOpenLocked(ext) ||
+               !XhciCommandKeyMatchesLocked(ext, &key)) {
         ext->CommandStaleCallbacks++;
     } else if (timeout->Phase == XHCI_CMD_PHASE_COMMAND &&
-               ext->CommandState == XHCI_CMD_STATE_PENDING) {
-        /*
-         * Rung 1: abort - and the write is now gated on the read it needs anyway.
-         *
-         * The old form wrote CA as a bare literal on the argument that a read
-         * could preserve nothing: RCS, CS and CA all "always return '0'" and the
-         * pointer field does too (Table 5-24, p.367). That enumeration is
-         * accurate and it is incomplete - **bits 5:4 are RsvdP**, they are the
-         * only bits of this register a read can carry anything in, and "software
-         * shall preserve the value read for writes to bits" (5.1.1, p.338). So
-         * the operand comes from a read, through the same helper the two
-         * pointer-writing sites use.
-         *
-         * The same read then answers a second question the literal form could
-         * not ask. CA "is ignored by the xHC if Command Ring Running (CRR) =
-         * '0'" (p.367), so on a stopped ring the write achieves nothing - except
-         * that the *pointer* half is not ignored there: "If the CRCR is written
-         * while the Command Ring is stopped (CRR = '0'), the value of this field
-         * shall be used to fetch the first Command TRB the next time the Host
-         * Controller Doorbell register is written" (p.368). A CA write composed
-         * with a zero pointer, on a ring that is already stopped, therefore
-         * repoints the command ring at physical address 0. So the write is made
-         * only while CRR is set, which is exactly when it does anything; a
-         * stopped ring falls through to the same ABORT phase with nothing
-         * written, and rung 2's own CRR read then bounds it.
-         */
+               xhciCommandAbortRungLocked(ext, &key, XHCI_ABORT_WATCHDOG)) {
         ext->CommandsTimedOut++;
-        ext->CommandState = XHCI_CMD_STATE_ABORTING;
-        if (!XhciWriteCrcrAbort(ext, &crcr)) {
-            ext->CommandAbortsNotWritten++;
-            XHCI_DBG_VALUE_CHANGED("command: abort not written, CRCR", crcr);
-        }
         armed.Epoch = ext->StartEpoch;
         armed.Generation = ext->CommandGeneration;
         action = XHCI_CMD_ACTION_ARM;
@@ -1862,13 +1896,9 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
                           (ext->CommandType << 24) |
                           (XHCI_TRB_GET_SLOT_ID(ext->CommandControl) << 16) |
                           (XHCI_TRB_GET_EP_ID(ext->CommandControl) << 8));
-#if defined(XHCI_FLAVOUR_QEMU)
-        /* QEMU ignores the abort written: a command the layer withheld has its
-         * outcome acted out instead. */
-        XhciTestCmdAbortWritten(ext);
-#endif
     } else if (timeout->Phase == XHCI_CMD_PHASE_ABORT &&
-               ext->CommandState == XHCI_CMD_STATE_ABORTING) {
+               ext->CommandState == XHCI_CMD_STATE_ABORTING &&
+               ext->CommandAbortOrigin == XHCI_ABORT_WATCHDOG) {
         /*
          * Rung 2 or 3, and the *only* thing decided here is how much longer to
          * wait. The engine does not return to service on this path: only the
@@ -1890,10 +1920,13 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
         crcr = XhciReadOp(ext, XHCI_OP_CRCR);
         if ((crcr & XHCI_CRCR_CRR) != 0 ||
             timeout->Attempt >= XHCI_COMMAND_ABORT_WAITS) {
-            ext->CommandResetRequests++;
             action = XHCI_CMD_ACTION_RESET;
-            stuckSlot = XHCI_TRB_GET_SLOT_ID(ext->CommandControl);
-            stuckRung = timeout->Attempt + 2UL;
+            claim.Key = key;
+            claim.Reason = XHCI_WHY_ENGINE_ABORT_STUCK;
+            claim.Extra = timeout->Attempt + 2UL;
+            claim.Isolated = 0;
+            HcdSvcWhyPlaceLocked(ext, XHCI_TRB_GET_SLOT_ID(ext->CommandControl),
+                                 &claim.Place);
             /* Recorded in a release build. */
             XhciLogNoteLocked(ext, "cmd.abort.stuck", crcr);
             XHCI_DBG_VALUE_CHANGED("command: abort did not complete, CRCR",
@@ -1907,24 +1940,22 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
         }
     } else {
         ext->CommandStaleCallbacks++;
+        if (timeout->Phase == XHCI_CMD_PHASE_COMMAND &&
+            ext->CommandAbortOrigin == XHCI_ABORT_WAITER) {
+            XhciLogNoteLocked(ext, "cmd.timer.stale", timeout->PA);
+        }
     }
 
+    XHCI_COMMAND_TURN_END(ext);
     XhciControllerLockRelease(ext, oldIrql);
 
     if (action == XHCI_CMD_ACTION_ARM) {
-        /*
-         * A timer callback is an XHCI_ARM_DEFER context: on NT 6.x it holds
-         * usbport's timer-list lock when the timer DPC delivers it and none
-         * when Windows 7's StopController runs it early, and nothing tells the
-         * two apart. The next UNLOCKED context arms the next rung; it is a net,
-         * and XHCI_COMMAND_AGE_MS clears the delay.
-         */
+        /* Rearm with the controller and timer locks released. */
         xhciArmCommandTimer(ext, XHCI_ARM_DEFER, XHCI_COMMAND_ABORT_MS,
                             &armed);
     } else if (action == XHCI_CMD_ACTION_RESET) {
         XHCI_DBG_VALUE_CHANGED("command: ring will not stop - requesting "
                                "controller reset, CRCR", crcr);
-        XhciRequestControllerResetWhy(ext, XHCI_WHY_ENGINE_ABORT_STUCK,
-                                      stuckSlot, stuckRung);
+        (VOID)HcdSvcRequestCommandReset(ext, &claim);
     }
 }

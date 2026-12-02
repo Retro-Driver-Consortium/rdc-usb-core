@@ -26,6 +26,7 @@ param([string]$WorkDir = "")
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "testcache.ps1")
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 if ($WorkDir -eq "") { $WorkDir = [System.IO.Path]::GetTempPath() }
 $cd = Join-Path $WorkDir ("rdcu-testcache-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $cd | Out-Null
@@ -56,7 +57,56 @@ function Test-Changes([string]$What, [string]$Path, [string]$Text, [scriptblock]
     [System.IO.File]::WriteAllBytes($Path, $old)
     Report $What (($before -ne "") -and ($after -ne "") -and ($before -ne $after) -and ((& $Stamp) -eq $before))
 }
+function Test-ResourceWarningGate {
+    # Each stand-in succeeds and emits a warning on one of the two streams.
+    function rc.exe { Write-Error "host-test.rc(1): warning RC4005: fixture" }
+    function wrc.exe { "host-test.rc(1): Warning! W100: fixture" }
+    $LASTEXITCODE = 0
+    foreach ($watcom in @($false, $true)) {
+        $warning = if ($watcom) { "Warning! W100" } else { "warning RC4005" }
+        $rejected = $false
+        try {
+            New-HostTestResource (Join-Path $cd "fixture.exe") -Watcom:$watcom | Out-Null
+        } catch {
+            $rejected = $_.Exception.Message -like "Manifest resource compiler warning*$warning*"
+        }
+        Report "a successful resource compile emitting $warning is rejected" $rejected
+    }
+}
+
+function Test-ConverterWarningGate {
+    function rc.exe { $global:LASTEXITCODE = 0 }
+    function Get-Command { @{ Source = $fixtureCl } }
+    $fixtureCl = Join-Path $cd "cl.exe"
+    $fixture = Join-Path $cd "cvtres.cmd"
+    # Use a batch stand-in so the fixture exercises native streams and exit codes.
+    Set-Alias -Name (Join-Path $cd "CVTRES.EXE") -Value $fixture
+    foreach ($stream in @("stdout", "stderr")) {
+        $diagnostic = if ($stream -eq "stdout") { "CVTRES : warning CVT4001: fixture" } else { "CVTRES : warning LNK4001: fixture" }
+        $redirect = if ($stream -eq "stderr") { " 1>&2" } else { "" }
+        Write-Ascii $fixture "@echo off`r`necho $diagnostic$redirect`r`nexit /b 0`r`n"
+        $rejected = $false
+        try {
+            Invoke-HostTestCl (Join-Path $cd "fixture.exe")
+        } catch {
+            $rejected = $_.Exception.Message -like "Manifest resource converter warning*$diagnostic*"
+        }
+        Report "a successful resource conversion emitting a warning on $stream is rejected" $rejected
+    }
+
+    Write-Ascii $fixture "@exit /b 7`r`n"
+    $rejected = $false
+    try {
+        Invoke-HostTestCl (Join-Path $cd "fixture.exe")
+    } catch {
+        $rejected = $_.Exception.Message -like "Could not convert the manifest resource*(exit 7)."
+    }
+    Report "a resource converter failing without a warning is rejected" $rejected
+}
+
 try {
+    Test-ResourceWarningGate
+    Test-ConverterWarningGate
     $src = Join-Path $cd "src"
     $kit = Join-Path $cd "kit"
     $ch = Join-Path $src "dep.h"

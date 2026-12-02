@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include "xhci.h"
 #include "xhci_strict.h"
+#define XHCI_TEST_EQ_ONLY
 #include "test_harness.h"
 
 /*

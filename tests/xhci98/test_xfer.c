@@ -331,9 +331,9 @@ static void test_completion_code_mapping(void)
 
     CHECK_EQ(XhciXferCodeInfo(1, NULL), XHCI_XFER_BAD_PARAM, "NULL output");
 
-    /* The set this accepts must be exactly the set the ring layer will accept
-     * for an endpoint ring, or one of them classifies an event the other
-     * refuses. Checked against XhciRingClassifyEvent rather than asserted. */
+    /* The shared decoder and endpoint ring agree on all codes except Invalid
+     * Stream Type. The shared decoder recognizes it for endpoint recovery
+     * when no TD owns the event. The ring still excludes it from retirement. */
     {
         XHCI_TRB mem[8];
         XHCI_TRB td;
@@ -369,14 +369,17 @@ static void test_completion_code_mapping(void)
             xferOk = (XhciXferCodeInfo(code, &info) == XHCI_XFER_OK) ? 1 : 0;
             ringOk = (XhciRingClassifyEvent(&ring, pa, code, &completion) !=
                       XHCI_RING_BAD_COMPLETION) ? 1 : 0;
-            if (xferOk != ringOk) {
+            if (code == XHCI_CC_INVALID_STREAM_TYPE) {
+                CHECK_EQ(xferOk, 1, "Invalid Stream Type is decoded for recovery");
+                CHECK_EQ(ringOk, 0, "Invalid Stream Type cannot retire a TD");
+            } else if (xferOk != ringOk) {
                 agree = 0;
                 CHECK_EQ(xferOk, ringOk,
                          "the two decoders disagree about a completion code");
             }
         }
         CHECK_EQ(seen, 256, "all 256 completion codes were compared");
-        CHECK(agree, "the two decoders agree on all 256 completion codes");
+        CHECK(agree, "the two decoders agree on the other 255 completion codes");
     }
 }
 
@@ -3430,6 +3433,32 @@ static void test_event_error_on_status(void)
     CHECK_EQ(fix.queue.OrphanedGroups, 0, "nothing unexplained");
 }
 
+/* Match each stream halt to a live Normal TD with a successor on the ring. */
+static void test_event_stream_halt_on_live_td(ULONG code,
+                                               const char *orphanCheck)
+{
+    XFER_FIXTURE fix;
+    XHCI_XFER_EVENT_RESULT result;
+
+    fixture_init(&fix, 32);
+    CHECK_EQ(fixture_submit_interrupt(&fix, 0, 8), XHCI_XFER_OK, "first TD");
+    CHECK_EQ(fixture_submit_interrupt(&fix, 1, 8), XHCI_XFER_OK, "second TD");
+    CHECK_EQ(deliver(&fix, fix.transfers[0].LastIndex, code, 8, &result),
+             XHCI_XFER_OK, "delivered stream halt");
+    CHECK_EQ(result.Matched, 1, "stream halt matched the live TD");
+    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, "stream halt completed");
+    CHECK_EQ(result.CompletedCount, 1, "only the matched TD completed");
+    CHECK(result.Completed == &fix.transfers[0], "the matched TD completed");
+    CHECK_EQ((ULONG)fix.transfers[0].UsbdStatus, WANT_USBD_INTERNAL_HC_ERROR,
+             "stream halt completed with an internal host controller error");
+    CHECK_EQ(result.NeedsRecovery, 1, "stream halt needs recovery");
+    CHECK_EQ(fix.queue.Count, 1, "the next TD remains queued");
+    CHECK_EQ(fix.ring.Dequeue, fix.transfers[1].FirstIndex,
+             "dequeue advanced to the next TD");
+    CHECK_EQ(fix.queue.OrphanedGroups, 0, orphanCheck);
+    CHECK_EQ(fix.queue.Recoveries, 1, "stream halt recovery counted");
+}
+
 /* Codes 26-28 arrive after a Stop Endpoint: software stopped the ring, and
  * what that means for the queued transfers is the slot layer's decision
  * (`XhciXferQueueStopped`), so this layer refuses them outright. Completing
@@ -6024,6 +6053,10 @@ int main(void)
     test_event_residual_rejected();
     test_event_stall();
     test_event_error_on_status();
+    test_event_stream_halt_on_live_td(XHCI_CC_INVALID_STREAM_ID,
+                                      "code 34 leaves OrphanedGroups unchanged");
+    test_event_stream_halt_on_live_td(XHCI_CC_INVALID_STREAM_TYPE,
+                                      "code 10 leaves OrphanedGroups unchanged");
     test_event_canceled();
     test_event_sweeps_earlier_transfers();
     test_event_two_transfers_in_order();

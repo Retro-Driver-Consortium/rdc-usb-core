@@ -440,7 +440,7 @@ RDCU_STATUS RdcuXferCancel(RDCU_PIPE *pipe)
 {
     (void)pipe;
     CHECK(F.Gate && !F.Locked);
-    return RDCU_OK;
+    return F.AbortStatus;
 }
 
 LONG hcdCfgSelectAnswer(PXHCI_CORE hc, PHCD_USB_DEVICE dev, LONG usbd)

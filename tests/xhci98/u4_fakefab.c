@@ -890,7 +890,6 @@ static void fabAdapterWrite(FAB *f, int ri, unsigned a, unsigned long addr,
     FAB_ROUTER *r = &f->R[ri];
     FAB_ADP *ad = &r->Adp[a];
     unsigned long old = ad->Cs[addr];
-    int pr;
     unsigned pa;
     int d;
     unsigned long t;
@@ -1044,7 +1043,6 @@ static void fabAdapterWrite(FAB *f, int ri, unsigned a, unsigned long addr,
         ad->Cs[addr] = (v & ~1UL) | (old & 1UL);
         return;
     }
-    (void)pr;
     ad->Cs[addr] = v;
 }
 
@@ -2350,10 +2348,7 @@ static void fabDisconnect(FAB *f, int pr, unsigned pa)
 void fabUnplug(FAB *f, int port)
 {
     int a = fabPortLane0(f, port);
-    int dev = f->R[0].Adp[a].Peer;
     unsigned i;
-    int pr;
-    unsigned pa;
 
     fabDisconnect(f, 0, (unsigned)a);
     /* The host's PCIe Down Path Enable goes to its default (Spec
@@ -2364,9 +2359,6 @@ void fabUnplug(FAB *f, int port)
             fabPcieUpdate(f, 0, i);
         }
     }
-    (void)dev;
-    (void)pr;
-    (void)pa;
     if ((f->R[0].Adp[a].Cs[5] & 0x80000000UL) == 0) {
         fabHotPlug(f, 0, (unsigned long)a, 1);
     }

@@ -18,6 +18,24 @@
  * place the transition records. Context: deferred or work; lock held. */
 ULONG HcdDeviceVidPid(PHCD_USB_DEVICE dev);
 
+typedef struct _XHCI_COMMAND_RESET {
+    XHCI_COMMAND_KEY Key;
+    XHCI_RESET_REC Place;
+    ULONG Reason;
+    ULONG Extra;
+    ULONG Isolated;
+} XHCI_COMMAND_RESET;
+
+/* Context: deferred or work; controller lock released. Returns one if the
+ * request was committed or recorded behind left-command debt. */
+ULONG HcdSvcRequestCommandReset(PXHCI_EXTENSION ext,
+                                 const XHCI_COMMAND_RESET *claim);
+
+/* Context: work; controller lock released. Settlement took this
+ * command's reset obligation under the lock. */
+VOID HcdSvcRequestSettledCommandReset(PXHCI_EXTENSION ext, ULONG reason,
+                                      ULONG extra, const XHCI_RESET_REC *place);
+
 /* report_failed: the core has made the failure transition for the
  * controller whose host handle is host; the host schedules the recovery
  * and returns. Context: deferred or work; lock not held; never waits. */

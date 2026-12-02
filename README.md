@@ -13,7 +13,7 @@ Release 1 ships rdc-usb-core, rdc-usb-windows and rdc-usb-function-drivers for W
 
 ## Status
 
-The host contract at 0.37 in `src/include`, with the UHCI, OHCI and EHCI cores and the shared foundation written against it in `src/uhci`, `src/ohci`, `src/ehci` and `src/common`; the xHCI core in `src/xhci`, with its adapter to the contract, `src/xhci/xhci_adapt.c`; the Thunderbolt and USB4 connection manager in `src/usb4`, with its adapter to the contract, its view and the PCI hot plug; the isochronous slice in the contract, the shared layer and the UHCI, OHCI, EHCI and xHCI cores; and the log's export and controller sections in `src/common` and `src/xhci`. The design records in `docs/design/` give the detail.
+The host contract at 0.38 in `src/include`, with the UHCI, OHCI and EHCI cores and the shared foundation written against it in `src/uhci`, `src/ohci`, `src/ehci` and `src/common`; the xHCI core in `src/xhci`, with its adapter to the contract, `src/xhci/xhci_adapt.c`; the Thunderbolt and USB4 connection manager in `src/usb4`, with its adapter to the contract, its view and the PCI hot plug; the isochronous slice in the contract, the shared layer and the UHCI, OHCI, EHCI and xHCI cores; and the log's export and controller sections in `src/common` and `src/xhci`. The design records in `docs/design/` give the detail.
 
 Code arrives core by core, in any order: each core takes its base when its comparison in `docs/design/` is agreed (maintainers: "Any order, core by core").
 

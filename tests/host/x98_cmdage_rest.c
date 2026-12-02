@@ -20,9 +20,7 @@ const char *RestStrayLast;
     }
 
 REST_STUB(HcdSvcRequestResetPlaced)
-REST_STUB(HcdSvcRequestResetWhy)
 REST_STUB(HcdSvcWhyStageLocked)
-REST_STUB(RdcuSvcAtomicAdd)
 REST_STUB(XhciCmdTimerOlder)
 REST_STUB(XhciLogAppendAddress)
 REST_STUB(XhciMaskInterrupts)

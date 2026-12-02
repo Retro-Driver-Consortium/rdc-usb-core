@@ -89,6 +89,130 @@ VOID HcdSvcWhyPlaceLocked(PXHCI_EXTENSION ext, ULONG slot,
     hcdSvcWhyPlaceLocked(XhciCoreFromExt(ext), slot, 0, place);
 }
 
+/* Context: deferred or work; controller lock held, first request. */
+static VOID hcdSvcCommitFailureLocked(PXHCI_EXTENSION ext)
+{
+    if ((ext->Flags & XHCI_EXT_FLAG_INITIALIZED) != 0) {
+        XhciMaskInterrupts(ext);
+    }
+    ext->ControllerFailed = 1;
+    XhciLogNoteLocked(ext, "ctrl.failed.here", ext->ResetControllerCalls);
+    ext->RecoveryRequested = 1;
+}
+
+/* Context: deferred or work; controller lock held. */
+static ULONG hcdSvcCommandClaimValidLocked(PXHCI_EXTENSION ext,
+                                          const XHCI_COMMAND_RESET *claim)
+{
+    PXHCI_CORE hc;
+    ULONG aborted;
+
+    if (!XhciCommandRecoveryOpenLocked(ext) ||
+        !XhciCommandKeyMatchesLocked(ext, &claim->Key)) {
+        return 0;
+    }
+    if (claim->Reason == XHCI_WHY_HEALTH ||
+        claim->Reason == XHCI_WHY_ENGINE_ABORT_STUCK) {
+        return ext->CommandState == XHCI_CMD_STATE_ABORTING;
+    }
+    hc = XhciCoreFromExt(ext);
+    aborted = XhciCmdAbortMatches(&hc->CmdAbort, claim->Key.PA,
+                                  claim->Key.Generation);
+    if (hc->CmdDonePA == claim->Key.PA) {
+        return 0;
+    }
+    if (claim->Reason == XHCI_WHY_CMD_KEPT) {
+        return aborted && XhciTolAbortKeepsReset(claim->Extra);
+    }
+    return claim->Reason == XHCI_WHY_CMD_NO_VERDICT &&
+           (!claim->Isolated || (!aborted && hc->CmdWaitLeave == 0));
+}
+
+/* Context: deferred or work; controller lock held. */
+static VOID hcdSvcCommitCommandLocked(PXHCI_EXTENSION ext, ULONG reason,
+                                      ULONG extra, const XHCI_RESET_REC *place)
+{
+    ext->ResetControllerCalls++;
+    if (reason == XHCI_WHY_HEALTH) {
+        ext->CommandAgeResets++;
+    } else if (reason == XHCI_WHY_ENGINE_ABORT_STUCK) {
+        ext->CommandResetRequests++;
+    }
+    hcdSvcCommitFailureLocked(ext);
+    hcdSvcRecordRecLocked(ext, reason, extra, place, 1);
+}
+
+/* Context: deferred or work; no lock held. The place and decision cross
+ * the handoff together. Notify the host only after releasing the lock. */
+ULONG HcdSvcRequestCommandReset(PXHCI_EXTENSION ext,
+                                 const XHCI_COMMAND_RESET *claim)
+{
+    PXHCI_CORE hc;
+    XHCI_LOCK_WORD oldIrql;
+
+    hc = XhciCoreFromExt(ext);
+    XhciControllerLockAcquire(ext, &oldIrql);
+    XHCI_COMMAND_TURN_BEGIN(ext);
+    if (!hcdSvcCommandClaimValidLocked(ext, claim)) {
+        XHCI_COMMAND_TURN_END(ext);
+        XhciControllerLockRelease(ext, oldIrql);
+        return 0;
+    }
+    if (claim->Reason == XHCI_WHY_HEALTH &&
+        XHCI_COMMAND_WAIT_WINDOW_ACTIVE(ext)) {
+        /* A waiter joined after nomination. Let age nominate again once
+         * that window expires if the ring still owes Ring Stopped. */
+        ext->CommandAgeEscalated = 0;
+        XHCI_COMMAND_TURN_END(ext);
+        XhciControllerLockRelease(ext, oldIrql);
+        return 0;
+    }
+    if (hc->Left.Owed != XHCI_LEFT_CLEAR &&
+        XhciTolWhyThread(claim->Reason)) {
+        if (!ext->CommandResetDeferred) {
+            ext->CommandResetDeferred = 1;
+            (VOID)XhciLeftDebtDefer(&hc->Left, claim->Reason, claim->Extra,
+                                    &claim->Place);
+            ext->Tol.Stats.ResetLeftSuppressed++;
+            if (ext->Tol.Stats.ResetLeftSuppressed <= XHCI_NOTE_ESCALATIONS) {
+                XhciLogNoteLocked(ext, "ctrl.reset.left",
+                                  (claim->Reason << 24) |
+                                  ((claim->Place.Slot & 0xFFUL) << 16) |
+                                  (claim->Extra & 0xFFUL));
+            }
+        }
+        XHCI_COMMAND_TURN_END(ext);
+        XhciControllerLockRelease(ext, oldIrql);
+        return 1;
+    }
+    hcdSvcCommitCommandLocked(ext, claim->Reason, claim->Extra, &claim->Place);
+    XHCI_COMMAND_TURN_END(ext);
+    XhciControllerLockRelease(ext, oldIrql);
+    HcdSvcReportFailed(hc->Host, claim->Reason, &claim->Place);
+    return 1;
+}
+
+/* Context: work; controller lock released. Settlement has taken a
+ * previously recorded obligation. It survives the original command's
+ * generation, but a competing recovery can still win the handoff. */
+VOID HcdSvcRequestSettledCommandReset(PXHCI_EXTENSION ext, ULONG reason,
+                                      ULONG extra, const XHCI_RESET_REC *place)
+{
+    XHCI_LOCK_WORD oldIrql;
+
+    XhciControllerLockAcquire(ext, &oldIrql);
+    XHCI_COMMAND_TURN_BEGIN(ext);
+    if (!XhciCommandRecoveryOpenLocked(ext)) {
+        XHCI_COMMAND_TURN_END(ext);
+        XhciControllerLockRelease(ext, oldIrql);
+        return;
+    }
+    hcdSvcCommitCommandLocked(ext, reason, extra, place);
+    XHCI_COMMAND_TURN_END(ext);
+    XhciControllerLockRelease(ext, oldIrql);
+    HcdSvcReportFailed(XhciCoreFromExt(ext)->Host, reason, place);
+}
+
 /*
  * What the miniport's ResetController callback did when usbport delivered
  * the request: mask the interrupt enables, mark the controller failed and
@@ -146,13 +270,8 @@ static VOID hcdSvcRequestReset(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
                    ext->ResetControllerCalls);
     XhciControllerLockAcquire(ext, &oldIrql);
     begins = ext->ControllerFailed ? 0UL : 1UL;
-    if (!ext->ControllerFailed) {
-        if ((ext->Flags & XHCI_EXT_FLAG_INITIALIZED) != 0) {
-            XhciMaskInterrupts(ext);
-        }
-        ext->ControllerFailed = 1;
-        XhciLogNoteLocked(ext, "ctrl.failed.here", ext->ResetControllerCalls);
-        ext->RecoveryRequested = 1;
+    if (begins) {
+        hcdSvcCommitFailureLocked(ext);
     }
     if (place == NULL) {
         hcdSvcWhyPlaceLocked(hc, slot, port, &read);

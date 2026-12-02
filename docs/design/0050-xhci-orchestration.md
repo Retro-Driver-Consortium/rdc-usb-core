@@ -724,6 +724,22 @@ Numbered from 1010, to 1015. Each decided, not by the maintainers' own choice bu
 - (a) `RdcuSvcEventWait` in slices of `HCD_WAIT_SLICE_MS` until its answer is not timed out, a cancelled answer ending it as signalled does (recommended: the wait as today on this host, which sets no cancel word; the contract's service, as section 4 has it for pair 4).
 - (b) `HcdWaitEvent` kept as an interim host call until pair 6..
 
+Changed after the decision (maintainers): a cancelled answer alone no
+longer ends the wait as a signalled answer does under option (a). Before
+the host releases PDOs, the detach waits for the worker to finish its
+detach walk or for the host to join the worker. The worker clears
+EnumDetachRequested under the controller lock after its last detach
+operation. The host contract in rdcuhost.h requires that while a worker
+exists, the host clear ThreadRunning only after joining it, under the
+controller lock. HcdEnumDetach reads both fields under the lock on a
+non-signalled slice. An unfinished cancelled slice yields for 1 ms
+outside the lock.
+The notification still satisfies the wait when signalled, and a host
+can give cancellation precedence as the contract specifies. Checking
+the state also covers a notification reset after the worker's exit
+signal. The host cases cover both completion markers with cancellation
+still set, and check the leave bit and delay while the walk is pending.
+
 **Question 1015: Where the moved code's last macros of the bus driver's header go.** Two macros of `src/hcd.h` the moved rest reads are in its host ranges: the left wait's route bits `HCD_LEAVE_*` (lines 1675-1695; `HcdEnumDetach` raises `HCD_LEAVE_DETACH`) and the test build's stage fault bit 20 `HCD_STAGE_QEMU_DRAINLATE` (4072; `hcdInvalidate`).
 - (a) Both into `xhci_enumctl.h`, which `rdcu_hcd.h` includes, the routes' block whole with its comment (recommended: the bits are `HcdEnumLeaveRaise`'s, the core's since pair 2).
 - (b) The core restates the two values under names of its own, checked equal by the host..

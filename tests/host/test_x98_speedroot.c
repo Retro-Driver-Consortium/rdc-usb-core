@@ -82,8 +82,15 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
     if (WriteCount < MAXW)
         Writes[WriteCount] = value;
     WriteCount++;
-    if ((value & XHCI_PORTSC_PRC) != 0)
-        Portsc &= ~XHCI_PORTSC_PRC;
+    Portsc &= ~(value & XHCI_PORTSC_CHANGE_MASK);
+    if ((value & XHCI_PORTSC_WPR) != 0) {
+        /* Persistent SS.Inactive after reset completion. */
+        Portsc |= XHCI_PORTSC_WRC;
+    }
+    if ((value & XHCI_PORTSC_PED) != 0) {
+        Portsc = (Portsc & ~XHCI_PORTSC_PLS_MASK) |
+                 (XHCI_PLS_DISABLED << XHCI_PORTSC_PLS_SHIFT);
+    }
     if ((value & XHCI_PORTSC_PR) != 0) {
         Portsc |= XHCI_PORTSC_PR;
         DrvReads = 2;
@@ -111,6 +118,14 @@ RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
     SleptMs += ms;
     return 0;
 }
+
+/* This fixture's sleeps always elapse. */
+void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
+}
+
 
 VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, XHCI_LOCK_WORD *oldIrql)
 {
@@ -204,9 +219,94 @@ static void E460(void)
           strcmp(NoteLabel[4], "enum.port.end") == 0,
           "failure cause and final outcome logged after the speed source");
 }
+/* Context: serialized work. These are the write-one bits of interest
+ * to the fake MMIO model. */
+ULONG XhciPortscWarmReset(ULONG portsc)
+{
+    (void)portsc;
+    return XHCI_PORTSC_WPR;
+}
+
+ULONG XhciPortscDisable(ULONG portsc)
+{
+    (void)portsc;
+    return XHCI_PORTSC_PED;
+}
+
+RDCU_U32 RdcuSvcClockMs(void)
+{
+    return SleptMs;
+}
+
+ULONG HcdTolNow(struct _HCD_CONTROLLER *host)
+{
+    (void)host;
+    return SleptMs / 100UL;
+}
+
+VOID XhciSuspRootSample(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc, ULONG changes)
+{
+    (void)hc;
+    (void)p;
+    (void)portsc;
+    (void)changes;
+}
+
+static void persistent_error(const char *name, ULONG fallback, ULONG companion,
+                             ULONG refresh)
+{
+    PHCD_PORT p;
+    ULONG i;
+    ULONG resets;
+    ULONG disables;
+    ULONG sent;
+
+    Case = name;
+    reset_fake();
+    CHECK(SpeedMap(&Core.Hc.PortMap, 0) == XHCI_CAPS_OK, "traced table parsed");
+    p = root_port();
+    Core.SsFlapFallback = fallback;
+    Core.Hc.PortMap.Companion[PORT - 1] = (UCHAR)companion;
+    Portsc = XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PLC |
+             (XHCI_PLS_INACTIVE << XHCI_PORTSC_PLS_SHIFT);
+    for (i = 0; i < 3; i++) {
+        hcdPortChanged(&Core, p);
+    }
+    CHECK(!p->Link.GaveUp && !Core.Holds[0].Used && p->Flap.Count == 3,
+          "three failed samples only spend the warm reset budget");
+    if (refresh) {
+        SleptMs = p->Flap.First * 100UL + 60000UL;
+    }
+    hcdPortChanged(&Core, p);
+    sent = fallback && companion != XHCI_PORT_NO_COMPANION;
+    CHECK(p->Link.GaveUp && Core.Holds[0].Used == sent,
+          "the first GIVE_UP immediately takes the eligible fallback hold");
+    if (refresh) {
+        CHECK(p->Flap.Count == 1 && p->Flap.First == SleptMs / 100UL,
+              "the refreshed flap window still sends on GIVE_UP");
+    }
+    hcdPortChanged(&Core, p);
+    resets = 0;
+    disables = 0;
+    for (i = 0; i < WriteCount && i < MAXW; i++) {
+        resets += (Writes[i] & XHCI_PORTSC_WPR) != 0;
+        disables += (Writes[i] & XHCI_PORTSC_PED) != 0;
+    }
+    CHECK(resets == 3 && Core.Counters.SsWarmResets == 3, "exactly three warm resets");
+    CHECK(disables == sent, "only a paired port with fallback enabled writes PED once");
+    CHECK(Core.Counters.SsLinksGivenUp == (sent ? 0UL : 1UL), "give-up only without fallback");
+    CHECK(Core.Holds[0].Used == sent && (!sent || Core.Holds[0].Hold.Kind == XHCI_HOLD_FLAP),
+          "fallback owns a flap hold");
+    CHECK(!Resets && !LockDepth && !LockFaults, "no controller recovery and balanced lock");
+}
+
 int main(void)
 {
     E460();
+    persistent_error("fallback enabled with companion", 1, 1, 0);
+    persistent_error("consecutive budget beats window refresh", 1, 1, 1);
+    persistent_error("fallback disabled", 0, 1, 0);
+    persistent_error("fallback enabled without companion", 1, XHCI_PORT_NO_COMPANION, 0);
     CHECK(RestStrayCalls == 0, "no unmodelled dependency");
     if (RestStrayCalls) printf("stray %lu last %s\n", RestStrayCalls, RestStrayLast);
     printf("test_x98_speedroot: %d checks, %d failures\n", Checks, Fails);

@@ -385,7 +385,6 @@ static void test_drop(void)
 
 int main(void)
 {
-    (void)fake_timers_of;       /* the fake's time-outs, not used here */
     (void)fake_run_ms;
     test_split();
     test_first_fit();

@@ -158,12 +158,13 @@ ULONG XhciXferCodeInfo(ULONG completionCode, PXHCI_XFER_CODE info)
 
     /*
      * TRB Error is this driver's own fault - the controller read a TRB it could
-     * not act on - and Invalid Stream ID is a condition with no USB-level
-     * equivalent (it means the controller and the driver disagree about the
-     * endpoint's streams, which the driver does open for UAS, xhci_stream.c).
-     * Both are "the host controller layer failed", which is what
-     * INTERNAL_HC_ERROR says, and neither is fatal: TRB Error puts the endpoint
-     * in Error and `xhciEpRecoveryNeeded` repositions it.
+     * not act on - and Invalid Stream ID means the controller and the driver
+     * disagree about the endpoint's streams. Invalid Stream Type means the
+     * controller detected an invalid Stream Context Type (Table 6-90,
+     * section 4.12.2.1). All three report INTERNAL_HC_ERROR. TRB Error puts
+     * the endpoint in Error and `xhciEpRecoveryNeeded` repositions it.
+     * Decoding both stream errors lets an event outside the queued TDs
+     * reach the endpoint drain.
      *
      * **Incompatible Device and Undefined Error are not in this arm, because
      * both of them carry an instruction it would drop.** They are still
@@ -172,6 +173,7 @@ ULONG XhciXferCodeInfo(ULONG completionCode, PXHCI_XFER_CODE info)
      */
     case XHCI_CC_TRB_ERROR:
     case XHCI_CC_INVALID_STREAM_ID:
+    case XHCI_CC_INVALID_STREAM_TYPE:
         xhciXferCodeSet(info, XHCI_XFER_CC_ERROR,
                         XHCI_USBD_STATUS_INTERNAL_HC_ERROR, 1, 0);
         return XHCI_XFER_OK;
@@ -2580,10 +2582,18 @@ ULONG XhciXferEvent(PXHCI_TRANSFER_QUEUE queue,
          * while the ring disagrees, and two overlapping rules is how the next
          * shape gets missed.
          */
-        if (completion.NeedsRecovery) {
-            result->NeedsRecovery = 1;
-            queue->Recoveries++;
-        }
+    }
+
+    /*
+     * Invalid Stream Type halts the endpoint (xHCI 4.12.2.1).
+     * Its event has no valid TD pointer (4.17.4, 4.11.3.1), so
+     * the ring classifier refuses it. If the pointer matched a TD
+     * anyway, the explicit dequeue placement below is expected recovery.
+     */
+    if ((haveCompletion && completion.NeedsRecovery) ||
+        completionCode == XHCI_CC_INVALID_STREAM_TYPE) {
+        result->NeedsRecovery = 1;
+        queue->Recoveries++;
     }
 
     /*

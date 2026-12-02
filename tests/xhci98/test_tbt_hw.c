@@ -17,6 +17,7 @@
 #include <string.h>
 #include "tbt_hw.h"
 #include "cm_vals.h"
+#define TBT_FAKE_PCI_CONFIG
 #include "tbt_fake.h"
 #include "test_harness.h"
 

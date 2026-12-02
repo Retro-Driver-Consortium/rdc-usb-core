@@ -16,6 +16,9 @@
 #include "xhci_core.h"
 #include "xhci_hub.h"
 
+/* Context: any. Decode a link still resetting or training. */
+ULONG HcdSsHubTraining(ULONG status);
+
 /* The SuperSpeed half of a USB 3 hub. Context: work, the controller's
  * thread. */
 ULONG HcdSsHubConfigure(PXHCI_CORE hc, PHCD_HUB hub);

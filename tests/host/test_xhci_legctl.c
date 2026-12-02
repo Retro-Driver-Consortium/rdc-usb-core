@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "xhci.h"
+#define XHCI_TEST_CHECK_ONLY
 #include "test_harness.h"
 
 #define UNREFERENCED_PARAMETER(p) ((void)(p))

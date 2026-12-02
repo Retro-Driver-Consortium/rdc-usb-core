@@ -638,6 +638,7 @@ static VOID xhciCtlContain(PXHCI_CORE hc)
 
 /* ---- The pre-pass ------------------------------------------------------- */
 
+/* Context: work; controller lock released on entry. */
 VOID XhciCtlPrePass(PXHCI_CORE hc)
 {
     PXHCI_EXTENSION ext;
@@ -880,7 +881,7 @@ ULONG XhciCtlHoldDevice(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 static VOID xhciCtlTimersShut(PXHCI_CORE hc, ULONG mask)
 {
     while (XhciTimersShut(&hc->Timers, mask) != 0) {
-        HcdSvcWaitMs(&hc->Hc, 1);
+        HcdIoWaitTick(hc->Host);
     }
 }
 
@@ -1006,10 +1007,15 @@ VOID HcdCtlPollOpen(PXHCI_CORE hc)
     }
 }
 
+/* Context: deferred or work; no controller or timer lock held. */
 VOID XhciCtlClose(PXHCI_CORE hc)
 {
-    XhciTimersClose(&hc->Timers);
+    XHCI_LOCK_WORD oldIrql;
+
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     (VOID)RdcuSvcAtomicXchg((volatile RDCU_U32 *)&hc->CtlClosed, 1);
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    XhciTimersClose(&hc->Timers);
 }
 
 /* Context: work, no contract lock held. The host has drained its maps. */
@@ -1121,6 +1127,9 @@ RDCU_STATUS XhciCtlStart(PXHCI_CORE hc, PUSBPORT_RESOURCES res)
         return xhciCtlStartFail(hc, 0, status);
     }
 
+#if defined(XHCI_FLAVOUR_QEMU)
+    XhciTimerMuteWatchdog(&hc->Timers, 0);
+#endif
     XhciCommandInit(ext);
     mp = XhciInitController(ext, res);
     if (mp != MP_STATUS_SUCCESS) {

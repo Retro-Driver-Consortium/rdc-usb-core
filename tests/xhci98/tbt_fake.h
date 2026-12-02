@@ -161,6 +161,7 @@ static FILE *fakeTraceOut(void)
     return g_fakeTraceFp;
 }
 
+#ifdef TBT_FAKE_TRACE_MARKS
 static void fakeTraceMark(const char *name)
 {
     if (fakeTraceOut() != NULL) {
@@ -180,6 +181,8 @@ static void fakeTraceMark(const char *name)
         }
     }
 }
+
+#endif
 
 /* Spec 6.4.2.2 Table 6-1, written separately from the driver's. */
 static unsigned long fakeCrc(const unsigned char *p, unsigned long n)
@@ -284,6 +287,7 @@ static void fakeQueue(unsigned long pdf, const unsigned long *dw,
     fr->Len = 4 * words + 4;
 }
 
+#ifdef TBT_FAKE_RAW_QUEUE
 /* Queue raw bytes with an arbitrary reported length (malformed cases). */
 static void fakeQueueRaw(unsigned long pdf, unsigned long len,
                          unsigned long flags)
@@ -300,6 +304,8 @@ static void fakeQueueRaw(unsigned long pdf, unsigned long len,
     fr->Flags = flags | FAKE_FLAG_RAW_LEN;
     fr->Len = len;
 }
+
+#endif
 
 /* Spec 12.4.2.2: a packet takes the descriptor at the Producer Index if one
  * is available (PI != CI), else it is discarded. */
@@ -549,6 +555,7 @@ static void fakeSleep(PVOID ctx, ULONG ms)
     fakePump();
 }
 
+#ifndef TBT_FAKE_DIRECT_IO
 static ULONG fakeNowMs(PVOID ctx)
 {
     (void)ctx;
@@ -577,6 +584,8 @@ static const TBT_HOST g_fakeHost = {
     fakeClockUs, 0
 };
 
+#endif
+
 /* An Alpine Ridge at rest (ICM-PROTOCOL.md 2.1 [obs]). */
 static void fakeReset(void)
 {
@@ -592,6 +601,7 @@ static void fakeReset(void)
     g_fake.TxConsume = 1;
 }
 
+#ifdef TBT_FAKE_PCI_CONFIG
 /* The NHI's configuration space (VS_CAP_* live at 0xC8..0xFC). */
 static ULONG fakeCfgRead(PVOID ctx, ULONG off)
 {
@@ -629,5 +639,7 @@ static void fakeCfgWrite(PVOID ctx, ULONG off, ULONG v)
         g_fake.Cfg[off / 4] = v;
     }
 }
+
+#endif
 
 #endif /* TBT_FAKE_H */

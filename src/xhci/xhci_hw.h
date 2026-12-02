@@ -434,25 +434,10 @@ ULONG XhciFrameIdNow(PXHCI_EXTENSION ext, ULONG *frameId);
 VOID XhciFrameSample(PXHCI_EXTENSION ext);
 
 /*
- * Advance the health poll's own millisecond clock, XHCI_EXTENSION.PollClockMs,
- * from MFINDEX. Called once per health poll, and it is the only writer.
- *
- * **This is the clock every age and stall threshold in this driver is measured
- * on**, and it exists because the poll counts those thresholds used to be
- * expressed in are a measure of somebody else's timer rather than of time: the
- * E460 polls this miniport at 36-80 ms, so a 64-poll budget sized to be 32 s
- * was 2.3-5.1 s - at or under the 5 s watchdog it was meant to sit far
- * behind.
- *
- * **A second entry point rather than an output of XhciFrameSample**, which is
- * next to it in the poll and reads the same register. The two axes answer
- * different questions and must not share an admission gate: the published frame
- * axis refuses while it is unsynced or non-congruent, because a Frame ID taken
- * from an axis in that state names the wrong frame - but a watchdog clock that
- * stopped whenever an isochronous Frame ID became unclaimable would be a
- * watchdog that stops for reasons that have nothing to do with it.
- *
- * IRQL: DISPATCH_LEVEL, controller lock held.
+ * Advance the logical poll clock from MFINDEX in the health poll and
+ * tolerance tick. It has its own admission, separate from frame-axis
+ * reconstruction. An unreadable sample drops synchronization.
+ * Context: work or deferred; controller lock held.
  */
 VOID XhciPollClockAdvance(PXHCI_EXTENSION ext);
 
@@ -1153,6 +1138,39 @@ ULONG XhciCommandTimeoutSet(PXHCI_EXTENSION ext, ULONG milliseconds);
 ULONG XhciCommandTimeoutMs(PXHCI_EXTENSION ext);
 ULONG XhciCommandAgeMs(PXHCI_EXTENSION ext);
 
+#define XHCI_ABORT_WATCHDOG 1UL
+#define XHCI_ABORT_AGE      2UL
+#define XHCI_ABORT_WAITER   3UL
+#define XHCI_ABORT_EVENT    4UL
+
+#define HCD_COMMAND_ABORT_WINDOW_MS \
+    ((XHCI_COMMAND_ABORT_WAITS + 1UL) * XHCI_COMMAND_ABORT_MS)
+
+/* Context: deferred or work; controller lock held. */
+#define XHCI_COMMAND_WAIT_WINDOW_ACTIVE(ext) \
+    (((ext)->CommandAbortOrigin == XHCI_ABORT_WAITER || \
+      (ext)->CommandWaitWindow) && \
+     (LONG)(RdcuSvcClockMs() - (ext)->CommandAbortAt) < \
+         (LONG)HCD_COMMAND_ABORT_WINDOW_MS)
+
+/* Context: deferred or work; controller lock held. Count a turn before
+ * checking CommandHalted. The host halt sets it before draining turns
+ * without the lock, so even a paused work thread cannot block the halt. */
+#define XHCI_COMMAND_TURN_BEGIN(ext) \
+    ((VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&(ext)->CommandUsers, 1))
+#define XHCI_COMMAND_TURN_END(ext) \
+    ((VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&(ext)->CommandUsers, -1))
+
+/* Context: deferred or work; controller lock held. */
+ULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext);
+ULONG XhciCommandKeyMatchesLocked(PXHCI_EXTENSION ext,
+                                  const XHCI_COMMAND_KEY *key);
+ULONG xhciCommandAbortRungLocked(PXHCI_EXTENSION ext,
+                                const XHCI_COMMAND_KEY *key, ULONG origin);
+
+/* Context: deferred; no lock held. */
+VOID XhciCommandAgeTick(PXHCI_EXTENSION ext);
+
 /*
  * The same detector one layer up: how long a *device* command could survive
  * before the miniport's slot layer (xhci_slot.c, since removed) concluded
@@ -1283,6 +1301,7 @@ typedef struct _XHCI_COMMAND_TIMEOUT {
     ULONG Generation;
     ULONG Phase;
     ULONG Attempt;      /* abort intervals already waited                   */
+    ULONG PA;
 } XHCI_COMMAND_TIMEOUT, *PXHCI_COMMAND_TIMEOUT;
 
 /*
@@ -1495,20 +1514,17 @@ ULONG XhciAsyncTimerAvailable(VOID);
 #define XHCI_ARM_DEFER      1UL
 
 /* What XhciAsyncTimerArm did. */
-#define XHCI_ARM_MADE       0UL   /* a timer is scheduled                    */
+#define XHCI_ARM_MADE       0UL   /* armed or intentionally muted in QEMU */
 #define XHCI_ARM_OWED       1UL   /* DEFER on the 300 tier: the caller latches */
 #define XHCI_ARM_REFUSED    2UL   /* no service, or Ex answered an error     */
 #define XHCI_ARM_STALE      3UL   /* older than the arm pending: nothing owed */
 #include "xhci_timers.h"
 
 /*
- * The one place a timer is armed. `context` is copied by usbport, so a stack
- * local is correct. On the 300 tier a nonzero NTSTATUS from Ex - its pool
- * allocation failing - is REFUSED and counted in `AsyncArmsRefused`, which the
- * legacy service could never report; on the 200 tier the legacy service's
- * answer still means nothing and is discarded.
- *
- * IRQL: <= DISPATCH_LEVEL. Call with the controller lock **released**.
+ * Arm the watchdog and publish its rung for a real arm. The timer table
+ * copies the context. A QEMU mute also returns MADE, without arming or
+ * publishing a rung. Refusals are counted in AsyncArmsRefused.
+ * Context: deferred or work; controller and timer locks released.
  */
 ULONG XhciAsyncTimerArm(PXHCI_EXTENSION ext,
                         ULONG mode,

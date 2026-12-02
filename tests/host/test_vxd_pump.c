@@ -11,6 +11,7 @@
    rdcv_pump_until on its request and on its time-out, with the longest length, and
    with admission closed while it runs; the pump before rdcv_arm and after
    rdcv_stop. Exit 0 when every check holds. */
+#define VXD_FAKE_COUNT_TIMERS
 #include "vxdfake/all.h"
 
 static u32 t_passes, t_sleep;

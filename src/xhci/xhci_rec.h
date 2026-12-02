@@ -623,8 +623,7 @@ typedef struct _HCD_USB_DEVICE {
      * BotConfigured: a select has been served since the enumeration.
      * BotLatch: set by the keep's decision, cleared by any admission of a
      * function request; BotKeeping: a Bulk-Only keep in progress, its
-     * decision's copy of the class driver's capacity answer in
-     * BotRecorded. BotXfer: the medium check's own transfer (no request),
+     * identity read on the live slot for this sleep. BotXfer: the medium check's own transfer (no request),
      * armed and done under the controller lock. */
     XHCI_BOT Bot;
     ULONG BotShape;
@@ -633,7 +632,15 @@ typedef struct _HCD_USB_DEVICE {
     ULONG BotConfigured;
     ULONG BotLatch;
     ULONG BotKeeping;
-    XHCI_BOT_CAP BotRecorded;
+    XHCI_BOT_ID BotRecorded;
+    ULONG BotCaptureGen;
+    ULONG BotCaptureConnect;
+    ULONG BotCaptureWhy;
+    ULONG BotFenced;
+    ULONG BotCapturePaused;
+    ULONG BotCapturing;
+    ULONG BotProbeFault;
+    ULONG ResumePortFence;
     XHCI_TRANSFER BotXfer;
     ULONG BotXferArmed;
     ULONG BotXferDone;
@@ -651,6 +658,7 @@ typedef struct _HCD_USB_DEVICE {
      * PDO: HCD_SERIAL_*, and SerialId non-empty only when HCD_SERIAL_OK. */
     ULONG SerialState;
     char SerialId[XHCI_SERIAL_ID_BYTES];
+    ULONG SerialLang;            /* language that returned the serial */
     /* The transfer path. Refs counts the requests that hold the record,
      * taken under PdoListLock while the PDO still names it; Gone, under
      * the controller lock, refuses new submissions once the thread has

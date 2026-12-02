@@ -130,6 +130,7 @@
 #define HcdCtlStartSettings XoffCtlStartSettings
 #define HcdCtlMsg4Barred xadaptOffMsg4Barred
 #define HcdCtlMsg4Lost xadaptOffMsg4Lost
+#define HcdSuspDelay xadaptOffSuspDelay
 #ifdef XHCI_ADAPT_OFF_SRC
 #include XHCI_ADAPT_OFF_SRC
 #else
@@ -138,6 +139,21 @@
 #undef HcdCtlStartSettings
 #undef HcdCtlMsg4Barred
 #undef HcdCtlMsg4Lost
+#undef HcdSuspDelay
+
+static ULONG SuspDelays;
+static ULONG SuspDelayMs;
+
+void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
+{
+    if (host->Cancel == RDCU_CANCEL_NONE) {
+        xadaptOffSuspDelay(host, ms);
+        return;
+    }
+    SuspDelays++;
+    SuspDelayMs += ms;
+    RdcuSvcStall(ms * 1000);
+}
 
 static ULONG TestHostPart;
 static ULONG SettingsRootBefore;
@@ -841,6 +857,7 @@ static void testRefused(void)
  * the word when the hold began, and LatchOutside counts a rise found at an
  * acquire, made with no hold, or a hold in which one rose without the
  * other. */
+static ULONG ControllerLockCalls;
 static ULONG LatchAtAcquire;
 static ULONG LatchSetInHold;
 static ULONG LatchOutside;
@@ -858,6 +875,7 @@ VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, XHCI_LOCK_WORD *oldIrql)
 {
     PXHCI_CORE core = XhciCoreFromExt(ext);
 
+    ControllerLockCalls++;
     core->CtlLockToken = RdcuSvcCtlLock((RDCU_HOST *)core->Host);
     *oldIrql = 0;
     if ((latchWord(core) & ~LatchSeen) != 0) {
@@ -1908,13 +1926,19 @@ static void abortRequests(void)
     ReqFromHook = (int)RdcuXferCancelRequest(BulkH);
 }
 
-#define WAIT_DRAIN      1   /* the reset's drain after a few ms */
 #define WAIT_CANCEL     2   /* the cancel word set */
 #define WAIT_HOLD       3   /* an unproven halt's hold of the records */
 #define WAIT_RUN_GATE   4   /* the gate's holder runs its pass */
 #define WAIT_LEAVE_GATE 5   /* the gate's holder lets it go, nothing to run */
 #define WAIT_PASS_OUT   6   /* record 0067: the pass in leaves */
 #define WAIT_TELL_DONE  7   /* record 0067: the notice running ends */
+#define WAIT_LIMIT      8   /* nothing ends the set: the cancel word given
+                               after WAIT_LIMIT_MS modelled ms, so a wait
+                               with no other end still returns */
+
+/* 1000 of the work form's 10 ms slices: far past any wait that has an
+ * end of its own, and the bound that keeps the suite from hanging. */
+#define WAIT_LIMIT_MS   10000
 
 static int TellBefore;      /* notices made before the wait let go */
 
@@ -1925,9 +1949,9 @@ static void waitHook(RDCU_HOST *host, void *context)
 
     (void)context;
     WaitTicks++;
-    if (WaitWhat == WAIT_DRAIN && WaitTicks == 3) {
-        HcdIoDrainPipe(Core, Bulk, HCD_USBD_DEVICE_GONE);
-    } else if (WaitWhat == WAIT_CANCEL && WaitTicks == 3) {
+    if (WaitWhat == WAIT_CANCEL && WaitTicks == 3) {
+        host->Cancel = RDCU_CANCEL_STOPPING;
+    } else if (WaitWhat == WAIT_LIMIT && WaitTicks >= WAIT_LIMIT_MS) {
         host->Cancel = RDCU_CANCEL_STOPPING;
     } else if (WaitWhat == WAIT_HOLD && WaitTicks == 2) {
         XhciControllerLockAcquire(&Core->Hc, &w);
@@ -2122,9 +2146,16 @@ static void testCancel(void)
     AbortHook = abortSubmits;
     HostA.WaitHook = waitHook;
     WaitTicks = 0;
-    WaitWhat = WAIT_DRAIN;
-    CHECK(RdcuXferCancel(BulkH) == RDCU_OK, "the cancel ends");
+    WaitWhat = WAIT_LIMIT;
+    CHECK(RdcuXferCancel(BulkH) == RDCU_E_IO,
+          "the cancel reports the hardware failure");
+    CHECK(WaitTicks == 0, "the cancel never waited for the drain");
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    WaitWhat = 0;
     CHECK(Bulk->Paused != 0, "the pipe left paused, as the abort leaves it");
+    CHECK(a.Calls == 0, "the marked transfer still the core's");
+    HcdIoDrainPipe(Core, Bulk, HCD_USBD_DEVICE_GONE);
+    deferred();
     CHECK(a.Calls == 1 && a.Status == RDCU_E_GONE,
           "the marked transfer ended by the reset's drain");
     CHECK(Late.Calls == 1 && Published == 1,
@@ -2233,6 +2264,95 @@ static void testCancel(void)
     CHECK(HostA.KeptCount == 1 && HostA.KeptXfer[0] == &a.X && a.Calls == 0,
           "told kept, the owner's transfer, never completed");
     HostA.WaitHook = (FH_WAIT_HOOK)0;
+    unrig();
+    caseEnd();
+
+    /* A failed Stop Endpoint inside ABORT_PIPE (xhci_cfgctl.c's
+       cfgStopBounded: an endpoint left Running). The abort leaves the pipe
+       paused and asks the device cycle or the controller's recovery whose
+       drain ends what it marked; both run later on the controller's own
+       thread, the one the work form runs on (cfgDispatch). xHCI98 answered
+       the abort at once with the internal error (hcd_cfg.c 5186-5193,
+       7738, 7758). Here nothing ends the marked transfer: the wait is
+       bounded by the cancel word after WAIT_LIMIT_MS, and the check is
+       that the work form returned the failure before that, not waiting on
+       the recovery. */
+    caseStart("s1_abort_failed_stop_bounded: a failed Stop does not wait "
+              "on recovery");
+    rig();
+    ownInit(&a, BulkH, 512);
+    CHECK(submit(&a) == RDCU_OK, "accepted");
+    AbortMode = ABORT_FAIL;
+    HostA.WaitHook = waitHook;
+    WaitTicks = 0;
+    WaitWhat = WAIT_LIMIT;
+    {
+        RDCU_STATUS st;
+
+        st = RdcuXferCancel(BulkH);
+        CHECK(Aborts == 1, "one hardware part, which failed");
+        CHECK(st == RDCU_E_IO, "the hardware failure reaches the caller");
+        CHECK(WaitTicks == 0 && a.Calls == 0 && listed(Bulk) == 1,
+              "the transfer stays outstanding without a wait");
+    }
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    WaitWhat = 0;
+    CHECK(Bulk->Paused != 0, "the pipe left paused, as the abort leaves it");
+    /* The recovery's drain, as the controller thread would run it. */
+    HcdIoDrainPipe(Core, Bulk, HCD_USBD_DEVICE_GONE);
+    deferred();
+    CHECK(a.Calls == 1 && listed(Bulk) == 0,
+          "the marked transfer ended once, by the recovery's drain");
+    HostA.WaitHook = (FH_WAIT_HOOK)0;
+    unrig();
+    caseEnd();
+
+    caseStart("s1_abort_failed_stop_empty_set: a failed Stop with nothing "
+              "marked is not reported as success");
+    rig();
+    AbortMode = ABORT_FAIL;
+    HostA.WaitHook = waitHook;
+    WaitTicks = 0;
+    WaitWhat = WAIT_LIMIT;
+    {
+        RDCU_STATUS st;
+
+        st = RdcuXferCancel(BulkH);
+        CHECK(Aborts == 1, "one hardware part, which failed");
+        CHECK(st == RDCU_E_IO, "the empty abort reports the failure");
+    }
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    WaitWhat = 0;
+    HostA.WaitHook = (FH_WAIT_HOOK)0;
+    unrig();
+    caseEnd();
+
+    caseStart("s1_abort_failed_stop_twice: retry while still paused");
+    rig();
+    ownInit(&a, BulkH, 512);
+    CHECK(submit(&a) == RDCU_OK, "accepted");
+    AbortMode = ABORT_FAIL;
+    HostA.WaitHook = waitHook;
+    WaitWhat = WAIT_LIMIT;
+    WaitTicks = 0;
+    CHECK(RdcuXferCancel(BulkH) == RDCU_E_IO, "first abort fails");
+    CHECK(Aborts == 1 && Bulk->Paused == 1 && a.Calls == 0,
+          "one pause held and the transfer still pending");
+
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    WaitTicks = 0;
+    CHECK(RdcuXferCancel(BulkH) == RDCU_E_IO, "the second Stop also fails");
+    CHECK(Aborts == 2 && Bulk->Paused == 2, "the second abort takes a pause");
+    CHECK(WaitTicks == 0 && a.Calls == 0 && listed(Bulk) == 1,
+          "the second abort leaves the transfer outstanding without a wait");
+
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    WaitWhat = 0;
+    HostA.WaitHook = (FH_WAIT_HOOK)0;
+    HcdIoDrainPipe(Core, Bulk, HCD_USBD_DEVICE_GONE);
+    deferred();
+    CHECK(a.Calls == 1 && a.Status == RDCU_E_GONE && listed(Bulk) == 0,
+          "the recovery drain ends the transfer once");
     unrig();
     caseEnd();
 }
@@ -2778,6 +2898,30 @@ static void stageCancel(PXHCI_CORE hc)
     CHECK(StageCancelled->Calls == 0, "the cancel leaves delivery to the gate");
 }
 
+static void testOffDelay(void)
+{
+    RDCU_U32 start;
+
+    caseStart("standalone work delay survives cancellation");
+    start = RdcuSvcClockMs();
+    xadaptOffSuspDelay(&HostA, 3);
+    CHECK(RdcuSvcClockMs() - start == 3 && HostA.Sleeps == 1,
+          "an ordinary wait uses the contract sleep");
+
+    HostA.Cancel = RDCU_CANCEL_STOPPING;
+    start = RdcuSvcClockMs();
+    xadaptOffSuspDelay(&HostA, 1);
+    CHECK(RdcuSvcClockMs() - start == 1,
+          "a cancelled work tick still takes one millisecond");
+
+    HostA.Cancel = RDCU_CANCEL_GONE;
+    start = RdcuSvcClockMs();
+    xadaptOffSuspDelay(&HostA, 10);
+    CHECK(RdcuSvcClockMs() - start == 10,
+          "a cancelled hub poll still takes ten milliseconds");
+    caseEnd();
+}
+
 static void testSerializedStageCancel(void)
 {
     OWN transfer;
@@ -2800,6 +2944,7 @@ static void testSerializedStageCancel(void)
           "the same deferred gate delivers the cancellation once");
     Bulk->Host->Gate = 0;
     deferred();
+    CHECK(!Obj->InDeferredDrain, "the later entry clears the drain mark");
     CHECK(transfer.Calls == 1, "a later entry cannot deliver the cancel again");
     unrig();
     caseEnd();
@@ -3060,6 +3205,41 @@ static void testCancelDuringTell(int all)
     }
     Bulk->Host->Gate = 0;
     unrigKept(1);
+    caseEnd();
+}
+
+static void releaseCancelledKeptGate(RDCU_HOST *host, void *context)
+{
+    (void)context;
+    /* Release after the third blocked gate check even on the old adapter. */
+    if (host->Sleeps < 2) {
+        FhCtlUnlockHook = releaseCancelledKeptGate;
+        return;
+    }
+    Obj->Passes = 0;
+    Obj->GateRunning = 0;
+}
+
+static void testCancelledKeptEnd(int atOnce)
+{
+    caseStart(atOnce ? "cancelled kept end waits for a pass"
+                     : "cancelled kept end waits for the serialized gate");
+    rig();
+    Obj->AtOnce = atOnce;
+    Obj->Passes = atOnce;
+    Obj->GateRunning = !atOnce;
+    HostA.Cancel = RDCU_CANCEL_STOPPING;
+    HostA.Sleeps = 0;
+    SuspDelays = 0;
+    SuspDelayMs = 0;
+    FhCtlUnlockHook = releaseCancelledKeptGate;
+    HcdCtlKeptEnd((struct _HCD_CONTROLLER *)(PVOID)&HostA);
+    CHECK(HostA.Sleeps == 3 && HostA.KeptDoneCount == 1,
+          "the held gate is retried three times and the kept end runs once");
+    CHECK(SuspDelays == 3 && SuspDelayMs == 3,
+          "every cancelled retry makes one real 1 ms delay");
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    unrig();
     caseEnd();
 }
 
@@ -4479,6 +4659,40 @@ static void testPower(void)
     powerEnd(ctl);
     caseEnd();
 
+    caseStart("successful restore with a root-port connect change");
+    {
+        static HCD_USB_DEVICE ports[2];
+        ctl = powerStart(RDCU_IRQ_LINE);
+        core = RdcuXhciCore(ctl);
+        memset(ports, 0, sizeof(ports));
+        core->Hc.PortMap.PortCount = 2;
+        core->Ports[0].PortId = 1;
+        core->Ports[1].PortId = 2;
+        core->Ports[0].Device = &ports[0];
+        core->Ports[1].Device = &ports[1];
+        CHECK(RdcuCtlSuspend(ctl) == RDCU_OK, "suspended");
+        ports[1].BotFenced = ports[1].BotLatch = ports[1].BotCapturePaused = 1;
+        ports[1].BotRecorded.Source = XHCI_BOT_ID_USB;
+        ports[1].Ep0Pipe.Paused = 1;
+        InitializeListHead(&ports[1].Ep0Pipe.Held);
+        LifeResumeRestore = LifeResumeCsc = 1;
+        CHECK(RdcuCtlResume(ctl) == RDCU_OK && core->ResumeKeepPending &&
+              !core->ResumeSlotsInvalidated, "CSC schedules the local pass");
+        CHECK(core->ResumePortReady && !core->ResumeKeepReady,
+              "a local CSC pass never arms the HCRST keep pass");
+        CHECK(core->Ports[0].ResumeDevice == &ports[0] &&
+              ports[0].ResumePortFence && ports[0].Ep0Pipe.Paused == 1 &&
+              !core->Ports[1].ResumeDevice && !ports[1].ResumePortFence,
+              "only the changed port enters the pass");
+        CHECK(!ports[1].BotFenced && !ports[1].BotLatch &&
+              !ports[1].BotCapturePaused && !ports[1].BotRecorded.Source &&
+              !ports[1].Ep0Pipe.Paused && core->Ports[1].Device == &ports[1],
+              "the unchanged port finishes capture and unpauses on restore");
+        core->Ports[0].Device = core->Ports[1].Device = NULL;
+        powerEnd(ctl);
+    }
+    caseEnd();
+
     caseStart("step 3, second part: a reinitializing resume, a failed one");
     ctl = powerStart(RDCU_IRQ_LINE);
     obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
@@ -4583,13 +4797,16 @@ static void testPower(void)
     ctl = powerStart(RDCU_IRQ_LINE);
     obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
     LifeCmdWrites = 0;
+    v = ControllerLockCalls;
     CHECK(RdcuCtlHalt(ctl) == RDCU_TRUE, "the halt seen");
+    CHECK(ControllerLockCalls == v, "halt takes no controller lock");
     CHECK(LifeCmdWrites == 1 && (LifeCmdLast & XHCI_USBCMD_RS) == 0 &&
               (LifeCmdLast & XHCI_USBCMD_INTE) != 0 &&
               (LifeCmdLast & 0x00010000UL) != 0 &&
               (LifeCmdLast & XHCI_USBCMD_HCRST) == 0,
           "one write: Run/Stop cleared, the other bits kept, no reset");
-    CHECK(LifeCmdHeld == 0, "no lock of the contract's taken");
+    CHECK(LifeCmdHeld == 0, "the halt write stays outside the lock");
+    CHECK(LifeCmdHalted == 1, "command admission closes before the R/S write");
     CHECK(HostA.DmaKept == 0, "nothing kept");
     LifeUsbCmd = XHCI_USBCMD_RS;
     LifeUsbSts = 0;
@@ -4607,6 +4824,22 @@ static void testPower(void)
           "all ones: nothing written, not seen");
     LifeAllOnes = 0;
     LifeHaltOnClear = 1;
+    powerEnd(ctl);
+    caseEnd();
+
+    caseStart("host halt with a held command turn");
+    ctl = powerStart(RDCU_IRQ_LINE);
+    obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
+    obj->Core->Hc.CommandUsers = 1;
+    LifeCmdWrites = 0;
+    v = ControllerLockCalls;
+    FhSetClock(100);
+    CHECK(RdcuCtlHalt(ctl) == RDCU_FALSE, "a held command leaves halt unproven");
+    CHECK(ControllerLockCalls == v && LifeCmdWrites == 0,
+          "held command cannot make halt lock or touch USBCMD");
+    CHECK(obj->Core->Hc.CommandHalted && HostA.DmaKept == 1 &&
+          RdcuSvcClockMs() == 101, "halt closes admission, stalls one millisecond and keeps DMA");
+    obj->Core->Hc.CommandUsers = 0;
     powerEnd(ctl);
     caseEnd();
 
@@ -5158,17 +5391,36 @@ static void testPowerNames(void)
 static ULONG FakeFrame;
 static ULONG FakeUframe;
 static ULONG FakeFrameReads;
+static ULONG FakeFrameAdvance;
 
 ULONG XhciFrameRead(PXHCI_EXTENSION ext, PULONG microframe)
 {
+    ULONG frame = FakeFrame;
+
     (VOID)ext;
+    FakeFrame += FakeFrameAdvance;
     CHECK(FhContext() == FH_CTX_WORK || FhContext() == FH_CTX_DEFERRED,
           "the frame read in deferred or work context");
     FakeFrameReads++;
     if (microframe != NULL) {
         *microframe = FakeUframe;
     }
-    return FakeFrame;
+    return frame;
+}
+
+/* The frame-number-only read uses the same clock as the submit check. */
+ULONG XhciFrameNumber(PXHCI_EXTENSION ext)
+{
+    return XhciFrameRead(ext, NULL);
+}
+
+/* The refusal case has no engine packet block to read. */
+PUSBPORT_ISO_TRANSFER XhciXferIsoBlockAt(PVOID base, ULONG index, ULONG stride)
+{
+    (void)index;
+    (void)stride;
+    CHECK(base == NULL, "no isochronous DMA block was installed");
+    return NULL;
 }
 
 static RDCU_ISO_PACKET IsoPk[130];
@@ -5225,6 +5477,42 @@ static RDCU_STATUS isoRefused(OWN *o)
         deferred();
     }
     return s;
+}
+
+static void testIsoFillRefusal(void)
+{
+    PHCD_PIPE iso;
+    OWN transfer;
+    int i;
+
+    caseStart("iso: a start that expires between submit and fill");
+    rig();
+    Obj->AtOnce = 1;
+    iso = isoPipe(62);
+    FakeFrame = 5000;
+    FakeFrameAdvance = 1;
+    isoOwn(&transfer, iso, 4, RDCU_ISO_AT_FRAME, FakeFrame - 1024UL);
+    HostA.Kicks = 0;
+
+    for (i = 0; i < 3; i++) {
+        transfer.X.StartFrame = FakeFrame - 1024UL;
+        CHECK(submit(&transfer) == RDCU_OK, "submit accepts the start before it expires");
+        CHECK(transfer.Calls == i && !IsListEmpty(&Core->DoneList),
+              "fill refusal queues completion without an inline callback");
+        CHECK(HostA.Kicks == i + 1, "one kick for this refused fill");
+        deferred();
+        CHECK(transfer.Calls == i + 1 && transfer.Status == RDCU_E_FRAME &&
+              transfer.Actual == 0 && IsListEmpty(&Core->DoneList),
+              "the deferred pass completes the refusal once");
+        deferred();
+        CHECK(transfer.Calls == i + 1 && HostA.Kicks == i + 1,
+              "an empty pass delivers no callback and requests no kick");
+    }
+
+    FakeFrameAdvance = 0;
+    XhciMemFree(iso);
+    unrig();
+    caseEnd();
 }
 
 static void testIso(void)
@@ -6021,6 +6309,8 @@ int main(void)
     testCreate();
     testBotInputs();
     testAtOnce();
+    testCancelledKeptEnd(0);
+    testCancelledKeptEnd(1);
     testDeferredDuringSubmit();
     testEndedDuringSubmit();
     testRefusedPassDuringSubmit();
@@ -6029,6 +6319,7 @@ int main(void)
     testSerializedStageCopy(0);
     testSerializedStageCopy(1);
     testSerializedStageCancel();
+    testOffDelay();
     testBusyPassDuringSubmit();
     testCancelDuringTell(0);
     testCancelDuringTell(1);
@@ -6053,6 +6344,7 @@ int main(void)
     testConfigDmaClose(1);
     testLog();
     testIso();
+    testIsoFillRefusal();
     if (Fails != 0) {
         printf("test_xhci_adapt: %d failures\n", Fails);
         return 1;

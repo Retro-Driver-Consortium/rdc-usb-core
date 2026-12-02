@@ -205,7 +205,14 @@ static void latchBusy(void)
     rig();
     Dev->Location = 1;
     Dev->BotShape = 1; Dev->Bot.MaxLun = 0; Dev->Bot.State = XHCI_BOT_IDLE;
+    Core->Ports[0].Device=Dev;
+    Dev->BotFenced=Dev->BotLatch=1;
+    Dev->BotRecorded.Source=XHCI_BOT_ID_80H;
     CHECK(XhciBotLatch(Core, Dev), "idle core can latch");
+    ownInit(&a[0], BulkH, 512);
+    CHECK(submit(&a[0]) == RDCU_E_REFUSED && !Dev->BotLatch,
+          "a fenced admission invalidates the snapshot without reaching the pipe");
+    Dev->BotKeeping=Dev->BotFenced=0;
     for (i = 0; i <= HCD_PIPE_XFERS; i++) {
         ownInit(&a[i], BulkH, 512);
         CHECK(submit(&a[i]) == RDCU_OK, "busy fixture accepted");
@@ -216,7 +223,9 @@ static void latchBusy(void)
     FhSetContext(FH_CTX_DEFERRED); (void)RdcuXferCancelRequest(BulkH);
     FhSetContext(FH_CTX_WORK); (void)RdcuCtlWork(Ctl, RDCU_NULL); deferred();
     Dev->Bot.State = XHCI_BOT_IDLE;
+    Dev->BotFenced=Dev->BotLatch=1;
     CHECK(XhciBotLatch(Core, Dev), "retired core work permits latch again");
+    Dev->BotFenced=Dev->BotKeeping=0;
     Bulk->Host->Gate = 1;
     ownInit(&a[0], BulkH, 512);
     CHECK(submit(&a[0]) == RDCU_OK, "gated fixture accepted");
@@ -225,6 +234,7 @@ static void latchBusy(void)
     FhSetContext(FH_CTX_DEFERRED); (void)RdcuXferCancelRequest(BulkH);
     FhSetContext(FH_CTX_WORK); (void)RdcuCtlWork(Ctl, RDCU_NULL); deferred();
     Bulk->Host->Gate = 0;
+    Core->Ports[0].Device=NULL;
     unrig(); caseEnd();
 }
 

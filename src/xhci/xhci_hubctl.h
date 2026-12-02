@@ -48,7 +48,8 @@ VOID HcdHubCollect(PXHCI_CORE hc, PHCD_HUB hub);
 VOID HcdHubRearm(PXHCI_CORE hc, PHCD_HUB hub);
 VOID HcdHubXferRetired(PXHCI_CORE hc, PHCD_USB_DEVICE dev);
 ULONG HcdHubPortDisable(PXHCI_CORE hc, PHCD_HUB hub, ULONG n);
-VOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n);
+VOID HcdHubFlapCancel(PHCD_HUB hub, PHCD_PORT q, ULONG n);
+VOID HcdHubFlapSend(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, ULONG training);
 ULONG HcdHubPathPresent(PXHCI_CORE hc, PHCD_PORT q);
 VOID HcdHubClearTt(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                    ULONG endpointAddress, ULONG type, ULONG addressZero);

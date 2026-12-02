@@ -2,6 +2,134 @@
   "about": "The changes made to RDCUQUAL's arrived files after their arrival (rdcuqual.json, rdcuqual/ARRIVAL.tsv), in the form of permitted-rdcuqual.json, each with its reason and the design record that decided it ('record'). The former comparison applied them with that list (record 0030, section 2). Record 0087 retired the source comparison.",
   "entries": [
     {
+        "file": "rdcuqual/report.c",
+        "source": "#include <dos.h>\n#include \"qual.h\"\n\nstatic FILE *logf = 0;",
+        "arrived": "#include <dos.h>\n#include \"qual.h\"\n\n/* Watcom's strict C89 mode hides this extension from stdio.h. */\n#if defined(__WATCOMC__) && defined(_NO_EXT_KEYS)\n_WCRTLINK extern int _vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);\n#endif\n\nstatic FILE *logf = 0;",
+        "count": 1,
+        "reason": "Declare the existing bounded formatter under Watcom strict C89, where stdio.h omits it.",
+        "record": "record 0091"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "setlocal\nif \"%WATCOM%\"==\"\" set WATCOM=C:\\WATCOM",
+      "arrived": "setlocal DisableDelayedExpansion\nif \"%WATCOM%\"==\"\" set WATCOM=C:\\WATCOM",
+      "count": 1,
+      "reason": "Keep the literal exclamation mark in the resource compiler warning pattern when cmd enables delayed expansion.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "cd /d \"%~dp0\"",
+      "arrived": "cd /d \"%~dp0\" || exit /b 1\nwrc -q -r -bt=nt -i=\"%~dp0..\\..\\scripts\" -fo=host-test.res \"%~dp0..\\..\\scripts\\host-test.rc\" > host-test.rc.log 2>&1\nset \"RESOURCE_EXIT=%ERRORLEVEL%\"\ntype host-test.rc.log\nfindstr /i /r /c:\"\\<warning:\" /c:\"\\<warning[!]*[ \t][ \t]*RC[0-9][0-9]*[ \t]*:\" /c:\"\\<warning[!]*[ \t][ \t]*[CDW][0-9][0-9]*[ \t]*:\" /c:\"\\<warning[!]*[ \t][ \t]*LNK[0-9][0-9]*[ \t]*:\" host-test.rc.log >nul\nif not \"%ERRORLEVEL%\"==\"1\" goto builderr\nif not \"%RESOURCE_EXIT%\"==\"0\" goto builderr",
+      "count": 1,
+      "reason": "Compile the asInvoker process manifest resource and reject resource compiler warnings.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_mmiodiag.exe ^",
+      "arrived": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_mmiodiag.exe host-test.res ^",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "\"%~dp0test_mmiodiag.exe\"",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_mmiodiag.exe\"",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_verdict.exe ^",
+      "arrived": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_verdict.exe host-test.res ^",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "\"%~dp0test_verdict.exe\"",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_verdict.exe\"",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "wcl386 -bt=nt -q -zq -wx -za -otexan -DXHCI_HOST_TEST -fe=test_route.exe ^",
+      "arrived": "wcl386 -bt=nt -q -zq -wx -za -otexan -DXHCI_HOST_TEST -fe=test_route.exe host-test.res ^",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "\"%~dp0test_route.exe\"",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_route.exe\"",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "wcl386 -bt=nt -q -zq -wx -otexan -fe=test_sysinfo.exe ^",
+      "arrived": "wcl386 -bt=nt -q -zq -wx -otexan -fe=test_sysinfo.exe host-test.res ^",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "\"%~dp0test_sysinfo.exe\"",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_sysinfo.exe\"",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_stamp.exe ^",
+      "arrived": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_stamp.exe host-test.res ^",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "\"%~dp0test_stamp.exe\"",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_stamp.exe\"",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "wcl386 -bt=nt -q -zq -wx -otexan -fe=test_edd.exe test_edd.c edd.obj",
+      "arrived": "wcl386 -bt=nt -q -zq -wx -otexan -fe=test_edd.exe host-test.res test_edd.c edd.obj",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "\"%~dp0test_edd.exe\"",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_edd.exe\"",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
+      "file": "rdcuqual/test/run-host-tests.cmd",
+      "source": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_quirks.exe ^",
+      "arrived": "wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_quirks.exe host-test.res ^",
+      "count": 1,
+      "reason": "Embed an asInvoker process manifest and inspect the PE resource before a host test can run.",
+      "record": "record 0092"
+    },
+    {
       "file": "rdcuqual/build.cmd",
       "source": "set INCLUDE=%WATCOM%\\H",
       "arrived": "set INCLUDE=%WATCOM%\\H;%~dp0..\\src\\include;%~dp0..\\src\\xhci",
@@ -20,7 +148,7 @@
     {
       "file": "rdcuqual/test/run-host-tests.cmd",
       "source": "\"%~dp0test_quirks.exe\"",
-      "arrived": "\"%~dp0test_quirks.exe\" && wcl386 -bt=nt -q -zq -wx -za -otexan -DXHCI_HOST_TEST -fe=test_report.exe test_report.c ..\\report.c ..\\quirks.c ..\\route.c ..\\mmiodiag.c ..\\verdict.c ..\\..\\src\\xhci\\xhci_pirq.c && \"%~dp0test_report.exe\" && wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_xhcicap.exe test_xhcicap.c ..\\xhcicap.c ..\\mmiodiag.c && \"%~dp0test_xhcicap.exe\"",
+      "arrived": "call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_quirks.exe\" && wcl386 -bt=nt -q -zq -wx -za -otexan -DXHCI_HOST_TEST -fe=test_report.exe host-test.res test_report.c ..\\report.c ..\\quirks.c ..\\route.c ..\\mmiodiag.c ..\\verdict.c ..\\..\\src\\xhci\\xhci_pirq.c && call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_report.exe\" && wcl386 -bt=nt -q -zq -wx -za -otexan -fe=test_xhcicap.exe host-test.res test_xhcicap.c ..\\xhcicap.c ..\\mmiodiag.c && call \"%~dp0..\\..\\scripts\\run-host-image.cmd\" \"%~dp0test_xhcicap.exe\"",
       "count": 1,
       "reason": "The two host suites written new - test_report over report.c's Tier D fact sheet and test_xhcicap over xhcicap.c's DPMI packing, BAR0 map, Tier B reads and port pairing - are built and run after the last arrived suite, test_quirks, on its line, chained with &&: an if in a & chain skips the rest of the line, so no if or goto is chained, and each step is &&, which stops at the first that exits non-zero and leaves its exit for the check line below, a crash's negative exit included.",
       "record": "record 0028"
@@ -28,10 +156,10 @@
     {
       "file": "rdcuqual/test/run-host-tests.cmd",
       "source": "if exist edd.obj del edd.obj",
-      "arrived": "if exist edd.obj del edd.obj & if exist test_report.exe del test_report.exe & if exist test_report.obj del test_report.obj & if exist report.obj del report.obj & if exist test_xhcicap.exe del test_xhcicap.exe & if exist test_xhcicap.obj del test_xhcicap.obj & if exist xhcicap.obj del xhcicap.obj",
+      "arrived": "if exist host-test.rc.log del host-test.rc.log\nif exist host-test.res del host-test.res & if exist edd.obj del edd.obj & if exist test_report.exe del test_report.exe & if exist test_report.obj del test_report.obj & if exist report.obj del report.obj & if exist test_xhcicap.exe del test_xhcicap.exe & if exist test_xhcicap.obj del test_xhcicap.obj & if exist xhcicap.obj del xhcicap.obj",
       "count": 1,
-      "reason": "The two host suites' exe and object files are removed with the runner's own cleanup, chained on the last of the arrived cleanup lines as the suites themselves are chained on the runner's last suite line.",
-      "record": "record 0028"
+      "reason": "The two host suites' exe and object files are removed with the runner's own cleanup, chained on the last of the arrived cleanup lines as the suites themselves are chained on the runner's last suite line.; the host executables embed and check their process manifest.",
+      "record": "records 0028 and 0092"
     }
   ],
   "regions": []

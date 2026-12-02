@@ -436,6 +436,7 @@ ULONG XhciEnumLetGo(ULONG listed, ULONG reported, ULONG removeReceived);
 #define XHCI_RKEEP_WHY_OTHER_CFG    12UL  /* XHCI_RKEEP_F_OTHER_CFG          */
 #define XHCI_RKEEP_WHY_BOT_SHAPE    13UL  /* storage not on UAS and not the
                                            * Bulk-Only shape kept            */
+#define XHCI_RKEEP_WHY_BOT_STOPPED 15UL  /* disk stopped by the class */
 #define XHCI_RKEEP_WHY_BOT_STATE    14UL  /* the Bulk-Only transport not
                                            * between commands, or not idle
                                            * at the decision's commit        */

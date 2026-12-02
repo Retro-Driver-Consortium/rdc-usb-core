@@ -464,7 +464,7 @@ static void CaseMicroframes(void)
     k = Ask(RDCU_ISOP_ASAP, 0, 2, 1, 0xFFFFFFF0UL);
     k.NowUf = 3;
     k.Started = 1;
-    k.NextFrame = 0xFFFFFFF0UL + 900;
+    k.NextFrame = k.Now + 900UL;
     k.NextUf = 2;
     CHECK(RdcuIsoPlace(&k, &p) == RDCU_ISOP_OK, "ASAP across the wrap, ending at the span exactly");
     k.Count = 3;

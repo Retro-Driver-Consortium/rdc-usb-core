@@ -81,6 +81,7 @@ static VOID xhciTolFire(PVOID owner, PVOID context)
     UNREFERENCED_PARAMETER(owner);
     hc = xhciCtlTimerCore(context);
     XhciCtlBackstopTick(hc);
+    XhciCommandAgeTick(&hc->Hc);
     if (xhciCtlTimerArm(hc, XHCI_TIMER_TOL, XHCI_TOL_TICK_MS, xhciTolFire) ==
         XHCI_TIMER_ARM_MADE) {
         hc->Hc.Tol.Clock++;

@@ -376,8 +376,10 @@ typedef struct SIDE {
 } SIDE;
 
 static ULONG gNow;
+static ULONG gBootMs;
 
 static ULONG fNow(PVOID c) { (void)c; return gNow; }
+static ULONG fBootMs(PVOID c) { (void)c; return gBootMs; }
 
 static LONG fSend(PVOID c, ULONG pdf, const ULONG *dw, ULONG words)
 {
@@ -501,8 +503,9 @@ static VOID fLog(PVOID c, const char *label, ULONG value)
     }
 }
 
-static void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,
-                     const TBT_UUID *self, const TBT_UUID *remote)
+static void sideInitClock(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,
+                          const TBT_UUID *self, const TBT_UUID *remote,
+                          BOOLEAN network, ULONG (*bootMs)(PVOID))
 {
     TBT_XDP_OPS ops;
     TBT_XDP_LOCAL l;
@@ -515,6 +518,7 @@ static void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,
     ops.Context = s;
     ops.Send = fSend;
     ops.NowMs = fNow;
+    ops.BootMs = bootMs;
     ops.Log = fLog;
     if (!firmware) {
         ops.LinkRead = fLinkRead;
@@ -530,7 +534,7 @@ static void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,
     l.DeviceId = 1;
     l.DeviceRevision = 1;
     l.MaxHopId = 31;
-    l.Network = TRUE;
+    l.Network = network;
     l.Prtcstns = TBT_NET_STNS_E2E | TBT_NET_STNS_FRAME_ID;
     rt.Hi = 0;
     rt.Lo = 1;
@@ -538,6 +542,19 @@ static void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,
     mac[0] = 0x02;
     TbtXdpPeerInit(&s->Peer, &ops, &rt, self, remote, firmware, bond, &l,
                    mac, 63, NULL);
+}
+
+static void sideInitNet(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,
+                        const TBT_UUID *self, const TBT_UUID *remote,
+                        BOOLEAN network)
+{
+    sideInitClock(s, idx, firmware, bond, self, remote, network, NULL);
+}
+
+static void sideInit(SIDE *s, int idx, BOOLEAN firmware, BOOLEAN bond,
+                     const TBT_UUID *self, const TBT_UUID *remote)
+{
+    sideInitNet(s, idx, firmware, bond, self, remote, TRUE);
 }
 
 /* Deliver what each side sent to the other, `rounds` times, ticking both
@@ -572,6 +589,173 @@ static void run(SIDE *a, SIDE *b, int rounds, ULONG stepMs)
 
 static SIDE gA;
 static SIDE gB;
+
+static ULONG readLocal(SIDE *s, BOOLEAN network)
+{
+    ULONG req[TBT_XDP_MAX_WORDS];
+    ULONG block[TBT_XDP_LOCAL_MAX];
+    TBT_XDP_PKT pkt;
+    TBT_XDP_REMOTE remote;
+    ULONG offset = 0;
+    ULONG total = 0;
+    ULONG generation = 0;
+    ULONG words;
+    ULONG kind;
+    LONG rc;
+    int valid;
+
+    do {
+        s->Out.Count = 0;
+        words = TbtXdpBuildPropsRequest(req, &s->Peer.Route, 0, &s->Peer.Remote,
+                                        &s->Peer.Local, offset);
+        CHECK(TbtXdpPeerOnPacket(&s->Peer, TBT_PDF_XDOMAIN_REQ, req, words),
+              "local properties request taken");
+        CHECK_EQ(s->Out.Count, 1, "one local properties response");
+        if (s->Out.Count != 1) {
+            return 0;
+        }
+        kind = TbtXdpDecode(s->Out.Pdf[0], s->Out.Dw[0], s->Out.Words[0], &pkt);
+        valid = kind == TBT_XDP_K_DISCOVERY && pkt.Response &&
+                pkt.Type == TBT_XDP_PROPS_RESP && pkt.Offset == offset &&
+                pkt.BlockSize <= TBT_XDP_LOCAL_MAX && pkt.DataWords != 0 &&
+                offset + pkt.DataWords <= pkt.BlockSize;
+        CHECK(valid, "valid properties fragment");
+        if (!valid) {
+            return 0;
+        }
+        if (offset == 0) {
+            generation = pkt.Generation;
+            total = pkt.BlockSize;
+        }
+        CHECK_EQ(pkt.BlockSize, total, "block size held across fragments");
+        CHECK_EQ(pkt.Generation, generation, "generation held across fragments");
+        memcpy(block + offset, pkt.Data, pkt.DataWords * sizeof(block[0]));
+        offset += pkt.DataWords;
+    } while (offset < total);
+    rc = TbtXdpPropsParse(block, total, &remote);
+    CHECK_EQ(rc, TBT_OK, "parse the reassembled local block");
+    if (rc == TBT_OK) {
+        CHECK_EQ(remote.Network, network, "network directory in local response");
+    }
+    return generation;
+}
+
+static void test_local_generation(void)
+{
+    TBT_UUID local = { { 0x100UL, 1, 2, 3 } };
+    TBT_UUID other = { { 0x100UL, 1, 2, 4 } };
+    TBT_UUID remote = { { 0x200UL, 1, 2, 3 } };
+    ULONG first;
+    ULONG again;
+    ULONG restart;
+    ULONG network;
+    ULONG withdrawn;
+    ULONG independent;
+
+    gNow = 0x8CUL;
+    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+    first = readLocal(&gA, FALSE);
+    CHECK_EQ(first, 0x5A5A0008UL, "first UUID uses the elapsed clock seed in 16 ms units");
+    CHECK_EQ(readLocal(&gA, FALSE), first, "repeat read of the same block");
+    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+    again = readLocal(&gA, FALSE);
+    CHECK(again > first, "identical re-init advances the local generation");
+
+    gNow = 0x7DUL;
+    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+    restart = readLocal(&gA, FALSE);
+    TbtXdpPeerSetNetWanted(&gA.Peer, TRUE, 3);
+    network = readLocal(&gA, TRUE);
+    printf("XDomain generation sequence: %08lx %08lx %08lx %08lx\n",
+           first, again, restart, network);
+    CHECK(restart > again, "lower clock on re-init advances the local generation");
+    CHECK(network > first && network > restart,
+          "network generation supersedes the cached root");
+
+    gNow = 1;
+    sideInitNet(&gB, 2, TRUE, FALSE, &other, &remote, FALSE);
+    independent = readLocal(&gB, FALSE);
+    CHECK_EQ(independent, 0x5A5A0000UL, "different UUID uses its own clock seed");
+    TbtXdpPeerSetNetWanted(&gA.Peer, FALSE, 0);
+    withdrawn = readLocal(&gA, FALSE);
+    CHECK(withdrawn > network, "withdrawal advances the local generation");
+    CHECK_EQ(readLocal(&gB, FALSE), independent, "other UUID's block is stable");
+
+    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, TRUE);
+    CHECK(readLocal(&gA, TRUE) > withdrawn, "different block at re-init advances");
+    gNow = 0;
+    sideInitNet(&gB, 2, TRUE, FALSE, &other, &remote, FALSE);
+    CHECK_EQ(readLocal(&gB, FALSE), independent + 1, "other UUID advances independently");
+}
+
+static void test_generation_replacement(void)
+{
+    TBT_UUID local = { { 0x300UL, 1, 2, 0 } };
+    TBT_UUID remote = { { 0x200UL, 1, 2, 3 } };
+    ULONG before[9];
+    ULONG i;
+
+    for (i = 0; i < 9; i++) {
+        gNow = 0x800UL + i;
+        local.Dw[3] = i;
+        sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+        before[i] = readLocal(&gA, FALSE);
+    }
+    gNow = 0;
+    for (i = 7; i < 9; i++) {
+        local.Dw[3] = i;
+        sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+        CHECK_EQ(readLocal(&gA, FALSE), before[i] + 1, "recent UUID survives replacement");
+    }
+    local.Dw[3] = 0;
+    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+    CHECK(readLocal(&gA, FALSE) > before[0], "evicted UUID advances on return");
+}
+
+static void test_generation_image_restart(void)
+{
+    TBT_UUID local = { { 0x400UL, 1, 2, 3 } };
+    TBT_UUID remote = { { 0x200UL, 1, 2, 3 } };
+    ULONG before;
+    ULONG after;
+    ULONG oldBefore;
+    ULONG oldAfter;
+
+    TbtXdpTestResetGenerations();
+    gNow = 0x9CUL;
+    /* The later sample turns on bit 17 after shifting right by 4.
+     * That bit is set in the base, so XOR would step backwards. */
+    gBootMs = 0x1FFFC0UL;
+    oldBefore = gNow ^ 0x5A5A0000UL;
+    sideInitClock(&gA, 1, TRUE, FALSE, &local, &remote, FALSE, fBootMs);
+    CHECK_EQ(readLocal(&gA, FALSE), 0x5A5BFFFCUL, "seed uses boot clock");
+    TbtXdpPeerSetNetWanted(&gA.Peer, TRUE, 3);
+    before = readLocal(&gA, TRUE);
+
+    TbtXdpTestResetGenerations();
+    gNow = 0x8CUL;
+    gBootMs = 0x200080UL;
+    oldAfter = gNow ^ 0x5A5A0000UL;
+    sideInitClock(&gA, 1, TRUE, FALSE, &local, &remote, FALSE, fBootMs);
+    after = readLocal(&gA, FALSE);
+    CHECK_EQ(after, 0x5A5C0008UL, "restart seeds from advanced boot clock");
+    CHECK(after > before, "generation advances across image restart");
+    CHECK(oldAfter < oldBefore, "old elapsed clock XOR seed regresses after reset");
+    printf("XDomain image restart: %08lx -> %08lx (old seed %08lx -> %08lx)\n",
+           before, after, oldBefore, oldAfter);
+
+    TbtXdpTestResetGenerations();
+    gNow = 0x9CUL;
+    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+    before = readLocal(&gA, FALSE);
+    TbtXdpTestResetGenerations();
+    gNow = 0x8CUL;
+    sideInitNet(&gA, 1, TRUE, FALSE, &local, &remote, FALSE);
+    after = readLocal(&gA, FALSE);
+    CHECK_EQ(before, 0x5A5A0009UL, "no boot clock: first seed uses NowMs");
+    CHECK_EQ(after, 0x5A5A0008UL, "no boot clock: reseed after image reset uses NowMs");
+    TbtXdpTestResetGenerations();
+}
 
 static void uuids(TBT_UUID *lo, TBT_UUID *hi)
 {
@@ -1444,6 +1628,9 @@ int main(void)
     test_build_block();
     test_packets();
     test_mac_hop();
+    test_local_generation();
+    test_generation_replacement();
+    test_generation_image_restart();
     test_software_pair();
     test_firmware_pair();
     test_firmware_nudge();

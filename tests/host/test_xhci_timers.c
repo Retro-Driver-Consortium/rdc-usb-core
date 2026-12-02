@@ -567,6 +567,34 @@ static void Delivery(void)
           "no re-arm after the close, the count dropped");
 }
 
+static void DeliveryMinimum(void)
+{
+    XHCI_DEFER d;
+    ULONG delay;
+    ULONG idle;
+
+    Case = "combined delivery uses a relative delay";
+    XhciDeferOpen(&d);
+    CHECK(XhciDeferAsk(&d, 100, 0, &delay) == XHCI_DEFER_ARM &&
+          delay == 1 && d.Due == 100,
+          "a first ask due now arms with one millisecond");
+    CHECK(XhciDeferEnter(&d) == 1, "the initial DPC enters");
+    CHECK(XhciDeferAsk(&d, 110, 2, &delay) == XHCI_DEFER_NONE,
+          "the DPC records another request for its exit");
+    CHECK(XhciDeferLeave(&d, 115, &delay, &idle) == XHCI_DEFER_ARM &&
+          delay == 1 && !idle && d.InFlight == 1,
+          "the overdue exit re-arm uses one millisecond and keeps the count");
+
+    XhciDeferOpen(&d);
+    CHECK(XhciDeferAsk(&d, 0xFFFFFFFEUL, 10, &delay) == XHCI_DEFER_ARM,
+          "a later deadline arms across wrap");
+    CHECK(XhciDeferAsk(&d, 0xFFFFFFFFUL, 1, &delay) == XHCI_DEFER_EARLIER,
+          "the earlier deadline replaces it");
+    CHECK(XhciDeferCancelled(&d, 1, 1, &delay) == XHCI_DEFER_ARM &&
+          delay == 1 && d.InFlight == 1,
+          "a replacement overdue after wrap also arms one millisecond");
+}
+
 /* ---- The synchronous waiter (issue 0012) ---------------------------- */
 
 /* A waiter of command (epoch 3, generation 40), submitted at 1,000 with the
@@ -909,6 +937,7 @@ int main(void)
     Reentrant();
     Others();
     Delivery();
+    DeliveryMinimum();
     Waiter();
     Publication();
     WaiterLoop();

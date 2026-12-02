@@ -15,6 +15,7 @@
    Get_System_Time, a wait made with the lock held, one whose inline run turns
    interrupts back on, and waits whose lengths lie at the edges of the u32 range,
    each with interrupts on and with the lock held. Exit 0 when every check holds. */
+#define VXD_FAKE_COUNT_TIMERS
 #include "vxdfake/all.h"
 
 static void body(void)

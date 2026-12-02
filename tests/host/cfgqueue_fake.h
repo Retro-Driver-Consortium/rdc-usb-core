@@ -62,6 +62,7 @@ typedef struct _CFG_FIXTURE {
     RDCU_U32 HostDone;
     RDCU_U32 WakeCount;
     RDCU_STATUS PrepareStatus;
+    RDCU_STATUS AbortStatus;
     RDCU_STATUS SelectStatus;
     CFG_REQUEST *DoneOrder[12];
     RDCU_XHCI_CFG_RESULT Result[12];

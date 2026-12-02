@@ -619,6 +619,7 @@ static VOID tbtAccessors(RDCU_TBT *t)
     t->Host.Stall = tbtStall;
     t->Host.Sleep = tbtSleep;
     t->Host.NowMs = tbtNowMs;
+    t->Host.BootMs = NULL;   /* RdcuSvcClockMs has no required boot origin. */
     t->Host.Log = tbtHostLog;
     t->Host.Cancelled = tbtCancelled;
     rate = t->Start.FineRate;

@@ -788,6 +788,7 @@ static VOID xhciTestClearFault(PXHCI_CORE hc)
  * holds end before returning. An endpoint already stopped settles in work. */
 void XhciTestClear(PXHCI_CORE hc)
 {
+    XhciTimerMuteWatchdog(&hc->Timers, 0);
     xhciTestClearFault(hc);
     xhciTestClearEngine(hc);
     xhciTestDisarmEndpoint(hc);
@@ -3104,6 +3105,9 @@ RDCU_BOOL XhciTestArmWork(PXHCI_CORE hc, RDCU_U32 value)
     fault = XHCI_INJ_GET_FAULT(value);
     arg = XHCI_INJ_GET_ARG(value);
     switch (fault) {
+    case XHCI_INJ_CMD_TIMER_MUTE:
+        XhciTimerMuteWatchdog(&hc->Timers, 1);
+        break;
     case XHCI_INJ_STOP_RACE:
         /* Fault 1A: arg Stops (0 one, 255 held to 255). */
         leaf = RdcuSvcXhciTestLock((RDCU_HOST *)hc->Host);
@@ -3405,6 +3409,7 @@ static VOID xhciTestFire(PXHCI_CORE hc, ULONG value, RDCU_BOOL powered)
         /* Fault 2D: armed or refused there, with its own note. */
         done = RdcuSvcXhciTestHostValue((RDCU_HOST *)hc->Host, value);
         break;
+    case XHCI_INJ_CMD_TIMER_MUTE:
     case XHCI_INJ_STOP_RACE:
     case XHCI_INJ_STALE_DEQUEUE:
     case XHCI_INJ_RESTART_RACE:

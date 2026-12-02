@@ -12,6 +12,7 @@
    nesting; the clock's wrap; a close, and the stop with an event still scheduled
    and a time-out callback part way through, nothing run for a closed slot. Exit 0
    when every check holds. */
+#define VXD_FAKE_COUNT_TIMERS
 #include "vxdfake/all.h"
 
 static u32 t_runs[RDCV_DEFER_SLOTS];

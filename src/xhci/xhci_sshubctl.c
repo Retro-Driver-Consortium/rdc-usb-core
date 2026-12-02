@@ -73,6 +73,7 @@
 #define HCD_SSHUB_WARM_WAIT_MS      1000UL
 #define HCD_SSHUB_POLL_STEP_MS      10UL
 #define HCD_SSHUB_RESET_RECOVERY_MS 10UL
+#define HCD_SSHUB_RESET_CHECKS      3UL
 
 static PHCD_HUB hcdSsHubPartner(PXHCI_CORE hc, PHCD_HUB hub);
 
@@ -299,8 +300,9 @@ ULONG HcdSsHubConfigure(PXHCI_CORE hc, PHCD_HUB hub)
         q = HcdHubPort(hc, hub, n);
         XhciLinkInit(&q->Link);
         XhciLinkFlapInit(&q->Flap);
-        XhciLinkDisableInit(&q->HubSsDisable);
+        HcdHubFlapCancel(hub, q, n);
         q->HubSsRecover = 0;
+        q->HubSsResetChecks = 0;
         b = (PUCHAR)&q->HubSsLink;
         for (i = 0; i < sizeof(q->HubSsLink); i++) {
             b[i] = 0;
@@ -362,6 +364,18 @@ static ULONG hcdSsHubResetWait(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
         hcdSsHubDelay(hc, HCD_SSHUB_POLL_STEP_MS);
         waited += HCD_SSHUB_POLL_STEP_MS;
     }
+}
+
+/* USB 3.2 sections 7.4.2 and 7.5: an in-flight reset or training may
+ * still settle without another reset. Context: any, pure status decode. */
+ULONG HcdSsHubTraining(ULONG status)
+{
+    ULONG link;
+
+    link = XhciSsHubLinkState(status);
+    return (status & XHCI_SSHUB_PORT_RESET) != 0 ||
+           link == XHCI_SSHUB_LINK_POLLING || link == XHCI_SSHUB_LINK_RECOVERY ||
+           link == XHCI_SSHUB_LINK_HOT_RESET;
 }
 
 /* A SuperSpeedPlus hub's extended port status: dwExtPortStatus, decoded
@@ -472,6 +486,8 @@ ULONG HcdSsHubPortReset(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
     }
     q->Link.WarmResets = 0;
     q->Link.GaveUp = 0;
+    q->HubSsResetChecks = 0;
+    HcdHubFlapCancel(hub, q, n);
     /* An enumeration after a recovery that timed out with the link still
      * training: this reset's recovered connection ends that recovery's
      * disconnect, as HcdSsHubPortRecover's own success does. */
@@ -482,6 +498,35 @@ ULONG HcdSsHubPortReset(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
     hcdSsHubReadExt(hc, hub, n, q);
     hcdSsHubDelay(hc, HCD_SSHUB_RESET_RECOVERY_MS);
     return 1;
+}
+
+/* Record a terminal link failure once. Context: serialized work. */
+static VOID hcdSsHubStop(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, PHCD_PORT q)
+{
+    if (XhciLinkFlapStop(&q->Flap)) {
+        hc->Counters.SsHubLinksGivenUp++;
+        XhciLogNote(&hc->Hc, "link.flap.hub",
+                    ((hub->Index & 0xFFUL) << 24) | ((n & 0xFFUL) << 16) |
+                        (3UL << 8) | (q->Flap.Count & 0xFFUL));
+    }
+}
+
+/* No second warm reset while the old one still owns the link. USB 3.2
+ * 10.16.2.10 permits SS.Disabled during training. Context: powered work. */
+static VOID hcdSsHubTrainingExpired(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
+                                   PHCD_PORT q)
+{
+    /* Expiry retires the deferred looks. Teardown, an attached device,
+     * a stopped flap or a location hold already owns the next action. */
+    if (hub->Device == NULL || hub->Draining || q->Device != NULL ||
+        q->Flap.Stopped || HcdTolHeldUnanswered(hc, q)) {
+        return;
+    }
+    if (hc->SsFlapFallback && hcdSsHubPartner(hc, hub) != NULL) {
+        HcdHubFlapSend(hc, hub, n, 1);
+    } else {
+        hcdSsHubStop(hc, hub, n, q);
+    }
 }
 
 /*
@@ -508,6 +553,7 @@ ULONG HcdSsHubPortLook(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
     ULONG status;
     ULONG change;
     ULONG acked;
+    ULONG empty;
 
     d->Clear = 0;
     d->Disconnect = 0;
@@ -519,12 +565,52 @@ ULONG HcdSsHubPortLook(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
     d->Retry = 0;
     d->GaveUp = 0;
     d->Disabled = 0;
+    q = HcdHubPort(hc, hub, n);
     if (!HcdHubPortStatus(hc, hub, n, &status, &change)) {
+        if (q->HubSsResetChecks != 0 && --q->HubSsResetChecks != 0) {
+            hub->Changed |= 1UL << n;
+        }
         return 0;
     }
-    q = HcdHubPort(hc, hub, n);
+    empty = XhciSsHubPortEmpty(status);
+    /* A look can consume the connection change before the retry tick. */
+    if (empty ||
+        ((hub->DisablePorts & (1UL << n)) != 0 &&
+         ((status & XHCI_SSHUB_PORT_POWER) == 0 ||
+          (change & XHCI_SSHUB_C_PORT_CONNECTION) != 0))) {
+        HcdHubFlapCancel(hub, q, n);
+        q->Link.WarmResets = 0;
+        q->Link.GaveUp = 0;
+        XhciLinkFlapInit(&q->Flap);
+    }
     XhciSsHubPortDecide(state, status, change, &sd);
     acked = hcdSsHubClear(hc, hub, n, sd.Clear);
+    if (q->HubSsResetChecks != 0) {
+        if ((status & XHCI_SSHUB_PORT_POWER) != 0 &&
+            !empty && XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED &&
+            HcdSsHubTraining(status)) {
+            /* The old reset still owns the port. A training sample is
+             * neither a connect nor another failed recovery. */
+            if (--q->HubSsResetChecks != 0) {
+                hub->Changed |= 1UL << n;
+            } else {
+                hcdSsHubTrainingExpired(hc, hub, n, q);
+            }
+            return 1;
+        }
+        q->HubSsResetChecks = 0;
+        if (XhciSsHubResetProgress(status, change, NULL) ==
+            XHCI_HUB_RESET_ENABLED) {
+            q->Link.WarmResets = 0;
+            q->Link.GaveUp = 0;
+        }
+        if ((status & XHCI_SSHUB_PORT_POWER) == 0 ||
+            XhciSsHubLinkState(status) == XHCI_SSHUB_LINK_DISABLED ||
+            empty) {
+            sd.Connect = 0;
+            sd.WarmReset = 0;
+        }
+    }
     if (XhciSuspOwnsPort(hc, q)) {
         /* A device selective suspend holds (XhciSuspOwnsPort): its link in
          * U3 is not resumed here, and a finished U3
@@ -545,23 +631,11 @@ ULONG HcdSsHubPortLook(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
     if ((status & XHCI_SSHUB_PORT_CONNECTION) != 0) {
         q->HubSsSeen = 1;
     }
-    if (XhciSsHubPortEmpty(status)) {
-        /* Nothing on the port: the next device starts with a full warm
-         * budget. The re-arm waits restart only when a device was seen
-         * since the last re-arm and has gone - not on the empty read that
-         * follows the driver's own RxDetect while the receiver is being
-         * detected. */
-        q->Link.WarmResets = 0;
-        q->Link.GaveUp = 0;
-        /* And its failures counted afresh, a send to the USB 2.0 half
-         * still pending for the device that left ended. */
-        XhciLinkFlapInit(&q->Flap);
-        hub->DisablePorts &= ~(1UL << n);
-        XhciLinkDisableInit(&q->HubSsDisable);
-        if (q->HubSsSeen) {
-            q->HubSsRearms = 0;
-            q->HubSsSeen = 0;
-        }
+    /* An empty read just after our RxDetect can still be detecting the
+     * receiver. Restart the backoff only after a device was seen. */
+    if (empty && q->HubSsSeen) {
+        q->HubSsRearms = 0;
+        q->HubSsSeen = 0;
     }
     if (sd.OverCurrent) {
         XHCI_DBG_VALUE("hcd: SS hub port over-current, hub/port/status",
@@ -600,6 +674,14 @@ ULONG HcdSsHubPortLook(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
                        (n << 8) | XhciSsHubLinkState(status));
     }
     return 1;
+}
+
+/* A new bounded sequence of reads, serviced by the normal hub work.
+ * Context: serialized work. */
+static VOID hcdSsHubDeferLook(PHCD_HUB hub, PHCD_PORT q, ULONG n)
+{
+    q->HubSsResetChecks = HCD_SSHUB_RESET_CHECKS;
+    hub->Changed |= 1UL << n;
 }
 
 /*
@@ -646,8 +728,29 @@ ULONG HcdSsHubPortRecover(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
     /* As HcdSsHubPortReset: an older reset's change cleared first, so the
      * one that ends this warm reset is its own, and a clear the hub
      * refuses sends nothing and charges nothing. */
-    if (!HcdHubPortStatus(hc, hub, n, &status, &change)) {
+    if (q->Flap.Stopped || (hub->DisablePorts & (1UL << n)) != 0 ||
+        !HcdHubPortStatus(hc, hub, n, &status, &change)) {
         return 0;
+    }
+    if ((status & XHCI_SSHUB_PORT_POWER) == 0) {
+        return 0;
+    }
+    if (HcdSsHubTraining(status)) {
+        if (!XhciSsHubPortEmpty(status) &&
+            XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED) {
+            hcdSsHubDeferLook(hub, q, n);
+        }
+        return 0;
+    }
+    XhciSsHubPortDecide(XHCI_ENUM_EMPTY, status, change, &after);
+    if (!after.WarmReset) {
+        if (XhciSsHubResetProgress(status, change, NULL) ==
+            XHCI_HUB_RESET_ENABLED) {
+            q->Link.WarmResets = 0;
+            q->Link.GaveUp = 0;
+        }
+        return after.Connect &&
+               XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED;
     }
     stale = change & (XHCI_SSHUB_C_PORT_RESET | XHCI_SSHUB_C_BH_PORT_RESET);
     if (stale != 0 && hcdSsHubClear(hc, hub, n, stale) != stale) {
@@ -665,17 +768,11 @@ ULONG HcdSsHubPortRecover(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
     if (verdict == XHCI_FLAP_SEND) {
         /* Sent, or pending on the hub's re-arm tick if the request failed,
          * or given up after the last try (HcdHubFlapSend). */
-        HcdHubFlapSend(hc, hub, n);
+        HcdHubFlapSend(hc, hub, n, 0);
         return 0;
     }
     if (verdict == XHCI_FLAP_STOPPED) {
-        if (XhciLinkFlapStop(&q->Flap)) {
-            hc->Counters.SsHubLinksGivenUp++;
-            XhciLogNote(&hc->Hc, "link.flap.hub",
-                        ((hub->Index & 0xFFUL) << 24) |
-                            ((n & 0xFFUL) << 16) | (3UL << 8) |
-                            (q->Flap.Count & 0xFFUL));
-        }
+        hcdSsHubStop(hc, hub, n, q);
         return 0;
     }
     XhciLogNote(&hc->Hc, "link.flap.hub",
@@ -704,7 +801,16 @@ ULONG HcdSsHubPortRecover(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
                          (change & XHCI_SSHUB_C_PORT_CONNECTION) != 0);
     }
     XhciSsHubPortDecide(XHCI_ENUM_EMPTY, status, 0, &after);
-    return after.Connect;
+    if ((status & XHCI_SSHUB_PORT_POWER) != 0 &&
+        (after.WarmReset ||
+         (progress == XHCI_HUB_RESET_PENDING && HcdSsHubTraining(status)))) {
+        /* Clearing the completion can take away the last interrupt.
+         * Leave the port marked for a fresh read after this pass. */
+        hcdSsHubDeferLook(hub, q, n);
+        return 0;
+    }
+    return progress != XHCI_HUB_RESET_PENDING && after.Connect &&
+           XhciSsHubLinkState(status) != XHCI_SSHUB_LINK_DISABLED;
 }
 
 /*

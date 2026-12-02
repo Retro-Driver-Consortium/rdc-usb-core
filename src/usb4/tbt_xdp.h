@@ -26,8 +26,10 @@
  * point.
  *
  * IRQL and locking: every function that takes a TBT_XDP_PEER runs at
- * PASSIVE_LEVEL on the connection-manager thread only, and calls its TBT_XDP_OPS from there; no lock is taken. The packet,
- * block, UUID, MAC and HopID functions are pure and callable at any IRQL.
+ * PASSIVE_LEVEL on the connection-manager thread only, and calls its
+ * TBT_XDP_OPS from there. Init and local property changes serialize generation
+ * allocation across those threads. The packet, block, UUID, MAC and HopID
+ * functions are pure and callable at any IRQL.
  */
 
 #ifndef TBT_XDP_H
@@ -342,6 +344,8 @@ typedef struct _TBT_XDP_OPS {
     VOID  (*ServiceDown)(PVOID context, BOOLEAN peerGone);
     /* The peer's block has been read (or read again). */
     VOID  (*PeerReady)(PVOID context, const TBT_XDP_REMOTE *remote);
+    /* Optional TBT_HOST.BootMs, sampled on init by the CM thread. */
+    ULONG (*BootMs)(PVOID context);
 } TBT_XDP_OPS, *PTBT_XDP_OPS;
 
 typedef struct _TBT_XDP_COUNTERS {
@@ -498,6 +502,11 @@ typedef struct _TBT_XDP_PEER {
     BOOLEAN UuidsLogged;        /* the UUIDs written once            */
     BOOLEAN LoginIdLogged;      /* "cm.net.login.id" written this login */
 } TBT_XDP_PEER, *PTBT_XDP_PEER;
+
+#ifdef XHCI_HOST_TEST
+/* Single-threaded host test only, between peer initializations. */
+VOID TbtXdpTestResetGenerations(VOID);
+#endif
 
 /* Prepare a peer: `local` this domain's UUID; `remote` NULL under the
  * software CM (the UUID step finds it) or the firmware CM's connected

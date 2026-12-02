@@ -89,3 +89,49 @@ adapters. Check that the changed adapter preserves a modeled staging retry
 kick while the drain mark is set and clears the mark at the end of each
 entry. In the staging-copy suite, exercise the production budget requeue
 and its retry kick.
+
+## Work polls during controller shutdown
+
+Work polls for transfers, staging, the poller, timer shutdown and
+the kept completion gate must allow the owner to finish after the
+cancel word is set. The client EP0 drain also needs its polling
+interval until the queue empties or its clock deadline expires.
+Use HcdIoWaitTick for these waits. If the contract sleep reports
+cancellation, the existing HcdSuspDelay seam provides the 1 ms
+delay. The standalone and DOS link in xhci_adapt_off.c first tries
+the contract sleep so ordinary waits retain the host's polling and
+scheduling. If it is cancelled, it uses one 1000 us RdcuSvcStall
+per requested millisecond. The contract gives a minimum for each
+stall, while its millisecond clock can have a 16 ms step. This
+bounds the fallback by the requested count and keeps the conversion
+from overflowing. It does not park the caller or enter deferred work
+from the fallback. The bounded Stop Endpoint retry and the other
+cancellable sleeps retain their own wait policy.
+
+Exercise both kept-end gate modes with a set cancel word and an
+owner held for three retries. Check that each retry reaches the
+delay seam once on the changed adapter and compare the same cases
+with the previous adapter. Drive the timer shut and EP0 quiet waits
+under cancellation for three retries each. Also check an uncancelled
+tick for one contract sleep and zero fallback delays. In the
+standalone adapter, check a cancelled work tick, a longer cancelled
+delay, and an ordinary wait against the fake host's elapsed time.
+
+## Fill refusals
+
+An accepted transfer can still fail fill, for example when an
+isochronous start expires between admission and fill. The adapter
+puts the record on DoneList and asks for completion service. It can
+ask for one extra DPC per client resubmit. Each request covers an
+actual completion and an empty pass cannot renew it. A queued DPC
+can coalesce requests. xHCI98's host ran the completion loop inline
+in hcd_io.c. The contract forbids that callback from the submit or
+request cancel call chain (record 0067). Suppressing the request
+when a pass is active would need a handoff that covers a pass that
+already inspected DoneList. Keep the bounded request and its
+completion context.
+
+The adapter host case advances the frame between admission and fill
+for three submissions of the same isochronous request. Each fill
+refuses, asks once for service and completes once with RDCU_E_FRAME
+in deferred context. An extra empty pass makes no request.

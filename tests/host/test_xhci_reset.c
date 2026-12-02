@@ -82,6 +82,7 @@ static int EvCount;
 static ULONG Masks;
 static ULONG MaskUnderLock;
 static ULONG MaskFailedThen;        /* ControllerFailed when masked */
+static ULONG Now;
 static ULONG Reports;
 static ULONG ReportUnderLock;
 static PVOID ReportHost;
@@ -128,6 +129,19 @@ static int pos(int e)
         }
     }
     return -1;
+}
+
+RDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)
+{
+    CHECK(LockHeld, "command reset turn is counted under lock");
+    *p += delta;
+    return *p;
+}
+
+RDCU_U32 RdcuSvcClockMs(void)
+{
+    CHECK(LockHeld, "reset checks the waiter deadline under lock");
+    return Now;
 }
 
 VOID XhciControllerLockAcquire(PXHCI_EXTENSION ext, XHCI_LOCK_WORD *oldIrql)
@@ -590,6 +604,146 @@ static void caseEntries(void)
           "slot 0: all zero, the port 0");
 }
 
+/* Context: deferred or work, lock held. The command engine is faked
+ * here so the reset transition can be exercised with competing evidence. */
+ULONG XhciCommandRecoveryOpenLocked(PXHCI_EXTENSION ext)
+{
+    CHECK(LockHeld, "reset rechecks admission under lock");
+    return !ext->ControllerFailed && !ext->RemovedLatch &&
+           !ext->CommandHalted && (ext->Flags & XHCI_EXT_FLAG_INITIALIZED);
+}
+
+ULONG XhciCommandKeyMatchesLocked(PXHCI_EXTENSION ext,
+                                  const XHCI_COMMAND_KEY *key)
+{
+    CHECK(LockHeld, "reset rechecks identity under lock");
+    return key->Epoch == ext->StartEpoch &&
+           key->Generation == ext->CommandGeneration &&
+           key->PA == ext->CommandKey.PA;
+}
+
+static PXHCI_EXTENSION commandClaim(XHCI_COMMAND_RESET *claim, ULONG reason)
+{
+    PXHCI_EXTENSION ext;
+
+    reset();
+    ext = &Core.Hc;
+    memset(claim, 0, sizeof(*claim));
+    ext->Flags |= XHCI_EXT_FLAG_INITIALIZED;
+    ext->StartEpoch = 1;
+    ext->CommandGeneration = 5;
+    ext->CommandKey.Epoch = 1;
+    ext->CommandKey.Generation = 5;
+    ext->CommandKey.PA = 0x1500;
+    ext->CommandState = XHCI_CMD_STATE_ABORTING;
+    claim->Key = ext->CommandKey;
+    claim->Reason = reason;
+    claim->Place.Slot = 2;
+    claim->Place.RootPort = 3;
+    claim->Extra = XHCI_TRB_TYPE_STOP_EP;
+    claim->Isolated = 1;
+    return ext;
+}
+
+static void caseCommandClaims(void)
+{
+    PXHCI_EXTENSION ext;
+    XHCI_COMMAND_RESET claim;
+    XHCI_RESET_REC saved;
+    ULONG reason;
+    ULONG extra;
+    ULONG i;
+
+    Case = "command claim: stop versus own completion";
+    ext = commandClaim(&claim, XHCI_WHY_HEALTH);
+    ext->CommandState = XHCI_CMD_STATE_IDLE;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim) && !Reports,
+          "Ring Stopped before commit defeats a stuck claim");
+    ext->CommandState = XHCI_CMD_STATE_ABORTING;
+    Core.CmdDonePA = claim.Key.PA;
+    CHECK(HcdSvcRequestCommandReset(ext, &claim) && Reports == 1,
+          "own completion leaves a stuck claim eligible with Ring Stopped owed");
+    ext->CommandState = XHCI_CMD_STATE_IDLE;
+    claim.Reason = XHCI_WHY_ENGINE_ABORT_STUCK;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim) && Reports == 1 &&
+          ext->RecoveryRequested, "late stop and competing claim leave one reset");
+
+    Case = "command claim: waiter joins during age handoff";
+    ext = commandClaim(&claim, XHCI_WHY_HEALTH);
+    ext->CommandAbortOrigin = XHCI_ABORT_AGE;
+    ext->CommandAbortAt = 0xFFFFF000UL;
+    ext->CommandAgeEscalated = 1;
+    ext->CommandWaitWindow = 1;
+    Now = ext->CommandAbortAt + HCD_COMMAND_ABORT_WINDOW_MS - 1UL;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim) && !Reports &&
+          !ext->CommandAgeEscalated, "a joined waiter postpones and reopens age nomination");
+    Now++;
+    CHECK(HcdSvcRequestCommandReset(ext, &claim) && Reports == 1,
+          "the age claim can commit at the waiter's deadline");
+
+    Case = "command claim: late verdicts";
+    ext = commandClaim(&claim, XHCI_WHY_CMD_NO_VERDICT);
+    Core.CmdDonePA = claim.Key.PA;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim), "late own completion wins");
+    Core.CmdDonePA = 0;
+    Core.CmdWaitLeave = 1;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim), "late route leave wins");
+    Core.CmdWaitLeave = 0;
+    XhciCmdAbortSet(&Core.CmdAbort, claim.Key.PA, claim.Key.Generation, 1);
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim), "late clean abort wins");
+    ext->CommandState = XHCI_CMD_STATE_IDLE;
+    claim.Reason = XHCI_WHY_CMD_KEPT;
+    CHECK(HcdSvcRequestCommandReset(ext, &claim) && Reports == 1 &&
+          ReportReason == XHCI_WHY_CMD_KEPT, "Stop Endpoint reset survives Ring Stopped");
+
+    Case = "command claim: invalidation and halt";
+    ext = commandClaim(&claim, XHCI_WHY_CMD_NO_VERDICT);
+    ext->CommandGeneration++;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim), "generation invalidation wins");
+    ext->CommandGeneration--;
+    ext->StartEpoch++;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim), "epoch invalidation wins");
+    ext->StartEpoch--;
+    ext->Flags &= ~XHCI_EXT_FLAG_INITIALIZED;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim), "quiesce closes admission");
+    ext->Flags |= XHCI_EXT_FLAG_INITIALIZED;
+    ext->CommandHalted = 1;
+    CHECK(!HcdSvcRequestCommandReset(ext, &claim) && !Reports,
+          "explicit halt closes admission");
+
+    Case = "command claim: left debt";
+    ext = commandClaim(&claim, XHCI_WHY_CMD_NO_VERDICT);
+    Core.Left.Owed = XHCI_LEFT_SETTLING;
+    CHECK(HcdSvcRequestCommandReset(ext, &claim), "waiter records its obligation");
+    CHECK(HcdSvcRequestCommandReset(ext, &claim) && Core.Left.DeferredCount == 1,
+          "the same command records its obligation once");
+    CHECK(!Reports && !ext->RecoveryRequested && Core.Left.DeferredAt.Slot == 2,
+          "the place is saved and recovery stays uncommitted");
+    Core.Left.Owed = XHCI_LEFT_CLEAR;
+    reason = XhciLeftDebtTakeDeferred(&Core.Left, &extra, &saved);
+    ext->CommandGeneration++;
+    HcdSvcRequestSettledCommandReset(ext, reason, extra, &saved);
+    CHECK(Reports == 1 && ReportReason == XHCI_WHY_CMD_NO_VERDICT &&
+          ReportPlace.RootPort == 3, "settlement delivers the original place once");
+    CHECK(!XhciLeftDebtTakeDeferred(&Core.Left, &extra, &saved),
+          "settlement has consumed the saved request");
+
+    for (i = 0; i < 2; i++) {
+        ext = commandClaim(&claim, XHCI_WHY_CMD_NO_VERDICT);
+        Core.Left.Owed = XHCI_LEFT_SETTLING;
+        CHECK(HcdSvcRequestCommandReset(ext, &claim), "waiter records its obligation");
+        claim.Reason = i ? XHCI_WHY_ENGINE_ABORT_STUCK : XHCI_WHY_HEALTH;
+        CHECK(HcdSvcRequestCommandReset(ext, &claim) && Reports == 1 &&
+              ReportReason == claim.Reason, "stuck-ring reset bypasses debt");
+        saved = Core.Left.DeferredAt;
+        HcdSvcRequestSettledCommandReset(ext, saved.Reason, saved.Extra, &saved);
+        CHECK(Reports == 1, "an age or watchdog commit cancels settlement's handoff");
+        XhciLeftDebtHcrst(&Core.Left);
+        CHECK(!XhciLeftDebtTakeDeferred(&Core.Left, &extra, &saved),
+              "HCRST discharges the waiter obligation");
+    }
+}
+
 int main(void)
 {
     caseFirst();
@@ -600,6 +754,7 @@ int main(void)
     caseLeftDebt();
     caseNull();
     caseEntries();
+    caseCommandClaims();
     printf("test_xhci_reset: %d checks, %d failure(s)\n", Checks, Fails);
     return Fails ? 1 : 0;
 }

@@ -75,6 +75,9 @@ typedef struct _TBT_HOST {
      * the core ends at once, so no sequence keeps polling a register the
      * gate refuses. NULL: never. */
     BOOLEAN (*Cancelled)(PVOID context);
+    /* Milliseconds since OS boot, wrapping at 2^32. The CM thread calls
+     * it with no lock held. NULL if the host has no such clock. */
+    ULONG (*BootMs)(PVOID context);
 } TBT_HOST, *PTBT_HOST;
 
 /* ---------------------------------------------------------------------- */

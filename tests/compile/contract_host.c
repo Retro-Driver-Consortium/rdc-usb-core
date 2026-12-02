@@ -72,7 +72,7 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 37UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 38UL);
 
 /* 0.19 (record 0066): the transaction translators appended to
    RDCU_DEV_INFO after MaxControl, every field before them where 0.18 had

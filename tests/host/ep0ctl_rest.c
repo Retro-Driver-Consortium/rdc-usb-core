@@ -21,15 +21,12 @@ const char *RestStrayLast;
         return 0;                                                            \
     }
 
-REST_STUB(XhciBotFlags)
 REST_STUB(XhciBotLatch)
 REST_STUB(XhciBotReopen)
 REST_STUB(XhciBotRestore)
 REST_STUB(HcdCfgCancelService)
 REST_STUB(HcdCfgFaultMarked)
 REST_STUB(HcdCfgLinkKeep)
-REST_STUB(HcdCfgResumeQuiet)
-REST_STUB(HcdCfgResumeSettle)
 REST_STUB(HcdCfgRetryService)
 REST_STUB(HcdCtlProveDmaStopped)
 REST_STUB(HcdDevicePdoCreate)
@@ -48,7 +45,6 @@ REST_STUB(HcdHubPortReset)
 REST_STUB(HcdHubPortStatus)
 REST_STUB(HcdHubRearm)
 REST_STUB(HcdHubStart)
-REST_STUB(RdcuSvcDevClientState)
 REST_STUB(HcdPollPortsBusy)
 REST_STUB(HcdPollPromoteLocked)
 REST_STUB(HcdRetryReleaseProved)

@@ -13,6 +13,11 @@
 #include <dos.h>
 #include "qual.h"
 
+/* Watcom's strict C89 mode hides this extension from stdio.h. */
+#if defined(__WATCOMC__) && defined(_NO_EXT_KEYS)
+_WCRTLINK extern int _vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
+#endif
+
 static FILE *logf = 0;
 /* A DOS handle the caller created exclusively (--log-stamp, INT 21h AH=5Bh
  * in real mode, sys_dos_creatnew) and handed over, written with INT 21h

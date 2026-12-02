@@ -608,10 +608,29 @@ ULONG XhciBotTurSense(ULONG key, ULONG asc, ULONG ascq)
     return XHCI_BOT_TUR_FAIL;
 }
 
-/* xhci_bot.h: the default is Windows 2000's hibernation alone, the one case
- * read with the drive kept and its copies whole; the others stay off until
- * they are read. */
-ULONG XhciBotKeepDefault(ULONG isW2k)
+/* Context: any; pure host-policy lookup. */
+ULONG XhciBotKeepDefault(ULONG policy)
 {
-    return isW2k ? XHCI_BOT_KEEP_HIBERNATE : 0UL;
+    if (policy == XHCI_BOT_POLICY_XP_TO_10) {
+        return XHCI_BOT_KEEP_STANDBY;
+    }
+    return policy == XHCI_BOT_POLICY_2000 ? XHCI_BOT_KEEP_HIBERNATE : 0UL;
+}
+
+/* Context: any; the caller owns the validated block for the duration. */
+ULONG XhciBotBlockCrc(const UCHAR *block, ULONG length)
+{
+    ULONG crc;
+    ULONG i;
+    ULONG bit;
+
+    crc = 0xFFFFFFFFUL;
+    for (i = 0; i < length + 4; i++) {
+        crc ^= i < length ? block[i] :
+               (UCHAR)(length >> (8UL * (length + 3UL - i)));
+        for (bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320UL : 0UL);
+        }
+    }
+    return crc ^ 0xFFFFFFFFUL;
 }

@@ -24,8 +24,9 @@
 #define HCD_SCRATCH_CONTROL_BYTES 4096UL
 #define HCD_CONFIG_DMA_BYTES      0x10000UL
 #define HCD_HUB_STATUS_BYTES    XHCI_HUB_STATUS_MAX_BYTES
-#define HCD_SCRATCH_BYTES                                                    \
+#define HCD_SCRATCH_BOT_TAIL \
     (HCD_SCRATCH_CONTROL_BYTES + HCD_MAX_HUBS * HCD_HUB_STATUS_BYTES)
+#define HCD_SCRATCH_BYTES (HCD_SCRATCH_BOT_TAIL + 64UL)
 
 /*
  * A command the thread left (HCD_CMD_LEFT), and the settlement of its
@@ -173,6 +174,13 @@ ULONG HcdThreadControlEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                          UCHAR requestType, UCHAR request, USHORT value,
                          USHORT index, ULONG length, PULONG bytes,
                          PULONG stalled);
+/* Context: powered work, pipes fenced, no locks held; may wait. */
+ULONG HcdBotProbeControl(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                         UCHAR type, UCHAR request, USHORT value,
+                         USHORT index, ULONG length, ULONG limit, PULONG bytes);
+ULONG HcdBotProbeCommand(PXHCI_CORE hc, const XHCI_TRB *trb, ULONG limit);
+ULONG HcdEnumBotCaptureEligible(PXHCI_CORE hc, PHCD_PORT p);
+
 /* What became of one thread control transfer (HcdThreadControlOutcome). */
 #define HCD_CTL_DONE        0UL /* the device took it                    */
 #define HCD_CTL_STALLED     1UL /* the device answered with a STALL      */
