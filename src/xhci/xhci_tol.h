@@ -91,6 +91,7 @@
 #define XHCI_TOL_HOLD_OC_WAIT       3UL     /* unpowered, OCA never cleared  */
 /* Powered, its device stopped answering; released as REENUMS is. */
 #define XHCI_TOL_HOLD_UNANSWERED    4UL
+#define XHCI_TOL_HOLD_USB2_LOOP     5UL     /* powered root port             */
 
 /* What a location's charge was for (XhciTolLocCharge). */
 #define XHCI_TOL_CHARGE_REENUM      0UL

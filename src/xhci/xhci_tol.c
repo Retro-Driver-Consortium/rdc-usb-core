@@ -523,7 +523,10 @@ VOID XhciTolLocInit(PXHCI_TOL_LOC loc)
 
 ULONG XhciTolLocCharge(PXHCI_TOL_LOC loc, ULONG kind, ULONG now)
 {
-    if (loc == NULL || loc->Hold != XHCI_TOL_HOLD_NONE) {
+    /* Over-current protection still owns power while connects are held. */
+    if (loc == NULL || (loc->Hold != XHCI_TOL_HOLD_NONE &&
+        !(loc->Hold == XHCI_TOL_HOLD_USB2_LOOP &&
+          kind == XHCI_TOL_CHARGE_REPOWER))) {
         return 0;
     }
     if (kind == XHCI_TOL_CHARGE_REPOWER) {
@@ -564,7 +567,7 @@ ULONG XhciTolLocObserveChange(PXHCI_TOL_LOC loc, ULONG connected,
                               ULONG powered, ULONG fault, ULONG changed,
                               ULONG now)
 {
-    if (loc == NULL) {
+    if (loc == NULL || loc->Hold == XHCI_TOL_HOLD_USB2_LOOP) {
         return 0;
     }
     if (!powered || fault) {
@@ -649,7 +652,8 @@ VOID XhciTolLocHold(PXHCI_TOL_LOC loc, ULONG reason)
         loc->Hold == reason) {
         return;
     }
-    if (loc->Hold == XHCI_TOL_HOLD_NONE) {
+    if (loc->Hold == XHCI_TOL_HOLD_NONE ||
+        loc->Hold == XHCI_TOL_HOLD_USB2_LOOP) {
         loc->Holds++;
     }
     loc->Hold = (UCHAR)reason;

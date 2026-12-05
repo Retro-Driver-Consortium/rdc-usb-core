@@ -517,12 +517,6 @@ static ULONG hcdSuspEp0Queued(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     return busy;
 }
 
-/* Serialized powered work, no lock held or taken. */
-static ULONG hcdSuspExpired(RDCU_U32 start, ULONG bound)
-{
-    return (RDCU_U32)(RdcuSvcClockMs() - start) >= bound;
-}
-
 /* The arm's EP0: a first attempt is not sent behind a client's
  * transfer; a repeated one waits for EP0's queue to drain within `bound`
  * milliseconds. OK when the arm may be sent, else NOT_SENT.
@@ -531,20 +525,20 @@ static ULONG hcdSuspExpired(RDCU_U32 start, ULONG bound)
 static ULONG hcdSuspArmDrain(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                              ULONG bound)
 {
-    RDCU_U32 start;
+    XHCI_DEADLINE budget;
     ULONG drained;
 
     if (hcdSuspEp0Queued(hc, dev) != 0 && bound == 0) {
         return XHCI_SUSP_RES_NOT_SENT;
     }
-    start = RdcuSvcClockMs();
+    XhciWaitArm(&budget, bound, 1UL);
     drained = 0;
     for (;;) {
         if (hcdSuspEp0Queued(hc, dev) == 0) {
             drained = 1;
             break;
         }
-        if (hcdSuspExpired(start, bound)) {
+        if (XhciWaitSpent(&budget, "susp.arm.poll.cap")) {
             break;
         }
         HcdSuspDelay((RDCU_HOST *)hc->Host, 1);
@@ -929,7 +923,7 @@ static ULONG hcdSuspU3(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 static ULONG hcdSuspPoll(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                          PHCD_PORT q, ULONG verify, ULONG bound)
 {
-    RDCU_U32 start;
+    XHCI_DEADLINE budget;
     XHCI_LOCK_WORD word;
     ULONG answer;
     ULONG portsc;
@@ -938,7 +932,7 @@ static ULONG hcdSuspPoll(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG bits;
     ULONG beyond;
 
-    start = RdcuSvcClockMs();
+    XhciWaitArm(&budget, bound, q->Hub == NULL ? 1UL : HCD_SUSP_HUB_POLL_MS);
     for (;;) {
         if (q->Hub == NULL) {
             portsc = XhciReadPortsc(&hc->Hc, q->PortId);
@@ -1014,7 +1008,7 @@ static ULONG hcdSuspPoll(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         if (answer != XHCI_SUSP_POLL_AGAIN) {
             break;
         }
-        if (hcdSuspExpired(start, bound)) {
+        if (XhciWaitSpent(&budget, "susp.port.poll.cap")) {
             answer = XHCI_SUSP_RES_EXPIRED;
             break;
         }

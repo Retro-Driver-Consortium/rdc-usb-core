@@ -689,7 +689,8 @@ RDCU_STATUS XhciAdaptPipeOpen(RDCU_DEV *dev, const RDCU_U8 *endpoint,
  * reset or the absence. The mark is not read here (the open alone reads
  * it). RDCU_E_PARAM, nothing done: the default pipe. Passes a port
  * reset's Begin; RDCU_E_BUSY at its other steps. Answers RDCU_OK,
- * RDCU_E_KEPT or RDCU_E_CANCELLED as the drain does; a streams' close
+ * RDCU_E_KEPT or RDCU_E_CANCELLED as the drain does. A drain timeout
+ * leaves the pipe open and its stream state in place. A streams' close
  * that fails RDCU_E_IO, the interface then unsettled, its records left as
  * that close leaves them for the recovery it asked, and no open of it
  * until a select of it succeeds. Inside the absence notice a close is
@@ -720,6 +721,9 @@ RDCU_STATUS XhciAdaptPipeClose(RDCU_PIPE *pipe)
         return xhciAdaptLeave(dh, RDCU_E_BUSY, HCD_USBD_ERROR_BUSY);
     }
     st = XhciAdaptPipeDrain(pipe);
+    if (st == RDCU_E_TIMEOUT) {
+        return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
+    }
     if (st != RDCU_E_CANCELLED && rec->Streams != NULL &&
         xhciAdaptDevSendable(xhciAdaptDevObj(dh)) &&
         hcdCfgStreamsClose(xhciAdaptDevObj(dh)->Core, d, rec) !=
@@ -1198,7 +1202,8 @@ static VOID xhciAdaptTellAbsent(PHCD_DEVICE_HOST dh)
  * RDCU_RESET_CYCLE: every open pipe drained and unmarked, HcdEnumCycle of
  * the device's location with its presentation's group, the absence told
  * inside the call; none of the three upcalls; RDCU_OK, or RDCU_E_GONE for
- * a device no longer on its port.
+ * a device no longer on its port. A drain timeout leaves the open marks
+ * in place and returns before requesting a cycle or announcing absence.
  *
  * The USBD status kept is the core's (hcdCfgResetPort's), or the USBD form
  * of the host's Restore answer. Context: work.
@@ -1239,10 +1244,14 @@ RDCU_STATUS XhciAdaptDevReset(RDCU_DEV *dev, RDCU_U32 kind)
         for (dci = 2; dci < 32; dci++) {
             rec = d->Pipes[dci];
             if (rec != NULL && rec->Host != NULL && rec->Host->Opened) {
-                (VOID)XhciAdaptPipeDrain((RDCU_PIPE *)(PVOID)rec->Host);
-                rec->Host->Opened = 0;
+                st = XhciAdaptPipeDrain((RDCU_PIPE *)(PVOID)rec->Host);
+                if (st == RDCU_E_TIMEOUT) {
+                    dh->Reset = 0;
+                    return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
+                }
             }
         }
+        (VOID)xhciAdaptUnopen(d, XHCI_PIPE_ENDPOINT_MASK);
         if (xhciAdaptOnPort(core, d)) {
             HcdEnumCycle(core, d->Location, d->PdoGroup);
             st = RDCU_OK;

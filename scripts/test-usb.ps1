@@ -72,6 +72,7 @@ param(
     [string]$Out = "",
     [switch]$Rebuild,
     [string]$TestTimeout = "",
+    [string[]]$Suite = @(),
     [switch]$WarningFixture
 )
 
@@ -202,6 +203,7 @@ $Tests["test_xhci_corestate"] = @("tests\host\test_xhci_corestate.c")
 # and the waiter's bound. Restore uses the real link and PORTSC rules with
 # scripted register observations. Unexercised enumeration calls live in
 # ep0ctl_rest.c, each counting a stray call.
+$Tests["test_xhci_waitbudget"] = @("tests\host\test_xhci_waitbudget.c", "src\xhci\xhci_core.c")
 $Tests["test_xhci_ep0ctl"] = @("tests\host\test_xhci_ep0ctl.c", "src\xhci\xhci_core.c", "src\xhci\xhci_ring.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_tol.c", "src\xhci\xhci_timers.c", "src\xhci\xhci_link.c", "src\xhci\xhci_port.c", "src\xhci\xhci_func.c", "tests\host\ep0ctl_rest.c")
 # The rest of the enumeration record 0050's pair 4 moves into the xHCI core
 # (the settle, the detach, the resume keep's flags, the presence word's
@@ -227,6 +229,9 @@ $Tests["test_x98_cfgdeq"] = @("tests\host\test_x98_cfgdeq.c", "src\xhci\xhci_pip
 $Tests["test_x98_resetorder"] = @("tests\host\test_x98_resetorder.c", "src\xhci\xhci_pipe.c", "src\xhci\xhci_own.c", "src\xhci\xhci_tol.c", "tests\host\x98_resetorder_rest.c")
 $Tests["test_x98_enumport"] = @("tests\host\test_x98_enumport.c", "src\xhci\xhci_core.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_tol.c", "tests\host\x98_enumport_rest.c", "tests\host\configdma_fake.c")
 $Tests["test_x98_speedroot"] = @("tests\host\test_x98_speedroot.c", "src\xhci\xhci_caps.c", "src\xhci\xhci_link.c", "src\xhci\xhci_core.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_tol.c", "tests\host\x98_speedroot_rest.c", "tests\host\configdma_fake.c")
+foreach ($t in @("test_xhci_ep0ctl", "test_xhci_enumctl", "test_x98_enumport", "test_x98_speedroot")) {
+    $Tests[$t] += @("src\xhci\xhci_log.c")
+}
 $Tests["test_x98_cmdage"] = @("tests\host\test_x98_cmdage.c", "src\xhci\xhci_tol.c", "tests\host\x98_cmdage_rest.c")
 # The xHCI core's cancel marks (design record 0047, slice 1): the test
 # includes the pipe engine's file and links the pure xhci_pipe.c (its
@@ -404,7 +409,7 @@ $Defines["test_x98_ehci"] = @("RDCU_ON_CONTRACT")
 # src\xhci, so that a suite includes the files of tiers A and P by bare name.
 $XhciIncs = @("src\xhci", "src\usb4")
 $XhciIncsAfter = @("src\common")
-$XhciTests = @("test_xhci_msg4", "test_xhci_msg4ctl", "test_xhci_tickctl", "test_xhci_timers", "test_xhci_dmakeep", "test_xhci_poller", "test_xhci_pages", "test_xhci_corestate", "test_xhci_ep0ctl", "test_xhci_xfermark", "test_xhci_iso", "test_xhci_isopub", "test_xhci_frameax","test_xhci_fill", "test_xhci_claim", "test_xhci_done", "test_xhci_ringagain", "test_xhci_gone", "test_xhci_plan", "test_xhci_promote", "test_xhci_wideopen", "test_xhci_stageopen", "test_xhci_stageopen_qemu", "test_xhci_stagecopy", "test_xhci_ctl", "test_xhci_adapt", "test_xhci_logx")
+$XhciTests = @("test_xhci_waitbudget", "test_xhci_msg4", "test_xhci_msg4ctl", "test_xhci_tickctl", "test_xhci_timers", "test_xhci_dmakeep", "test_xhci_poller", "test_xhci_pages", "test_xhci_corestate", "test_xhci_ep0ctl", "test_xhci_xfermark", "test_xhci_iso", "test_xhci_isopub", "test_xhci_frameax","test_xhci_fill", "test_xhci_claim", "test_xhci_done", "test_xhci_ringagain", "test_xhci_gone", "test_xhci_plan", "test_xhci_promote", "test_xhci_wideopen", "test_xhci_stageopen", "test_xhci_stageopen_qemu", "test_xhci_stagecopy", "test_xhci_ctl", "test_xhci_adapt", "test_xhci_logx")
 $cmSuites = @{
     "test_cm" = @("cm\cm_vals.c")
     "test_tbt_ring" = @("cm\tbt_ring.c")
@@ -646,7 +651,7 @@ $XhciTests += @("test_xhci_devev")
 # executor's two entries are the test's fakes.
 $Tests["test_xhci_suspedge"] = @("tests\host\test_xhci_suspedge.c", "src\xhci\xhci_xfer.c", "src\xhci\xhci_ring.c", "src\xhci\xhci_tol.c", "src\xhci\xhci_xpipe.c", "src\xhci\xhci_susp.c")
 $Defines["test_xhci_suspedge"] = @("XHCI_SUSP")
-$Tests["test_xhci_suspctl"] = @("tests\host\test_xhci_suspctl.c", "src\xhci\xhci_susp.c",
+$Tests["test_xhci_suspctl"] = @("tests\host\test_xhci_suspctl.c", "src\xhci\xhci_susp.c", "src\xhci\xhci_core.c",
     "src\xhci\xhci_func.c", "src\xhci\xhci_mem.c", "src\xhci\xhci_ring.c",
     "src\xhci\xhci_port.c", "src\xhci\xhci_link.c", "src\xhci\xhci_sshub.c",
     "src\xhci\xhci_xpipe.c", "src\xhci\xhci_tol.c", "src\xhci\xhci_caps.c",
@@ -729,6 +734,9 @@ foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl",
                  "test_x98_enumport", "test_x98_speedroot", "test_x98_cmdage")) {
     $Tests[$t] += "tests\host\xhci_cmdreset_fake.c"
 }
+foreach ($name in $Suite) {
+    if (!$Tests.Contains($name)) { throw "Unknown host suite: $name" }
+}
 foreach ($c in $Compiler) {
     $dir = Join-Path $Out $c
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -753,6 +761,7 @@ foreach ($c in $Compiler) {
             $kitDirs = @($bin)
         }
         foreach ($t in $Tests.Keys) {
+            if ($Suite.Count -ne 0 -and $t -notin $Suite) { continue }
             $exe = Join-Path $dir "$t.exe"
             $log = Join-Path $dir "$t.build.log"
             $srcs = @($Tests[$t] | ForEach-Object { if ([IO.Path]::IsPathRooted($_)) { $_ } else { Join-Path $Root $_ } })

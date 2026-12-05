@@ -202,12 +202,20 @@ typedef struct _XHCI_DEADLINE {
     ULONG Fired;
     ULONG Due;
     ULONG Refused;
+    ULONG PollsLeft;       /* only used by synchronous waits */
+    ULONG PollLimit;
+    ULONG PollSample;
+    ULONG PollProbeLeft;
 } XHCI_DEADLINE, *PXHCI_DEADLINE;
 
 VOID XhciDeadlineInit(PXHCI_DEADLINE d);
 ULONG XhciDeadlineArm(PXHCI_DEADLINE d, ULONG ms);
 ULONG XhciDeadlineDue(PXHCI_DEADLINE d);
 VOID XhciDeadlineStop(PXHCI_DEADLINE d);
+VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs);
+ULONG XhciWaitSpent(PXHCI_DEADLINE d, const char *trace);
+ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace);
+ULONG XhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, const char *trace);
 
 /*
  * A hub the bus serves (xhci_hubctl.c): never a device
@@ -587,6 +595,11 @@ typedef struct _XHCI_CORE {
 #endif
     ULONG LinkKeepOn;
     ULONG SsFlapFallback;
+    ULONG Usb2FlapGuard;
+    ULONG Usb2FlapCount;
+    ULONG Usb2FlapWindowMs;
+    ULONG Usb2FlapBackoffMs;
+    XHCI_U2_FLAP Usb2Flap[XHCI_MAX_ROOT_PORTS]; /* serialized work */
     ULONG ResumeKept;               /* devices restored in place          */
     ULONG ResumeKeepRefused;        /* not kept, by XhciEnumResumeKeep    */
     ULONG ResumeKeepFailed;         /* kept, then dropped: the restore
@@ -616,6 +629,7 @@ typedef struct _XHCI_CORE {
      * save gate armed (hcd_dev.c, XhciSlotSaveBusy; hcd_io.c,
      * HcdIoMapped): the saved image is not committed, or not restored. */
     ULONG SavePublished;
+    ULONG EnumTeardownPending;     /* set at attach, cleared after teardown */
     ULONG EnumDetachRequested;      /* the root hub is going               */
     RDCU_EVENT EnumDetachDone;
     ULONG ScratchTainted;           /* a timed-out EP0 transfer may DMA    */

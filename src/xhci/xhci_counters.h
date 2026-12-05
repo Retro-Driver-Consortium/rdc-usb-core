@@ -625,10 +625,12 @@ typedef struct _XHCIHC_COUNTERS {
      * ports' enumeration note bursts their budget refused
      * (XhciEnumNoteCharge, XHCI_ENUM_NOTE_BUDGET), summed over the ports,
      * so that a port fallen quiet still shows what it dropped. Thread. */
-    ULONG PortNotesSuppressed;} XHCIHC_COUNTERS, *PXHCIHC_COUNTERS;
+    ULONG PortNotesSuppressed;
+    ULONG Usb2FlapEngagements; /* word 367, serialized work */
+} XHCIHC_COUNTERS, *PXHCIHC_COUNTERS;
 
 XHCI_C_ASSERT(xhcihc_counters_all_ulong,
-              sizeof(XHCIHC_COUNTERS) == 367 * sizeof(ULONG));
+              sizeof(XHCIHC_COUNTERS) == 368 * sizeof(ULONG));
 
 struct _XHCI_CORE;
 /* Exclusive attempted-start work, no contract lock; nonwaiting. Call

@@ -60,7 +60,7 @@
 /* The image's format, in words: the header, one root port, the counters. */
 #define HEAD_WORDS      1016UL
 #define PORT_WORDS      20UL
-#define COUNTER_WORDS   367UL
+#define COUNTER_WORDS   368UL
 
 /* One object of each structure the header names parts of, so that an offset
  * is read from the layout here rather than from the unit's own constant. */
@@ -121,7 +121,7 @@ static void test_header_words(void)
     CHECK_EQ(head(4, 2), 4, "the port records");
     CHECK_EQ(head(4, 3), 80, "one port record in bytes (20 words)");
     CHECK_EQ(head(4, 4), 4064, "the first port record's offset");
-    CHECK_EQ(head(4, 5), 367, "the counter words");
+    CHECK_EQ(head(4, 5), 368, "the counter words");
     CHECK_EQ(head(4, 6), (1016UL + 4UL * 20UL) * 4UL,
              "the first counter's offset");
     CHECK_EQ(head(4, 7), 8, "the note budget");
@@ -202,10 +202,10 @@ static void test_reading_words(void)
  * no more root ports than XHCI_MAX_ROOT_PORTS. */
 static void test_words(void)
 {
-    CHECK_EQ(XhciSnapHcdWords(0), 1016UL + 367UL, "no port");
-    CHECK_EQ(XhciSnapHcdWords(1), 1016UL + 20UL + 367UL, "one port");
-    CHECK_EQ(XhciSnapHcdWords(4), 1463, "four ports");
-    CHECK_EQ(XhciSnapHcdWords(255), 6483, "255 ports, the maximum");
+    CHECK_EQ(XhciSnapHcdWords(0), 1016UL + 368UL, "no port");
+    CHECK_EQ(XhciSnapHcdWords(1), 1016UL + 20UL + 368UL, "one port");
+    CHECK_EQ(XhciSnapHcdWords(4), 1464, "four ports");
+    CHECK_EQ(XhciSnapHcdWords(255), 6484, "255 ports, the maximum");
     CHECK_EQ(XhciSnapHcdWords(256), XhciSnapHcdWords(255),
              "256 held to the maximum");
     CHECK_EQ(XhciSnapHcdWords(0xFFFFFFFFUL), XhciSnapHcdWords(255),
@@ -242,21 +242,21 @@ static void test_locate(void)
     locateCase(4, 1036, 1, 1, 0, "port 1's first word");
     locateCase(4, 1095, 1, 3, 19, "port 3's last word");
     locateCase(4, 1096, 2, 0, 0, "counter 0");
-    locateCase(4, 1462, 2, 0, 366, "the last counter");
-    locateCase(4, 1463, 3, 0, 0, "one past the image");
+    locateCase(4, 1463, 2, 0, 367, "the last counter");
+    locateCase(4, 1464, 3, 0, 0, "one past the image");
     locateCase(4, 0xFFFFFFFFUL, 3, 0, 0, "far past the image");
 
     locateCase(0, 1015, 0, 0, 1015, "no port: the last header word");
     locateCase(0, 1016, 2, 0, 0, "no port: counter 0");
-    locateCase(0, 1382, 2, 0, 366, "no port: the last counter");
-    locateCase(0, 1383, 3, 0, 0, "no port: one past the image");
+    locateCase(0, 1383, 2, 0, 367, "no port: the last counter");
+    locateCase(0, 1384, 3, 0, 0, "no port: one past the image");
 
     locateCase(255, 6115, 1, 254, 19, "255 ports: the last port's last word");
     locateCase(255, 6116, 2, 0, 0, "255 ports: counter 0");
-    locateCase(255, 6482, 2, 0, 366, "255 ports: the last counter");
-    locateCase(255, 6483, 3, 0, 0, "255 ports: one past the image");
+    locateCase(255, 6483, 2, 0, 367, "255 ports: the last counter");
+    locateCase(255, 6484, 3, 0, 0, "255 ports: one past the image");
     locateCase(300, 6116, 2, 0, 0, "300 held to the maximum");
-    locateCase(300, 6483, 3, 0, 0, "300 held: one past the image");
+    locateCase(300, 6484, 3, 0, 0, "300 held: one past the image");
 }
 
 /* Every index of an image lies somewhere; each part is filled exactly, in
@@ -290,14 +290,14 @@ static void walkImage(ULONG ports, const char *what)
             inPort++;
         } else if (part == 2) {
             CHECK_EQ(record, 0, what);
-            CHECK(word < 367, what);
+            CHECK(word < 368, what);
             CHECK_EQ(word, i - 1016UL - ports * 20UL, what);
             inCounters++;
         }
     }
     CHECK_EQ(inHead, 1016, what);
     CHECK_EQ(inPort, ports * 20UL, what);
-    CHECK_EQ(inCounters, 367, what);
+    CHECK_EQ(inCounters, 368, what);
     CHECK_EQ(XhciSnapHcdLocate(ports, total, &record, &word), 3, what);
 }
 
@@ -426,7 +426,7 @@ static void test_layout_constants(void)
     /* The image's parts. */
     CHECK_EQ(XHCI_SNAPSHOT_HCD_HEAD_WORDS, 1016, "the header's words");
     CHECK_EQ(XHCI_SNAPSHOT_HCD_PORT_WORDS, 20, "one port record's words");
-    CHECK_EQ(XHCI_SNAPSHOT_HCD_COUNTER_WORDS, 367, "the counter words");
+    CHECK_EQ(XHCI_SNAPSHOT_HCD_COUNTER_WORDS, 368, "the counter words");
 }
 
 /* The unit's own XHCI_C_ASSERTs, re-evaluated at run time: each is the
@@ -582,11 +582,11 @@ static void test_relations(void)
     /* xhci_snap_hcd_counters: the counter block whole, word for word. */
     CHECK_EQ(sizeof(XHCIHC_COUNTERS),
              XHCI_SNAPSHOT_HCD_COUNTER_WORDS * sizeof(ULONG),
-             "the counter block is 367 words");
+             "the counter block is 368 words");
 
     /* The structures the offsets name, in words where the format says so. */
-    CHECK_EQ((ULONG)sizeof(XHCIHC_COUNTERS), 367UL * 4UL,
-             "the counter block is 367 words");
+    CHECK_EQ((ULONG)sizeof(XHCIHC_COUNTERS), 368UL * 4UL,
+             "the counter block is 368 words");
     CHECK_EQ((ULONG)sizeof(XHCI_PIRQ_STATE), 27UL * 4UL,
              "the routing record is 27 words");
     CHECK_EQ((ULONG)sizeof(XHCI_XPIPE_STATS), 32UL * 4UL,

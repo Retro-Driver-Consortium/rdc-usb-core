@@ -42,6 +42,8 @@ static ULONG FwReads, FwNever, DrvReads, Dead;
 static ULONG Writes[MAXW];
 static ULONG WriteCount, Reads, SleptMs, Resets;
 static ULONG LockDepth, LockFaults;
+static ULONG SlotAttempts, PortResets, GuardNotes, ReleaseNotes, LookNotes;
+static ULONG ReleaseReason;
 
 static void reset_fake(void)
 {
@@ -52,6 +54,8 @@ static void reset_fake(void)
     memset(Writes, 0, sizeof(Writes));
     WriteCount = Reads = SleptMs = Resets = 0;
     LockDepth = LockFaults = 0;
+    SlotAttempts = PortResets = GuardNotes = ReleaseNotes = LookNotes = 0;
+    ReleaseReason = XHCI_U2_FLAP_RELEASED_REPLUG;
 }
 
 ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
@@ -92,6 +96,7 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
                  (XHCI_PLS_DISABLED << XHCI_PORTSC_PLS_SHIFT);
     }
     if ((value & XHCI_PORTSC_PR) != 0) {
+        PortResets++;
         Portsc |= XHCI_PORTSC_PR;
         DrvReads = 2;
     }
@@ -146,6 +151,20 @@ VOID XhciControllerLockRelease(PXHCI_EXTENSION ext, XHCI_LOCK_WORD oldIrql)
 VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
 {
     (void)ext;
+    if (strncmp(label, "usb2.flap.guard ", 16) == 0) {
+        GuardNotes++;
+        CHECK(strcmp(label, "usb2.flap.guard window.ms=00002710 backoff.ms=0000EA60 port.count") == 0 &&
+              value == ((PORT << 8) | 6), "one guard note includes the settings");
+        return;
+    }
+    if (strcmp(label, "usb2.flap.release") == 0) {
+        ReleaseNotes++;
+        CHECK(value == ((PORT << 8) | ReleaseReason),
+              "release note reports why enumeration resumes");
+    }
+    if (strcmp(label, "enum.port.look") == 0) {
+        LookNotes++;
+    }
     if (NoteCount < 32) { NoteLabel[NoteCount] = label; NoteValue[NoteCount++] = value; }
 }
 VOID HcdPollPromoteLocked(PXHCI_CORE hc, ULONG quiet) { (void)hc; (void)quiet; }
@@ -300,6 +319,215 @@ static void persistent_error(const char *name, ULONG fallback, ULONG companion,
     CHECK(!Resets && !LockDepth && !LockFaults, "no controller recovery and balanced lock");
 }
 
+/* Context: serialized host test. Stop enumeration at slot admission;
+ * the fixture models PORTSC and has no command ring or device layer. */
+ULONG XhciTrbEnableSlot(XHCI_TRB *trb, ULONG slotType)
+{
+    (void)trb;
+    (void)slotType;
+    SlotAttempts++;
+    /* End the attempt here, before the enumerator's internal retry. */
+    Portsc &= ~XHCI_PORTSC_CCS;
+    return XHCI_RING_OK + 1;
+}
+
+/* Context: serialized host test. */
+static PHCD_PORT drive_usb2_loop(ULONG enabled, ULONG tolerance,
+                               ULONG leaveConnected)
+{
+    PHCD_PORT p;
+    PXHCI_TOL_LOC loc;
+    ULONG i;
+    ULONG looks;
+
+    reset_fake();
+    p = root_port();
+    loc = &Core.Hc.Tol.RootLoc[PORT - 1];
+    Core.Hc.PortMap.PortCount = PORT;
+    Core.Hc.PortMap.ProtocolCount = 1;
+    Core.Hc.PortMap.Protocols[0].Major = 2;
+    Core.Hc.PortMap.Class[PORT - 1] = XHCI_PORT_CLASS_USB2_ONLY;
+    Core.Hc.Tol.Stats.Tolerance = tolerance;
+    Core.Usb2FlapGuard = enabled;
+    Core.Usb2FlapCount = XHCI_USB2_FLAP_COUNT_DEFAULT;
+    Core.Usb2FlapWindowMs = XHCI_USB2_FLAP_WINDOW_MS_DEFAULT;
+    Core.Usb2FlapBackoffMs = XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT;
+    looks = 0;
+    for (i = 0; i < 9; i++) {
+        SleptMs = 300 * i;
+        if (enabled && i == 5) {
+            CHECK(XhciTolLocCharge(loc, XHCI_TOL_CHARGE_REENUM, SleptMs / XHCI_TOL_TICK_MS),
+                  "old device spends a re-enumeration charge");
+            CHECK(XhciTolLocCharge(loc, XHCI_TOL_CHARGE_REPOWER, SleptMs / XHCI_TOL_TICK_MS),
+                  "old device spends a repower charge");
+        }
+        Portsc = XHCI_PORTSC_PP | XHCI_PORTSC_CSC | XHCI_PORTSC_CCS |
+                 (1UL << XHCI_PORTSC_SPEED_SHIFT);
+        hcdPortChanged(&Core, p);
+        if (enabled && i > 4) {
+            CHECK(LookNotes == looks, "held reconnects append no look notes");
+        }
+        if (leaveConnected && i == 8) {
+            break;
+        }
+        Portsc = XHCI_PORTSC_PP | XHCI_PORTSC_CSC;
+        SleptMs = 300 * i + 200;
+        hcdPortChanged(&Core, p);
+        if (i == 4) {
+            looks = LookNotes;
+        }
+    }
+    CHECK(SlotAttempts == (enabled ? 5UL : 9UL),
+          "only admitted connections reach Enable Slot");
+    CHECK(PortResets == SlotAttempts, "held connections start no port resets");
+    CHECK(GuardNotes == enabled && Core.Counters.Usb2FlapEngagements == enabled,
+          "hold engages once when enabled");
+    CHECK(Core.Hc.Tol.RootLoc[PORT - 1].Hold ==
+          (enabled ? XHCI_TOL_HOLD_USB2_LOOP : XHCI_TOL_HOLD_NONE),
+          "root hold byte has the value read by the holds IOCTL");
+    CHECK(loc->Charges == 2 * enabled && Core.Hc.Tol.Stats.HeldLinkSkips == 0,
+          "engaging the guard adds no tolerance charges or link skips");
+    return p;
+}
+
+/* Context: serialized host test. */
+static void check_fresh_location(void)
+{
+    PXHCI_TOL_LOC loc;
+
+    loc = &Core.Hc.Tol.RootLoc[PORT - 1];
+    CHECK(loc->Hold == XHCI_TOL_HOLD_NONE, "hold byte clears on release");
+    CHECK(loc->Reenums == 0 && loc->Repowers == 0 && !loc->Charged &&
+          loc->Charges == 0 && loc->LastCharge == 0,
+          "release clears the old device's tolerance charges");
+}
+
+/* Context: serialized host test. */
+static void usb2_reconnect_loop(ULONG enabled, ULONG tolerance, ULONG resume)
+{
+    PHCD_PORT p;
+
+    Case = enabled ? "USB 2 root loop held" : "USB 2 root guard disabled";
+    p = drive_usb2_loop(enabled, tolerance, resume);
+    if (resume) {
+        ReleaseReason = XHCI_U2_FLAP_RELEASED_RESUME;
+        HcdEnumUsb2FlapResume(&Core);
+        CHECK((Core.PortChange[0] & (1UL << (PORT - 1))) != 0,
+              "resume owes a fresh inspection with no elapsed ticks");
+    } else {
+        SleptMs += 2000;
+        Portsc = XHCI_PORTSC_PP | XHCI_PORTSC_CSC | XHCI_PORTSC_CCS |
+                 (1UL << XHCI_PORTSC_SPEED_SHIFT);
+    }
+    hcdPortChanged(&Core, p);
+    CHECK(SlotAttempts == (enabled ? 6UL : 10UL) && ReleaseNotes == enabled,
+          "release admits enumeration and is logged once");
+    check_fresh_location();
+}
+
+/* Context: serialized host test. */
+static void usb2_backoff_expiry(const char *name, ULONG enabled, ULONG connected)
+{
+    static UCHAR scratch[16];
+    ULONG expiry;
+    ULONG attempts;
+    ULONG released;
+    ULONG reads;
+    ULONG looks;
+
+    Case = name;
+    drive_usb2_loop(enabled, 0, connected);
+    Core.Hc.Flags = XHCI_EXT_FLAG_STARTED;
+    Core.RootHubStarted = 1;
+    Core.ScratchVa = scratch;
+    ReleaseReason = XHCI_U2_FLAP_RELEASED_BACKOFF;
+    attempts = SlotAttempts;
+    released = enabled && connected ? 1UL : 0UL;
+    reads = Reads;
+    looks = LookNotes;
+    expiry = 5 * 300 + XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT;
+
+    CHECK((Portsc & XHCI_PORTSC_CSC) == 0 && Core.PortChange[0] == 0,
+          "no connection event or pending port inspection");
+    CHECK(((Portsc & XHCI_PORTSC_CCS) != 0) == (connected != 0),
+          "port has the requested connection state");
+    for (SleptMs = expiry - 4 * XHCI_TOL_TICK_MS; SleptMs < expiry;
+         SleptMs += XHCI_TOL_TICK_MS) {
+        HcdEnumService(&Core, 1);
+    }
+    CHECK(Reads == reads && SlotAttempts == attempts && ReleaseNotes == 0,
+          "no inspection, enumeration or release before expiry");
+    CHECK(Core.Hc.Tol.RootLoc[PORT - 1].Hold ==
+          (enabled ? XHCI_TOL_HOLD_USB2_LOOP : XHCI_TOL_HOLD_NONE),
+          "hold byte is unchanged before expiry");
+    HcdEnumService(&Core, 1);
+    check_fresh_location();
+    CHECK(SlotAttempts == attempts + released,
+          "only a connected held port reaches Enable Slot at expiry");
+    CHECK(ReleaseNotes == released,
+          "only a connected release logs reason 4");
+    CHECK(Core.Usb2Flap[PORT - 1].Count == released,
+          "the released connection enters the window once");
+    CHECK((Reads != reads) == (enabled != 0), "expiry inspects only a held port");
+    if (!connected) {
+        CHECK(LookNotes == looks, "empty expiry is quiet");
+    }
+    reads = Reads;
+    SleptMs += XHCI_TOL_TICK_MS;
+    HcdEnumService(&Core, 1);
+    CHECK(Reads == reads && SlotAttempts == attempts + released &&
+          ReleaseNotes == released,
+          "no repeat inspection, attempt or release after expiry");
+}
+
+/* Context: serialized host test. */
+static void usb2_unreadable_expiry(void)
+{
+    static UCHAR scratch[16];
+    PHCD_PORT p;
+    ULONG portBit;
+
+    Case = "USB 2 unreadable backoff expiry";
+    p = drive_usb2_loop(1, 0, 0);
+    portBit = 1UL << (PORT - 1);
+    Core.Hc.Flags = XHCI_EXT_FLAG_STARTED;
+    Core.RootHubStarted = 1;
+    Core.ScratchVa = scratch;
+    SleptMs = 5 * 300 + XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT;
+
+    Core.SettleAsked = 1;
+    Dead = 1;
+    HcdEnumService(&Core, 1);
+    CHECK(Core.Hc.Tol.RootLoc[PORT - 1].Hold == XHCI_TOL_HOLD_USB2_LOOP &&
+          (Core.PortChange[0] & portBit) != 0 && p->Unreadable == 1,
+          "unreadable expiry keeps the hold and queues a retry");
+    CHECK(Core.SettleDone == 0, "settle waits for the expiry inspection");
+
+    Dead = 0;
+    SleptMs += XHCI_TOL_TICK_MS;
+    HcdEnumService(&Core, 1);
+    check_fresh_location();
+    CHECK((Core.PortChange[0] & portBit) == 0 && p->Unreadable == 0,
+          "readable retry completes the inspection");
+    CHECK(Core.SettleDone == 1, "settle completes after the readable retry");
+}
+
+/* Context: serialized host test. */
+static void usb2_resume_preserves_overcurrent_hold(void)
+{
+    PXHCI_TOL_LOC loc;
+
+    Case = "USB 2 resume with an independent hold";
+    drive_usb2_loop(1, 0, 1);
+    loc = &Core.Hc.Tol.RootLoc[PORT - 1];
+    XhciTolLocHold(loc, XHCI_TOL_HOLD_OC_WAIT);
+    ReleaseReason = XHCI_U2_FLAP_RELEASED_RESUME;
+    HcdEnumUsb2FlapResume(&Core);
+    CHECK(loc->Hold == XHCI_TOL_HOLD_OC_WAIT && loc->Reenums == 1 &&
+          loc->Repowers == 1 && loc->Charges == 2 && loc->Charged,
+          "guard release preserves the independent hold and its charges");
+}
+
 int main(void)
 {
     E460();
@@ -307,8 +535,25 @@ int main(void)
     persistent_error("consecutive budget beats window refresh", 1, 1, 1);
     persistent_error("fallback disabled", 0, 1, 0);
     persistent_error("fallback enabled without companion", 1, XHCI_PORT_NO_COMPANION, 0);
+    usb2_reconnect_loop(1, 0, 0);
+    usb2_reconnect_loop(1, 1, 0);
+    usb2_reconnect_loop(0, 0, 0);
+    usb2_reconnect_loop(1, 0, 1);
+    usb2_backoff_expiry("USB 2 backoff with stable connection", 1, 1);
+    usb2_backoff_expiry("USB 2 backoff with empty port", 1, 0);
+    usb2_backoff_expiry("USB 2 backoff with guard disabled", 0, 0);
+    usb2_unreadable_expiry();
+    usb2_resume_preserves_overcurrent_hold();
     CHECK(RestStrayCalls == 0, "no unmodelled dependency");
     if (RestStrayCalls) printf("stray %lu last %s\n", RestStrayCalls, RestStrayLast);
     printf("test_x98_speedroot: %d checks, %d failures\n", Checks, Fails);
     return Fails != 0;
 }
+
+/* Context: any. The fixture's clock advances on its scripted waits. */
+void RdcuSvcStall(RDCU_U32 us)
+{
+    (void)us;
+}
+
+#include "wait_log_fake.h"

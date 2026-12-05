@@ -66,6 +66,8 @@
 #endif
 VOID HcdEnumService(PXHCI_CORE hc, ULONG powered);
 VOID HcdEnumDetach(PXHCI_CORE hc);
+/* Work, no lock held. Retain PDOs on timeout and retry before attach. */
+RDCU_STATUS HcdEnumDetachBounded(PXHCI_CORE hc, ULONG limitMs);
 VOID HcdEnumContain(PXHCI_CORE hc, ULONG proof);
 /* The location tolerance's location budget, a root port's or a hub port's
  * (thread only): the charge for one action of kind XHCI_TOL_CHARGE_* - 1 to
@@ -111,6 +113,8 @@ VOID HcdEnumSettleEnd(PXHCI_CORE hc, ULONG target, ULONG startLow,
 ULONG HcdEnumSettleDeferredAt(PXHCI_CORE hc, ULONG rootPort,
                               ULONG route, ULONG number);
 VOID HcdEnumInit(PXHCI_CORE hc);
+/* Exclusive resume work, no controller lock held. */
+VOID HcdEnumUsb2FlapResume(PXHCI_CORE hc);
 VOID HcdEnumDrop(PXHCI_CORE hc);
 /* Whether an input context may be built now (no left command's debt).
  * Context: deferred or work; controller lock released. */

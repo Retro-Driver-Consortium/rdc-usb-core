@@ -899,6 +899,12 @@ ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
            (port == LifeResumeCsc ? XHCI_PORTSC_CSC : 0);
 }
 
+/* Serialized fake resume work. */
+VOID HcdEnumUsb2FlapResume(PXHCI_CORE hc)
+{
+    (void)hc;
+}
+
 VOID HcdEnumLeftRestored(PXHCI_CORE hc)
 {
     (void)hc;

@@ -1380,9 +1380,99 @@ static void test_hold_timeout_serial(void)
              1, "the new serial unread: may be the held drive");
 }
 
+/* Context: single-threaded host test. */
+static void test_usb2_flap(void)
+{
+    XHCI_U2_FLAP f;
+    ULONG end;
+    ULONG i;
+    ULONG now;
+    ULONG verdict;
+
+    CHECK_EQ(XHCI_USB2_FLAP_GUARD_DEFAULT, 1, "USB 2 guard defaults on");
+    CHECK_EQ(XHCI_USB2_FLAP_COUNT_DEFAULT, 6, "USB 2 default count");
+    CHECK_EQ(XHCI_USB2_FLAP_WINDOW_MS_DEFAULT, 10000, "USB 2 default window");
+    CHECK_EQ(XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT, 60000, "USB 2 default backoff");
+    CHECK_EQ(XhciUsb2FlapClampCount(0), 3, "count minimum");
+    CHECK_EQ(XhciUsb2FlapClampCount(51), 50, "count maximum");
+    CHECK_EQ(XhciUsb2FlapClampCount(6), 6, "count in range");
+    CHECK_EQ(XhciUsb2FlapClampWindowMs(999), 1000, "window minimum");
+    CHECK_EQ(XhciUsb2FlapClampWindowMs(120001), 120000, "window maximum");
+    CHECK_EQ(XhciUsb2FlapClampWindowMs(10000), 10000, "window in range");
+    CHECK_EQ(XhciUsb2FlapClampBackoffMs(4999), 5000, "backoff minimum");
+    CHECK_EQ(XhciUsb2FlapClampBackoffMs(3600001), 3600000, "backoff maximum");
+    CHECK_EQ(XhciUsb2FlapClampBackoffMs(60000), 60000, "backoff in range");
+
+    XhciU2FlapInit(&f);
+    for (i = 0; i < 9; i++) {
+        now = 3 * i;
+        if (i) {
+            XhciU2FlapDisconnect(&f, now - 1);
+        }
+        verdict = i < 5 ? XHCI_U2_FLAP_PASS :
+                  i == 5 ? XHCI_U2_FLAP_ENGAGE : XHCI_U2_FLAP_HELD;
+        CHECK_EQ(XhciU2FlapConnect(&f, now, 6, 100, 600), verdict,
+                 "three-tick loop engages only on its sixth connect");
+    }
+    CHECK_EQ(XhciU2FlapHeld(&f, &end), 1, "held after repeated connects");
+    CHECK_EQ(end, 615, "held connects do not extend the backoff");
+    CHECK_EQ(XhciU2FlapConnect(&f, 27, 0, 100, 600), XHCI_U2_FLAP_PASS,
+             "disabled bypass passes even a held record");
+    XhciU2FlapDisconnect(&f, 25);
+    XhciU2FlapDisconnect(&f, 44);
+    CHECK_EQ(XhciU2FlapConnect(&f, 45, 6, 100, 600),
+             XHCI_U2_FLAP_RELEASED_REPLUG, "two-second replug releases");
+    CHECK_EQ(f.Count, 1, "replug restarts the counter");
+    CHECK_EQ(XhciU2FlapHeld(&f, &end), 0, "release clears hold");
+    CHECK_EQ(end, 0, "release clears end tick");
+    CHECK_EQ(XhciU2FlapConnect(&f, 48, 6, 100, 600), XHCI_U2_FLAP_PASS,
+             "quick connect builds count again");
+    XhciU2FlapDisconnect(&f, 49);
+    CHECK_EQ(XhciU2FlapConnect(&f, 59, 6, 100, 600), XHCI_U2_FLAP_PASS,
+             "exactly one second starts a fresh sequence");
+    CHECK_EQ(f.Count, 1, "unheld replug restarts the count");
+
+    XhciU2FlapInit(&f);
+    for (i = 0; i < 60; i++) {
+        CHECK_EQ(XhciU2FlapConnect(&f, 4 * i, 6, 20, 50), XHCI_U2_FLAP_PASS,
+                 "slow reconnects age out across a sliding window");
+    }
+    CHECK_EQ(f.Count, 5, "only the oldest connect ages out at the boundary");
+    CHECK_EQ(XhciU2FlapConnect(&f, 237, 6, 20, 50), XHCI_U2_FLAP_ENGAGE,
+             "new cluster includes the unexpired earlier connects");
+    CHECK_EQ(XhciU2FlapConnect(&f, 286, 6, 20, 50), XHCI_U2_FLAP_HELD,
+             "backoff still held one tick before end");
+    CHECK_EQ(XhciU2FlapConnect(&f, 287, 6, 20, 50),
+             XHCI_U2_FLAP_RELEASED_BACKOFF, "connect at expiry releases");
+    CHECK_EQ(f.Count, 1, "backoff release restarts the count");
+
+    XhciU2FlapInit(&f);
+    XhciU2FlapConnect(&f, 0xFFFFFFFAUL, 3, 10, 50);
+    XhciU2FlapConnect(&f, 0xFFFFFFFDUL, 3, 10, 50);
+    CHECK_EQ(XhciU2FlapConnect(&f, 0, 3, 10, 50), XHCI_U2_FLAP_ENGAGE,
+             "connect window spans tick wrap");
+    XhciU2FlapInit(&f);
+    XhciU2FlapConnect(&f, 0xFFFFFFF8UL, 3, 10, 50);
+    XhciU2FlapConnect(&f, 0xFFFFFFFAUL, 3, 10, 50);
+    XhciU2FlapConnect(&f, 0xFFFFFFFCUL, 3, 10, 50);
+    CHECK_EQ(XhciU2FlapHeld(&f, &end), 1, "held before wrap");
+    CHECK_EQ(end, 46, "end tick wraps");
+    CHECK_EQ(XhciU2FlapConnect(&f, 45, 3, 10, 50), XHCI_U2_FLAP_HELD,
+             "held before wrapped expiry");
+    CHECK_EQ(XhciU2FlapConnect(&f, 46, 3, 10, 50),
+             XHCI_U2_FLAP_RELEASED_BACKOFF, "wrapped expiry releases");
+    XhciU2FlapInit(&f);
+    for (i = 0; i < 60; i++) {
+        CHECK_EQ(XhciU2FlapConnect(&f, 3 * i, 0, 100, 600),
+                 XHCI_U2_FLAP_PASS, "disabled guard always passes");
+    }
+    CHECK_EQ(f.Count, 0, "disabled guard leaves the history untouched");
+}
+
 int main(void)
 {
     test_flap();
+    test_usb2_flap();
     test_hub_disable_retry();
     test_refund();
     test_stuck_polling();

@@ -90,6 +90,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__WATCOMC__)
@@ -162,6 +163,7 @@ static XHCI_CORE Core;
 static int HostToken;
 #define HOST ((struct _HCD_CONTROLLER *)&HostToken)
 
+static ULONG Frozen, ClockReadsLeft;
 static ULONG Now;               /* RdcuSvcClockMs                         */
 static ULONG WrongHost;         /* a host call given another handle       */
 
@@ -530,6 +532,13 @@ ULONG HcdThreadControl(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 
 RDCU_U32 RdcuSvcClockMs(void)
 {
+    if (Frozen) {
+        if (ClockReadsLeft-- == 0) {
+            fprintf(stderr, "frozen hub clock retry limit exceeded\n");
+            exit(1);
+        }
+        return 1000;
+    }
     return Now;
 }
 
@@ -874,6 +883,7 @@ static void resetAll(const char *name)
     LogN = 0;
     WantN = 0;
     Now = 1000UL;
+    Frozen = 0;
     WrongHost = 0;
     ResetReadsGiven = 0;
     WarmFails = 0;
@@ -2002,6 +2012,32 @@ static void testFake(void)
     CHECK(diffLog(what), "a row missing is found");
 }
 
+/* Context: host test work, no lock held. */
+static void testFrozenClock(void)
+{
+    PHCD_HUB hub;
+    ULONG cls;
+
+    resetAll("frozen hub debounce");
+    hub = setHub(0, 4);
+    Frozen = 1;
+    ClockReadsLeft = 2000;
+    FlapForever = 1;
+    CHECK(HcdHubPortDebounce(&Core, hub, 2) == 0 && P[2].Reads == 622UL,
+          "bouncing port times out after the 25 ms poll cap");
+
+    resetAll("frozen hub resume");
+    hub = setHub(0, 4);
+    Frozen = 1;
+    ClockReadsLeft = 1000;
+    P[1].St = XHCI_HUB_PORT_CONNECTION | XHCI_HUB_PORT_ENABLE |
+              XHCI_HUB_PORT_SUSPEND | XHCI_HUB_PORT_POWER;
+    ResumeStuck = 1;
+    CHECK(HcdHubPortReset(&Core, hub, 1, &cls) == 0 && P[1].Reads == 424UL,
+          "a suspended port whose resume times out is not reset");
+    Frozen = 0;
+}
+
 int main(void)
 {
     testFake();
@@ -2009,6 +2045,7 @@ int main(void)
     testBringUp2();
     testBringUpSs();
     testDebounce();
+    testFrozenClock();
     testReset2();
     testResume();
     testWarmReset();
@@ -2066,3 +2103,11 @@ void RdcuSvcRetryFacts(RDCU_HOST *host, RDCU_RETRY_FACTS *out)
     out->WindowLive = 0;
     out->LifetimeAdmitted = 0;
 }
+
+/* Context: any. The fixture's clock advances on its scripted waits. */
+void RdcuSvcStall(RDCU_U32 us)
+{
+    (void)us;
+}
+
+#include "wait_log_fake.h"

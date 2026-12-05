@@ -371,6 +371,111 @@ ULONG XhciLinkFlapDecide(ULONG verdict, ULONG fallbackOn, ULONG usb2Path)
     return (fallbackOn && usb2Path) ? XHCI_FLAP_SEND : XHCI_FLAP_STOPPED;
 }
 
+/* Context: any, no lock needed. */
+static ULONG xhciUsb2FlapClamp(ULONG value, ULONG min, ULONG max)
+{
+    if (value < min) {
+        return min;
+    }
+    return value > max ? max : value;
+}
+
+/* Context: any, no lock needed. */
+ULONG XhciUsb2FlapClampCount(ULONG value)
+{
+    return xhciUsb2FlapClamp(value, 3UL, XHCI_USB2_FLAP_COUNT_MAX);
+}
+
+/* Context: any, no lock needed. */
+ULONG XhciUsb2FlapClampWindowMs(ULONG value)
+{
+    return xhciUsb2FlapClamp(value, 1000UL, 120000UL);
+}
+
+/* Context: any, no lock needed. */
+ULONG XhciUsb2FlapClampBackoffMs(ULONG value)
+{
+    return xhciUsb2FlapClamp(value, 5000UL, 3600000UL);
+}
+
+/* Context: any, exclusive access to f. */
+VOID XhciU2FlapInit(PXHCI_U2_FLAP f)
+{
+    f->First = 0;
+    f->Count = 0;
+    f->Held = 0;
+    f->HeldAt = 0;
+    f->BackoffTicks = 0;
+    f->Disconnected = 0;
+    f->LastDisconnect = 0;
+}
+
+/* Context: any, exclusive access to f. */
+VOID XhciU2FlapDisconnect(PXHCI_U2_FLAP f, ULONG now)
+{
+    if (!f->Disconnected) {
+        f->LastDisconnect = now;
+        f->Disconnected = 1;
+    }
+}
+
+/* Context: any, exclusive access to f. */
+ULONG XhciU2FlapConnect(PXHCI_U2_FLAP f, ULONG now, ULONG count,
+                        ULONG windowTicks, ULONG backoffTicks)
+{
+    ULONG replug;
+    ULONG verdict;
+    ULONG next;
+
+    if (!count) {
+        return XHCI_U2_FLAP_PASS;
+    }
+    count = XhciUsb2FlapClampCount(count);
+    replug = f->Disconnected &&
+             now - f->LastDisconnect >= XHCI_U2_FLAP_REPLUG_TICKS;
+    f->Disconnected = 0;
+    verdict = XHCI_U2_FLAP_PASS;
+    if (f->Held) {
+        if (replug) {
+            verdict = XHCI_U2_FLAP_RELEASED_REPLUG;
+        } else if (now - f->HeldAt >= f->BackoffTicks) {
+            verdict = XHCI_U2_FLAP_RELEASED_BACKOFF;
+        } else {
+            return XHCI_U2_FLAP_HELD;
+        }
+        XhciU2FlapInit(f);
+    }
+    if (replug) {
+        f->Count = 0;
+    }
+    /* Drop just the expired connects so clusters across a window boundary
+     * count the same as clusters wholly inside it. */
+    while (f->Count &&
+           now - f->ConnectTicks[f->First] >= windowTicks) {
+        f->First = (f->First + 1) % XHCI_USB2_FLAP_COUNT_MAX;
+        f->Count--;
+    }
+    next = (f->First + f->Count) % XHCI_USB2_FLAP_COUNT_MAX;
+    f->ConnectTicks[next] = now;
+    f->Count++;
+    if (f->Count >= count) {
+        f->HeldAt = now;
+        f->BackoffTicks = backoffTicks;
+        f->Held = 1;
+        return XHCI_U2_FLAP_ENGAGE;
+    }
+    return verdict;
+}
+
+/* Context: any, caller excludes changes to f. */
+ULONG XhciU2FlapHeld(const XHCI_U2_FLAP *f, PULONG backoffEnd)
+{
+    if (backoffEnd != NULL) {
+        *backoffEnd = f->Held ? f->HeldAt + f->BackoffTicks : 0;
+    }
+    return f->Held;
+}
+
 VOID XhciLinkDisableInit(PXHCI_LINK_DISABLE d)
 {
     if (d != NULL) {

@@ -110,6 +110,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "rdcuhost.h"
+#define XHCI_FLAVOUR_QEMU
+#include "rdcuxhc.h"
+#undef XHCI_FLAVOUR_QEMU
 #include "xhci_msg4ctl.h"
 
 #include "fakehost.h"
@@ -131,11 +135,13 @@
 #define HcdCtlMsg4Barred xadaptOffMsg4Barred
 #define HcdCtlMsg4Lost xadaptOffMsg4Lost
 #define HcdSuspDelay xadaptOffSuspDelay
+#define XHCI_FLAVOUR_QEMU
 #ifdef XHCI_ADAPT_OFF_SRC
 #include XHCI_ADAPT_OFF_SRC
 #else
 #include "../../src/xhci/xhci_adapt_off.c"
 #endif
+#undef XHCI_FLAVOUR_QEMU
 #undef HcdCtlStartSettings
 #undef HcdCtlMsg4Barred
 #undef HcdCtlMsg4Lost
@@ -1938,6 +1944,7 @@ static void abortRequests(void)
 
 /* 1000 of the work form's 10 ms slices: far past any wait that has an
  * end of its own, and the bound that keeps the suite from hanging. */
+#define WAIT_FROZEN_DRAIN 99
 #define WAIT_LIMIT_MS   10000
 
 static int TellBefore;      /* notices made before the wait let go */
@@ -1951,7 +1958,8 @@ static void waitHook(RDCU_HOST *host, void *context)
     WaitTicks++;
     if (WaitWhat == WAIT_CANCEL && WaitTicks == 3) {
         host->Cancel = RDCU_CANCEL_STOPPING;
-    } else if (WaitWhat == WAIT_LIMIT && WaitTicks >= WAIT_LIMIT_MS) {
+    } else if ((WaitWhat == WAIT_LIMIT && WaitTicks >= WAIT_LIMIT_MS) ||
+               (WaitWhat == WAIT_FROZEN_DRAIN && WaitTicks >= 25000)) {
         host->Cancel = RDCU_CANCEL_STOPPING;
     } else if (WaitWhat == WAIT_HOLD && WaitTicks == 2) {
         XhciControllerLockAcquire(&Core->Hc, &w);
@@ -1985,6 +1993,69 @@ static void waitHook(RDCU_HOST *host, void *context)
     /* A host with no thread of its own runs the deferred entry inside a
        wait (record 0006, choice 3): the completions come from here. */
     RdcuCtlDeferred(Ctl);
+}
+
+/* Context: fake service callback during the unlocked drain wait probe. */
+static void cancelOnLastProbe(RDCU_U32 us, void *context)
+{
+    ULONG *probes = context;
+
+    if (us == 50 && ++*probes == 320) {
+        HostA.Cancel = RDCU_CANCEL_STOPPING;
+    }
+}
+
+/* Context: host test work, no lock held. */
+static void testDrainBounds(void)
+{
+    OWN own;
+    PHCD_PIPE_HOST ph;
+    ULONG cutoff;
+    ULONG marked;
+    ULONG probes;
+    ULONG mode;
+    XHCI_LOCK_WORD word;
+    RDCU_STATUS status;
+
+    for (mode = 0; mode < 3; mode++) {
+        caseStart(mode == 0 ? "drain with a frozen sample" :
+                  mode == 1 ? "drain with a moving sample beyond 5000 ms" :
+                              "drain cap and cancellation on the same look");
+        rig();
+        ownInit(&own, BulkH, 512);
+        CHECK(submit(&own) == RDCU_OK, "accepted");
+        ph = Bulk->Host;
+        xhciAdaptLock(Obj, &word);
+        cutoff = xhciAdaptMarkLocked(Obj, ph, &marked);
+        xhciAdaptUnlock(Obj, word);
+        CHECK(marked == 1, "one outstanding request");
+        FhClockStep = mode == 1 ? 16UL : 1000000UL;
+        WaitTicks = 0;
+        WaitWhat = WAIT_FROZEN_DRAIN;
+        HostA.WaitHook = waitHook;
+        probes = 0;
+        if (mode == 2) {
+            FhStallHook = cancelOnLastProbe;
+            FhStallHookContext = &probes;
+        }
+        status = xhciAdaptWaitSet(Obj, ph, cutoff);
+        CHECK(status == (mode == 0 ? RDCU_E_TIMEOUT : RDCU_E_CANCELLED),
+              "only a frozen sample without cancellation times out");
+        CHECK(WaitTicks == (mode == 1 ? 25000 : 23820) &&
+              own.Calls == 0 && listed(Bulk) == 1,
+              "the drain leaves transfer ownership intact");
+        if (mode == 2) {
+            CHECK(probes == 320, "cancellation arrived on the final probe");
+        }
+        HostA.WaitHook = NULL;
+        FhStallHook = NULL;
+        FhStallHookContext = NULL;
+        HostA.Cancel = RDCU_CANCEL_NONE;
+        FhClockStep = 1;
+        ringDone(Bulk, 512, XHCI_USBD_STATUS_SUCCESS);
+        unrig();
+        caseEnd();
+    }
 }
 
 static void testCancel(void)
@@ -2919,6 +2990,31 @@ static void testOffDelay(void)
     xadaptOffSuspDelay(&HostA, 10);
     CHECK(RdcuSvcClockMs() - start == 10,
           "a cancelled hub poll still takes ten milliseconds");
+    caseEnd();
+}
+
+/* Context: host test work, no lock held. */
+static void testOffFrozenClock(void)
+{
+    volatile RDCU_U32 acked;
+    int before;
+
+    caseStart("off-host diagnostic waits with a frozen sample");
+    rig();
+    FhClockStep = 1000000UL;
+    before = HostA.Sleeps;
+    RdcuSvcXhciTestWaitTurn(&HostA);
+    CHECK(HostA.Sleeps - before == 5 &&
+          strcmp(FhLogLast, "test.turn.poll.cap") == 0,
+          "the diagnostic turn charges each completed 100 ms sleep");
+    acked = 0;
+    before = HostA.Sleeps;
+    RdcuSvcXhciTestWaitDelivery(&HostA, NULL, &acked);
+    CHECK(HostA.Sleeps - before == 401 && !acked &&
+          strcmp(FhLogLast, "test.delivery.poll.cap") == 0,
+          "delivery times out with no acknowledgement");
+    FhClockStep = 1;
+    unrig();
     caseEnd();
 }
 
@@ -6320,6 +6416,7 @@ int main(void)
     testSerializedStageCopy(1);
     testSerializedStageCancel();
     testOffDelay();
+    testOffFrozenClock();
     testBusyPassDuringSubmit();
     testCancelDuringTell(0);
     testCancelDuringTell(1);
@@ -6329,6 +6426,7 @@ int main(void)
     testRefused();
     testTransfers();
     testCancel();
+    testDrainBounds();
     testPart();
     testGate();
     testHalt();

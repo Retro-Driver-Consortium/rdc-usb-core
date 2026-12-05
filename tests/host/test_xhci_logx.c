@@ -372,7 +372,7 @@ static ULONG Look(ULONG mode, int hasCur, ULONG curEpoch, ULONG curNext)
 {
     RDCU_LOG_PART p = Part(mode, hasCur, curEpoch, curNext, sizeof(Img));
 
-    return CheckNotes(&p, mode, hasCur, curEpoch, curNext, (sizeof(Img) - 1860) & ~3UL);
+    return CheckNotes(&p, mode, hasCur, curEpoch, curNext, (sizeof(Img) - 1864) & ~3UL);
 }
 
 /* ---- the cases -------------------------------------------------------------- */
@@ -567,7 +567,7 @@ static void CaseLadder(void)
                 CHECK(En(i, RDCU_LOGE_BYTES) == 0 && En(i, RDCU_LOGE_OFFSET) == 0, "nothing served");
             }
         }
-        CHECK(p.Needed == 36 + (level >= 1 ? 164 + 1468 : 0) +
+        CHECK(p.Needed == 36 + (level >= 1 ? 164 + 1472 : 0) +
               (level >= 2 ? (ULONG)((Log->Used + 3) & ~3UL) : 0), "Needed: what the level serves");
         if (level >= 2) {
             CHECK(En(3, RDCU_LOGE_UNITS) == (level == 4 ? 6UL : 5UL), "the address record only at level 4");
@@ -616,15 +616,16 @@ static void CaseWords(void)
     }
     CHECK(Rd(228 + 152) == 0 && Rd(228 + 156) == 0 && Rd(228 + 160) == 0xFFFFFFFFUL, "Drained, Clears, ClearAt");
     /* the counters */
-    CHECK(En(2, RDCU_LOGE_UNITS) == 367 && En(2, RDCU_LOGE_BYTES) == 1468 && En(2, RDCU_LOGE_OFFSET) == 392,
-          "367 words");
+    CHECK(En(2, RDCU_LOGE_UNITS) == 368 && En(2, RDCU_LOGE_BYTES) == 1472 && En(2, RDCU_LOGE_OFFSET) == 392,
+          "368 words");
     for (i = 0; i < 326; i++) {
         CHECK(Rd(392 + 4 * i) == 0xC0000000UL + i, "the first 326, a reader of 326's");
     }
     for (i = 326; i < 367; i++) {
         CHECK(Rd(392 + 4 * i) == 0xC0000000UL + i, "the rest, a reader of 367's");
     }
-    CHECK(En(3, RDCU_LOGE_OFFSET) == 1860 && (En(3, RDCU_LOGE_FLAGS) & RDCU_LOGS_EMITTED), "the notes after, EMITTED");
+    CHECK(Rd(392 + 4 * 367) == 0xC000016FUL, "USB 2 guard engagements appended");
+    CHECK(En(3, RDCU_LOGE_OFFSET) == 1864 && (En(3, RDCU_LOGE_FLAGS) & RDCU_LOGS_EMITTED), "the notes after, EMITTED");
     (void)p;
     /* the started word after a stop, and after a failed start */
     Core->Hc.Flags &= ~XHCI_EXT_FLAG_STARTED;
@@ -705,16 +706,16 @@ static void CaseMax(void)
         if (max >= at + 164) {
             at += 164;
         }
-        CHECK(((En(2, RDCU_LOGE_FLAGS) & RDCU_LOGS_CUT_BY_MAX) != 0) == (max < at + 1468), "the counters");
-        if (max >= at + 1468) {
-            at += 1468;
+        CHECK(((En(2, RDCU_LOGE_FLAGS) & RDCU_LOGS_CUT_BY_MAX) != 0) == (max < at + 1472), "the counters");
+        if (max >= at + 1472) {
+            at += 1472;
         }
         CheckNotes(&p, RDCU_LOG_FROM_OLDEST, 0, 0, 0, (max - at) & ~3UL);
     }
     /* mode 0: the newest whole records in what room is left */
-    for (max = 192 + 36 + 164 + 1468; max <= whole; max++) {
+    for (max = 192 + 36 + 164 + 1472; max <= whole; max++) {
         p = Part(RDCU_LOG_NEWEST, 0, 0, 0, max);
-        CheckNotes(&p, RDCU_LOG_NEWEST, 0, 0, 0, (max - (192 + 36 + 164 + 1468)) & ~3UL);
+        CheckNotes(&p, RDCU_LOG_NEWEST, 0, 0, 0, (max - (192 + 36 + 164 + 1472)) & ~3UL);
     }
     /* no room: nothing written, the need answered */
     {
@@ -745,7 +746,7 @@ static void CaseWalk(void)
             Drain(1 + (seed >> 14) % 300);
         } else {
             room = 64 + (seed >> 10) % 3000;
-            p = Part(RDCU_LOG_FROM_CURSORS, 1, 7, cursor, 192 + 36 + 164 + 1468 + room);
+            p = Part(RDCU_LOG_FROM_CURSORS, 1, 7, cursor, 192 + 36 + 164 + 1472 + room);
             next = CheckNotes(&p, RDCU_LOG_FROM_CURSORS, 1, 7, cursor, room & ~3UL);
             lost += En(3, RDCU_LOGE_LOST);
             read += En(3, RDCU_LOGE_UNITS);
@@ -755,7 +756,7 @@ static void CaseWalk(void)
     }
     while (cursor != Recs) {
         p = Part(RDCU_LOG_FROM_CURSORS, 1, 7, cursor, sizeof(Img));
-        next = CheckNotes(&p, RDCU_LOG_FROM_CURSORS, 1, 7, cursor, (sizeof(Img) - 1860) & ~3UL);
+        next = CheckNotes(&p, RDCU_LOG_FROM_CURSORS, 1, 7, cursor, (sizeof(Img) - 1864) & ~3UL);
         lost += En(3, RDCU_LOGE_LOST);
         read += En(3, RDCU_LOGE_UNITS);
         cursor = next;

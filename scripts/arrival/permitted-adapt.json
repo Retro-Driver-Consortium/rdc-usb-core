@@ -3,6 +3,54 @@
   "entries": [
     {
       "file": "src/xhci/xhci_enumctl.c",
+      "source": "    XhciLogNote(&hc->Hc, label, (port << 8) | count);\n}\n\n/* Only physical arrivals enter the window. Another inspection of an Empty\n * port can owe enumeration, but it cannot turn a hold into another arrival.\n * Context: powered serialized work, controller lock not held. */\nstatic ULONG hcdU2FlapFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,\n                          ULONG feed)\n{\n    PXHCI_U2_FLAP flap;\n    PXHCI_TOL_LOC loc;\n    ULONG now;\n    ULONG verdict;\n\n    flap = &hc->Usb2Flap[p->PortId - 1];\n    loc = &hc->Hc.Tol.RootLoc[p->PortId - 1];\n    if ((portsc & XHCI_PORTSC_PP) != 0 &&\n        p->TolOc.Phase == XHCI_TOL_OC_NONE) {\n        if ((portsc & XHCI_PORTSC_CCS) == 0) {\n            /* CSC on another empty sample breaks evidence of a continuous\n             * gap: a whole connection may have occurred between samples. */\n            if ((portsc & XHCI_PORTSC_CSC) != 0) {\n                flap->Disconnected = 0;\n            }\n            XhciU2FlapDisconnect(flap, HcdTolNow(hc->Host));\n        } else if (((feed & XHCI_LINK_FEED_CONNECT) != 0 || flap->Held) &&\n                   ((portsc & XHCI_PORTSC_CSC) != 0 ||\n                    flap->Disconnected || flap->Count == 0)) {\n            now = HcdTolNow(hc->Host);\n            verdict = XhciU2FlapConnect(flap, now, hc->Usb2FlapCount,\n                (hc->Usb2FlapWindowMs + XHCI_TOL_TICK_MS - 1) / XHCI_TOL_TICK_MS,\n                (hc->Usb2FlapBackoffMs + XHCI_TOL_TICK_MS - 1) / XHCI_TOL_TICK_MS);",
+      "arrived": "    XhciLogNote(&hc->Hc, label, (port << 8) | count);\n}\n\n/* Context: powered serialized work, controller lock not held. */\nstatic ULONG hcdU2FlapBackoffDue(const XHCI_U2_FLAP *flap, ULONG now)\n{\n    return flap->Held && now - flap->HeldAt >= flap->BackoffTicks;\n}\n\n/* A physical arrival or a still-connected port outlasting its hold enters\n * the window. Other inspections do not count as another arrival.\n * Context: powered serialized work, controller lock not held. */\nstatic ULONG hcdU2FlapFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,\n                          ULONG feed)\n{\n    PXHCI_U2_FLAP flap;\n    PXHCI_TOL_LOC loc;\n    ULONG now;\n    ULONG due;\n    ULONG verdict;\n\n    flap = &hc->Usb2Flap[p->PortId - 1];\n    loc = &hc->Hc.Tol.RootLoc[p->PortId - 1];\n    now = HcdTolNow(hc->Host);\n    due = hcdU2FlapBackoffDue(flap, now);\n    if (due && (portsc & XHCI_PORTSC_CCS) == 0) {\n        hcdU2FlapReleaseLocation(loc);\n        hcdU2FlapClear(hc, p->PortId - 1);\n    } else if ((portsc & XHCI_PORTSC_PP) != 0 &&\n               p->TolOc.Phase == XHCI_TOL_OC_NONE) {\n        if ((portsc & XHCI_PORTSC_CCS) == 0) {\n            /* CSC on another empty sample breaks evidence of a continuous\n             * gap: a whole connection may have occurred between samples. */\n            if ((portsc & XHCI_PORTSC_CSC) != 0) {\n                flap->Disconnected = 0;\n            }\n            XhciU2FlapDisconnect(flap, now);\n        } else if (due ||\n                   (((feed & XHCI_LINK_FEED_CONNECT) != 0 || flap->Held) &&\n                    ((portsc & XHCI_PORTSC_CSC) != 0 ||\n                     flap->Disconnected || flap->Count == 0))) {\n            if (due && (portsc & XHCI_PORTSC_CSC) == 0) {\n                /* This inspection was owed by the deadline, not a replug. */\n                flap->Disconnected = 0;\n            }\n            verdict = XhciU2FlapConnect(flap, now, hc->Usb2FlapCount,\n                (hc->Usb2FlapWindowMs + XHCI_TOL_TICK_MS - 1) / XHCI_TOL_TICK_MS,\n                (hc->Usb2FlapBackoffMs + XHCI_TOL_TICK_MS - 1) / XHCI_TOL_TICK_MS);\n            if (verdict == XHCI_U2_FLAP_ENGAGE) {\n                loc->Hold = XHCI_TOL_HOLD_USB2_LOOP;\n                loc->DiscArmed = 0;\n                loc->DiscSeen = 0;\n                loc->ProgArmed = 0;\n                hcdU2FlapEngaged(hc, p->PortId, flap->Count);\n            } else if (verdict == XHCI_U2_FLAP_RELEASED_REPLUG ||\n                       verdict == XHCI_U2_FLAP_RELEASED_BACKOFF) {\n                hcdU2FlapReleaseLocation(loc);\n                if (loc->Hold == XHCI_TOL_HOLD_NONE) {\n                    feed |= XHCI_LINK_FEED_CONNECT;\n                }\n                XhciLogNote(&hc->Hc, \"usb2.flap.release\",\n                            (p->PortId << 8) | verdict);\n            }\n        }\n    } else {\n        /* An over-current or loss of power cannot prove a physical gap. */\n        flap->Disconnected = 0;\n    }\n    return flap->Held ? feed & ~XHCI_LINK_FEED_CONNECT : feed;\n}",
+      "count": 1,
+      "reason": "Use elapsed ticks for a held USB 2 port, admit an unchanged connection through the back-off release verdict, and clear stale location charges on release.",
+      "record": "record 0102"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "/* Clear the guard without disturbing an independent tolerance hold.\n * Context: serialized work, controller lock not held. */\nstatic VOID hcdU2FlapClear(PXHCI_CORE hc, ULONG index)\n{\n    XhciU2FlapInit(&hc->Usb2Flap[index]);\n    if (hc->Hc.Tol.RootLoc[index].Hold == XHCI_TOL_HOLD_USB2_LOOP) {\n        hc->Hc.Tol.RootLoc[index].Hold = XHCI_TOL_HOLD_NONE;\n    }\n}\n\n/* The tolerance clock cannot measure time in D3. Give still-connected\n * ports a fresh inspection. Context: exclusive resume work, no lock held. */\nVOID HcdEnumUsb2FlapResume(PXHCI_CORE hc)\n{\n    ULONG i;\n\n    if (!hc->Usb2FlapGuard) {\n        return;\n    }\n    for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {\n        if (XhciU2FlapHeld(&hc->Usb2Flap[i], NULL)) {\n            XhciLogNote(&hc->Hc, \"usb2.flap.release\",\n                        ((i + 1) << 8) | XHCI_U2_FLAP_RELEASED_RESUME);\n            /* A prior failed attempt may still be waiting for CSC, which\n             * was acknowledged when the guard suppressed the new device. */\n            if (hc->Ports[i].Enum.State == XHCI_ENUM_FAILED) {\n                XhciEnumReset(&hc->Ports[i].Enum);\n            }\n            hcdPortInspectAgain(hc, &hc->Ports[i]);\n        }\n        hcdU2FlapClear(hc, i);\n    }\n}",
+      "arrived": "/* Clear the guard without disturbing an independent tolerance hold.\n * Context: serialized work, controller lock not held. */\nstatic VOID hcdU2FlapClear(PXHCI_CORE hc, ULONG index)\n{\n    XhciU2FlapInit(&hc->Usb2Flap[index]);\n    if (hc->Hc.Tol.RootLoc[index].Hold == XHCI_TOL_HOLD_USB2_LOOP) {\n        hc->Hc.Tol.RootLoc[index].Hold = XHCI_TOL_HOLD_NONE;\n    }\n}\n\n/* The guard suppresses the disconnect evidence that would re-arm the\n * location for a new device. Context: serialized work, lock not held. */\nstatic VOID hcdU2FlapReleaseLocation(PXHCI_TOL_LOC loc)\n{\n    if (loc->Hold == XHCI_TOL_HOLD_USB2_LOOP) {\n        XhciTolLocInit(loc);\n    }\n}\n\n/* The tolerance clock cannot measure time in D3. Give still-connected\n * ports a fresh inspection. Context: exclusive resume work, no lock held. */\nVOID HcdEnumUsb2FlapResume(PXHCI_CORE hc)\n{\n    ULONG i;\n\n    if (!hc->Usb2FlapGuard) {\n        return;\n    }\n    for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {\n        if (XhciU2FlapHeld(&hc->Usb2Flap[i], NULL)) {\n            hcdU2FlapReleaseLocation(&hc->Hc.Tol.RootLoc[i]);\n            XhciLogNote(&hc->Hc, \"usb2.flap.release\",\n                        ((i + 1) << 8) | XHCI_U2_FLAP_RELEASED_RESUME);\n            /* A prior failed attempt may still be waiting for CSC, which\n             * was acknowledged when the guard suppressed the new device. */\n            if (hc->Ports[i].Enum.State == XHCI_ENUM_FAILED) {\n                XhciEnumReset(&hc->Ports[i].Enum);\n            }\n            hcdPortInspectAgain(hc, &hc->Ports[i]);\n        }\n        hcdU2FlapClear(hc, i);\n    }\n}",
+      "count": 1,
+      "reason": "Give ports released on resume a fresh tolerance location without clearing an independent hold.",
+      "record": "record 0102"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "static VOID hcdSettleCheck(PXHCI_CORE hc, ULONG asked)\n{\n    PXHCI_EXTENSION ext;\n    PHCD_HUB hub;\n    PHCD_PORT q;\n    PHCD_HOLD h;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG rootPending;\n    ULONG hubPending;\n    ULONG inFlight;\n    ULONG settled;\n    ULONG port;\n    ULONG i;\n    ULONG n;\n\n    ext = &hc->Hc;\n    rootPending = 0;\n    hubPending = 0;\n    inFlight = 0;\n    for (port = 1; port <= ext->PortMap.PortCount &&\n                   port <= XHCI_MAX_ROOT_PORTS; port++) {\n        if (!XhciPortIsManaged(&ext->PortMap, port)) {\n            continue;\n        }\n        q = &hc->Ports[port - 1];\n        if (!XhciEnumAtRest(q->Enum.State) ||\n            (q->LinkRecovering && !q->SettleDeferred)) {\n            inFlight = 1;\n        }\n    }\n    for (i = 0; i < HCD_MAX_HUBS; i++) {\n        hub = &hc->Hubs[i];\n        if (!hub->Used || hub->Draining || hub->Device == NULL ||\n            hub->Refused) {\n            continue;\n        }\n        for (n = 1; n <= hub->Ports; n++) {\n            q = HcdHubPort(hc, hub, n);\n            if ((hub->Changed & (1UL << n)) != 0 && !q->SettleDeferred) {\n                hubPending = 1;\n            }\n            if (!XhciEnumAtRest(q->Enum.State)) {\n                inFlight = 1;\n            }\n        }\n    }\n\n    settled = 0;\n    XhciControllerLockAcquire(ext, &oldIrql);\n    for (port = 1; port <= ext->PortMap.PortCount &&\n                   port <= XHCI_MAX_ROOT_PORTS; port++) {\n        if ((hc->PortChange[(port - 1) / 32UL] &\n             (1UL << ((port - 1) % 32UL))) != 0 &&\n            XhciPortIsManaged(&ext->PortMap, port) &&\n            ext->Tol.RootLoc[port - 1].Hold != XHCI_TOL_HOLD_USB2_LOOP &&\n            !hc->Ports[port - 1].SettleDeferred) {\n            rootPending = 1;\n        }\n    }\n    for (i = 0; i < HCD_MAX_HOLDS; i++) {\n        h = &hc->Holds[i];\n        if (h->Used && !XhciEnumSettleReached(hc->SettleDone, h->SettleGen) &&\n            XhciEnumHoldInFlight(h->Pending, h->Hold.Kind, h->Hold.Companion,\n                                 h->Hold.ConnectSeen)) {\n            inFlight = 1;\n        }\n    }\n    if (XhciEnumSettleQuiet(1, rootPending, hubPending, inFlight) &&\n        !XhciEnumSettleReached(hc->SettleDone, asked)) {\n        hc->SettleDone = asked;\n        settled = 1;\n    }\n    XhciControllerLockRelease(ext, oldIrql);\n    if (settled) {\n        XHCI_DBG_VALUE(\"hcd: settle, generation settled\", asked);\n    }\n}",
+      "arrived": "static VOID hcdSettleCheck(PXHCI_CORE hc, ULONG asked)\n{\n    PXHCI_EXTENSION ext;\n    PHCD_HUB hub;\n    PHCD_PORT q;\n    PHCD_HOLD h;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG rootPending;\n    ULONG hubPending;\n    ULONG inFlight;\n    ULONG settled;\n    ULONG now;\n    ULONG port;\n    ULONG i;\n    ULONG n;\n\n    ext = &hc->Hc;\n    rootPending = 0;\n    hubPending = 0;\n    inFlight = 0;\n    for (port = 1; port <= ext->PortMap.PortCount &&\n                   port <= XHCI_MAX_ROOT_PORTS; port++) {\n        if (!XhciPortIsManaged(&ext->PortMap, port)) {\n            continue;\n        }\n        q = &hc->Ports[port - 1];\n        if (!XhciEnumAtRest(q->Enum.State) ||\n            (q->LinkRecovering && !q->SettleDeferred)) {\n            inFlight = 1;\n        }\n    }\n    for (i = 0; i < HCD_MAX_HUBS; i++) {\n        hub = &hc->Hubs[i];\n        if (!hub->Used || hub->Draining || hub->Device == NULL ||\n            hub->Refused) {\n            continue;\n        }\n        for (n = 1; n <= hub->Ports; n++) {\n            q = HcdHubPort(hc, hub, n);\n            if ((hub->Changed & (1UL << n)) != 0 && !q->SettleDeferred) {\n                hubPending = 1;\n            }\n            if (!XhciEnumAtRest(q->Enum.State)) {\n                inFlight = 1;\n            }\n        }\n    }\n\n    settled = 0;\n    now = hc->Usb2FlapGuard ? HcdTolNow(hc->Host) : 0;\n    XhciControllerLockAcquire(ext, &oldIrql);\n    for (port = 1; port <= ext->PortMap.PortCount &&\n                   port <= XHCI_MAX_ROOT_PORTS; port++) {\n        if (!XhciPortIsManaged(&ext->PortMap, port) ||\n            hc->Ports[port - 1].SettleDeferred) {\n            continue;\n        }\n        if (ext->Tol.RootLoc[port - 1].Hold == XHCI_TOL_HOLD_USB2_LOOP) {\n            /* An unreadable expiry inspection leaves the guard held and\n             * the inspection owed, even without a new port change. */\n            if (hc->Usb2FlapGuard &&\n                hcdU2FlapBackoffDue(&hc->Usb2Flap[port - 1], now)) {\n                rootPending = 1;\n            }\n        } else if ((hc->PortChange[(port - 1) / 32UL] &\n                    (1UL << ((port - 1) % 32UL))) != 0) {\n            rootPending = 1;\n        }\n    }\n    for (i = 0; i < HCD_MAX_HOLDS; i++) {\n        h = &hc->Holds[i];\n        if (h->Used && !XhciEnumSettleReached(hc->SettleDone, h->SettleGen) &&\n            XhciEnumHoldInFlight(h->Pending, h->Hold.Kind, h->Hold.Companion,\n                                 h->Hold.ConnectSeen)) {\n            inFlight = 1;\n        }\n    }\n    if (XhciEnumSettleQuiet(1, rootPending, hubPending, inFlight) &&\n        !XhciEnumSettleReached(hc->SettleDone, asked)) {\n        hc->SettleDone = asked;\n        settled = 1;\n    }\n    XhciControllerLockRelease(ext, oldIrql);\n    if (settled) {\n        XHCI_DBG_VALUE(\"hcd: settle, generation settled\", asked);\n    }\n}",
+      "count": 1,
+      "reason": "A USB 2 loop hold with elapsed back-off keeps the expiry inspection pending for enumeration settle.",
+      "record": "record 0102"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    feed = hcdTolPortFeed(hc, p, portsc, feed, usb2Guard);\n    usb2Held = 0;\n    if (usb2Guard) {\n        feed = hcdU2FlapFeed(hc, p, portsc, feed);\n        usb2Held = XhciU2FlapHeld(&hc->Usb2Flap[p->PortId - 1], NULL);\n    }\n    if (lk == HCD_LKEEP_ASK && (feed & XHCI_LINK_FEED_DISCONNECT) != 0 &&\n        !hcdHalted(hc)) {",
+      "arrived": "    feed = hcdTolPortFeed(hc, p, portsc, feed, usb2Guard);\n    usb2Held = 0;\n    if (usb2Guard) {\n        usb2Held = XhciU2FlapHeld(&hc->Usb2Flap[p->PortId - 1], NULL);\n        feed = hcdU2FlapFeed(hc, p, portsc, feed);\n        /* An empty port's expiring hold should clear without a look note. */\n        if ((portsc & XHCI_PORTSC_CCS) != 0) {\n            usb2Held = XhciU2FlapHeld(&hc->Usb2Flap[p->PortId - 1], NULL);\n        }\n    }\n    if (lk == HCD_LKEEP_ASK && (feed & XHCI_LINK_FEED_DISCONNECT) != 0 &&\n        !hcdHalted(hc)) {",
+      "count": 1,
+      "reason": "Keep an empty port's expiry quiet while retaining the normal connect notes for a released device.",
+      "record": "record 0102"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    ULONG asked;\n    ULONG outstanding;\n    ULONG anyRemoved;\n    ULONG word;\n    ULONG bit;\n    ULONG port;",
+      "arrived": "    ULONG asked;\n    ULONG outstanding;\n    ULONG anyRemoved;\n    ULONG now;\n    ULONG word;\n    ULONG bit;\n    ULONG port;",
+      "count": 1,
+      "reason": "Read a tolerance tick for the powered root-port walk when the USB 2 guard is enabled.",
+      "record": "record 0102"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "         * does the same through the invalidation. */\n        return;\n    }\n    for (port = 1; port <= ext->PortMap.PortCount &&\n                   port <= XHCI_MAX_ROOT_PORTS; port++) {\n        if ((changed[(port - 1) / 32UL] & (1UL << ((port - 1) % 32UL))) ==\n                0 ||\n            !XhciPortIsManaged(&ext->PortMap, port)) {\n            continue;\n        }\n        if (outstanding && hc->Ports[port - 1].SettleDeferred) {",
+      "arrived": "         * does the same through the invalidation. */\n        return;\n    }\n    now = hc->Usb2FlapGuard ? HcdTolNow(hc->Host) : 0;\n    for (port = 1; port <= ext->PortMap.PortCount &&\n                   port <= XHCI_MAX_ROOT_PORTS; port++) {\n        word = (port - 1) / 32UL;\n        bit = 1UL << ((port - 1) % 32UL);\n        /* CSC may already have been acknowledged while the port was held. */\n        if (!XhciPortIsManaged(&ext->PortMap, port) ||\n            ((changed[word] & bit) == 0 &&\n             !(hc->Usb2FlapGuard &&\n               hcdU2FlapBackoffDue(&hc->Usb2Flap[port - 1], now)))) {\n            continue;\n        }\n        if (outstanding && hc->Ports[port - 1].SettleDeferred) {",
+      "count": 1,
+      "reason": "Inspect a managed root port at its USB 2 back-off deadline even without a port change event.",
+      "record": "record 0102"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
       "source": " * from here, so a disable that lands late lands on a held port. With no hold\n * to be had, or RdcUsbSsFlapFallback 0, the record stops and *act becomes the\n * give-up, as every later failure's does until a fresh attach. Either way the\n * warm reset's charge to the warm resets' budget is taken back. Thread only,\n * powered.\n */\nstatic VOID hcdLinkFlap(PXHCI_CORE hc, PHCD_PORT p,",
       "arrived": " * from here, so a disable that lands late lands on a held port. With no hold\n * to be had, or RdcUsbSsFlapFallback 0, the record stops and *act becomes the\n * the give-up, as every later failure's does until a fresh attach. A\n * pending warm reset's charge is taken back. An exhausted consecutive\n * budget also qualifies for a send. Thread only, powered.\n */\nstatic VOID hcdLinkFlap(PXHCI_CORE hc, PHCD_PORT p,",
       "count": 1,
@@ -1304,6 +1352,78 @@
       "count": 1,
       "reason": "Exercise the elapsed-clock fallback after clearing an image table when the boot clock is absent.",
       "record": "record 0101"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "\n/* XHCIHC_COUNTERS in ULONGs (xhci_counters.h; asserted in xhci_snap.c). */\n#define XHCI_SNAPSHOT_HCD_COUNTER_WORDS 367UL\n/* Usb2HubSpeedFallbackSlots' word, which the door computes. */\n#define XHCI_SNAPSHOT_HCD_HUB_SPEED_SLOTS 166UL",
+      "arrived": "\n/* XHCIHC_COUNTERS in ULONGs (xhci_counters.h; asserted in xhci_snap.c). */\n#define XHCI_SNAPSHOT_HCD_COUNTER_WORDS 368UL\n/* Usb2HubSpeedFallbackSlots' word, which the door computes. */\n#define XHCI_SNAPSHOT_HCD_HUB_SPEED_SLOTS 166UL",
+      "count": 1,
+      "reason": "Append the USB 2 guard engagement count to the controller snapshot.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_counters.h",
+      "source": "     * (XhciEnumNoteCharge, XHCI_ENUM_NOTE_BUDGET), summed over the ports,\n     * so that a port fallen quiet still shows what it dropped. Thread. */\n    ULONG PortNotesSuppressed;} XHCIHC_COUNTERS, *PXHCIHC_COUNTERS;\n\nXHCI_C_ASSERT(xhcihc_counters_all_ulong,\n              sizeof(XHCIHC_COUNTERS) == 367 * sizeof(ULONG));\n\nstruct _XHCI_CORE;",
+      "arrived": "     * (XhciEnumNoteCharge, XHCI_ENUM_NOTE_BUDGET), summed over the ports,\n     * so that a port fallen quiet still shows what it dropped. Thread. */\n    ULONG PortNotesSuppressed;\n    ULONG Usb2FlapEngagements; /* word 367, serialized work */\n} XHCIHC_COUNTERS, *PXHCIHC_COUNTERS;\n\nXHCI_C_ASSERT(xhcihc_counters_all_ulong,\n              sizeof(XHCIHC_COUNTERS) == 368 * sizeof(ULONG));\n\nstruct _XHCI_CORE;",
+      "count": 1,
+      "reason": "Count USB 2 root-port guard engagements in the controller counter block.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_link.c",
+      "source": "}\n\nVOID XhciLinkDisableInit(PXHCI_LINK_DISABLE d)\n{",
+      "arrived": "}\n\n/* Context: any, no lock needed. */\nstatic ULONG xhciUsb2FlapClamp(ULONG value, ULONG min, ULONG max)\n{\n    if (value < min) {\n        return min;\n    }\n    return value > max ? max : value;\n}\n\n/* Context: any, no lock needed. */\nULONG XhciUsb2FlapClampCount(ULONG value)\n{\n    return xhciUsb2FlapClamp(value, 3UL, XHCI_USB2_FLAP_COUNT_MAX);\n}\n\n/* Context: any, no lock needed. */\nULONG XhciUsb2FlapClampWindowMs(ULONG value)\n{\n    return xhciUsb2FlapClamp(value, 1000UL, 120000UL);\n}\n\n/* Context: any, no lock needed. */\nULONG XhciUsb2FlapClampBackoffMs(ULONG value)\n{\n    return xhciUsb2FlapClamp(value, 5000UL, 3600000UL);\n}\n\n/* Context: any, exclusive access to f. */\nVOID XhciU2FlapInit(PXHCI_U2_FLAP f)\n{\n    f->First = 0;\n    f->Count = 0;\n    f->Held = 0;\n    f->HeldAt = 0;\n    f->BackoffTicks = 0;\n    f->Disconnected = 0;\n    f->LastDisconnect = 0;\n}\n\n/* Context: any, exclusive access to f. */\nVOID XhciU2FlapDisconnect(PXHCI_U2_FLAP f, ULONG now)\n{\n    if (!f->Disconnected) {\n        f->LastDisconnect = now;\n        f->Disconnected = 1;\n    }\n}\n\n/* Context: any, exclusive access to f. */\nULONG XhciU2FlapConnect(PXHCI_U2_FLAP f, ULONG now, ULONG count,\n                        ULONG windowTicks, ULONG backoffTicks)\n{\n    ULONG replug;\n    ULONG verdict;\n    ULONG next;\n\n    if (!count) {\n        return XHCI_U2_FLAP_PASS;\n    }\n    count = XhciUsb2FlapClampCount(count);\n    replug = f->Disconnected &&\n             now - f->LastDisconnect >= XHCI_U2_FLAP_REPLUG_TICKS;\n    f->Disconnected = 0;\n    verdict = XHCI_U2_FLAP_PASS;\n    if (f->Held) {\n        if (replug) {\n            verdict = XHCI_U2_FLAP_RELEASED_REPLUG;\n        } else if (now - f->HeldAt >= f->BackoffTicks) {\n            verdict = XHCI_U2_FLAP_RELEASED_BACKOFF;\n        } else {\n            return XHCI_U2_FLAP_HELD;\n        }\n        XhciU2FlapInit(f);\n    }\n    if (replug) {\n        f->Count = 0;\n    }\n    /* Drop just the expired connects so clusters across a window boundary\n     * count the same as clusters wholly inside it. */\n    while (f->Count &&\n           now - f->ConnectTicks[f->First] >= windowTicks) {\n        f->First = (f->First + 1) % XHCI_USB2_FLAP_COUNT_MAX;\n        f->Count--;\n    }\n    next = (f->First + f->Count) % XHCI_USB2_FLAP_COUNT_MAX;\n    f->ConnectTicks[next] = now;\n    f->Count++;\n    if (f->Count >= count) {\n        f->HeldAt = now;\n        f->BackoffTicks = backoffTicks;\n        f->Held = 1;\n        return XHCI_U2_FLAP_ENGAGE;\n    }\n    return verdict;\n}\n\n/* Context: any, caller excludes changes to f. */\nULONG XhciU2FlapHeld(const XHCI_U2_FLAP *f, PULONG backoffEnd)\n{\n    if (backoffEnd != NULL) {\n        *backoffEnd = f->Held ? f->HeldAt + f->BackoffTicks : 0;\n    }\n    return f->Held;\n}\n\nVOID XhciLinkDisableInit(PXHCI_LINK_DISABLE d)\n{",
+      "count": 1,
+      "reason": "Track a sliding reconnect window and an independently timed USB 2 root-port hold.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_link.h",
+      "source": "ULONG XhciLinkFlapDecide(ULONG verdict, ULONG fallbackOn, ULONG usb2Path);\n\n/*\n * A hub port's send of a failing link: the SET_FEATURE(PORT_LINK_STATE)",
+      "arrived": "ULONG XhciLinkFlapDecide(ULONG verdict, ULONG fallbackOn, ULONG usb2Path);\n\n/* Root USB 2 reconnect policy. Times in the state machine are 100 ms ticks. */\n#define XHCI_USB2_FLAP_GUARD_DEFAULT       1UL\n#define XHCI_USB2_FLAP_COUNT_DEFAULT       6UL\n#define XHCI_USB2_FLAP_WINDOW_MS_DEFAULT   10000UL\n#define XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT  60000UL\n#define XHCI_USB2_FLAP_COUNT_MAX           50UL\n#define XHCI_U2_FLAP_REPLUG_TICKS          10UL\n\n#define XHCI_U2_FLAP_PASS                  0UL\n#define XHCI_U2_FLAP_ENGAGE                1UL\n#define XHCI_U2_FLAP_HELD                  2UL\n#define XHCI_U2_FLAP_RELEASED_REPLUG       3UL\n#define XHCI_U2_FLAP_RELEASED_BACKOFF      4UL\n#define XHCI_U2_FLAP_RELEASED_RESUME       5UL /* release note only */\n\ntypedef struct _XHCI_U2_FLAP {\n    ULONG ConnectTicks[XHCI_USB2_FLAP_COUNT_MAX];\n    ULONG First;\n    ULONG Count;\n    ULONG Held;\n    ULONG HeldAt;\n    ULONG BackoffTicks;\n    ULONG Disconnected;\n    ULONG LastDisconnect;\n} XHCI_U2_FLAP, *PXHCI_U2_FLAP;\n\n/* Context: any. Pure, with exclusive access for changes. Pass count zero\n * to bypass Connect. Disconnect keeps the first tick of an observed gap.\n * Query returns the recorded hold and optionally its end tick (zero when\n * clear). Only a new connect can end a hold by elapsed time. */\nULONG XhciUsb2FlapClampCount(ULONG value);\nULONG XhciUsb2FlapClampWindowMs(ULONG value);\nULONG XhciUsb2FlapClampBackoffMs(ULONG value);\nVOID XhciU2FlapInit(PXHCI_U2_FLAP f);\nVOID XhciU2FlapDisconnect(PXHCI_U2_FLAP f, ULONG now);\nULONG XhciU2FlapConnect(PXHCI_U2_FLAP f, ULONG now, ULONG count,\n                        ULONG windowTicks, ULONG backoffTicks);\nULONG XhciU2FlapHeld(const XHCI_U2_FLAP *f, PULONG backoffEnd);\n\n/*\n * A hub port's send of a failing link: the SET_FEATURE(PORT_LINK_STATE)",
+      "count": 1,
+      "reason": "Declare the pure USB 2 reconnect guard, defaults, and setting clamps.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "ULONG XhciTolLocCharge(PXHCI_TOL_LOC loc, ULONG kind, ULONG now)\n{\n    if (loc == NULL || loc->Hold != XHCI_TOL_HOLD_NONE) {\n        return 0;\n    }",
+      "arrived": "ULONG XhciTolLocCharge(PXHCI_TOL_LOC loc, ULONG kind, ULONG now)\n{\n    /* Over-current protection still owns power while connects are held. */\n    if (loc == NULL || (loc->Hold != XHCI_TOL_HOLD_NONE &&\n        !(loc->Hold == XHCI_TOL_HOLD_USB2_LOOP &&\n          kind == XHCI_TOL_CHARGE_REPOWER))) {\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Keep tolerance observation and re-enumeration charges from acting on a guard hold while preserving over-current recovery.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "                              ULONG now)\n{\n    if (loc == NULL) {\n        return 0;\n    }",
+      "arrived": "                              ULONG now)\n{\n    if (loc == NULL || loc->Hold == XHCI_TOL_HOLD_USB2_LOOP) {\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Keep tolerance observation and re-enumeration charges from acting on a guard hold while preserving over-current recovery.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "        return;\n    }\n    if (loc->Hold == XHCI_TOL_HOLD_NONE) {\n        loc->Holds++;\n    }",
+      "arrived": "        return;\n    }\n    if (loc->Hold == XHCI_TOL_HOLD_NONE ||\n        loc->Hold == XHCI_TOL_HOLD_USB2_LOOP) {\n        loc->Holds++;\n    }",
+      "count": 1,
+      "reason": "Keep tolerance observation and re-enumeration charges from acting on a guard hold while preserving over-current recovery.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": "/* Powered, its device stopped answering; released as REENUMS is. */\n#define XHCI_TOL_HOLD_UNANSWERED    4UL\n\n/* What a location's charge was for (XhciTolLocCharge). */",
+      "arrived": "/* Powered, its device stopped answering; released as REENUMS is. */\n#define XHCI_TOL_HOLD_UNANSWERED    4UL\n#define XHCI_TOL_HOLD_USB2_LOOP     5UL     /* powered root port             */\n\n/* What a location's charge was for (XhciTolLocCharge). */",
+      "count": 1,
+      "reason": "Reserve hold byte 5 for a USB 2 root-port reconnect loop.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "tests/xhci98/test_link.c",
+      "source": "}\n\nint main(void)\n{\n    test_flap();\n    test_hub_disable_retry();\n    test_refund();",
+      "arrived": "}\n\n/* Context: single-threaded host test. */\nstatic void test_usb2_flap(void)\n{\n    XHCI_U2_FLAP f;\n    ULONG end;\n    ULONG i;\n    ULONG now;\n    ULONG verdict;\n\n    CHECK_EQ(XHCI_USB2_FLAP_GUARD_DEFAULT, 1, \"USB 2 guard defaults on\");\n    CHECK_EQ(XHCI_USB2_FLAP_COUNT_DEFAULT, 6, \"USB 2 default count\");\n    CHECK_EQ(XHCI_USB2_FLAP_WINDOW_MS_DEFAULT, 10000, \"USB 2 default window\");\n    CHECK_EQ(XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT, 60000, \"USB 2 default backoff\");\n    CHECK_EQ(XhciUsb2FlapClampCount(0), 3, \"count minimum\");\n    CHECK_EQ(XhciUsb2FlapClampCount(51), 50, \"count maximum\");\n    CHECK_EQ(XhciUsb2FlapClampCount(6), 6, \"count in range\");\n    CHECK_EQ(XhciUsb2FlapClampWindowMs(999), 1000, \"window minimum\");\n    CHECK_EQ(XhciUsb2FlapClampWindowMs(120001), 120000, \"window maximum\");\n    CHECK_EQ(XhciUsb2FlapClampWindowMs(10000), 10000, \"window in range\");\n    CHECK_EQ(XhciUsb2FlapClampBackoffMs(4999), 5000, \"backoff minimum\");\n    CHECK_EQ(XhciUsb2FlapClampBackoffMs(3600001), 3600000, \"backoff maximum\");\n    CHECK_EQ(XhciUsb2FlapClampBackoffMs(60000), 60000, \"backoff in range\");\n\n    XhciU2FlapInit(&f);\n    for (i = 0; i < 9; i++) {\n        now = 3 * i;\n        if (i) {\n            XhciU2FlapDisconnect(&f, now - 1);\n        }\n        verdict = i < 5 ? XHCI_U2_FLAP_PASS :\n                  i == 5 ? XHCI_U2_FLAP_ENGAGE : XHCI_U2_FLAP_HELD;\n        CHECK_EQ(XhciU2FlapConnect(&f, now, 6, 100, 600), verdict,\n                 \"three-tick loop engages only on its sixth connect\");\n    }\n    CHECK_EQ(XhciU2FlapHeld(&f, &end), 1, \"held after repeated connects\");\n    CHECK_EQ(end, 615, \"held connects do not extend the backoff\");\n    CHECK_EQ(XhciU2FlapConnect(&f, 27, 0, 100, 600), XHCI_U2_FLAP_PASS,\n             \"disabled bypass passes even a held record\");\n    XhciU2FlapDisconnect(&f, 25);\n    XhciU2FlapDisconnect(&f, 44);\n    CHECK_EQ(XhciU2FlapConnect(&f, 45, 6, 100, 600),\n             XHCI_U2_FLAP_RELEASED_REPLUG, \"two-second replug releases\");\n    CHECK_EQ(f.Count, 1, \"replug restarts the counter\");\n    CHECK_EQ(XhciU2FlapHeld(&f, &end), 0, \"release clears hold\");\n    CHECK_EQ(end, 0, \"release clears end tick\");\n    CHECK_EQ(XhciU2FlapConnect(&f, 48, 6, 100, 600), XHCI_U2_FLAP_PASS,\n             \"quick connect builds count again\");\n    XhciU2FlapDisconnect(&f, 49);\n    CHECK_EQ(XhciU2FlapConnect(&f, 59, 6, 100, 600), XHCI_U2_FLAP_PASS,\n             \"exactly one second starts a fresh sequence\");\n    CHECK_EQ(f.Count, 1, \"unheld replug restarts the count\");\n\n    XhciU2FlapInit(&f);\n    for (i = 0; i < 60; i++) {\n        CHECK_EQ(XhciU2FlapConnect(&f, 4 * i, 6, 20, 50), XHCI_U2_FLAP_PASS,\n                 \"slow reconnects age out across a sliding window\");\n    }\n    CHECK_EQ(f.Count, 5, \"only the oldest connect ages out at the boundary\");\n    CHECK_EQ(XhciU2FlapConnect(&f, 237, 6, 20, 50), XHCI_U2_FLAP_ENGAGE,\n             \"new cluster includes the unexpired earlier connects\");\n    CHECK_EQ(XhciU2FlapConnect(&f, 286, 6, 20, 50), XHCI_U2_FLAP_HELD,\n             \"backoff still held one tick before end\");\n    CHECK_EQ(XhciU2FlapConnect(&f, 287, 6, 20, 50),\n             XHCI_U2_FLAP_RELEASED_BACKOFF, \"connect at expiry releases\");\n    CHECK_EQ(f.Count, 1, \"backoff release restarts the count\");\n\n    XhciU2FlapInit(&f);\n    XhciU2FlapConnect(&f, 0xFFFFFFFAUL, 3, 10, 50);\n    XhciU2FlapConnect(&f, 0xFFFFFFFDUL, 3, 10, 50);\n    CHECK_EQ(XhciU2FlapConnect(&f, 0, 3, 10, 50), XHCI_U2_FLAP_ENGAGE,\n             \"connect window spans tick wrap\");\n    XhciU2FlapInit(&f);\n    XhciU2FlapConnect(&f, 0xFFFFFFF8UL, 3, 10, 50);\n    XhciU2FlapConnect(&f, 0xFFFFFFFAUL, 3, 10, 50);\n    XhciU2FlapConnect(&f, 0xFFFFFFFCUL, 3, 10, 50);\n    CHECK_EQ(XhciU2FlapHeld(&f, &end), 1, \"held before wrap\");\n    CHECK_EQ(end, 46, \"end tick wraps\");\n    CHECK_EQ(XhciU2FlapConnect(&f, 45, 3, 10, 50), XHCI_U2_FLAP_HELD,\n             \"held before wrapped expiry\");\n    CHECK_EQ(XhciU2FlapConnect(&f, 46, 3, 10, 50),\n             XHCI_U2_FLAP_RELEASED_BACKOFF, \"wrapped expiry releases\");\n    XhciU2FlapInit(&f);\n    for (i = 0; i < 60; i++) {\n        CHECK_EQ(XhciU2FlapConnect(&f, 3 * i, 0, 100, 600),\n                 XHCI_U2_FLAP_PASS, \"disabled guard always passes\");\n    }\n    CHECK_EQ(f.Count, 0, \"disabled guard leaves the history untouched\");\n}\n\nint main(void)\n{\n    test_flap();\n    test_usb2_flap();\n    test_hub_disable_retry();\n    test_refund();",
+      "count": 1,
+      "reason": "Exercise the USB 2 guard defaults, sliding window, releases, bypass, and tick wrap.",
+      "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
     }
   ],
   "regions": [
@@ -3982,6 +4102,334 @@
         "count": 1,
         "reason": "Account for command turns before checking admission and release them before the unlocked handoff.",
         "record": "record 0099"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG Fired;\n    ULONG Due;\n    ULONG Refused;\n} XHCI_DEADLINE, *PXHCI_DEADLINE;\n\nVOID XhciDeadlineInit(PXHCI_DEADLINE d);\nULONG XhciDeadlineArm(PXHCI_DEADLINE d, ULONG ms);\nULONG XhciDeadlineDue(PXHCI_DEADLINE d);\nVOID XhciDeadlineStop(PXHCI_DEADLINE d);\n\n/*\n * A hub the bus serves (xhci_hubctl.c): never a device",
+      "arrived": "    ULONG Fired;\n    ULONG Due;\n    ULONG Refused;\n    ULONG PollsLeft;       /* only used by synchronous waits */\n    ULONG PollLimit;\n    ULONG PollSample;\n    ULONG PollProbeLeft;\n} XHCI_DEADLINE, *PXHCI_DEADLINE;\n\nVOID XhciDeadlineInit(PXHCI_DEADLINE d);\nULONG XhciDeadlineArm(PXHCI_DEADLINE d, ULONG ms);\nULONG XhciDeadlineDue(PXHCI_DEADLINE d);\nVOID XhciDeadlineStop(PXHCI_DEADLINE d);\nVOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs);\nULONG XhciWaitSpent(PXHCI_DEADLINE d, const char *trace);\nULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace);\nULONG XhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, const char *trace);\n\n/*\n * A hub the bus serves (xhci_hubctl.c): never a device",
+      "count": 1,
+      "reason": "Store the poll budget and stopped-clock verification beside the sampled deadline.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "     * drained as ever. */\n    XhciTestStartRelease(hc);\n#endif\n    XhciDeadlineInit(&deadline);\n    (VOID)XhciDeadlineArm(&deadline, hcdCommandWaitMs(hc));\n    answer = XHCI_CMD_BUSY;\n    looks = 0;\n    for (;;) {\n        expired = XhciDeadlineDue(&deadline);\n        idle = hcdCommandArm(hc, &routes);\n        looks++;\n        if (hc->IsolationApplies && routes != 0) {",
+      "arrived": "     * drained as ever. */\n    XhciTestStartRelease(hc);\n#endif\n    XhciWaitArm(&deadline, hcdCommandWaitMs(hc), XHCI_ENUM_BUSY_SLICE_MS);\n    answer = XHCI_CMD_BUSY;\n    looks = 0;\n    for (;;) {\n        expired = XhciWaitSpent(&deadline, \"cmd.busy.poll.cap\");\n        idle = hcdCommandArm(hc, &routes);\n        looks++;\n        if (hc->IsolationApplies && routes != 0) {",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    XHCI_DEADLINE deadline;\n    ULONG done;\n\n    XhciDeadlineInit(&deadline);\n    (VOID)XhciDeadlineArm(&deadline, hcdCommandWaitMs(hc));\n    done = 0;\n    for (;;) {\n        if (hcdWaitEvent(hc, &hc->CmdDoneEvent, XHCI_ENUM_BUSY_SLICE_MS)) {\n            done = 1;\n            break;\n        }\n        if (XhciDeadlineDue(&deadline)) {\n            done = hcdWaitEvent(hc, &hc->CmdDoneEvent, 0);\n            break;\n        }",
+      "arrived": "    XHCI_DEADLINE deadline;\n    ULONG done;\n\n    XhciWaitArm(&deadline, hcdCommandWaitMs(hc), XHCI_ENUM_BUSY_SLICE_MS);\n    done = 0;\n    for (;;) {\n        if (hcdWaitEvent(hc, &hc->CmdDoneEvent, XHCI_ENUM_BUSY_SLICE_MS)) {\n            done = 1;\n            break;\n        }\n        if (XhciWaitSpent(&deadline, \"cmd.done.poll.cap\")) {\n            done = hcdWaitEvent(hc, &hc->CmdDoneEvent, 0);\n            break;\n        }",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    XHCI_COMMAND_RESET claim;\n    XHCI_DEADLINE phase1;\n    XHCI_DEADLINE phase2;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG verdict;\n    ULONG phase;",
+      "arrived": "    XHCI_COMMAND_RESET claim;\n    XHCI_DEADLINE phase1;\n    XHCI_DEADLINE phase2;\n    XHCI_DEADLINE abortWait;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG verdict;\n    ULONG phase;",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    bound = submitAt + XhciCommandAgeMs(ext);\n    end = bound;\n    extended = 0;\n    XhciDeadlineInit(&phase1);\n    XhciDeadlineInit(&phase2);\n    (VOID)XhciDeadlineArm(&phase1, hcdCommandWaitMs(hc));\n    phase = 1;\n    code = 0;\n    how = 0;",
+      "arrived": "    bound = submitAt + XhciCommandAgeMs(ext);\n    end = bound;\n    extended = 0;\n    XhciWaitArm(&phase1, hcdCommandWaitMs(hc), XHCI_ENUM_BUSY_SLICE_MS);\n    phase = 1;\n    code = 0;\n    how = 0;",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->CmdDoneEvent);\n        XhciControllerLockAcquire(ext, &oldIrql);\n        now = RdcuSvcClockMs();\n        if (phase == 1 && (hc->CmdDoneLost || XhciDeadlineDue(&phase1))) {\n            phase = 2;\n            hc->CmdVerdictWaits++;\n            (VOID)XhciDeadlineArm(&phase2, HCD_COMMAND_VERDICT_MS);\n        }\n        if (phase == 3) {\n            expired = (LONG)(now - end) >= 0;\n        } else {\n            nominal = phase == 2 && XhciDeadlineDue(&phase2);\n            expired = XhciTimerWaitGiveUp(&hc->CmdRung, key->Epoch,\n                                          key->Generation, now, bound, nominal,\n                                          XHCI_COMMAND_ABORT_MS);\n            if (nominal && !expired && !extended) {\n                extended = 1;\n                XhciLogNoteLocked(ext, \"cmd.wait.ladder\", note);",
+      "arrived": "        RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->CmdDoneEvent);\n        XhciControllerLockAcquire(ext, &oldIrql);\n        now = RdcuSvcClockMs();\n        if (phase == 1 &&\n            (hc->CmdDoneLost || XhciWaitSpent(&phase1, \"cmd.phase1.poll.cap\"))) {\n            phase = 2;\n            hc->CmdVerdictWaits++;\n            XhciWaitArm(&phase2, HCD_COMMAND_VERDICT_MS,\n                        XHCI_ENUM_BUSY_SLICE_MS);\n        }\n        if (phase == 3) {\n            expired = (LONG)(now - end) >= 0 ||\n                      XhciWaitPollsSpent(&abortWait, \"cmd.abort.poll.cap\");\n        } else {\n            nominal = phase == 2 && XhciDeadlineDue(&phase2);\n            expired = XhciTimerWaitGiveUp(&hc->CmdRung, key->Epoch,\n                                          key->Generation, now, bound, nominal,\n                                          XHCI_COMMAND_ABORT_MS);\n            if (phase == 2 && !expired) {\n                expired = XhciWaitPollsSpent(&phase2, \"cmd.verdict.poll.cap\");\n            }\n            if (nominal && !expired && !extended) {\n                extended = 1;\n                XhciLogNoteLocked(ext, \"cmd.wait.ladder\", note);",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "            if (phase != 3) {\n                phase = 3;\n                end = hcdCommandAbortEndLocked(ext, key, note, now);\n                verdict = XHCI_WAIT_WAIT;\n            } else {\n                request = XHCI_WHY_CMD_NO_VERDICT;",
+      "arrived": "            if (phase != 3) {\n                phase = 3;\n                end = hcdCommandAbortEndLocked(ext, key, note, now);\n                XhciWaitArm(&abortWait, HCD_COMMAND_ABORT_WINDOW_MS,\n                            XHCI_ENUM_BUSY_SLICE_MS);\n                verdict = XHCI_WAIT_WAIT;\n            } else {\n                request = XHCI_WHY_CMD_NO_VERDICT;",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        hcdCommandWaitSlice(hc, end);\n    }\n    XhciDeadlineStop(&phase1);\n    XhciDeadlineStop(&phase2);\n\n    switch (verdict) {\n    case XHCI_WAIT_OWN:",
+      "arrived": "        hcdCommandWaitSlice(hc, end);\n    }\n    XhciDeadlineStop(&phase1);\n\n    switch (verdict) {\n    case XHCI_WAIT_OWN:",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    PXHCI_EXTENSION ext;\n    XHCI_LOCK_WORD oldIrql;\n    XHCI_COMMAND_RESET claim;\n    ULONG rounds;\n    ULONG initial;\n    ULONG aborting;",
+      "arrived": "    PXHCI_EXTENSION ext;\n    XHCI_LOCK_WORD oldIrql;\n    XHCI_COMMAND_RESET claim;\n    XHCI_DEADLINE recovery;\n    ULONG rounds;\n    ULONG initial;\n    ULONG aborting;",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    aborting = 0;\n    proposed = 0;\n    end = 0;\n    for (;;) {\n        RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->CmdDoneEvent);\n        XhciControllerLockAcquire(ext, &oldIrql);",
+      "arrived": "    aborting = 0;\n    proposed = 0;\n    end = 0;\n    XhciWaitArm(&recovery, XhciCommandAgeMs(ext), XHCI_ENUM_BUSY_SLICE_MS);\n    for (;;) {\n        RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->CmdDoneEvent);\n        XhciControllerLockAcquire(ext, &oldIrql);",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "            if (ext->CommandState == XHCI_CMD_STATE_PENDING &&\n                hc->CmdRung.Phase == XHCI_CMD_PHASE_COMMAND &&\n                XhciTimerRungMoving(&hc->CmdRung, key->Epoch, key->Generation,\n                                    now, XHCI_COMMAND_ABORT_MS)) {\n                end = hc->CmdRung.Deadline + XHCI_COMMAND_ABORT_MS + 1UL;\n            } else {\n                aborting = 1;\n                end = hcdCommandAbortEndLocked(ext, key, note, now);\n            }\n        }\n        if (reset || (aborting && (LONG)(now - end) >= 0)) {\n            hcdCommandClaimLocked(ext, key, XHCI_WHY_CMD_NO_VERDICT,\n                                   slot, type, 0, &claim);\n            XhciControllerLockRelease(ext, oldIrql);",
+      "arrived": "            if (ext->CommandState == XHCI_CMD_STATE_PENDING &&\n                hc->CmdRung.Phase == XHCI_CMD_PHASE_COMMAND &&\n                XhciTimerRungMoving(&hc->CmdRung, key->Epoch, key->Generation,\n                                    now, XHCI_COMMAND_ABORT_MS) &&\n                !XhciWaitPollsSpent(&recovery, \"cmd.recovery.poll.cap\")) {\n                end = hc->CmdRung.Deadline + XHCI_COMMAND_ABORT_MS + 1UL;\n            } else {\n                aborting = 1;\n                end = hcdCommandAbortEndLocked(ext, key, note, now);\n                XhciWaitArm(&recovery, HCD_COMMAND_ABORT_WINDOW_MS,\n                            XHCI_ENUM_BUSY_SLICE_MS);\n            }\n        }\n        if (reset || (aborting && ((LONG)(now - end) >= 0 ||\n            XhciWaitPollsSpent(&recovery, \"cmd.recovery.abort.poll.cap\")))) {\n            hcdCommandClaimLocked(ext, key, XHCI_WHY_CMD_NO_VERDICT,\n                                   slot, type, 0, &claim);\n            XhciControllerLockRelease(ext, oldIrql);",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "ULONG HcdBotProbeCommand(PXHCI_CORE hc, const XHCI_TRB *trb, ULONG limit)\n{\n    HCD_STRICT_SNAP strict;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG trbPa;\n    ULONG started;",
+      "arrived": "ULONG HcdBotProbeCommand(PXHCI_CORE hc, const XHCI_TRB *trb, ULONG limit)\n{\n    HCD_STRICT_SNAP strict;\n    XHCI_DEADLINE budget;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG trbPa;\n    ULONG started;",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        HcdStrictBefore(&hc->Strict, trb, &strict);\n    }\n    started = RdcuSvcClockMs();\n    if (XhciCommandSubmit(&hc->Hc, trb, &trbPa, XHCI_ARM_UNLOCKED) != XHCI_CMD_OK) {\n        return 0;\n    }",
+      "arrived": "        HcdStrictBefore(&hc->Strict, trb, &strict);\n    }\n    started = RdcuSvcClockMs();\n    XhciWaitArm(&budget, limit, 5UL);\n    if (XhciCommandSubmit(&hc->Hc, trb, &trbPa, XHCI_ARM_UNLOCKED) != XHCI_CMD_OK) {\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "            return code == XHCI_CC_SUCCESS;\n        }\n        elapsed = RdcuSvcClockMs() - started;\n        if (lost || elapsed >= limit) {\n            return 0;\n        }\n        hcdThreadWaitDrain(hc);",
+      "arrived": "            return code == XHCI_CC_SUCCESS;\n        }\n        elapsed = RdcuSvcClockMs() - started;\n        if (lost || elapsed >= limit ||\n            XhciWaitPollsSpent(&budget, \"cmd.budget.poll.cap\")) {\n            return 0;\n        }\n        hcdThreadWaitDrain(hc);",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    /* An elapsed-time bound, not a count of 1 ms sleeps, whose length the\n     * clock's resolution decides: a deadline on the clock, read at each\n     * look. */\n    XhciDeadlineInit(&deadline);\n    (VOID)XhciDeadlineArm(&deadline, HCD_TRANSFER_WAIT_MS);\n    ok = 0;\n    for (;;) {\n        /* Both under the lock the retirement and the halt are recorded",
+      "arrived": "    /* An elapsed-time bound, not a count of 1 ms sleeps, whose length the\n     * clock's resolution decides: a deadline on the clock, read at each\n     * look. */\n    XhciWaitArm(&deadline, HCD_TRANSFER_WAIT_MS, 1UL);\n    ok = 0;\n    for (;;) {\n        /* Both under the lock the retirement and the halt are recorded",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        if (halted) {\n            if (!hcdResetEp0(hc, dev)) {\n                break;\n            }\n            continue;\n        }\n        if (count == 0) {\n            ok = 1;\n            break;\n        }\n        if (XhciDeadlineDue(&deadline)) {\n            hc->EnumTransfersTimedOut++;\n            break;\n        }\n",
+      "arrived": "        if (!halted && count == 0) {\n            ok = 1;\n            break;\n        }\n        if ((!halted && XhciDeadlineDue(&deadline)) ||\n            XhciWaitPollsSpent(&deadline, \"ep0.quiet.poll.cap\")) {\n            hc->EnumTransfersTimedOut++;\n            break;\n        }\n        if (halted) {\n            if (!hcdResetEp0(hc, dev)) {\n                break;\n            }\n            continue;\n        }\n",
+      "count": 1,
+      "reason": "Cap retries while checking the elapsed deadline for a still-busy endpoint.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    XHCI_LOCK_WORD oldIrql;\n    PUCHAR b;\n    XHCI_DEADLINE deadline;\n    ULONG answer;\n    ULONG done;\n    ULONG expired;",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;\n    PUCHAR b;\n    XHCI_DEADLINE deadline;\n    XHCI_DEADLINE slices;\n    ULONG sliceCap;\n    ULONG answer;\n    ULONG done;\n    ULONG expired;",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    /* The transfer's one deadline, HCD_TRANSFER_WAIT_MS, kept across every\n     * wake (a stale mark costs its context read, not the wait): a deadline\n     * on the clock, read at each look, as hcdEp0Quiet's. */\n    XhciDeadlineInit(&deadline);\n    if (probeMs > HCD_TRANSFER_WAIT_MS) {\n        probeMs = HCD_TRANSFER_WAIT_MS;\n    }\n    started = RdcuSvcClockMs();\n    (VOID)XhciDeadlineArm(&deadline, probeMs ? probeMs : HCD_TRANSFER_WAIT_MS);\n\n    /* Published and rung under the lock, and never for a device being torn\n     * down (Gone). In the same hold the thread registers as this device's",
+      "arrived": "    /* The transfer's one deadline, HCD_TRANSFER_WAIT_MS, kept across every\n     * wake (a stale mark costs its context read, not the wait): a deadline\n     * on the clock, read at each look, as hcdEp0Quiet's. */\n    if (probeMs > HCD_TRANSFER_WAIT_MS) {\n        probeMs = HCD_TRANSFER_WAIT_MS;\n    }\n    started = RdcuSvcClockMs();\n    XhciWaitArm(&deadline, probeMs ? probeMs : HCD_TRANSFER_WAIT_MS, 1UL);\n    XhciWaitArm(&slices, probeMs ? probeMs : HCD_TRANSFER_WAIT_MS,\n                HCD_WAIT_SLICE_MS);\n\n    /* Published and rung under the lock, and never for a device being torn\n     * down (Gone). In the same hold the thread registers as this device's",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "     * look and before this hold is read here, before anything goes out, and\n     * one made after it finds the waiter registered (HcdTolCycleMark). */\n    for (;;) {\n        expired = XhciDeadlineDue(&deadline);\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        marked = XhciTolMarkPending(&dev->CycleMark);\n        answer = XHCI_XFER_BUSY;",
+      "arrived": "     * look and before this hold is read here, before anything goes out, and\n     * one made after it finds the waiter registered (HcdTolCycleMark). */\n    for (;;) {\n        expired = XhciWaitSpent(&deadline, \"ep0.submit.poll.cap\");\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        marked = XhciTolMarkPending(&dev->CycleMark);\n        answer = XHCI_XFER_BUSY;",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "     */\n    done = 0;\n    abandoned = 0;\n    for (;;) {\n#if defined(XHCI_FLAVOUR_QEMU)\n        /* The test build's fault 25, its outcome 7, marks this wait's cycle\n         * once its deadline has passed, before this look reads the mark. */\n        XhciTestWaitLook(hc, dev);\n#endif\n        expired = XhciDeadlineDue(&deadline);\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        step = XhciTolWaitStep(dev->Ep0Done,\n                               XhciTolMarkPending(&dev->CycleMark), expired);",
+      "arrived": "     */\n    done = 0;\n    abandoned = 0;\n    sliceCap = 0;\n    for (;;) {\n#if defined(XHCI_FLAVOUR_QEMU)\n        /* The test build's fault 25, its outcome 7, marks this wait's cycle\n         * once its deadline has passed, before this look reads the mark. */\n        XhciTestWaitLook(hc, dev);\n#endif\n        expired = sliceCap || XhciWaitSpent(&deadline, \"ep0.transfer.poll.cap\");\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        step = XhciTolWaitStep(dev->Ep0Done,\n                               XhciTolMarkPending(&dev->CycleMark), expired);",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "                slice = probeMs - i;\n            }\n        }\n        if (!hcdWaitEvent(hc, &hc->XferDoneEvent, slice)) {\n            hcdThreadWaitDrain(hc);\n        }",
+      "arrived": "                slice = probeMs - i;\n            }\n        }\n        if (XhciWaitPollsSpent(&slices, \"ep0.slice.poll.cap\")) {\n            sliceCap = 1;\n            continue;\n        }\n        if (!hcdWaitEvent(hc, &hc->XferDoneEvent, slice)) {\n            hcdThreadWaitDrain(hc);\n        }",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        hc->PortRepresent[i] = 0;\n    }\n    hc->EnumDetachRequested = 0;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    RdcuSvcEventSet((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);\n}\n\n/* ----------------------------------------------------------------------- */",
+      "arrived": "        hc->PortRepresent[i] = 0;\n    }\n    hcdEnumTeardownDoneLocked(hc);\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n}\n\n/* ----------------------------------------------------------------------- */",
+      "count": 1,
+      "reason": "Acknowledge teardown after the detach walk.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": " * the caller can release the PDOs with nothing listing more. Without a running\n * thread the stop has dropped them already (HcdEnumDrop). Context: the root\n * hub's Plug and Play path, where the host may wait; no lock held.\n */\nVOID HcdEnumDetach(PXHCI_CORE hc)\n{\n    XHCI_LOCK_WORD oldIrql;\n    ULONG wait;\n\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    hc->RootHubStarted = 0;\n    wait = hc->ThreadRunning;\n    if (wait) {\n        hc->EnumDetachRequested = 1;\n        RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (!wait) {\n        return;\n    }\n    /* A command wait of the thread's ends at its next slice, so the detach\n     * below is not held by it; the drop then meets HCD_CMD_LEFT and",
+      "arrived": " * the caller can release the PDOs with nothing listing more. After a\n * worker join, HcdEnumDrop publishes the acknowledgement. Context: the\n * root hub's Plug and Play path, where the host may wait; no lock held.\n */\nstatic RDCU_STATUS hcdEnumDetach(PXHCI_CORE hc, ULONG limitMs,\n                                  ULONG bounded)\n{\n    XHCI_LOCK_WORD oldIrql;\n    XHCI_DEADLINE slices;\n    XHCI_DEADLINE cancelled;\n    ULONG sliceMs;\n    ULONG wait;\n    ULONG done;\n\n    sliceMs = HCD_WAIT_SLICE_MS;\n    if (bounded) {\n        if (limitMs == 0 || limitMs > XHCI_TIMER_LIMIT_MS) {\n            return RDCU_E_PARAM;\n        }\n        if (sliceMs > limitMs) {\n            sliceMs = limitMs;\n        }\n        XhciWaitArm(&slices, limitMs, sliceMs);\n        XhciWaitArm(&cancelled, limitMs, 1UL);\n    }\n\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    hc->RootHubStarted = 0;\n    done = !hc->EnumTeardownPending;\n    if (!done && !hc->EnumDetachRequested) {\n        hc->EnumDetachRequested = 1;\n        RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (done) {\n        HcdEnumLeaveClear(hc, HCD_LEAVE_DETACH);\n        return RDCU_OK;\n    }\n    /* A command wait of the thread's ends at its next slice, so the detach\n     * below is not held by it; the drop then meets HCD_CMD_LEFT and",
+      "count": 1,
+      "reason": "Wait for the teardown acknowledgement, including after a worker join.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    RdcuSvcWakeWork((RDCU_HOST *)hc->Host);\n    /* A signal, finished detach walk or joined thread lets the caller\n     * release PDOs. Cancellation can hide the notification's signal. */\n    while ((wait = RdcuSvcEventWait((RDCU_HOST *)hc->Host, &hc->EnumDetachDone,\n                                   HCD_WAIT_SLICE_MS)) != RDCU_WAIT_SIGNALLED) {\n        ULONG done;\n\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        done = !hc->ThreadRunning || !hc->EnumDetachRequested;\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        if (done) {\n            break;\n        }\n        if (wait == RDCU_WAIT_CANCELLED) {\n            HcdSuspDelay((RDCU_HOST *)hc->Host, 1);\n        }\n    }\n    HcdEnumLeaveClear(hc, HCD_LEAVE_DETACH);\n}\n\nstatic ULONG hcdSettleAskLocked(PXHCI_CORE hc);",
+      "arrived": "    RdcuSvcWakeWork((RDCU_HOST *)hc->Host);\n    /* Cancellation can hide the notification's signal. */\n    for (;;) {\n        wait = RdcuSvcEventWait((RDCU_HOST *)hc->Host, &hc->EnumDetachDone,\n                                sliceMs);\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        done = !hc->EnumTeardownPending;\n        if (!done && wait == RDCU_WAIT_SIGNALLED) {\n            RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);\n        }\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        if (done) {\n            break;\n        }\n        if (bounded && (XhciDeadlineDue(&slices) ||\n            (wait == RDCU_WAIT_CANCELLED ?\n                XhciWaitPollsSpent(&cancelled, \"enum.detach.cancel.poll.cap\") :\n                XhciWaitPollsSpent(&slices, \"enum.detach.event.poll.cap\")))) {\n            return RDCU_E_TIMEOUT;\n        }\n        if (wait == RDCU_WAIT_CANCELLED) {\n            HcdSuspDelay((RDCU_HOST *)hc->Host, 1);\n        }\n    }\n    HcdEnumLeaveClear(hc, HCD_LEAVE_DETACH);\n    return RDCU_OK;\n}\n\n/* Context: work, no lock held. Legacy caller owns PDOs until the fence. */\nVOID HcdEnumDetach(PXHCI_CORE hc)\n{\n    (VOID)hcdEnumDetach(hc, 0, 0);\n}\n\n/* Context: work, no lock held. A timeout leaves the detach pending. The\n * host retains the PDOs and retries the fence before a later attach. */\nRDCU_STATUS HcdEnumDetachBounded(PXHCI_CORE hc, ULONG limitMs)\n{\n    return hcdEnumDetach(hc, limitMs, 1);\n}\n\nstatic ULONG hcdSettleAskLocked(PXHCI_CORE hc);",
+      "count": 1,
+      "reason": "Wait for the teardown acknowledgement, including after a worker join.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    if (hc->SettleCapMs == 0) {\n        return 0;\n    }\n    XhciDeadlineInit(deadline);\n    (VOID)XhciDeadlineArm(deadline, hc->SettleCapMs);\n    return 1;\n}\n",
+      "arrived": "    if (hc->SettleCapMs == 0) {\n        return 0;\n    }\n    XhciWaitArm(deadline, hc->SettleCapMs, XHCI_ENUM_SETTLE_STEP_MS);\n    return 1;\n}\n",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        *why = HCD_SETTLE_TORNDOWN;\n        return 0;\n    }\n    if (hcdTimerFired(deadline)) {\n        *why = HCD_SETTLE_DEADLINE;\n        return 0;\n    }",
+      "arrived": "        *why = HCD_SETTLE_TORNDOWN;\n        return 0;\n    }\n    if (XhciWaitSpent(deadline, \"enum.settle.poll.cap\")) {\n        *why = HCD_SETTLE_DEADLINE;\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Bound command, control, settle and detach retries when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.h",
+      "source": "#endif\nVOID HcdEnumService(PXHCI_CORE hc, ULONG powered);\nVOID HcdEnumDetach(PXHCI_CORE hc);\nVOID HcdEnumContain(PXHCI_CORE hc, ULONG proof);\n/* The location tolerance's location budget, a root port's or a hub port's\n * (thread only): the charge for one action of kind XHCI_TOL_CHARGE_* - 1 to",
+      "arrived": "#endif\nVOID HcdEnumService(PXHCI_CORE hc, ULONG powered);\nVOID HcdEnumDetach(PXHCI_CORE hc);\n/* Work, no lock held. Retain PDOs on timeout and retry before attach. */\nRDCU_STATUS HcdEnumDetachBounded(PXHCI_CORE hc, ULONG limitMs);\nVOID HcdEnumContain(PXHCI_CORE hc, ULONG proof);\n/* The location tolerance's location budget, a root port's or a hub port's\n * (thread only): the charge for one action of kind XHCI_TOL_CHARGE_* - 1 to",
+      "count": 1,
+      "reason": "Expose the detach fence to callers that can retain PDOs after a timeout.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "     * scheduling included, not a sum of the sleeps asked for: a deadline on\n     * the contract's clock, read between reads of the port, as hcdEp0Quiet\n     * bounds its wait. */\n    XhciDeadlineInit(&deadline);\n    (VOID)XhciDeadlineArm(&deadline, HCD_HUB_DEBOUNCE_LIMIT_MS);\n    stable = 0;\n    was = 1;\n    answer = 0;\n    for (;;) {\n        if (XhciDeadlineDue(&deadline)) {\n            XHCI_DBG_VALUE(\"hcd: hub port never stable, hub/port\",\n                           (hub->Index << 8) | n);\n            break;",
+      "arrived": "     * scheduling included, not a sum of the sleeps asked for: a deadline on\n     * the contract's clock, read between reads of the port, as hcdEp0Quiet\n     * bounds its wait. */\n    XhciWaitArm(&deadline, HCD_HUB_DEBOUNCE_LIMIT_MS, HCD_HUB_DEBOUNCE_STEP_MS);\n    stable = 0;\n    was = 1;\n    answer = 0;\n    for (;;) {\n        if (XhciWaitSpent(&deadline, \"hub.debounce.poll.cap\")) {\n            XHCI_DBG_VALUE(\"hcd: hub port never stable, hub/port\",\n                           (hub->Index << 8) | n);\n            break;",
+      "count": 1,
+      "reason": "Bound hub debounce and resume polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "        goto done;\n    }\n    hc->HubResumes++;\n    XhciDeadlineInit(&deadline);\n    (VOID)XhciDeadlineArm(&deadline, XHCI_HUB_RESUME_WAIT_MS);\n    hcdHubDelay(hc, XHCI_HUB_RESUME_FIRST_MS);\n    change = 0;\n    for (;;) {",
+      "arrived": "        goto done;\n    }\n    hc->HubResumes++;\n    XhciWaitArm(&deadline, XHCI_HUB_RESUME_WAIT_MS, HCD_HUB_POLL_STEP_MS);\n    hcdHubDelay(hc, XHCI_HUB_RESUME_FIRST_MS);\n    change = 0;\n    for (;;) {",
+      "count": 1,
+      "reason": "Bound hub debounce and resume polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "        if (progress != XHCI_HUB_RESUME_PENDING) {\n            break;\n        }\n        if (XhciDeadlineDue(&deadline)) {\n            progress = XHCI_HUB_RESUME_STUCK;\n            break;\n        }",
+      "arrived": "        if (progress != XHCI_HUB_RESUME_PENDING) {\n            break;\n        }\n        if (XhciWaitSpent(&deadline, \"hub.resume.poll.cap\")) {\n            progress = XHCI_HUB_RESUME_STUCK;\n            break;\n        }",
+      "count": 1,
+      "reason": "Bound hub debounce and resume polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "    return busy;\n}\n\n/* Serialized powered work, no lock held or taken. */\nstatic ULONG hcdSuspExpired(RDCU_U32 start, ULONG bound)\n{\n    return (RDCU_U32)(RdcuSvcClockMs() - start) >= bound;\n}\n\n/* The arm's EP0: a first attempt is not sent behind a client's\n * transfer; a repeated one waits for EP0's queue to drain within `bound`\n * milliseconds. OK when the arm may be sent, else NOT_SENT.",
+      "arrived": "    return busy;\n}\n\n/* The arm's EP0: a first attempt is not sent behind a client's\n * transfer; a repeated one waits for EP0's queue to drain within `bound`\n * milliseconds. OK when the arm may be sent, else NOT_SENT.",
+      "count": 1,
+      "reason": "Bound the EP0 drain and link status polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "static ULONG hcdSuspArmDrain(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                             ULONG bound)\n{\n    RDCU_U32 start;\n    ULONG drained;\n\n    if (hcdSuspEp0Queued(hc, dev) != 0 && bound == 0) {\n        return XHCI_SUSP_RES_NOT_SENT;\n    }\n    start = RdcuSvcClockMs();\n    drained = 0;\n    for (;;) {\n        if (hcdSuspEp0Queued(hc, dev) == 0) {\n            drained = 1;\n            break;\n        }\n        if (hcdSuspExpired(start, bound)) {\n            break;\n        }\n        HcdSuspDelay((RDCU_HOST *)hc->Host, 1);",
+      "arrived": "static ULONG hcdSuspArmDrain(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                             ULONG bound)\n{\n    XHCI_DEADLINE budget;\n    ULONG drained;\n\n    if (hcdSuspEp0Queued(hc, dev) != 0 && bound == 0) {\n        return XHCI_SUSP_RES_NOT_SENT;\n    }\n    XhciWaitArm(&budget, bound, 1UL);\n    drained = 0;\n    for (;;) {\n        if (hcdSuspEp0Queued(hc, dev) == 0) {\n            drained = 1;\n            break;\n        }\n        if (XhciWaitSpent(&budget, \"susp.arm.poll.cap\")) {\n            break;\n        }\n        HcdSuspDelay((RDCU_HOST *)hc->Host, 1);",
+      "count": 1,
+      "reason": "Bound the EP0 drain and link status polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "static ULONG hcdSuspPoll(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                         PHCD_PORT q, ULONG verify, ULONG bound)\n{\n    RDCU_U32 start;\n    XHCI_LOCK_WORD word;\n    ULONG answer;\n    ULONG portsc;",
+      "arrived": "static ULONG hcdSuspPoll(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                         PHCD_PORT q, ULONG verify, ULONG bound)\n{\n    XHCI_DEADLINE budget;\n    XHCI_LOCK_WORD word;\n    ULONG answer;\n    ULONG portsc;",
+      "count": 1,
+      "reason": "Bound the EP0 drain and link status polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "    ULONG bits;\n    ULONG beyond;\n\n    start = RdcuSvcClockMs();\n    for (;;) {\n        if (q->Hub == NULL) {\n            portsc = XhciReadPortsc(&hc->Hc, q->PortId);",
+      "arrived": "    ULONG bits;\n    ULONG beyond;\n\n    XhciWaitArm(&budget, bound, q->Hub == NULL ? 1UL : HCD_SUSP_HUB_POLL_MS);\n    for (;;) {\n        if (q->Hub == NULL) {\n            portsc = XhciReadPortsc(&hc->Hc, q->PortId);",
+      "count": 1,
+      "reason": "Bound the EP0 drain and link status polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "        if (answer != XHCI_SUSP_POLL_AGAIN) {\n            break;\n        }\n        if (hcdSuspExpired(start, bound)) {\n            answer = XHCI_SUSP_RES_EXPIRED;\n            break;\n        }",
+      "arrived": "        if (answer != XHCI_SUSP_POLL_AGAIN) {\n            break;\n        }\n        if (XhciWaitSpent(&budget, \"susp.port.poll.cap\")) {\n            answer = XHCI_SUSP_RES_EXPIRED;\n            break;\n        }",
+      "count": 1,
+      "reason": "Bound the EP0 drain and link status polls when clock samples repeat.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG EnumDetachRequested;      /* the root hub is going               */\n",
+      "arrived": "    ULONG EnumTeardownPending;     /* set at attach, cleared after teardown */\n    ULONG EnumDetachRequested;      /* the root hub is going               */\n",
+      "count": 1,
+      "reason": "Keep teardown ownership independent of the worker's running state.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "/*\n * The root hub is going (HcdEnumDetach): every device leaves the bus and every\n * machine starts again from Empty, so a root hub started again enumerates\n * afresh - the hubs' subtrees with the root ports', every hub object freed, a\n * departing one's leftovers too. With the controller unpowered no command can\n * run: the records are left Abandoned, and the first powered pass disables\n * their slots (hcdSweepAbandoned) unless an invalidation has dropped them\n * first.\n */\n",
+      "arrived": "/* Context: work, controller lock held, after the last device drop. */\nstatic VOID hcdEnumTeardownDoneLocked(PXHCI_CORE hc)\n{\n    hc->EnumTeardownPending = 0;\n    hc->EnumDetachRequested = 0;\n    RdcuSvcEventSet((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);\n}\n\n/*\n * The root hub is going (HcdEnumDetach): every device leaves the bus and every\n * machine starts again from Empty, so a root hub started again enumerates\n * afresh - the hubs' subtrees with the root ports', every hub object freed, a\n * departing one's leftovers too. With the controller unpowered no command can\n * run: the records are left Abandoned, and the first powered pass disables\n * their slots (hcdSweepAbandoned) unless an invalidation has dropped them\n * first.\n */\n",
+      "count": 1,
+      "reason": "Publish request clearing, acknowledgement and notification under the controller lock.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    detach = hc->EnumDetachRequested;\n",
+      "arrived": "    detach = hc->EnumDetachRequested;\n    if (hc->RootHubStarted) {\n        /* A root hub can stay started across a controller restart. */\n        hc->EnumTeardownPending = 1;\n    }\n",
+      "count": 1,
+      "reason": "Reopen teardown ownership before a restarted worker services an attached root hub.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    hc->RootHubStarted = 1;\n    for (i = 0; i < HCD_PORT_WORDS; i++) {\n        hc->PortChange[i] = 0xFFFFFFFFUL;\n    }\n",
+      "arrived": "    hc->RootHubStarted = 1;\n    hc->EnumTeardownPending = 1;\n    for (i = 0; i < HCD_PORT_WORDS; i++) {\n        hc->PortChange[i] = 0xFFFFFFFFUL;\n    }\n",
+      "count": 1,
+      "reason": "Open the lifetime fence when the root hub attaches.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    /* The queues that held requests went with their devices. */\n    hc->RetryWork = 0;\n    hc->EnumDetachRequested = 0;\n    hc->ScratchTainted = 0;\n    hc->ScratchHeld = 0;\n    hc->ThreadEp0Dev = NULL;\n    RdcuSvcEventSet((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);\n}",
+      "arrived": "    /* The queues that held requests went with their devices. */\n    hc->RetryWork = 0;\n    hc->ScratchTainted = 0;\n    hc->ScratchHeld = 0;\n    hc->ThreadEp0Dev = NULL;\n}",
+      "count": 1,
+      "reason": "Leave teardown acknowledgement to the detach walk or stop.",
+      "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "VOID HcdEnumDrop(PXHCI_CORE hc)\n{\n    ULONG i;\n\n    if (hc->Usb2FlapGuard) {\n        for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {\n            hcdU2FlapClear(hc, i);\n        }\n    }\n    /* PDOs PnP itself stopped first - Windows 98 SE's and ME's disable of\n     * the controller - stay listed for their devices to come back to\n     * (hcd_pdo.c, HcdDevicePdoDormantAll); the drop then finds them\n     * detached and leaves their ports Empty, not waiting in Gone. */\n    if (hc->StopPreserve) {\n        HcdDevicePdoDormantAll(hc->Host);\n    }\n    hcdDropAll(hc);\n    /* Every device dropped, so a keep still owed is settled and a D0 waiting\n     * for it goes on (hcd_power.c, hcdResumeKeepWait). */\n    hc->ResumeKeepReady = 0;\n    hc->ResumePortReady = 0;\n    (VOID)RdcuSvcAtomicXchg((volatile RDCU_U32 *)&hc->ResumeKeepPending, 0);\n}",
+      "arrived": "VOID HcdEnumDrop(PXHCI_CORE hc)\n{\n    XHCI_LOCK_WORD oldIrql;\n    ULONG i;\n\n    if (hc->Usb2FlapGuard) {\n        for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {\n            hcdU2FlapClear(hc, i);\n        }\n    }\n    /* PDOs PnP itself stopped first - Windows 98 SE's and ME's disable of\n     * the controller - stay listed for their devices to come back to\n     * (hcd_pdo.c, HcdDevicePdoDormantAll); the drop then finds them\n     * detached and leaves their ports Empty, not waiting in Gone. */\n    if (hc->StopPreserve) {\n        HcdDevicePdoDormantAll(hc->Host);\n    }\n    hcdDropAll(hc);\n    /* Every device dropped, so a keep still owed is settled and a D0 waiting\n     * for it goes on (hcd_power.c, hcdResumeKeepWait). */\n    hc->ResumeKeepReady = 0;\n    hc->ResumePortReady = 0;\n    (VOID)RdcuSvcAtomicXchg((volatile RDCU_U32 *)&hc->ResumeKeepPending, 0);\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    hcdEnumTeardownDoneLocked(hc);\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n}",
+      "count": 1,
+      "reason": "Acknowledge teardown after the stop drops the device records.",
+      "record": "record 0103"
     }
   ]
 }

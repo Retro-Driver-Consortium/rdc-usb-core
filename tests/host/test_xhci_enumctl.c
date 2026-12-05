@@ -44,6 +44,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__WATCOMC__)
@@ -93,7 +94,8 @@ static ULONG CmdElapsed, CmdEventAt, CmdEventKind, CmdLateAt, CmdLateMs;
 static ULONG WrongHost;
 static ULONG Wakes, Waits, WaitBadSlice, WaitSignalAt, Sets, Resets;
 static ULONG WaitCancelCount, WaitSignals, DelayCalls;
-static ULONG WaitFinishAt, WaitJoin;
+static ULONG WaitFinishAt, WaitJoin, WaitJoinAt, StopDrops;
+static ULONG Frozen;
 static ULONG ClientState, ClientAsks, Dormants, Adds, Xchgs;
 static ULONG LockDepth, LockFaults;
 static ULONG WaitSawBit, WaitWrongEvent, WaitLocked;
@@ -114,7 +116,7 @@ static void reset_fake(void)
     WrongHost = 0;
     Wakes = Waits = WaitBadSlice = WaitSignalAt = Sets = Resets = 0;
     WaitCancelCount = WaitSignals = DelayCalls = 0;
-    WaitFinishAt = WaitJoin = 0;
+    WaitFinishAt = WaitJoin = WaitJoinAt = Frozen = StopDrops = 0;
     ClientState = ClientAsks = Dormants = Adds = Xchgs = 0;
     LockDepth = LockFaults = 0;
     WaitSawBit = WaitWrongEvent = WaitLocked = 0;
@@ -136,7 +138,13 @@ static void rhost_h(RDCU_HOST *host)
 
 RDCU_U32 RdcuSvcClockMs(void)
 {
-    return Now;
+    return Frozen ? 0 : Now;
+}
+
+/* Context: any. The clock stays fixed during the stopped-clock probe. */
+void RdcuSvcStall(RDCU_U32 us)
+{
+    (void)us;
 }
 
 /* The event wait: a slice of the clock passes, signalled at the wait
@@ -145,6 +153,10 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
 {
     rhost_h(host);
     Waits++;
+    if (Frozen && Waits > 1000) {
+        printf("%s: frozen detach retry limit exceeded\n", Case);
+        exit(1);
+    }
     if (CmdTest && ev == &Core.CmdDoneEvent) {
         CHECK(LockDepth == 0, "command event wait releases the controller lock");
         CHECK(ms <= XHCI_ENUM_BUSY_SLICE_MS, "command waits in slices");
@@ -198,17 +210,16 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
         WaitLocked++;
     if (ms != HCD_WAIT_SLICE_MS)
         WaitBadSlice++;
+    if (Waits == WaitJoinAt) {
+        Core.ThreadRunning = 0;
+    }
     if (Waits == WaitFinishAt) {
-        XHCI_LOCK_WORD oldIrql;
-
-        XhciControllerLockAcquire(&Core.Hc, &oldIrql);
-        if (WaitJoin)
+        if (WaitJoin) {
             Core.ThreadRunning = 0;
-        else
-            Core.EnumDetachRequested = 0;
-        XhciControllerLockRelease(&Core.Hc, oldIrql);
-        if (WaitCancelCount)
-            RdcuSvcEventSet(host, ev);
+            HcdEnumDrop(&Core);
+        } else {
+            hcdDetach(&Core, 0);
+        }
     }
     if (Waits <= WaitCancelCount)
         return RDCU_WAIT_CANCELLED;
@@ -220,11 +231,21 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
     return RDCU_WAIT_TIMED_OUT;
 }
 
+/* Context: host test work, no lock held. The stop has finished the walk. */
+VOID HcdStrictForgetSlots(PXHCI_STRICT_RUN strict)
+{
+    CHECK(strict == &Core.Strict && LockDepth == 0, "stop clears slot state unlocked");
+    StopDrops++;
+}
+
 void RdcuSvcEventSet(RDCU_HOST *host, RDCU_EVENT *ev)
 {
     rhost_h(host);
-    if (ev == &Core.EnumDetachDone)
+    if (ev == &Core.EnumDetachDone) {
+        CHECK(LockDepth == 1 && !Core.EnumTeardownPending &&
+              !Core.EnumDetachRequested, "signal publishes the locked acknowledgement");
         Sets++;
+    }
 }
 
 void RdcuSvcEventReset(RDCU_HOST *host, RDCU_EVENT *ev)
@@ -489,6 +510,31 @@ static void case_settle_answers(void)
     CHECK(LockFaults == 0 && LockDepth == 0, "each look under the lock, released");
 }
 
+/* Context: host test work, no lock held. */
+static void case_settle_frozen(void)
+{
+    XHCI_DEADLINE d;
+    ULONG why;
+    ULONG i;
+
+    Case = "the settle's clock stops";
+    reset_fake();
+    Core.SettleCapMs = XHCI_ENUM_SETTLE_STEP_MS * 3UL;
+    Core.RootHubStarted = 1;
+    Core.ThreadRunning = 1;
+    (void)HcdEnumSettleArm(&Core, &d);
+    why = 99;
+    for (i = 1; i < 395UL; i++) {
+        CHECK(HcdEnumSettleStep(&Core, 5, &d, &why) ==
+              XHCI_ENUM_SETTLE_STEP_MS, "another settle look before the cap");
+    }
+    CHECK(HcdEnumSettleStep(&Core, 5, &d, &why) == 0 &&
+          why == HCD_SETTLE_DEADLINE, "poll cap uses the deadline result");
+    HcdEnumSettleEnd(&Core, 5, HcdEnumSettleClock(), why);
+    CHECK(Core.SettleTimeouts == 1 && Core.SettleDone == 5,
+          "an unsettled generation retired and counted");
+}
+
 static void case_settle_end(void)
 {
     Case = "the answer's end, the generation retired";
@@ -515,76 +561,95 @@ static void case_settle_end(void)
 
 /* ---- The detach --------------------------------------------------------- */
 
+/* Context: host test work, no lock held. */
 static void case_detach(void)
 {
-    ULONG join;
-    Case = "the detach with no thread";
-    reset_fake();
-    Core.RootHubStarted = 1;
-    HcdEnumDetach(&Core);
-    CHECK(Core.RootHubStarted == 0 && Waits == 0 && Wakes == 0, "nothing to wait for");
+    ULONG stop;
 
-    Case = "the detach";
+    Case = "detach before attachment";
     reset_fake();
-    Core.RootHubStarted = 1;
-    Core.ThreadRunning = 1;
-    Core.IsolationApplies = 1;
-    WaitSignalAt = 3;
     HcdEnumDetach(&Core);
-    CHECK(Core.EnumDetachRequested == 1 && Resets == 1, "asked, its event reset");
-    CHECK(Wakes == 1, "the thread woken");
-    CHECK(Waits == 3 && WaitBadSlice == 0, "slices of HCD_WAIT_SLICE_MS until signalled");
-    CHECK(WaitSawBit == 3, "the route's bit raised through every slice");
-    CHECK(WaitWrongEvent == 0 && WaitLocked == 0,
-          "the thread's leaving waited on, the controller lock released");
-    CHECK((Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0, "the route's bit cleared after");
-    CHECK(WrongHost == 0 && LockDepth == 0, "the host's handle; the lock released");
+    CHECK(Waits == 0 && Wakes == 0, "nothing to tear down");
 
-    Case = "the detach with cancelled waits";
-    reset_fake();
-    Core.RootHubStarted = 1;
-    Core.ThreadRunning = 1;
-    Core.IsolationApplies = 1;
-    WaitCancelCount = 3;
-    WaitSignalAt = 4;
-    HcdEnumDetach(&Core);
-    CHECK(Waits == 4 && WaitSignals == 1, "waited until the event signalled");
-    CHECK(DelayCalls == 3, "one real delay per cancelled wait");
-    CHECK(WaitSawBit == 4 && (Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0,
-          "the route's bit cleared only after the signal");
-    CHECK(WrongHost == 0, "delayed by the host's handle");
-
-    for (join = 0; join < 2; join++) {
-        Case = join ? "cancelled wait through thread join" :
-                      "cancelled wait through detach acknowledgement";
+    for (stop = 0; stop < 2; stop++) {
+        Case = stop ? "cancelled wait through stop's device drop" :
+                      "cancelled wait through the worker's detach walk";
         reset_fake();
-        WaitJoin = join;
-        Core.RootHubStarted = 1;
+        (void)HcdEnumAttach(&Core);
         Core.ThreadRunning = 1;
         Core.IsolationApplies = 1;
         WaitFinishAt = 3;
+        WaitJoin = stop;
         WaitCancelCount = 5;
-        /* Let an old body escape the fixture if it ignores completion. */
-        WaitSignalAt = 6;
         HcdEnumDetach(&Core);
-        CHECK(Waits == 3 && Sets == 1 && WaitSignals == 0,
-              "completion satisfies the join despite cancellation");
+        CHECK(Waits == 3 && Sets == 1 && !Core.EnumDetachRequested &&
+              !Core.EnumTeardownPending, "acknowledgement survives cancellation");
         CHECK(DelayCalls == 2 && WaitSawBit == 3,
               "both unfinished waits yielded with the leave bit raised");
         CHECK((Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0 &&
-              LockDepth == 0 && LockFaults == 0,
-              "leave bit and controller lock released");
+              LockDepth == 0 && LockFaults == 0 && !WaitWrongEvent &&
+              !WaitLocked && !WaitBadSlice && !WrongHost,
+              "the fence clears the leave bit and waits unlocked on its event");
     }
+}
 
-    Case = "timed-out wait after the exit signal was reset";
+/* Context: host test work, no lock held. */
+static void case_detach_frozen(void)
+{
+    Case = "bounded detach with no event and frozen clock";
     reset_fake();
+    (void)HcdEnumAttach(&Core);
     Core.ThreadRunning = 1;
-    WaitJoin = 1;
-    WaitFinishAt = 2;
-    WaitSignalAt = 4;
-    HcdEnumDetach(&Core);
-    CHECK(Waits == 2 && Sets == 0 && WaitSignals == 0 && DelayCalls == 0,
-          "join observed after the next timeout without another signal");
+    Core.IsolationApplies = 1;
+    Frozen = 1;
+    WaitSignalAt = 1;      /* a signal without acknowledgement */
+    CHECK(HcdEnumDetachBounded(&Core, 200UL) == RDCU_E_TIMEOUT &&
+          Waits == 391 && Core.EnumDetachRequested,
+          "the timed-out caller must retain the PDOs");
+    CHECK((Core.CmdWaitLeave & HCD_LEAVE_DETACH) != 0,
+          "the pending worker keeps the leave mark");
+    WaitFinishAt = Waits + 1;
+    CHECK(HcdEnumDetachBounded(&Core, 200UL) == RDCU_OK &&
+          !Core.EnumDetachRequested && Resets == 2 &&
+          (Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0,
+          "the retry acknowledges worker completion");
+
+    Case = "bounded detach with cancelled waits and frozen clock";
+    reset_fake();
+    (void)HcdEnumAttach(&Core);
+    Core.ThreadRunning = 1;
+    Core.IsolationApplies = 1;
+    Frozen = 1;
+    WaitCancelCount = 2000;
+    CHECK(HcdEnumDetachBounded(&Core, 100UL) == RDCU_E_TIMEOUT &&
+          Waits == 783 && DelayCalls == 782 && Core.EnumDetachRequested,
+          "cancelled retries have a separate poll budget");
+    Frozen = 0;
+}
+
+/* Context: host test work, no lock held. */
+static void case_detach_joined(void)
+{
+    Case = "stop paused after worker join, before device drop";
+    reset_fake();
+    (void)HcdEnumAttach(&Core);
+    Core.ThreadRunning = 1;
+    WaitJoinAt = 1;           /* stop joins while the first wait is parked */
+    Core.IsolationApplies = 1;
+    CHECK(HcdEnumDetachBounded(&Core, 200UL) == RDCU_E_TIMEOUT &&
+          !Core.ThreadRunning && Core.EnumDetachRequested &&
+          Core.EnumTeardownPending && Sets == 0 && StopDrops == 0,
+          "join alone leaves the caller owning PDOs");
+    CHECK(HcdEnumDetachBounded(&Core, 200UL) == RDCU_E_TIMEOUT &&
+          (Core.CmdWaitLeave & HCD_LEAVE_DETACH) != 0,
+          "a retry in the gap also retains PDOs");
+    HcdEnumDrop(&Core);
+    CHECK(!Core.EnumDetachRequested && !Core.EnumTeardownPending &&
+          Sets == 1 && StopDrops == 1,
+          "stop clears the request and signals after the drop");
+    CHECK(HcdEnumDetachBounded(&Core, 200UL) == RDCU_OK && Waits == 4 &&
+          (Core.CmdWaitLeave & HCD_LEAVE_DETACH) == 0,
+          "the post-drop retry can release PDOs");
 }
 
 /* ---- The resume keep's flags -------------------------------------------- */
@@ -1266,7 +1331,10 @@ int main(void)
     case_settle_ask();
     case_settle_answers();
     case_settle_end();
+    case_settle_frozen();
     case_detach();
+    case_detach_frozen();
+    case_detach_joined();
     case_rkeep();
     case_keep_verdicts();
     case_rkeep_serial();
@@ -1301,3 +1369,5 @@ void RdcuSvcRetryFacts(RDCU_HOST *host, RDCU_RETRY_FACTS *out)
     out->WindowLive = 0;
     out->LifetimeAdmitted = 0;
 }
+
+#include "wait_log_fake.h"

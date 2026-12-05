@@ -209,12 +209,11 @@ static ULONG hcdCommandBusy(PXHCI_CORE hc, const XHCI_TRB *trb,
      * drained as ever. */
     XhciTestStartRelease(hc);
 #endif
-    XhciDeadlineInit(&deadline);
-    (VOID)XhciDeadlineArm(&deadline, hcdCommandWaitMs(hc));
+    XhciWaitArm(&deadline, hcdCommandWaitMs(hc), XHCI_ENUM_BUSY_SLICE_MS);
     answer = XHCI_CMD_BUSY;
     looks = 0;
     for (;;) {
-        expired = XhciDeadlineDue(&deadline);
+        expired = XhciWaitSpent(&deadline, "cmd.busy.poll.cap");
         idle = hcdCommandArm(hc, &routes);
         looks++;
         if (hc->IsolationApplies && routes != 0) {
@@ -286,15 +285,14 @@ static ULONG hcdCommandWaitDone(PXHCI_CORE hc)
     XHCI_DEADLINE deadline;
     ULONG done;
 
-    XhciDeadlineInit(&deadline);
-    (VOID)XhciDeadlineArm(&deadline, hcdCommandWaitMs(hc));
+    XhciWaitArm(&deadline, hcdCommandWaitMs(hc), XHCI_ENUM_BUSY_SLICE_MS);
     done = 0;
     for (;;) {
         if (hcdWaitEvent(hc, &hc->CmdDoneEvent, XHCI_ENUM_BUSY_SLICE_MS)) {
             done = 1;
             break;
         }
-        if (XhciDeadlineDue(&deadline)) {
+        if (XhciWaitSpent(&deadline, "cmd.done.poll.cap")) {
             done = hcdWaitEvent(hc, &hc->CmdDoneEvent, 0);
             break;
         }
@@ -556,6 +554,7 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
     XHCI_COMMAND_RESET claim;
     XHCI_DEADLINE phase1;
     XHCI_DEADLINE phase2;
+    XHCI_DEADLINE abortWait;
     XHCI_LOCK_WORD oldIrql;
     ULONG verdict;
     ULONG phase;
@@ -581,9 +580,7 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
     bound = submitAt + XhciCommandAgeMs(ext);
     end = bound;
     extended = 0;
-    XhciDeadlineInit(&phase1);
-    XhciDeadlineInit(&phase2);
-    (VOID)XhciDeadlineArm(&phase1, hcdCommandWaitMs(hc));
+    XhciWaitArm(&phase1, hcdCommandWaitMs(hc), XHCI_ENUM_BUSY_SLICE_MS);
     phase = 1;
     code = 0;
     how = 0;
@@ -594,18 +591,24 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
         RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->CmdDoneEvent);
         XhciControllerLockAcquire(ext, &oldIrql);
         now = RdcuSvcClockMs();
-        if (phase == 1 && (hc->CmdDoneLost || XhciDeadlineDue(&phase1))) {
+        if (phase == 1 &&
+            (hc->CmdDoneLost || XhciWaitSpent(&phase1, "cmd.phase1.poll.cap"))) {
             phase = 2;
             hc->CmdVerdictWaits++;
-            (VOID)XhciDeadlineArm(&phase2, HCD_COMMAND_VERDICT_MS);
+            XhciWaitArm(&phase2, HCD_COMMAND_VERDICT_MS,
+                        XHCI_ENUM_BUSY_SLICE_MS);
         }
         if (phase == 3) {
-            expired = (LONG)(now - end) >= 0;
+            expired = (LONG)(now - end) >= 0 ||
+                      XhciWaitPollsSpent(&abortWait, "cmd.abort.poll.cap");
         } else {
             nominal = phase == 2 && XhciDeadlineDue(&phase2);
             expired = XhciTimerWaitGiveUp(&hc->CmdRung, key->Epoch,
                                           key->Generation, now, bound, nominal,
                                           XHCI_COMMAND_ABORT_MS);
+            if (phase == 2 && !expired) {
+                expired = XhciWaitPollsSpent(&phase2, "cmd.verdict.poll.cap");
+            }
             if (nominal && !expired && !extended) {
                 extended = 1;
                 XhciLogNoteLocked(ext, "cmd.wait.ladder", note);
@@ -648,6 +651,8 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
             if (phase != 3) {
                 phase = 3;
                 end = hcdCommandAbortEndLocked(ext, key, note, now);
+                XhciWaitArm(&abortWait, HCD_COMMAND_ABORT_WINDOW_MS,
+                            XHCI_ENUM_BUSY_SLICE_MS);
                 verdict = XHCI_WAIT_WAIT;
             } else {
                 request = XHCI_WHY_CMD_NO_VERDICT;
@@ -683,7 +688,6 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
         hcdCommandWaitSlice(hc, end);
     }
     XhciDeadlineStop(&phase1);
-    XhciDeadlineStop(&phase2);
 
     switch (verdict) {
     case XHCI_WAIT_OWN:
@@ -719,6 +723,7 @@ static ULONG hcdCommandWaitOrdinary(PXHCI_CORE hc, const XHCI_TRB *trb,
     PXHCI_EXTENSION ext;
     XHCI_LOCK_WORD oldIrql;
     XHCI_COMMAND_RESET claim;
+    XHCI_DEADLINE recovery;
     ULONG rounds;
     ULONG initial;
     ULONG aborting;
@@ -740,6 +745,7 @@ static ULONG hcdCommandWaitOrdinary(PXHCI_CORE hc, const XHCI_TRB *trb,
     aborting = 0;
     proposed = 0;
     end = 0;
+    XhciWaitArm(&recovery, XhciCommandAgeMs(ext), XHCI_ENUM_BUSY_SLICE_MS);
     for (;;) {
         RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->CmdDoneEvent);
         XhciControllerLockAcquire(ext, &oldIrql);
@@ -776,14 +782,18 @@ static ULONG hcdCommandWaitOrdinary(PXHCI_CORE hc, const XHCI_TRB *trb,
             if (ext->CommandState == XHCI_CMD_STATE_PENDING &&
                 hc->CmdRung.Phase == XHCI_CMD_PHASE_COMMAND &&
                 XhciTimerRungMoving(&hc->CmdRung, key->Epoch, key->Generation,
-                                    now, XHCI_COMMAND_ABORT_MS)) {
+                                    now, XHCI_COMMAND_ABORT_MS) &&
+                !XhciWaitPollsSpent(&recovery, "cmd.recovery.poll.cap")) {
                 end = hc->CmdRung.Deadline + XHCI_COMMAND_ABORT_MS + 1UL;
             } else {
                 aborting = 1;
                 end = hcdCommandAbortEndLocked(ext, key, note, now);
+                XhciWaitArm(&recovery, HCD_COMMAND_ABORT_WINDOW_MS,
+                            XHCI_ENUM_BUSY_SLICE_MS);
             }
         }
-        if (reset || (aborting && (LONG)(now - end) >= 0)) {
+        if (reset || (aborting && ((LONG)(now - end) >= 0 ||
+            XhciWaitPollsSpent(&recovery, "cmd.recovery.abort.poll.cap")))) {
             hcdCommandClaimLocked(ext, key, XHCI_WHY_CMD_NO_VERDICT,
                                    slot, type, 0, &claim);
             XhciControllerLockRelease(ext, oldIrql);
@@ -926,6 +936,7 @@ static ULONG hcdCommand(PXHCI_CORE hc, const XHCI_TRB *trb,
 ULONG HcdBotProbeCommand(PXHCI_CORE hc, const XHCI_TRB *trb, ULONG limit)
 {
     HCD_STRICT_SNAP strict;
+    XHCI_DEADLINE budget;
     XHCI_LOCK_WORD oldIrql;
     ULONG trbPa;
     ULONG started;
@@ -942,6 +953,7 @@ ULONG HcdBotProbeCommand(PXHCI_CORE hc, const XHCI_TRB *trb, ULONG limit)
         HcdStrictBefore(&hc->Strict, trb, &strict);
     }
     started = RdcuSvcClockMs();
+    XhciWaitArm(&budget, limit, 5UL);
     if (XhciCommandSubmit(&hc->Hc, trb, &trbPa, XHCI_ARM_UNLOCKED) != XHCI_CMD_OK) {
         return 0;
     }
@@ -958,7 +970,8 @@ ULONG HcdBotProbeCommand(PXHCI_CORE hc, const XHCI_TRB *trb, ULONG limit)
             return code == XHCI_CC_SUCCESS;
         }
         elapsed = RdcuSvcClockMs() - started;
-        if (lost || elapsed >= limit) {
+        if (lost || elapsed >= limit ||
+            XhciWaitPollsSpent(&budget, "cmd.budget.poll.cap")) {
             return 0;
         }
         hcdThreadWaitDrain(hc);
@@ -2061,8 +2074,7 @@ static ULONG hcdEp0Quiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     /* An elapsed-time bound, not a count of 1 ms sleeps, whose length the
      * clock's resolution decides: a deadline on the clock, read at each
      * look. */
-    XhciDeadlineInit(&deadline);
-    (VOID)XhciDeadlineArm(&deadline, HCD_TRANSFER_WAIT_MS);
+    XhciWaitArm(&deadline, HCD_TRANSFER_WAIT_MS, 1UL);
     ok = 0;
     for (;;) {
         /* Both under the lock the retirement and the halt are recorded
@@ -2078,19 +2090,20 @@ static ULONG hcdEp0Quiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
         if (marked && hcdCycleResolve(hc, dev) != XHCI_TOL_CYCLE_NONE) {
             break;
         }
+        if (!halted && count == 0) {
+            ok = 1;
+            break;
+        }
+        if ((!halted && XhciDeadlineDue(&deadline)) ||
+            XhciWaitPollsSpent(&deadline, "ep0.quiet.poll.cap")) {
+            hc->EnumTransfersTimedOut++;
+            break;
+        }
         if (halted) {
             if (!hcdResetEp0(hc, dev)) {
                 break;
             }
             continue;
-        }
-        if (count == 0) {
-            ok = 1;
-            break;
-        }
-        if (XhciDeadlineDue(&deadline)) {
-            hc->EnumTransfersTimedOut++;
-            break;
         }
         HcdIoWaitTick(hc->Host);
         HcdIoDeferred(hc->Host);
@@ -2296,6 +2309,8 @@ static ULONG hcdThreadControlQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     XHCI_LOCK_WORD oldIrql;
     PUCHAR b;
     XHCI_DEADLINE deadline;
+    XHCI_DEADLINE slices;
+    ULONG sliceCap;
     ULONG answer;
     ULONG done;
     ULONG expired;
@@ -2338,12 +2353,13 @@ static ULONG hcdThreadControlQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     /* The transfer's one deadline, HCD_TRANSFER_WAIT_MS, kept across every
      * wake (a stale mark costs its context read, not the wait): a deadline
      * on the clock, read at each look, as hcdEp0Quiet's. */
-    XhciDeadlineInit(&deadline);
     if (probeMs > HCD_TRANSFER_WAIT_MS) {
         probeMs = HCD_TRANSFER_WAIT_MS;
     }
     started = RdcuSvcClockMs();
-    (VOID)XhciDeadlineArm(&deadline, probeMs ? probeMs : HCD_TRANSFER_WAIT_MS);
+    XhciWaitArm(&deadline, probeMs ? probeMs : HCD_TRANSFER_WAIT_MS, 1UL);
+    XhciWaitArm(&slices, probeMs ? probeMs : HCD_TRANSFER_WAIT_MS,
+                HCD_WAIT_SLICE_MS);
 
     /* Published and rung under the lock, and never for a device being torn
      * down (Gone). In the same hold the thread registers as this device's
@@ -2351,7 +2367,7 @@ static ULONG hcdThreadControlQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
      * look and before this hold is read here, before anything goes out, and
      * one made after it finds the waiter registered (HcdTolCycleMark). */
     for (;;) {
-        expired = XhciDeadlineDue(&deadline);
+        expired = XhciWaitSpent(&deadline, "ep0.submit.poll.cap");
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
         marked = XhciTolMarkPending(&dev->CycleMark);
         answer = XHCI_XFER_BUSY;
@@ -2411,13 +2427,14 @@ static ULONG hcdThreadControlQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
      */
     done = 0;
     abandoned = 0;
+    sliceCap = 0;
     for (;;) {
 #if defined(XHCI_FLAVOUR_QEMU)
         /* The test build's fault 25, its outcome 7, marks this wait's cycle
          * once its deadline has passed, before this look reads the mark. */
         XhciTestWaitLook(hc, dev);
 #endif
-        expired = XhciDeadlineDue(&deadline);
+        expired = sliceCap || XhciWaitSpent(&deadline, "ep0.transfer.poll.cap");
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
         step = XhciTolWaitStep(dev->Ep0Done,
                                XhciTolMarkPending(&dev->CycleMark), expired);
@@ -2461,6 +2478,10 @@ static ULONG hcdThreadControlQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             if (slice > probeMs - i) {
                 slice = probeMs - i;
             }
+        }
+        if (XhciWaitPollsSpent(&slices, "ep0.slice.poll.cap")) {
+            sliceCap = 1;
+            continue;
         }
         if (!hcdWaitEvent(hc, &hc->XferDoneEvent, slice)) {
             hcdThreadWaitDrain(hc);
@@ -4753,7 +4774,7 @@ static VOID hcdTolHeld(PXHCI_CORE hc, PHCD_PORT p, ULONG was,
     if (loc->Hold == was) {
         return;
     }
-    if (was == XHCI_TOL_HOLD_NONE) {
+    if (was == XHCI_TOL_HOLD_NONE || was == XHCI_TOL_HOLD_USB2_LOOP) {
         hc->Hc.Tol.Stats.Holds++;
     }
     XHCI_DBG_VALUE("hcd: location held, location/reason",
@@ -4992,13 +5013,14 @@ static VOID hcdTolOcPass(PXHCI_CORE hc, PHCD_PORT p, PXHCI_TOL_LOC loc,
  * read below are the ones the sample left. Thread only.
  */
 static ULONG hcdTolPortFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,
-                            ULONG feed)
+                            ULONG feed, ULONG usb2Guard)
 {
     PXHCI_EXTENSION ext;
     PXHCI_TOL_LOC loc;
     ULONG tol;
     ULONG now;
     ULONG powered;
+    ULONG pedEvidence;
 
     ext = &hc->Hc;
     tol = ext->Tol.Stats.Tolerance;
@@ -5006,6 +5028,11 @@ static ULONG hcdTolPortFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,
     if (loc == NULL) {
         return feed;
     }
+    /* A reconnect reporting PEC and CSC together is not a PED-only fault. */
+    pedEvidence = !usb2Guard ||
+        ((portsc & XHCI_PORTSC_CSC) == 0 &&
+         !hc->Usb2Flap[p->PortId - 1].Disconnected &&
+         !hc->Usb2Flap[p->PortId - 1].Held);
     if (!tol) {
         /* Off, nothing acts, but a dump taken for the comparison still counts
          * what was seen. OCC and PEC are change bits, and a power loss counts
@@ -5014,7 +5041,8 @@ static ULONG hcdTolPortFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,
             XhciTolOffOcCount((portsc & XHCI_PORTSC_OCC) != 0,
                               (portsc & XHCI_PORTSC_PP) != 0,
                               &p->TolOffPpLost);
-        if (XhciTolPedFault(1, !XhciPortIsUsb3(&ext->PortMap, p->PortId),
+        if (pedEvidence &&
+            XhciTolPedFault(1, !XhciPortIsUsb3(&ext->PortMap, p->PortId),
                             (portsc & XHCI_PORTSC_PEC) != 0,
                             (portsc & XHCI_PORTSC_PED) != 0,
                             (portsc & XHCI_PORTSC_CCS) != 0,
@@ -5026,7 +5054,8 @@ static ULONG hcdTolPortFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,
         /* A location a slot-fatal teardown charged is still observed
          * (hcdPortChanged) and its hold still enforced
          * (hcdSlotFatalService). */
-        if (XhciTolLocHeld(tol, loc)) {
+        if (loc->Hold != XHCI_TOL_HOLD_USB2_LOOP &&
+            XhciTolLocHeld(tol, loc)) {
             feed &= ~XHCI_LINK_FEED_CONNECT;
         }
         return feed;
@@ -5048,7 +5077,8 @@ static ULONG hcdTolPortFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,
         XhciTolLocRecovery(loc);
         feed |= XHCI_LINK_FEED_DISCONNECT;
     }
-    if (XhciTolPedFault(tol, !XhciPortIsUsb3(&ext->PortMap, p->PortId),
+    if (pedEvidence &&
+        XhciTolPedFault(tol, !XhciPortIsUsb3(&ext->PortMap, p->PortId),
                         (portsc & XHCI_PORTSC_PEC) != 0,
                         (portsc & XHCI_PORTSC_PED) != 0,
                         (portsc & XHCI_PORTSC_CCS) != 0,
@@ -5069,7 +5099,8 @@ static ULONG hcdTolPortFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,
         hcdPortInspectAgain(hc, p);
     }
     if (p->TolOc.Phase != XHCI_TOL_OC_NONE ||
-        loc->Hold != XHCI_TOL_HOLD_NONE ||
+        (loc->Hold != XHCI_TOL_HOLD_NONE &&
+         loc->Hold != XHCI_TOL_HOLD_USB2_LOOP) ||
         (portsc & XHCI_PORTSC_PP) == 0) {
         feed &= ~XHCI_LINK_FEED_CONNECT;
     }
@@ -5160,6 +5191,139 @@ static VOID hcdLinkFlap(PXHCI_CORE hc, PHCD_PORT p,
     act->Converted = 0;
 }
 
+/* Clear the guard without disturbing an independent tolerance hold.
+ * Context: serialized work, controller lock not held. */
+static VOID hcdU2FlapClear(PXHCI_CORE hc, ULONG index)
+{
+    XhciU2FlapInit(&hc->Usb2Flap[index]);
+    if (hc->Hc.Tol.RootLoc[index].Hold == XHCI_TOL_HOLD_USB2_LOOP) {
+        hc->Hc.Tol.RootLoc[index].Hold = XHCI_TOL_HOLD_NONE;
+    }
+}
+
+/* The guard suppresses the disconnect evidence that would re-arm the
+ * location for a new device. Context: serialized work, lock not held. */
+static VOID hcdU2FlapReleaseLocation(PXHCI_TOL_LOC loc)
+{
+    if (loc->Hold == XHCI_TOL_HOLD_USB2_LOOP) {
+        XhciTolLocInit(loc);
+    }
+}
+
+/* The tolerance clock cannot measure time in D3. Give still-connected
+ * ports a fresh inspection. Context: exclusive resume work, no lock held. */
+VOID HcdEnumUsb2FlapResume(PXHCI_CORE hc)
+{
+    ULONG i;
+
+    if (!hc->Usb2FlapGuard) {
+        return;
+    }
+    for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {
+        if (XhciU2FlapHeld(&hc->Usb2Flap[i], NULL)) {
+            hcdU2FlapReleaseLocation(&hc->Hc.Tol.RootLoc[i]);
+            XhciLogNote(&hc->Hc, "usb2.flap.release",
+                        ((i + 1) << 8) | XHCI_U2_FLAP_RELEASED_RESUME);
+            /* A prior failed attempt may still be waiting for CSC, which
+             * was acknowledged when the guard suppressed the new device. */
+            if (hc->Ports[i].Enum.State == XHCI_ENUM_FAILED) {
+                XhciEnumReset(&hc->Ports[i].Enum);
+            }
+            hcdPortInspectAgain(hc, &hc->Ports[i]);
+        }
+        hcdU2FlapClear(hc, i);
+    }
+}
+
+/* Context: serialized work, controller lock not held. */
+static VOID hcdU2FlapEngaged(PXHCI_CORE hc, ULONG port, ULONG count)
+{
+    static const char form[] =
+        "usb2.flap.guard window.ms=00000000 backoff.ms=00000000 port.count";
+    char label[sizeof(form)];
+    ULONG i;
+
+    hc->Counters.Usb2FlapEngagements++;
+    /* One ring record retains the full settings and the packed port/count. */
+    for (i = 0; i < sizeof(form); i++) {
+        label[i] = form[i];
+    }
+    XhciLogHex32((UCHAR *)label + sizeof("usb2.flap.guard window.ms=") - 1,
+                 hc->Usb2FlapWindowMs);
+    XhciLogHex32((UCHAR *)label +
+                     sizeof("usb2.flap.guard window.ms=00000000 backoff.ms=") - 1,
+                 hc->Usb2FlapBackoffMs);
+    XhciLogNote(&hc->Hc, label, (port << 8) | count);
+}
+
+/* Context: powered serialized work, controller lock not held. */
+static ULONG hcdU2FlapBackoffDue(const XHCI_U2_FLAP *flap, ULONG now)
+{
+    return flap->Held && now - flap->HeldAt >= flap->BackoffTicks;
+}
+
+/* A physical arrival or a still-connected port outlasting its hold enters
+ * the window. Other inspections do not count as another arrival.
+ * Context: powered serialized work, controller lock not held. */
+static ULONG hcdU2FlapFeed(PXHCI_CORE hc, PHCD_PORT p, ULONG portsc,
+                          ULONG feed)
+{
+    PXHCI_U2_FLAP flap;
+    PXHCI_TOL_LOC loc;
+    ULONG now;
+    ULONG due;
+    ULONG verdict;
+
+    flap = &hc->Usb2Flap[p->PortId - 1];
+    loc = &hc->Hc.Tol.RootLoc[p->PortId - 1];
+    now = HcdTolNow(hc->Host);
+    due = hcdU2FlapBackoffDue(flap, now);
+    if (due && (portsc & XHCI_PORTSC_CCS) == 0) {
+        hcdU2FlapReleaseLocation(loc);
+        hcdU2FlapClear(hc, p->PortId - 1);
+    } else if ((portsc & XHCI_PORTSC_PP) != 0 &&
+               p->TolOc.Phase == XHCI_TOL_OC_NONE) {
+        if ((portsc & XHCI_PORTSC_CCS) == 0) {
+            /* CSC on another empty sample breaks evidence of a continuous
+             * gap: a whole connection may have occurred between samples. */
+            if ((portsc & XHCI_PORTSC_CSC) != 0) {
+                flap->Disconnected = 0;
+            }
+            XhciU2FlapDisconnect(flap, now);
+        } else if (due ||
+                   (((feed & XHCI_LINK_FEED_CONNECT) != 0 || flap->Held) &&
+                    ((portsc & XHCI_PORTSC_CSC) != 0 ||
+                     flap->Disconnected || flap->Count == 0))) {
+            if (due && (portsc & XHCI_PORTSC_CSC) == 0) {
+                /* This inspection was owed by the deadline, not a replug. */
+                flap->Disconnected = 0;
+            }
+            verdict = XhciU2FlapConnect(flap, now, hc->Usb2FlapCount,
+                (hc->Usb2FlapWindowMs + XHCI_TOL_TICK_MS - 1) / XHCI_TOL_TICK_MS,
+                (hc->Usb2FlapBackoffMs + XHCI_TOL_TICK_MS - 1) / XHCI_TOL_TICK_MS);
+            if (verdict == XHCI_U2_FLAP_ENGAGE) {
+                loc->Hold = XHCI_TOL_HOLD_USB2_LOOP;
+                loc->DiscArmed = 0;
+                loc->DiscSeen = 0;
+                loc->ProgArmed = 0;
+                hcdU2FlapEngaged(hc, p->PortId, flap->Count);
+            } else if (verdict == XHCI_U2_FLAP_RELEASED_REPLUG ||
+                       verdict == XHCI_U2_FLAP_RELEASED_BACKOFF) {
+                hcdU2FlapReleaseLocation(loc);
+                if (loc->Hold == XHCI_TOL_HOLD_NONE) {
+                    feed |= XHCI_LINK_FEED_CONNECT;
+                }
+                XhciLogNote(&hc->Hc, "usb2.flap.release",
+                            (p->PortId << 8) | verdict);
+            }
+        }
+    } else {
+        /* An over-current or loss of power cannot prove a physical gap. */
+        flap->Disconnected = 0;
+    }
+    return flap->Held ? feed & ~XHCI_LINK_FEED_CONNECT : feed;
+}
+
 /*
  * One root port marked changed: read it, acknowledge the change bits this read
  * saw - only those, so a change arriving after the read stays for the next
@@ -5189,6 +5353,8 @@ static VOID hcdPortChanged(PXHCI_CORE hc, PHCD_PORT p)
     ULONG feed;
     ULONG stuck;
     ULONG lk;
+    ULONG usb2Guard;
+    ULONG usb2Held;
 
     ext = &hc->Hc;
     portsc = XhciReadPortsc(ext, p->PortId);
@@ -5319,7 +5485,18 @@ static VOID hcdPortChanged(PXHCI_CORE hc, PHCD_PORT p)
          XhciLinkClassify(portsc) == XHCI_LINK_COMPLIANCE)) {
         lk = HCD_LKEEP_ASK;
     }
-    feed = hcdTolPortFeed(hc, p, portsc, feed);
+    usb2Guard = hc->Usb2FlapGuard &&
+                !XhciPortIsUsb3(&ext->PortMap, p->PortId);
+    feed = hcdTolPortFeed(hc, p, portsc, feed, usb2Guard);
+    usb2Held = 0;
+    if (usb2Guard) {
+        usb2Held = XhciU2FlapHeld(&hc->Usb2Flap[p->PortId - 1], NULL);
+        feed = hcdU2FlapFeed(hc, p, portsc, feed);
+        /* An empty port's expiring hold should clear without a look note. */
+        if ((portsc & XHCI_PORTSC_CCS) != 0) {
+            usb2Held = XhciU2FlapHeld(&hc->Usb2Flap[p->PortId - 1], NULL);
+        }
+    }
     if (lk == HCD_LKEEP_ASK && (feed & XHCI_LINK_FEED_DISCONNECT) != 0 &&
         !hcdHalted(hc)) {
         lk = hcdLinkKeep(hc, p);
@@ -5345,7 +5522,7 @@ static VOID hcdPortChanged(PXHCI_CORE hc, PHCD_PORT p)
          XhciLinkClassify(portsc) == XHCI_LINK_COMPLIANCE)) {
         hcdLinkFlap(hc, p, &act);
     }
-    if (XhciEnumNoteWantLook(&p->Notes, p->Enum.State, feed,
+    if (!usb2Held && XhciEnumNoteWantLook(&p->Notes, p->Enum.State, feed,
                              act.Kind == XHCI_LINK_ACT_WARM_RESET ||
                                  act.Kind == XHCI_LINK_ACT_GIVE_UP ||
                                  act.Kind == XHCI_LINK_ACT_DISABLE)) {
@@ -7379,6 +7556,14 @@ static VOID hcdDetachPort(PXHCI_CORE hc, PHCD_PORT p, ULONG powered)
     XhciEnumReset(&p->Enum);
 }
 
+/* Context: work, controller lock held, after the last device drop. */
+static VOID hcdEnumTeardownDoneLocked(PXHCI_CORE hc)
+{
+    hc->EnumTeardownPending = 0;
+    hc->EnumDetachRequested = 0;
+    RdcuSvcEventSet((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);
+}
+
 /*
  * The root hub is going (HcdEnumDetach): every device leaves the bus and every
  * machine starts again from Empty, so a root hub started again enumerates
@@ -7397,6 +7582,9 @@ static VOID hcdDetach(PXHCI_CORE hc, ULONG powered)
 
     XHCI_DBG_TEXT("hcd: root hub detaching, dropping every device");
     for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {
+        if (hc->Usb2FlapGuard) {
+            hcdU2FlapClear(hc, i);
+        }
         hcdDetachPort(hc, &hc->Ports[i], powered);
     }
     for (i = 0; i < HCD_MAX_HUBS; i++) {
@@ -7418,9 +7606,8 @@ static VOID hcdDetach(PXHCI_CORE hc, ULONG powered)
         hc->PortCycleCharge[i] = 0;
         hc->PortRepresent[i] = 0;
     }
-    hc->EnumDetachRequested = 0;
+    hcdEnumTeardownDoneLocked(hc);
     XhciControllerLockRelease(&hc->Hc, oldIrql);
-    RdcuSvcEventSet((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);
 }
 
 /* ----------------------------------------------------------------------- */
@@ -7570,8 +7757,9 @@ static VOID hcdTolService(PXHCI_CORE hc)
             hcdTolOcPass(hc, p, loc, now);
         } else if (XhciTolLocUnpowered(loc)) {
             hcdTolUnpower(hc, p, XhciReadPortsc(ext, port));
-        } else if (loc->Charged || loc->Hold != XHCI_TOL_HOLD_NONE ||
-                   loc->RecoveryDisc) {
+        } else if (loc->Hold != XHCI_TOL_HOLD_USB2_LOOP &&
+                   (loc->Charged || loc->Hold != XHCI_TOL_HOLD_NONE ||
+                    loc->RecoveryDisc)) {
             portsc = XhciReadPortsc(ext, port);
             if (portsc != 0xFFFFFFFFUL) {
                 was = loc->Hold;
@@ -7628,6 +7816,7 @@ static VOID hcdSettleCheck(PXHCI_CORE hc, ULONG asked)
     ULONG hubPending;
     ULONG inFlight;
     ULONG settled;
+    ULONG now;
     ULONG port;
     ULONG i;
     ULONG n;
@@ -7665,13 +7854,23 @@ static VOID hcdSettleCheck(PXHCI_CORE hc, ULONG asked)
     }
 
     settled = 0;
+    now = hc->Usb2FlapGuard ? HcdTolNow(hc->Host) : 0;
     XhciControllerLockAcquire(ext, &oldIrql);
     for (port = 1; port <= ext->PortMap.PortCount &&
                    port <= XHCI_MAX_ROOT_PORTS; port++) {
-        if ((hc->PortChange[(port - 1) / 32UL] &
-             (1UL << ((port - 1) % 32UL))) != 0 &&
-            XhciPortIsManaged(&ext->PortMap, port) &&
-            !hc->Ports[port - 1].SettleDeferred) {
+        if (!XhciPortIsManaged(&ext->PortMap, port) ||
+            hc->Ports[port - 1].SettleDeferred) {
+            continue;
+        }
+        if (ext->Tol.RootLoc[port - 1].Hold == XHCI_TOL_HOLD_USB2_LOOP) {
+            /* An unreadable expiry inspection leaves the guard held and
+             * the inspection owed, even without a new port change. */
+            if (hc->Usb2FlapGuard &&
+                hcdU2FlapBackoffDue(&hc->Usb2Flap[port - 1], now)) {
+                rootPending = 1;
+            }
+        } else if ((hc->PortChange[(port - 1) / 32UL] &
+                    (1UL << ((port - 1) % 32UL))) != 0) {
             rootPending = 1;
         }
     }
@@ -8641,6 +8840,7 @@ VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
     ULONG asked;
     ULONG outstanding;
     ULONG anyRemoved;
+    ULONG now;
     ULONG word;
     ULONG bit;
     ULONG port;
@@ -8650,6 +8850,10 @@ VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
     ext = &hc->Hc;
     XhciControllerLockAcquire(ext, &oldIrql);
     detach = hc->EnumDetachRequested;
+    if (hc->RootHubStarted) {
+        /* A root hub can stay started across a controller restart. */
+        hc->EnumTeardownPending = 1;
+    }
     /* The settle generation this pass may settle, read before the ports'
      * change bits below, so a pass that reads it has the bits a root hub's
      * start set with it. */
@@ -8679,6 +8883,11 @@ VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
      * detach after it would otherwise send and, refused, turn into another
      * reset. */
     if (invalidated) {
+        if (hc->Usb2FlapGuard) {
+            for (port = 0; port < XHCI_MAX_ROOT_PORTS; port++) {
+                hcdU2FlapClear(hc, port);
+            }
+        }
         /* Raised by a recovery or a resume before its halt, which then never
          * completed an HCRST (the halt timed out, or an earlier step refused):
          * the controller may still be following its rings and still be
@@ -8880,11 +9089,16 @@ VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
          * does the same through the invalidation. */
         return;
     }
+    now = hc->Usb2FlapGuard ? HcdTolNow(hc->Host) : 0;
     for (port = 1; port <= ext->PortMap.PortCount &&
                    port <= XHCI_MAX_ROOT_PORTS; port++) {
-        if ((changed[(port - 1) / 32UL] & (1UL << ((port - 1) % 32UL))) ==
-                0 ||
-            !XhciPortIsManaged(&ext->PortMap, port)) {
+        word = (port - 1) / 32UL;
+        bit = 1UL << ((port - 1) % 32UL);
+        /* CSC may already have been acknowledged while the port was held. */
+        if (!XhciPortIsManaged(&ext->PortMap, port) ||
+            ((changed[word] & bit) == 0 &&
+             !(hc->Usb2FlapGuard &&
+               hcdU2FlapBackoffDue(&hc->Usb2Flap[port - 1], now)))) {
             continue;
         }
         if (outstanding && hc->Ports[port - 1].SettleDeferred) {
@@ -8913,48 +9127,87 @@ VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
 /*
  * The root hub's removal (hcd_rh.c): no PDO is created from here on, and the
  * thread drops every device and resets every machine before this returns, so
- * the caller can release the PDOs with nothing listing more. Without a running
- * thread the stop has dropped them already (HcdEnumDrop). Context: the root
- * hub's Plug and Play path, where the host may wait; no lock held.
+ * the caller can release the PDOs with nothing listing more. After a
+ * worker join, HcdEnumDrop publishes the acknowledgement. Context: the
+ * root hub's Plug and Play path, where the host may wait; no lock held.
  */
-VOID HcdEnumDetach(PXHCI_CORE hc)
+static RDCU_STATUS hcdEnumDetach(PXHCI_CORE hc, ULONG limitMs,
+                                  ULONG bounded)
 {
     XHCI_LOCK_WORD oldIrql;
+    XHCI_DEADLINE slices;
+    XHCI_DEADLINE cancelled;
+    ULONG sliceMs;
     ULONG wait;
+    ULONG done;
+
+    sliceMs = HCD_WAIT_SLICE_MS;
+    if (bounded) {
+        if (limitMs == 0 || limitMs > XHCI_TIMER_LIMIT_MS) {
+            return RDCU_E_PARAM;
+        }
+        if (sliceMs > limitMs) {
+            sliceMs = limitMs;
+        }
+        XhciWaitArm(&slices, limitMs, sliceMs);
+        XhciWaitArm(&cancelled, limitMs, 1UL);
+    }
 
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     hc->RootHubStarted = 0;
-    wait = hc->ThreadRunning;
-    if (wait) {
+    done = !hc->EnumTeardownPending;
+    if (!done && !hc->EnumDetachRequested) {
         hc->EnumDetachRequested = 1;
         RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);
     }
     XhciControllerLockRelease(&hc->Hc, oldIrql);
-    if (!wait) {
-        return;
+    if (done) {
+        HcdEnumLeaveClear(hc, HCD_LEAVE_DETACH);
+        return RDCU_OK;
     }
     /* A command wait of the thread's ends at its next slice, so the detach
      * below is not held by it; the drop then meets HCD_CMD_LEFT and
      * quarantines each record as owed. */
     HcdEnumLeaveRaise(hc, HCD_LEAVE_DETACH);
     RdcuSvcWakeWork((RDCU_HOST *)hc->Host);
-    /* A signal, finished detach walk or joined thread lets the caller
-     * release PDOs. Cancellation can hide the notification's signal. */
-    while ((wait = RdcuSvcEventWait((RDCU_HOST *)hc->Host, &hc->EnumDetachDone,
-                                   HCD_WAIT_SLICE_MS)) != RDCU_WAIT_SIGNALLED) {
-        ULONG done;
-
+    /* Cancellation can hide the notification's signal. */
+    for (;;) {
+        wait = RdcuSvcEventWait((RDCU_HOST *)hc->Host, &hc->EnumDetachDone,
+                                sliceMs);
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-        done = !hc->ThreadRunning || !hc->EnumDetachRequested;
+        done = !hc->EnumTeardownPending;
+        if (!done && wait == RDCU_WAIT_SIGNALLED) {
+            RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);
+        }
         XhciControllerLockRelease(&hc->Hc, oldIrql);
         if (done) {
             break;
+        }
+        if (bounded && (XhciDeadlineDue(&slices) ||
+            (wait == RDCU_WAIT_CANCELLED ?
+                XhciWaitPollsSpent(&cancelled, "enum.detach.cancel.poll.cap") :
+                XhciWaitPollsSpent(&slices, "enum.detach.event.poll.cap")))) {
+            return RDCU_E_TIMEOUT;
         }
         if (wait == RDCU_WAIT_CANCELLED) {
             HcdSuspDelay((RDCU_HOST *)hc->Host, 1);
         }
     }
     HcdEnumLeaveClear(hc, HCD_LEAVE_DETACH);
+    return RDCU_OK;
+}
+
+/* Context: work, no lock held. Legacy caller owns PDOs until the fence. */
+VOID HcdEnumDetach(PXHCI_CORE hc)
+{
+    (VOID)hcdEnumDetach(hc, 0, 0);
+}
+
+/* Context: work, no lock held. A timeout leaves the detach pending. The
+ * host retains the PDOs and retries the fence before a later attach. */
+RDCU_STATUS HcdEnumDetachBounded(PXHCI_CORE hc, ULONG limitMs)
+{
+    return hcdEnumDetach(hc, limitMs, 1);
 }
 
 static ULONG hcdSettleAskLocked(PXHCI_CORE hc);
@@ -8972,6 +9225,7 @@ ULONG HcdEnumAttach(PXHCI_CORE hc)
 
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     hc->RootHubStarted = 1;
+    hc->EnumTeardownPending = 1;
     for (i = 0; i < HCD_PORT_WORDS; i++) {
         hc->PortChange[i] = 0xFFFFFFFFUL;
     }
@@ -9039,8 +9293,7 @@ ULONG HcdEnumSettleArm(PXHCI_CORE hc, PXHCI_DEADLINE deadline)
     if (hc->SettleCapMs == 0) {
         return 0;
     }
-    XhciDeadlineInit(deadline);
-    (VOID)XhciDeadlineArm(deadline, hc->SettleCapMs);
+    XhciWaitArm(deadline, hc->SettleCapMs, XHCI_ENUM_SETTLE_STEP_MS);
     return 1;
 }
 
@@ -9077,7 +9330,7 @@ ULONG HcdEnumSettleStep(PXHCI_CORE hc, ULONG target, PXHCI_DEADLINE deadline,
         *why = HCD_SETTLE_TORNDOWN;
         return 0;
     }
-    if (hcdTimerFired(deadline)) {
+    if (XhciWaitSpent(deadline, "enum.settle.poll.cap")) {
         *why = HCD_SETTLE_DEADLINE;
         return 0;
     }
@@ -9153,6 +9406,9 @@ VOID HcdEnumInit(PXHCI_CORE hc)
         p->LinkRecovering = 0;
         XhciLinkInit(&p->Link);
         XhciLinkFlapInit(&p->Flap);
+        if (hc->Usb2FlapGuard) {
+            hcdU2FlapClear(hc, i);
+        }
         XhciEnumNotesInit(&p->Notes);
         if (p->Enum.State == XHCI_ENUM_GONE && !hcdPortQuiet(hc, p)) {
             continue;
@@ -9209,11 +9465,9 @@ VOID HcdEnumInit(PXHCI_CORE hc)
     hc->SavePublished = 0;
     /* The queues that held requests went with their devices. */
     hc->RetryWork = 0;
-    hc->EnumDetachRequested = 0;
     hc->ScratchTainted = 0;
     hc->ScratchHeld = 0;
     hc->ThreadEp0Dev = NULL;
-    RdcuSvcEventSet((RDCU_HOST *)hc->Host, &hc->EnumDetachDone);
 }
 
 /* At a stop: the HCRST that follows takes every slot, so the records go
@@ -9222,6 +9476,14 @@ VOID HcdEnumInit(PXHCI_CORE hc)
  * holds waits for it in Gone. Context: work, the thread stopped. */
 VOID HcdEnumDrop(PXHCI_CORE hc)
 {
+    XHCI_LOCK_WORD oldIrql;
+    ULONG i;
+
+    if (hc->Usb2FlapGuard) {
+        for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {
+            hcdU2FlapClear(hc, i);
+        }
+    }
     /* PDOs PnP itself stopped first - Windows 98 SE's and ME's disable of
      * the controller - stay listed for their devices to come back to
      * (hcd_pdo.c, HcdDevicePdoDormantAll); the drop then finds them
@@ -9235,4 +9497,7 @@ VOID HcdEnumDrop(PXHCI_CORE hc)
     hc->ResumeKeepReady = 0;
     hc->ResumePortReady = 0;
     (VOID)RdcuSvcAtomicXchg((volatile RDCU_U32 *)&hc->ResumeKeepPending, 0);
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    hcdEnumTeardownDoneLocked(hc);
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
 }

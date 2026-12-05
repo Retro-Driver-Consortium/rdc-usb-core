@@ -542,3 +542,11 @@ void RdcuSvcRetryFacts(RDCU_HOST *host, RDCU_RETRY_FACTS *out)
     out->WindowLive = 0;
     out->LifetimeAdmitted = 0;
 }
+
+/* Context: any. The fixture's clock advances on its scripted waits. */
+void RdcuSvcStall(RDCU_U32 us)
+{
+    (void)us;
+}
+
+#include "wait_log_fake.h"

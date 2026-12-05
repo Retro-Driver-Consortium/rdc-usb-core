@@ -5,6 +5,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "xhci_hw.h"
 #include "xhci_suspctl.h"
@@ -70,6 +71,7 @@ static void checkConfigEnter(ULONG clears)
 
 /* The executor's host, EP0, port and completion seams. */
 static RDCU_U32 Now;
+static ULONG Frozen, ClockReadsLeft, HubStaysSuspended;
 static ULONG Delays;
 static ULONG Stalls;
 static ULONG Deferred;
@@ -191,14 +193,23 @@ void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
 
 RDCU_U32 RdcuSvcClockMs(void)
 {
+    if (Frozen) {
+        if (ClockReadsLeft-- == 0) {
+            fprintf(stderr, "frozen suspend clock retry limit exceeded\n");
+            exit(1);
+        }
+        return 0;
+    }
     return Now;
 }
 
 void RdcuSvcStall(RDCU_U32 us)
 {
     CHECK(!Depth && us == 50);
-    Stalls++;
-    CHECK(Core.SuspClockMs == 0);
+    if (!Frozen) {
+        Stalls++;
+        CHECK(Core.SuspClockMs == 0);
+    }
 }
 
 RDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)
@@ -343,9 +354,10 @@ ULONG HcdHubPortStatus(PXHCI_CORE hc, PHCD_HUB hub, ULONG number,
 {
     (void)number;
     CHECK(!Depth && hc == &Core && hub == &Hub);
-    *status = 0;
+    *status = HubStaysSuspended ?
+        XHCI_HUB_PORT_CONNECTION | XHCI_HUB_PORT_ENABLE | XHCI_HUB_PORT_SUSPEND : 0;
     *change = 0;
-    return 0;
+    return HubStaysSuspended;
 }
 
 ULONG HcdHubPortFeature(PXHCI_CORE hc, PHCD_HUB hub, ULONG number,
@@ -382,6 +394,35 @@ static void checkSamples(void)
 
     hcdSuspHold(&Core, 2);
     CHECK(Core.SuspClockMs == 2 && Stalls == 40);
+}
+
+/* Context: host test work, no lock held. */
+static void checkFrozenClock(void)
+{
+    Frozen = 1;
+    ClockReadsLeft = 3500;
+    Delays = 0;
+    ChangeAt = 0;
+    Device.Ep0Halted = 1;
+    CHECK(hcdSuspArmDrain(&Core, &Device, 2) == XHCI_SUSP_RES_NOT_SENT);
+    CHECK(Delays == 390);
+
+    Delays = 0;
+    ReadPortCount = 0;
+    PortValue = XHCI_PORTSC_CCS | XHCI_PORTSC_PED |
+                (XHCI_PLS_U3 << XHCI_PORTSC_PLS_SHIFT);
+    CHECK(hcdSuspPoll(&Core, &Device, &Port, 1, 2) == XHCI_SUSP_RES_EXPIRED);
+    CHECK(Delays == 390 && ReadPortCount == 391);
+
+    Delays = 0;
+    Port.Hub = &Hub;
+    HubStaysSuspended = 1;
+    CHECK(hcdSuspPoll(&Core, &Device, &Port, 1, 20) == XHCI_SUSP_RES_EXPIRED);
+    CHECK(Delays == 390);
+    HubStaysSuspended = 0;
+    Port.Hub = NULL;
+    Frozen = 0;
+    Device.Ep0Halted = 0;
 }
 
 static void checkClientSpeed(RDCU_U32 speed, ULONG eligible, ULONG super)
@@ -558,6 +599,7 @@ int main(void)
     CHECK(!Depth && Locks == before + 1);
 
     checkSamples();
+    checkFrozenClock();
     checkReceipts();
     checkClientSpeed(RDCU_SPEED_LOW, 1, 0);
     checkClientSpeed(RDCU_SPEED_FULL, 1, 0);
@@ -567,4 +609,19 @@ int main(void)
 
     printf("%lu checks, %lu failures\n", Checks, Failures);
     return Failures != 0;
+}
+
+#include "wait_log_fake.h"
+
+/* Context: work; this suite uses static controller storage. */
+void *RdcuSvcMemAlloc(RDCU_SIZE bytes)
+{
+    (void)bytes;
+    return RDCU_NULL;
+}
+
+/* Context: work; this suite uses static controller storage. */
+void RdcuSvcMemFree(void *p)
+{
+    (void)p;
 }

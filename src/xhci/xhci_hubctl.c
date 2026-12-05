@@ -439,13 +439,12 @@ ULONG HcdHubPortDebounce(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
      * scheduling included, not a sum of the sleeps asked for: a deadline on
      * the contract's clock, read between reads of the port, as hcdEp0Quiet
      * bounds its wait. */
-    XhciDeadlineInit(&deadline);
-    (VOID)XhciDeadlineArm(&deadline, HCD_HUB_DEBOUNCE_LIMIT_MS);
+    XhciWaitArm(&deadline, HCD_HUB_DEBOUNCE_LIMIT_MS, HCD_HUB_DEBOUNCE_STEP_MS);
     stable = 0;
     was = 1;
     answer = 0;
     for (;;) {
-        if (XhciDeadlineDue(&deadline)) {
+        if (XhciWaitSpent(&deadline, "hub.debounce.poll.cap")) {
             XHCI_DBG_VALUE("hcd: hub port never stable, hub/port",
                            (hub->Index << 8) | n);
             break;
@@ -721,8 +720,7 @@ static ULONG hcdHubPortResume(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
         goto done;
     }
     hc->HubResumes++;
-    XhciDeadlineInit(&deadline);
-    (VOID)XhciDeadlineArm(&deadline, XHCI_HUB_RESUME_WAIT_MS);
+    XhciWaitArm(&deadline, XHCI_HUB_RESUME_WAIT_MS, HCD_HUB_POLL_STEP_MS);
     hcdHubDelay(hc, XHCI_HUB_RESUME_FIRST_MS);
     change = 0;
     for (;;) {
@@ -735,7 +733,7 @@ static ULONG hcdHubPortResume(PXHCI_CORE hc, PHCD_HUB hub, ULONG n,
         if (progress != XHCI_HUB_RESUME_PENDING) {
             break;
         }
-        if (XhciDeadlineDue(&deadline)) {
+        if (XhciWaitSpent(&deadline, "hub.resume.poll.cap")) {
             progress = XHCI_HUB_RESUME_STUCK;
             break;
         }

@@ -78,6 +78,8 @@ static USHORT FakeIndex;
 static ULONG FakeLength;
 static ULONG FakeSpeed;         /* XHCI_SPEED_* HcdDeviceSpeedClass answers */
 static int FakeSpeedCalls;
+static RDCU_PIPE *DrainTimeoutPipe;
+static ULONG DrainCalls;
 
 /* The device's data: each byte its index plus 0x40, written into the
  * scratch as a transfer that brought `got` bytes would. */
@@ -207,7 +209,10 @@ void HcdCfgSelectSource(struct _HCD_CONTROLLER *hc,
 
 RDCU_STATUS XhciAdaptPipeDrain(RDCU_PIPE *pipe)
 {
-    (void)pipe;
+    if (DrainTimeoutPipe != NULL) {
+        DrainCalls++;
+        return pipe == DrainTimeoutPipe ? RDCU_E_TIMEOUT : RDCU_OK;
+    }
     StrayCalls++;
     return RDCU_OK;
 }
@@ -849,6 +854,45 @@ static void testLimits(void)
     caseEnd();
 }
 
+/* Context: host test work, no lock held. */
+static void testDrainTimeout(void)
+{
+    PHCD_USB_DEVICE dev;
+    HCD_PIPE pipes[2];
+    HCD_PIPE_HOST hosts[2];
+    RDCU_PIPE *second;
+    ULONG i;
+
+    caseStart("drain timeout leaves the pipes and device live");
+    dev = devNew();
+    memset(pipes, 0, sizeof(pipes));
+    memset(hosts, 0, sizeof(hosts));
+    for (i = 0; i < 2; i++) {
+        pipes[i].Device = dev;
+        pipes[i].Host = &hosts[i];
+        hosts[i].Pipe = &pipes[i];
+        hosts[i].Opened = 1;
+        dev->Pipes[2 + i] = &pipes[i];
+    }
+    pipes[1].Streams = (struct _HCD_STREAMS *)(PVOID)&hosts[1];
+    second = (RDCU_PIPE *)(PVOID)&hosts[1];
+    DrainTimeoutPipe = second;
+    DrainCalls = 0;
+    CHECK(XhciAdaptPipeClose(second) == RDCU_E_TIMEOUT &&
+          hosts[1].Opened && pipes[1].Streams != NULL,
+          "a failed close leaves the open pipe and streams owned");
+    CHECK(DrainCalls == 1, "close attempted one drain");
+
+    DrainCalls = 0;
+    CHECK(XhciAdaptDevReset(handle(dev), RDCU_RESET_CYCLE) == RDCU_E_TIMEOUT &&
+          hosts[0].Opened && hosts[1].Opened && !dev->Host->Absent &&
+          !dev->Host->Reset, "a failed cycle leaves both pipes open");
+    CHECK(DrainCalls == 2, "cycle stopped on the second pipe's timeout");
+    DrainTimeoutPipe = NULL;
+    free(dev);
+    caseEnd();
+}
+
 int main(void)
 {
     TestCore.Version = RDCU_CONTRACT_VERSION;
@@ -867,6 +911,7 @@ int main(void)
     testPresenting();
     testControl();
     testLimits();
+    testDrainTimeout();
     free(Core);
     if (StrayCalls != 0) {
         printf("FAIL: %d stray calls of the configuration's stubs\n",

@@ -331,6 +331,10 @@ VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
     core->ResumeKeepBot = XhciBotKeepDefault(XHCI_BOT_POLICY_OFF);
     core->LinkKeepOn = 1;
     core->SsFlapFallback = 1;
+    core->Usb2FlapGuard = XHCI_USB2_FLAP_GUARD_DEFAULT;
+    core->Usb2FlapCount = XHCI_USB2_FLAP_COUNT_DEFAULT;
+    core->Usb2FlapWindowMs = XHCI_USB2_FLAP_WINDOW_MS_DEFAULT;
+    core->Usb2FlapBackoffMs = XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT;
     ext->HciAccept096Value = 0xFFFFFFFFUL;
     ext->HciFloor = XhciVersionFloor(0, 0);
     /* No root hub of the host's own (design record 0075): the start takes
@@ -449,20 +453,36 @@ void RdcuSvcXhciCfgDone(RDCU_HOST *host, void *cookie,
 }
 
 #if defined(XHCI_FLAVOUR_QEMU)
+/* Context: work, no lock held. Charge in 50 us units so both the
+ * shortest cancellation fallback and a full sleep use the same cap. */
+static ULONG xhciOffWaitSlice(RDCU_HOST *host, ULONG ms)
+{
+    if (RdcuSvcSleep(host, ms) == RDCU_WAIT_CANCELLED) {
+        RdcuSvcStall(50);
+        return 1UL;
+    }
+    return ms * 20UL;
+}
+
 /* Context: work, no lock held. Keep a full turn even if sleep declines
  * after cancellation. The clock wraps and runs through the stall. */
 void RdcuSvcXhciTestWaitTurn(RDCU_HOST *host)
 {
+    XHCI_DEADLINE budget;
     RDCU_U32 start;
     RDCU_U32 elapsed;
+    ULONG polls;
 
     start = RdcuSvcClockMs();
     elapsed = 0;
+    XhciWaitArm(&budget, 100UL * 20UL, 1UL);
     while (elapsed < 100UL) {
-        if (RdcuSvcSleep(host, 100UL - elapsed) == RDCU_WAIT_CANCELLED) {
-            RdcuSvcStall(50);
-        }
+        polls = xhciOffWaitSlice(host, 100UL - elapsed);
         elapsed = RdcuSvcClockMs() - start;
+        if (elapsed < 100UL &&
+            XhciWaitCharge(&budget, polls, "test.turn.poll.cap")) {
+            break;
+        }
     }
 }
 
@@ -471,12 +491,15 @@ void RdcuSvcXhciTestWaitTurn(RDCU_HOST *host)
 void RdcuSvcXhciTestWaitDelivery(RDCU_HOST *host, RDCU_EVENT *event,
                                 const volatile RDCU_U32 *acked)
 {
+    XHCI_DEADLINE budget;
     RDCU_U32 start;
     RDCU_U32 elapsed;
     RDCU_U32 slice;
+    ULONG polls;
 
     (VOID)event;
     start = RdcuSvcClockMs();
+    XhciWaitArm(&budget, RDCU_XHCI_TEST_DELIVERY_MS * 20UL, 1UL);
     while (!*acked) {
         elapsed = RdcuSvcClockMs() - start;
         if (elapsed >= RDCU_XHCI_TEST_DELIVERY_MS) {
@@ -486,8 +509,9 @@ void RdcuSvcXhciTestWaitDelivery(RDCU_HOST *host, RDCU_EVENT *event,
         if (slice > 10) {
             slice = 10;
         }
-        if (RdcuSvcSleep(host, slice) == RDCU_WAIT_CANCELLED) {
-            RdcuSvcStall(50);
+        polls = xhciOffWaitSlice(host, slice);
+        if (!*acked && XhciWaitCharge(&budget, polls, "test.delivery.poll.cap")) {
+            break;
         }
     }
 }

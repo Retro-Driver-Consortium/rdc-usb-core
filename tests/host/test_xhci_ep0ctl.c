@@ -56,6 +56,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__WATCOMC__)
@@ -106,6 +107,8 @@ static UCHAR RestoreConfig[sizeof(SavedConfig)];
 
 /* The clock: real milliseconds, read in steps of Tick from Base. */
 static ULONG Real, Base, Tick;
+static ULONG Frozen, ClockReadsLeft, RemarkOnClock;
+static ULONG ClockReadsPerTick, ClockLooks, StallUs;
 static ULONG MarkOnPause;       /* endpoint 0's pause marks a cycle */
 static ULONG MarkAtClockAfterClear; /* the clock's next read after the queue
                                      * empties marks a cycle */
@@ -117,13 +120,34 @@ RDCU_U32 RdcuSvcClockMs(void)
         MarkArmed = 0;
         Dev.CycleMark.Refused = 1;
     }
+    if (RemarkOnClock) {
+        Dev.CycleMark.HaltDcis = 2;
+    }
+    if (Frozen) {
+        if (ClockReadsLeft-- == 0) {
+            fprintf(stderr, "%s: frozen clock retry limit exceeded\n", Case);
+            exit(1);
+        }
+        return Base;
+    }
+    if (ClockReadsPerTick != 0)
+        return Base + ClockLooks++ / ClockReadsPerTick;
     if (Tick <= 1)
         return Real;
     return Base + ((Real - Base) / Tick) * Tick;
 }
 
+/* Context: any, including under the fake controller lock. */
+void RdcuSvcStall(RDCU_U32 us)
+{
+    StallUs += us;
+    Real += StallUs / 1000UL;
+    StallUs %= 1000UL;
+}
+
 /* The command engine's script. */
 static ULONG CmdPending, CmdPa, CmdNext, CmdCode, CmdControl;
+static ULONG ArmCmdRung;
 static ULONG CmdNever;          /* no completion at any slice */
 static ULONG CmdAtZero;         /* the completion seen first at a zero look */
 static ULONG CmdAfter;          /* slices before the completion */
@@ -140,7 +164,7 @@ static ULONG WaitAnswer;        /* a timed-out wait's answer */
 static ULONG SliceWaits, ZeroLooks, BadSlice, LastSlice;
 static ULONG XferWaits, XferBadSlice;
 static ULONG XferAfter;         /* xfer waits before the completion */
-static ULONG XferNever;
+static ULONG XferNever, XferRemark;
 static LONG XferStatus;
 static ULONG XferBytes;
 static ULONG XferMarkAt;        /* an xfer wait (1-based) that marks a cycle */
@@ -176,9 +200,12 @@ static void reset_fake(void)
     Real = 1000;
     Base = 0;
     Tick = 1;
+    Frozen = 0;
+    ClockReadsPerTick = ClockLooks = StallUs = XferRemark = 0;
+    RemarkOnClock = 0;
     CmdPending = CmdPa = CmdCode = CmdControl = 0;
     CmdNext = 0x10000;
-    CmdNever = CmdAtZero = CmdAfter = CmdSlices = 0;
+    CmdNever = ArmCmdRung = CmdAtZero = CmdAfter = CmdSlices = 0;
     SubmitBusy = SubmitDelay = Submits = LastType = SubmitAt = 0;
     StepPerWait = 0;
     WaitAnswer = RDCU_WAIT_TIMED_OUT;
@@ -294,6 +321,8 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
     }
     if (ev == &Core.XferDoneEvent) {
         XferWaits++;
+        if (XferRemark)
+            RemarkOnClock = 1;
         if (ms != HCD_WAIT_SLICE_MS)
             XferBadSlice++;
         if (XferMarkAt != 0 && XferWaits == XferMarkAt) {
@@ -308,6 +337,8 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
                 XhciXferQueueInit(&Dev.Ep0Queue);
             return RDCU_WAIT_SIGNALLED;
         }
+        if (ClockReadsPerTick != 0)
+            return RDCU_WAIT_SIGNALLED;
         return timed_out(ms);
     }
     CHECK(0, "a wait on an event the layer does not own");
@@ -433,6 +464,13 @@ ULONG XhciCommandSubmit(PXHCI_EXTENSION ext, const XHCI_TRB *command,
     ext->CommandKey.PA = CmdPa;
     ext->CommandState = XHCI_CMD_STATE_PENDING;
     ext->CommandAbortOrigin = 0;
+    if (ArmCmdRung) {
+        Core.CmdRung.Valid = 1;
+        Core.CmdRung.Epoch = ext->CommandKey.Epoch;
+        Core.CmdRung.Generation = ext->CommandKey.Generation;
+        Core.CmdRung.Phase = XHCI_CMD_PHASE_COMMAND;
+        Core.CmdRung.Deadline = SubmitAt + XhciCommandAgeMs(ext);
+    }
     CmdCode = CmdAnswerFor[type & 63] != 0 ? CmdAnswerFor[type & 63] : XHCI_CC_SUCCESS;
     CmdControl = 0x55;
     if (RestoreTest && type == XHCI_TRB_TYPE_ENABLE_SLOT) {
@@ -1942,6 +1980,111 @@ static void case_live_restore(void)
           "WHY_SUSPENDED and ordinary departure");
 }
 
+/* Context: host test work, no lock held. */
+static void freezeClock(const char *name, ULONG reads)
+{
+    Case = name;
+    reset_fake();
+    Frozen = 1;
+    ClockReadsLeft = reads;
+}
+
+/* Context: host test work, no lock held. */
+static void case_frozen(void)
+{
+    XHCI_TRB trb;
+    ULONG bytes;
+    ULONG commandPolls;
+    ULONG verdictPolls;
+    ULONG abortPolls;
+
+    commandPolls = TimeoutMs / 10UL * 4UL + 383UL;
+    verdictPolls = HCD_COMMAND_VERDICT_MS / 10UL * 4UL + 383UL;
+    abortPolls = HCD_COMMAND_ABORT_WINDOW_MS / 10UL * 4UL + 383UL;
+
+    freezeClock("frozen: command ring busy", 10000);
+    SubmitBusy = 100000;
+    CHECK(run_command() == 0 && CmdPending == 0, "busy command never published");
+    CHECK(SliceWaits == commandPolls - 1UL, "busy retry stops at its poll cap");
+
+    freezeClock("frozen: command completion", 10000);
+    CHECK(hcdCommandWaitDone(&Core) == 0, "no completion");
+    CHECK(SliceWaits == commandPolls && ZeroLooks == 1, "cap and final look");
+
+    freezeClock("frozen: ordinary command recovery", 150000);
+    CmdNever = 1;
+    CHECK(run_command() == 0 && Resets == 1, "recovery requested");
+    CHECK(SliceWaits == commandPolls + abortPolls - 1UL,
+          "completion and ordinary recovery both capped");
+
+    freezeClock("frozen: ordinary command recovery with matching rung", 150000);
+    CmdNever = ArmCmdRung = 1;
+    CHECK(run_command() == 0 && Resets == 1 && Core.CmdRung.Valid,
+          "a matching command rung reaches abort and reset on a frozen sample");
+
+    freezeClock("frozen: isolated command recovery", 150000);
+    Core.IsolationApplies = 1;
+    CmdNever = 1;
+    CHECK(run_command() == 0 && Resets == 1, "recovery requested");
+    CHECK(Core.CmdVerdictWaits == 1 && LastWhy == XHCI_WHY_CMD_NO_VERDICT,
+          "verdict and abort phases both reached");
+    CHECK(SliceWaits == commandPolls + verdictPolls + abortPolls - 2UL,
+          "each isolation phase capped");
+
+    freezeClock("frozen: budgeted probe command", 2000);
+    CmdNever = 1;
+    (void)stop_ep(&trb);
+    CHECK(HcdBotProbeCommand(&Core, &trb, 20) == 0, "probe times out");
+    CHECK(Sleeps == 398 && Resets == 0, "five ms slices, no reset handoff");
+
+    freezeClock("frozen: EP0 queue never quiet", 100000);
+    Dev.Ep0Queue.Count = 1;
+    CHECK(control_in(18, &bytes) == HCD_CTL_NOT_SENT && Submits0 == 0,
+          "quiet timeout publishes no transfer");
+    CHECK(Sleeps == 20382 && Core.EnumTransfersTimedOut == 1,
+          "one ms polls through the cap");
+
+    freezeClock("frozen: repeated stale marks before EP0 submission", 2000);
+    RemarkOnClock = 1;
+    CHECK(hcdThreadControlQuiet(&Core, &Dev, 0x80, 6, 0x0100, 0, 18, 0,
+                                Core.ScratchPa, 20UL, &bytes) == HCD_CTL_NOT_SENT,
+          "stale marks cannot postpone EP0 submission forever");
+    CHECK(Core.Hc.Tol.Stats.HaltStale == 463 && Submits0 == 0,
+          "the last stale mark gets resolved at the cap");
+    RemarkOnClock = 0;
+
+    freezeClock("frozen: no EP0 completion", 10000);
+    XferNever = 1;
+    CHECK(control_in(18, &bytes) == HCD_CTL_NOT_SENT && Resets == 1,
+          "EP0 timeout requests recovery");
+    CHECK(XferWaits == 582 && Core.ScratchTainted && Dev.Ep0Stuck,
+          "100 ms slices bounded and scratch remains unavailable");
+    freezeClock("frozen: repeated stale marks after EP0 submission", 3000);
+    XferNever = XferRemark = 1;
+    CHECK(hcdThreadControlQuiet(&Core, &Dev, 0x80, 6, 0x0100, 0, 18, 0,
+                                Core.ScratchPa, 20UL, &bytes) == HCD_CTL_NOT_SENT &&
+          XferWaits == 1 && Core.Hc.Tol.Stats.HaltStale > 400,
+          "the transfer cap bounds stale marks without event slices");
+    Frozen = 0;
+}
+
+/* Context: host test work, no lock held. */
+static void case_early_ep0_wakes(void)
+{
+    ULONG bytes;
+
+    Case = "EP0 short probe with many early wakes per clock tick";
+    reset_fake();
+    ClockReadsPerTick = 300;
+    WaitAnswer = RDCU_WAIT_SIGNALLED;
+    XferAfter = 400;
+    XferBytes = 18;
+    CHECK(hcdThreadControlQuiet(&Core, &Dev, 0x80, 6, 0x0100, 0, 18, 0,
+                                Core.ScratchPa, 20UL, &bytes) == HCD_CTL_DONE &&
+          XferWaits == 401 && Resets == 0,
+          "an advancing coarse sample permits completion after early wakes");
+}
+
 int main(void)
 {
     case_get_config();
@@ -1961,6 +2104,8 @@ int main(void)
     case_door();
     case_out_refused();
     case_quiet();
+    case_frozen();
+    case_early_ep0_wakes();
     case_presence();
     case_cycle_marks();
     case_device_new();
@@ -1996,3 +2141,5 @@ void RdcuSvcRetryFacts(RDCU_HOST *host, RDCU_RETRY_FACTS *out)
     out->WindowLive = 0;
     out->LifetimeAdmitted = 0;
 }
+
+#include "wait_log_fake.h"

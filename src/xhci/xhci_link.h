@@ -219,6 +219,45 @@ ULONG XhciLinkFlapStop(PXHCI_LINK_FLAP flap);
  * one, keeps the verdict it had. Pure. */
 ULONG XhciLinkFlapDecide(ULONG verdict, ULONG fallbackOn, ULONG usb2Path);
 
+/* Root USB 2 reconnect policy. Times in the state machine are 100 ms ticks. */
+#define XHCI_USB2_FLAP_GUARD_DEFAULT       1UL
+#define XHCI_USB2_FLAP_COUNT_DEFAULT       6UL
+#define XHCI_USB2_FLAP_WINDOW_MS_DEFAULT   10000UL
+#define XHCI_USB2_FLAP_BACKOFF_MS_DEFAULT  60000UL
+#define XHCI_USB2_FLAP_COUNT_MAX           50UL
+#define XHCI_U2_FLAP_REPLUG_TICKS          10UL
+
+#define XHCI_U2_FLAP_PASS                  0UL
+#define XHCI_U2_FLAP_ENGAGE                1UL
+#define XHCI_U2_FLAP_HELD                  2UL
+#define XHCI_U2_FLAP_RELEASED_REPLUG       3UL
+#define XHCI_U2_FLAP_RELEASED_BACKOFF      4UL
+#define XHCI_U2_FLAP_RELEASED_RESUME       5UL /* release note only */
+
+typedef struct _XHCI_U2_FLAP {
+    ULONG ConnectTicks[XHCI_USB2_FLAP_COUNT_MAX];
+    ULONG First;
+    ULONG Count;
+    ULONG Held;
+    ULONG HeldAt;
+    ULONG BackoffTicks;
+    ULONG Disconnected;
+    ULONG LastDisconnect;
+} XHCI_U2_FLAP, *PXHCI_U2_FLAP;
+
+/* Context: any. Pure, with exclusive access for changes. Pass count zero
+ * to bypass Connect. Disconnect keeps the first tick of an observed gap.
+ * Query returns the recorded hold and optionally its end tick (zero when
+ * clear). Only a new connect can end a hold by elapsed time. */
+ULONG XhciUsb2FlapClampCount(ULONG value);
+ULONG XhciUsb2FlapClampWindowMs(ULONG value);
+ULONG XhciUsb2FlapClampBackoffMs(ULONG value);
+VOID XhciU2FlapInit(PXHCI_U2_FLAP f);
+VOID XhciU2FlapDisconnect(PXHCI_U2_FLAP f, ULONG now);
+ULONG XhciU2FlapConnect(PXHCI_U2_FLAP f, ULONG now, ULONG count,
+                        ULONG windowTicks, ULONG backoffTicks);
+ULONG XhciU2FlapHeld(const XHCI_U2_FLAP *f, PULONG backoffEnd);
+
 /*
  * A hub port's send of a failing link: the SET_FEATURE(PORT_LINK_STATE)
  * eSS.Disabled that sends it may fail on the wire, and by then the port's

@@ -75,6 +75,10 @@ VOID XhciDeadlineInit(PXHCI_DEADLINE d)
     d->Armed = 0;
     d->Fired = 0;
     d->Due = 0;
+    d->PollsLeft = 0;
+    d->PollLimit = 0;
+    d->PollSample = 0;
+    d->PollProbeLeft = 0;
 }
 
 /* Armed ms from now: a later arm replaces an earlier one, due or not, as a
@@ -116,4 +120,88 @@ VOID XhciDeadlineStop(PXHCI_DEADLINE d)
 {
     (VOID)XhciDeadlineDue(d);
     d->Armed = 0;
+}
+
+/* Context: any, caller serializes use of this wait. stepMs is nonzero.
+ * The nominal count determines when to check for a stopped clock.
+ * Saturate for a caller that supplies a very large limit. */
+VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs)
+{
+    ULONG polls;
+
+    XhciDeadlineInit(d);
+    d->Refused = 0;
+    (VOID)XhciDeadlineArm(d, limitMs);
+    polls = limitMs / stepMs + (limitMs % stepMs != 0);
+    d->PollLimit = (polls > (0xFFFFFFFFUL - 64UL) / 4UL) ?
+                    0xFFFFFFFFUL : polls * 4UL + 64UL;
+    d->PollsLeft = d->PollLimit;
+    d->PollSample = d->Due - limitMs;
+}
+
+/* RdcuSvcClockMs can hold a healthy sample for up to 16 ms. */
+#define XHCI_WAIT_PROBE_US     50UL
+#define XHCI_WAIT_PROBE_POLLS (16000UL / XHCI_WAIT_PROBE_US)
+
+/* Context: any, including under the controller lock. Caller serializes
+ * this wait. Probe only after repeated unchanged samples. Each short
+ * stall leaves the caller another look at completion and cancellation. */
+static ULONG xhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, ULONG probe,
+                            const char *trace)
+{
+    ULONG now;
+
+    if (d->PollsLeft == 0 && d->PollProbeLeft == 0) {
+        return 1;
+    }
+    now = RdcuSvcClockMs();
+    if (now != d->PollSample) {
+        d->PollSample = now;
+        d->PollsLeft = d->PollLimit;
+        d->PollProbeLeft = 0;
+    }
+    if (d->PollsLeft != 0) {
+        if (polls > d->PollsLeft) {
+            polls = d->PollsLeft;
+        }
+        d->PollsLeft -= polls;
+        if (d->PollsLeft != 0) {
+            return 0;
+        }
+        d->PollProbeLeft = probe;
+    }
+    if (d->PollProbeLeft != 0) {
+        RdcuSvcStall(XHCI_WAIT_PROBE_US);
+        d->PollProbeLeft--;
+        if (d->PollProbeLeft != 0) {
+            return 0;
+        }
+        now = RdcuSvcClockMs();
+        if (now != d->PollSample) {
+            d->PollSample = now;
+            d->PollsLeft = d->PollLimit;
+            return 0;
+        }
+    }
+    (VOID)RdcuSvcLogLine(trace);
+    return 1;
+}
+
+/* Context: any, caller serializes this wait. Charge proven intervals. */
+ULONG XhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, const char *trace)
+{
+    return xhciWaitCharge(d, polls, 0, trace);
+}
+
+/* Context: any, caller serializes this wait. Verify unpaced retries. */
+ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace)
+{
+    return xhciWaitCharge(d, 1UL, XHCI_WAIT_PROBE_POLLS, trace);
+}
+
+/* Context: any, caller serializes this wait. Preserve the clock's normal
+ * expiry and report a poll cap only when it is the reason for expiry. */
+ULONG XhciWaitSpent(PXHCI_DEADLINE d, const char *trace)
+{
+    return XhciDeadlineDue(d) || XhciWaitPollsSpent(d, trace);
 }

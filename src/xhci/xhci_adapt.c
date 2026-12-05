@@ -932,10 +932,12 @@ static RDCU_BOOL xhciAdaptXferCancelOne(RDCU_PIPE *pipe, RDCU_XFER *xfer)
  * when this looks, under the lock the hold is made under; any other leaves
  * when its callback has returned, setting the pipe's event. The wait is
  * timed so that a hold made meanwhile, which sets no event, is seen.
- * RDCU_E_CANCELLED when the cancel word ends a wait. Context: work; no
- * lock held. May wait.
+ * RDCU_E_CANCELLED when the cancel word ends a wait and RDCU_E_TIMEOUT
+ * while outstanding transfers still belong to the core. Context: work;
+ * no lock held. May wait.
  */
 #define XHCI_ADAPT_WAIT_MS      10UL
+#define XHCI_ADAPT_DRAIN_MS     5000UL
 
 static RDCU_STATUS xhciAdaptWaitSet(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
                                     ULONG cutoff)
@@ -946,8 +948,11 @@ static RDCU_STATUS xhciAdaptWaitSet(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
     PHCD_XFER x;
     LIST_ENTRY held;
     XHCI_LOCK_WORD w;
+    XHCI_DEADLINE budget;
     ULONG left;
+    ULONG spent;
 
+    XhciWaitArm(&budget, XHCI_ADAPT_DRAIN_MS, XHCI_ADAPT_WAIT_MS);
     for (;;) {
         InitializeListHead(&held);
         left = 0;
@@ -978,9 +983,14 @@ static RDCU_STATUS xhciAdaptWaitSet(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
         if (left == 0) {
             return RDCU_OK;
         }
-        if (RdcuSvcEventWait(obj->Host, &ph->Left, XHCI_ADAPT_WAIT_MS) ==
+        spent = XhciWaitPollsSpent(&budget, "pipe.drain.poll.cap");
+        if (RdcuSvcEventWait(obj->Host, &ph->Left,
+                            spent ? 0UL : XHCI_ADAPT_WAIT_MS) ==
             RDCU_WAIT_CANCELLED) {
             return RDCU_E_CANCELLED;
+        }
+        if (spent) {
+            return RDCU_E_TIMEOUT;
         }
     }
 }
@@ -3413,6 +3423,7 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
                 xhciAdaptUnlock(obj, w);
             }
             HcdQuirkResumed(core, restores);
+            HcdEnumUsb2FlapResume(core);
         }
     }
     obj->Suspended = 0;
