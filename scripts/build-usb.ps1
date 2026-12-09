@@ -82,6 +82,7 @@ $Units = @(
     "src\common\rdcudev.c",
     # the isochronous slice's pure part (record 0063, step 1)
     "src\common\rdcuiso.c",
+    "src\common\rdcupsw.c",
     "src\common\rdcuclock.c",
     "src\common\rdcuhcwin.c",
     # the shared layer's part of it on the frame axis (record 0063, step 2)
@@ -297,7 +298,7 @@ $XhciHostNames = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot "rules\xhci
 # is compiled into the kit's folder ct.
 $AdaptUnits = @("src\xhci\xhci_adapt.c", "src\xhci\xhci_adapt_dev.c", "src\xhci\xhci_adapt_off.c", "src\xhci\xhci_retryentry.c", "src\xhci\xhci_stagecontract.c")
 $XhciCommonUnits = @("src\common\rdcufront.c", "src\common\rdcukept.c", "src\common\usblogw.c",
-    "src\common\usblogx.c")
+    "src\common\usblogx.c", "src\common\rdcupsw.c")
 $XhciCtUnits = @("tests\compile\xhci_image.c")
 
 function Invoke-CoreLink([string]$K, $Tc, [string]$Dir, [string[]]$Sources, [string]$Image, [string[]]$Allowed, [string[]]$HostNames, [string[]]$MoreObjs = @()) {

@@ -128,6 +128,13 @@ VOID XhciCtlStartReset(PXHCI_CORE hc);
  */
 RDCU_STATUS XhciCtlStart(PXHCI_CORE hc, PUSBPORT_RESOURCES res);
 
+/* Work, no contract lock held, with a mapped and owned function. */
+ULONG XhciCtlPswSafe(PXHCI_EXTENSION ext);
+
+/* Exclusive lifecycle work, no contract lock held. End helper routing
+ * only with current halt/fence proof or a known-gone instance. */
+RDCU_STATUS XhciCtlPswEnd(PXHCI_CORE hc, ULONG proven, ULONG gone);
+
 /*
  * RdcuCtlStop's interim form (record 0039, section 3.2): the stop order's
  * steps 1 to 3 and staging's drain. Before it the host has stopped its

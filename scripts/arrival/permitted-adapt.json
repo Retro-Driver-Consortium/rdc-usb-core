@@ -4430,6 +4430,22 @@
       "count": 1,
       "reason": "Acknowledge teardown after the stop drops the device records.",
       "record": "record 0103"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "#define XHCI_INIT_STEP_DONE         22",
+      "arrived": "#define XHCI_INIT_STEP_DONE         22\n#define XHCI_INIT_STEP_PSW          23  /* private routing Apply refused */",
+      "count": 1,
+      "reason": "Identify an Apply refusal separately from a controller halt failure.",
+      "record": "record 0106"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    /* The stale high halves, between the halt and the reset (design record\n",
+      "arrived": "    if (resources != NULL && !ext->InitBelowPassive) {\n        PXHCI_CORE core = XhciCoreFromExt(ext);\n        if (core->PswHook != NULL) {\n            value = ext->LegacyCapOffset != 0\n                        ? XhciRead32(ext, ext->LegacyCapOffset)\n                        : XHCI_USBLEGSUP_OS_OWNED;\n            if ((value & (XHCI_USBLEGSUP_OS_OWNED |\n                          XHCI_USBLEGSUP_BIOS_OWNED)) ==\n                XHCI_USBLEGSUP_OS_OWNED) {\n                core->PswOwed = 1;\n                core->PswSafe = 1;\n                core->PswStartStatus =\n                    core->PswHook(core->PswContext, XHCI_PSW_APPLY);\n                XhciLogNote(ext, \"psw.apply\", (ULONG)core->PswStartStatus);\n                if (core->PswStartStatus == RDCU_E_GONE) {\n                    core->PswOwed = 0;\n                    core->PswGone = 1;\n                }\n                if (core->PswStartStatus != RDCU_OK) {\n                    return xhciInitFailed(ext, XHCI_INIT_STEP_PSW,\n                                          (ULONG)core->PswStartStatus,\n                                          MP_STATUS_HW_ERROR);\n                }\n                core->PswSafe = 0;\n            } else {\n                XhciLogNote(ext, \"psw.handoff.unproved\", value);\n            }\n        }\n    }\n\n    /* The stale high halves, between the halt and the reset (design record\n",
+      "count": 1,
+      "reason": "Invoke the private routing callback only after verified firmware takeover and halt, before reset.",
+      "record": "record 0106"
     }
   ]
 }

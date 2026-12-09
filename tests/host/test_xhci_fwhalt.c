@@ -171,6 +171,26 @@ static void tick1(void)
 static ULONG grantedBytes;
 static ULONG scratchpadsBeforeReset;
 static ULONG scratchpadsAfterReset;
+static ULONG routeHook;
+static ULONG routeLegacy;
+static ULONG routeCalls;
+static ULONG runWrites;
+static RDCU_STATUS routeAnswer;
+
+/* Context: start work after the firmware has handed over the xHC. */
+static RDCU_STATUS routeBeforeReset(void *context, RDCU_U32 phase)
+{
+    CHECK(context == &gCore && phase == XHCI_PSW_APPLY,
+          "private route callback receives its binding and Apply");
+    routeCalls++;
+    CHECK(resets == 0 && runWrites == 0, "routing precedes HCRST and Run");
+    CHECK((bar[R_USBSTS / 4] & XHCI_USBSTS_HCH) != 0,
+          "routing follows the halt");
+    CHECK((bar[0xC20 / 4] & (XHCI_USBLEGSUP_OS_OWNED |
+                             XHCI_USBLEGSUP_BIOS_OWNED)) ==
+          XHCI_USBLEGSUP_OS_OWNED, "routing follows verified firmware takeover");
+    return routeAnswer;
+}
 
 static ULONG capRead(ULONG off)
 {
@@ -230,8 +250,20 @@ VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
     if (gone) {
         return;
     }
+    if (routeHook && barOffset == R_USBSTS) {
+        bar[R_USBSTS / 4] &= ~(value & XHCI_USBSTS_RW1C_MASK);
+        return;
+    }
     if (barOffset / 4UL < BAR_WORDS) {
         bar[barOffset / 4UL] = value;
+    }
+    if (routeLegacy == 1 && barOffset == 0xC20UL &&
+        (value & XHCI_USBLEGSUP_OS_OWNED) != 0) {
+        bar[barOffset / 4UL] &= ~XHCI_USBLEGSUP_BIOS_OWNED;
+    }
+    if (barOffset == R_USBCMD && (value & XHCI_USBCMD_RS) != 0) {
+        runWrites++;
+        bar[R_USBSTS / 4] &= ~XHCI_USBSTS_HCH;
     }
     if (barOffset == R_USBCMD && (value & 0x2UL) != 0) {
         /* HCRST, completed at once. */
@@ -316,7 +348,7 @@ VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
     (void)ext;
     (void)slot;
     (void)value;
-    CHECK(0, "no doorbell is rung");
+    CHECK(routeHook && runWrites, "no doorbell before Run");
 }
 
 ULONG XhciBarReader(PVOID context, ULONG byteOffset)
@@ -389,7 +421,7 @@ ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
     (void)fire;
     (void)older;
     (void)armed;
-    CHECK(0, "no timer is armed");
+    CHECK(routeHook && runWrites, "no timer before Run");
     return XHCI_TIMER_ARM_REFUSED;
 }
 
@@ -607,6 +639,14 @@ static ULONG run(ULONG running, ULONG start)
     bar[0xC14 / 4] = 0x20425355UL;
     bar[0xC18 / 4] = 0x00000203UL;
     bar[0xC1C / 4] = 0;
+    if (routeLegacy) {
+        bar[0xC10 / 4] |= 4UL << 8;
+        bar[0xC20 / 4] = 1UL | XHCI_USBLEGSUP_BIOS_OWNED;
+    }
+    if (routeHook) {
+        gCore.PswHook = routeBeforeReset;
+        gCore.PswContext = &gCore;
+    }
     return (ULONG)XhciInitController(&gExt, start ? &res : NULL);
 }
 
@@ -627,6 +667,11 @@ static void knobs(void)
     grantedBytes = 0;
     scratchpadsBeforeReset = 0;
     scratchpadsAfterReset = 0;
+    routeHook = 0;
+    routeLegacy = 0;
+    routeCalls = 0;
+    runWrites = 0;
+    routeAnswer = RDCU_OK;
 }
 
 static void checkWaited(const char *what)
@@ -837,8 +882,42 @@ static void test_scratchpad_reinit(void)
     CHECK_EQ(bar[(OPS + XHCI_OP_DCBAAP) / 4], 0, "no DCBAA published on refusal");
 }
 
+static void test_route_hook(void)
+{
+    knobs();
+    routeHook = 1;
+    routeLegacy = 1;
+    grantedBytes = 36UL * XHCI_PAGE_SIZE;
+    (void)run(1, 1);
+    CHECK(routeCalls == 1 && resets == 1 && runWrites != 0,
+          "start invokes routing once before reset and reaches Run");
+
+    knobs();
+    routeHook = 1;
+    routeLegacy = 1;
+    routeAnswer = RDCU_E_IO;
+    CHECK_EQ(run(1, 1), MP_STATUS_HW_ERROR, "route refusal fails initialization");
+    CHECK(routeCalls == 1 && resets == 0 && runWrites == 0 &&
+          gCore.PswStartStatus == RDCU_E_IO, "route refusal preserved before reset");
+    CHECK(gCore.Hc.InitStep == XHCI_INIT_STEP_PSW, "routing refusal has its own init step");
+
+    knobs();
+    routeHook = 1;
+    routeLegacy = 2;
+    (void)run(1, 1);
+    CHECK(routeCalls == 0 && resets == 1,
+          "unanswered firmware ownership skips routing and permits reset");
+
+    knobs();
+    routeHook = routeLegacy = 1;
+    (void)run(1, 0);
+    CHECK(routeCalls == 0 && resets == 1,
+          "reinitialization does not invoke the start routing hook");
+}
+
 int main(void)
 {
+    test_route_hook();
     test_running_phases();
     test_halted();
     test_halt_never();

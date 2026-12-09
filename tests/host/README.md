@@ -20,6 +20,14 @@ Host tests of WINUSB 1.4's code under `src/` (design record 0008, section 7).
 - `test_xhci_suspedge.c`: selective suspend's edge (`src/xhci/xhci_suspedge.c`, built with `XHCI_SUSP`; `XHCI_SUSPEDGE_C_PATH` names it), linked with the rings, engine and `xhci_susp.c`, the executor's two entries fakes: the Stop Endpoint completion's evidence for an untouched head TD (first TRB, whole length or invalid length, bulk and interrupt only), the Device Notification hook and the departure's close. Built and run by `scripts/test-usb.ps1`.
 - `test_xhci_ctltimers.c`, `test_xhci_reset.c`, `test_xhci_retryctl.c`, `test_xhci_quirkctl.c`, `test_xhci_strictchk.c` and `test_xhci_cntrace.c`: the xHCI core's controller services (`xhci_ctltimers.c`, `xhci_reset.c`, `xhci_retryctl.c`, `xhci_quirkctl.c`, `xhci_strictchk.c`, `xhci_cntrace.c`), each including its unit (`XHCI_CTLTIMERS_C_PATH` and the like name it, so an altered copy can be built in its place), linked with the pure files the unit calls and a fake host that records each call, its order and the lock held. Built and run by `scripts/test-usb.ps1`.
 - `test_xhci_snap.c`, `test_xhci_devcall.c` and `test_xhci_whyrec.c`: the snapshot's HCD region layout (`xhci_snap.c`), the five call-outs the core answers itself with the queue sums (`xhci_devcall.c`) and a reset request's reason record (`xhci_whyrec.c`, over the real reason ring), each unit included unchanged, no controller. Built and run by `scripts/test-usb.ps1`.
+- `test_rdcupsw.c`: Intel port switchover (record 0106), with fake PCI
+  functions and a trace of routing, restoration and access failures.
+  Registered in `scripts/test-usb.ps1`. From the repository root on Linux:
+
+  ```
+  gcc -std=c89 -pedantic -Wall -Wextra -Isrc/include tests/host/test_rdcupsw.c src/common/rdcupsw.c -o test_rdcupsw && ./test_rdcupsw
+  ```
+
 - `test_isoslice.c`: the isochronous slice's pure part (`src/common/rdcuiso.c`; design record 0063, sections 4.1, 4.4 and 7, step 1), alone, with no host and no controller: the frame axis's rules (a counter's wrap, the first reading, idle answers and the move forward after them, the lap's guard by the clock with its tie and its bound, OHCI's 16-bit counter, the 32-bit wrap, a long run against a model of true time) and the placement of a transfer's packets (ASAP's continuation, restart and span; a start at a frame with its window, late packets, the span and an overlap; microframe positions; the refusals). Built and run with MSVC 6.0 and Open Watcom 2 by `scripts/test-usb.ps1`; with GCC, from the repository's root (`docs/testing/contract-isochronous.md`):
 
   ```

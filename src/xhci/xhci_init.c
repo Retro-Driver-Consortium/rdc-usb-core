@@ -5394,6 +5394,36 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
                               MP_STATUS_HW_ERROR);
     }
 
+    if (resources != NULL && !ext->InitBelowPassive) {
+        PXHCI_CORE core = XhciCoreFromExt(ext);
+        if (core->PswHook != NULL) {
+            value = ext->LegacyCapOffset != 0
+                        ? XhciRead32(ext, ext->LegacyCapOffset)
+                        : XHCI_USBLEGSUP_OS_OWNED;
+            if ((value & (XHCI_USBLEGSUP_OS_OWNED |
+                          XHCI_USBLEGSUP_BIOS_OWNED)) ==
+                XHCI_USBLEGSUP_OS_OWNED) {
+                core->PswOwed = 1;
+                core->PswSafe = 1;
+                core->PswStartStatus =
+                    core->PswHook(core->PswContext, XHCI_PSW_APPLY);
+                XhciLogNote(ext, "psw.apply", (ULONG)core->PswStartStatus);
+                if (core->PswStartStatus == RDCU_E_GONE) {
+                    core->PswOwed = 0;
+                    core->PswGone = 1;
+                }
+                if (core->PswStartStatus != RDCU_OK) {
+                    return xhciInitFailed(ext, XHCI_INIT_STEP_PSW,
+                                          (ULONG)core->PswStartStatus,
+                                          MP_STATUS_HW_ERROR);
+                }
+                core->PswSafe = 0;
+            } else {
+                XhciLogNote(ext, "psw.handoff.unproved", value);
+            }
+        }
+    }
+
     /* The stale high halves, between the halt and the reset (design record
      * 0069). It refuses nothing: a start that could not zero them goes on
      * as it did before. */

@@ -117,6 +117,7 @@
 #include "xhci_msg4ctl.h"
 
 #include "fakehost.h"
+#include "rdcupsw.h"
 #include "xadapt_life.h"
 #ifdef XHCI_ADAPT_SRC
 #include XHCI_ADAPT_SRC
@@ -6396,6 +6397,394 @@ static void testScratchpadDma(void)
     }
 }
 
+#define PSW_USB3 0xD8UL
+#define PSW_USB2 0xD0UL
+
+typedef struct _PSW_BINDING {
+    RDCU_HOST *Host;
+    RDCU_PSW_STATE State;
+    ULONG RestoreCalls;
+    ULONG RestoreAt;
+    ULONG ReapplyAt;
+    ULONG Writes;
+    RDCU_STATUS RestoreError;
+    ULONG GoneCalls;
+    ULONG ShortApply;
+} PSW_BINDING;
+
+static ULONG pswWord(RDCU_HOST *host, ULONG offset)
+{
+    ULONG word;
+    memcpy(&word, host->Pci + offset, sizeof(word));
+    return word;
+}
+
+static void pswSeed(RDCU_HOST *host, ULONG offset, ULONG word)
+{
+    memcpy(host->Pci + offset, &word, sizeof(word));
+}
+
+static RDCU_STATUS pswRead(void *context, RDCU_U32 offset, RDCU_U32 *value,
+                           RDCU_U32 *moved)
+{
+    PSW_BINDING *bind = context;
+    return RdcuSvcPciRead(bind->Host, offset, value, 4, moved);
+}
+
+static RDCU_STATUS pswWrite(void *context, RDCU_U32 offset, RDCU_U32 value,
+                            RDCU_U32 *moved)
+{
+    PSW_BINDING *bind = context;
+    ULONG width = bind->ShortApply && bind->Writes == 0 ? 2UL : 4UL;
+    bind->Writes++;
+    return RdcuSvcPciWrite(bind->Host, offset, &value,
+                           width, moved);
+}
+
+static RDCU_STATUS pswLifecycle(void *context, RDCU_U32 phase)
+{
+    PSW_BINDING *bind = context;
+    RDCU_PSW_IO io;
+
+    io.Context = bind;
+    io.Read = pswRead;
+    io.Write = pswWrite;
+    io.HaltedOrFenced = RDCU_FALSE;
+    if (phase == XHCI_PSW_APPLY) {
+        CHECK((LifeUsbSts & XHCI_USBSTS_HCH) != 0, "Apply sees a halted xHC");
+        return RdcuPswApply(&io, &bind->State, NULL);
+    }
+    if (phase == XHCI_PSW_REAPPLY) {
+        bind->ReapplyAt = ++LifeSeq;
+        return RdcuPswReapply(&io, &bind->State, NULL);
+    }
+    if (phase == XHCI_PSW_GONE) {
+        bind->GoneCalls++;
+        memset(&bind->State, 0, sizeof(bind->State));
+        return RDCU_E_GONE;
+    }
+    bind->RestoreCalls++;
+    bind->RestoreAt = ++LifeSeq;
+    CHECK((LifeUsbSts & XHCI_USBSTS_HCH) != 0, "Restore follows halt proof");
+    if (bind->RestoreError) {
+        return bind->RestoreError;
+    }
+    io.HaltedOrFenced = RDCU_TRUE;
+    return RdcuPswRestore(&io, &bind->State, NULL);
+}
+
+static void pswBind(RDCU_CTL *ctl, RDCU_HOST *host, PSW_BINDING *bind,
+                    ULONG usb3, ULONG usb2)
+{
+    PXHCI_CORE core = RdcuXhciCore(ctl);
+
+    memset(bind, 0, sizeof(*bind));
+    bind->Host = host;
+    core->PswHook = pswLifecycle;
+    core->PswContext = bind;
+    pswSeed(host, 0x00, 0x1E318086UL);
+    pswSeed(host, 0x08, RDCU_PCI_CLASS_XHCI << 8);
+    pswSeed(host, 0x2C, 0x12348086UL);
+    pswSeed(host, 0xDC, 0x0000000FUL);
+    pswSeed(host, 0xD4, 0x0000000FUL);
+    pswSeed(host, PSW_USB3, usb3);
+    pswSeed(host, PSW_USB2, usb2);
+}
+
+static void pswRelease(RDCU_CTL *ctl)
+{
+    RdcuCtlClose(ctl);
+    RdcuCtlRelease(ctl);
+}
+
+static ULONG PswEhciWrites;
+
+/* Context: fake PCI service, serialized work. */
+static void pswTraceEhci(RDCU_HOST *host, RDCU_U32 offset, RDCU_U32 length)
+{
+    (void)offset;
+    (void)length;
+    if (host == &HostB) {
+        PswEhciWrites++;
+    }
+}
+
+static void testPswLifecycle(void)
+{
+    RDCU_CTL *ctl;
+    RDCU_CTL *other;
+    RDCU_U32 outcome;
+    PSW_BINDING bind;
+    PSW_BINDING second;
+    ULONG writes;
+    int steps;
+
+    caseStart("private routing: restart, restore and BIOS hand-back");
+    LifeInitLegacy = LifeLegOffset;
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    pswSeed(&HostB, 0x08, RDCU_PCI_CLASS_EHCI << 8);
+    pswSeed(&HostB, PSW_USB3, 0xCAFEUL);
+    pswSeed(&HostB, PSW_USB2, 0xBABEUL);
+    PswEhciWrites = 0;
+    FhPciWriteHook = pswTraceEhci;
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK &&
+          pswWord(&HostA, PSW_USB3) == 0x1FUL &&
+          pswWord(&HostA, PSW_USB2) == 0x2FUL, "start applies both routes");
+    LifeUsbCmd = XHCI_USBCMD_RS;
+    CHECK(RdcuCtlHalt(ctl) && bind.RestoreCalls == 0 &&
+          pswWord(&HostA, PSW_USB3) == 0x1FUL,
+          "halt alone leaves the routing in place");
+    pswSeed(&HostA, PSW_USB3, 0x5FUL);
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) && bind.RestoreCalls == 1 &&
+          pswWord(&HostA, PSW_USB3) == 0x52UL &&
+          pswWord(&HostA, PSW_USB2) == 0x24UL,
+          "stop restores nonzero baseline and preserves fresh unrelated bits");
+    writes = bind.Writes;
+    steps = HostA.StepCount;
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) && bind.RestoreCalls == 1 &&
+          bind.Writes == writes && HostA.StepCount == steps && LifeStops == 1,
+          "stop twice restores and hands connectors back once");
+    pswRelease(ctl);
+    outcome = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_OK &&
+          bind.RestoreAt < LifeAtLegWrite, "restore precedes ownership hand-back");
+    CHECK(PswEhciWrites == 0 && pswWord(&HostB, PSW_USB3) == 0xCAFEUL &&
+          pswWord(&HostB, PSW_USB2) == 0xBABEUL, "EHCI function never written");
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: failure, close and release");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    HostA.StepAnswer[RDCU_STEP_BEFORE_RESET] = RDCU_E_REFUSED;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_REFUSED &&
+          bind.Writes == 0 && LifeInits == 0,
+          "host refusal before reset prevents routing");
+    pswRelease(ctl);
+    HostA.StepAnswer[RDCU_STEP_BEFORE_RESET] = RDCU_OK;
+    bind.ShortApply = 1;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_IO &&
+          LifeStops == 0 && pswWord(&HostA, PSW_USB3) == 0x12UL &&
+          pswWord(&HostA, PSW_USB2) == 0x24UL,
+          "Apply refusal rolls back and propagates its exact status");
+    pswRelease(ctl);
+
+    HostA.StepAnswer[RDCU_STEP_BEFORE_ENABLE] = RDCU_E_TIMEOUT;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_TIMEOUT &&
+          pswWord(&HostA, PSW_USB3) == 0x12UL &&
+          pswWord(&HostA, PSW_USB2) == 0x24UL,
+          "later start refusal rolls back both routes and preserves the error");
+    pswRelease(ctl);
+
+    bind.RestoreError = RDCU_E_IO;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_FAILED &&
+          RdcuXhciCore(ctl)->PswOwed, "failed rollback retains the obligation");
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_FAILED,
+          "an earlier obligation blocks a fresh start");
+    XhciCtlStartReset(RdcuXhciCore(ctl));
+    CHECK(RdcuXhciCore(ctl)->PswSafe && RdcuXhciCore(ctl)->PswOwed &&
+          RdcuXhciCore(ctl)->PswHook == pswLifecycle &&
+          RdcuXhciCore(ctl)->PswContext == &bind,
+          "start-value reset preserves binding, obligation and halt proof");
+    bind.RestoreError = RDCU_OK;
+    pswRelease(ctl);
+    CHECK(pswWord(&HostA, PSW_USB3) == 0x12UL &&
+          pswWord(&HostA, PSW_USB2) == 0x24UL,
+          "close and release retry a failed start without stop");
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: shutdown, release and no legacy capability");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+    LifeShutAttempted = 1;
+    CHECK(RdcuCtlShutdown(ctl) && bind.RestoreCalls == 1 &&
+          LifeQuirkShutdowns == 1 && !LifeQuirkPsw,
+          "helper shutdown restores and disallows the zero-both quirk");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) && bind.RestoreCalls == 1,
+          "stop after shutdown does not restore twice");
+    pswRelease(ctl);
+
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "fresh start");
+    bind.RestoreError = RDCU_E_IO;
+    (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    pswRelease(ctl);
+    outcome = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_FAILED &&
+          outcome == RDCU_BIOS_REFUSED,
+          "unresolved restore refuses hand-back without a legacy capability");
+    bind.RestoreError = RDCU_E_PARAM;
+    outcome = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_FAILED &&
+          outcome == RDCU_BIOS_REFUSED,
+          "BIOS hand-back answers FAILED for any other non-OK restore");
+    bind.RestoreError = RDCU_E_TIMEOUT;
+    outcome = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_FAILED &&
+          outcome == RDCU_BIOS_REFUSED,
+          "BIOS hand-back answers FAILED for a TIMEOUT restore");
+    bind.RestoreError = RDCU_E_BUSY;
+    outcome = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_FAILED &&
+          outcome == RDCU_BIOS_REFUSED,
+          "BIOS hand-back answers FAILED for a BUSY restore");
+    bind.RestoreError = RDCU_OK;
+    outcome = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_OK &&
+          outcome == RDCU_BIOS_NO_CAPABILITY &&
+          pswWord(&HostA, PSW_USB3) == 0x12UL, "BIOS entry retries restoration");
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: disappearance during BIOS hand-back");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+    bind.RestoreError = RDCU_E_IO;
+    (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    pswRelease(ctl);
+    bind.RestoreError = RDCU_E_GONE;
+    outcome = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_REFUSED &&
+          outcome == RDCU_BIOS_REFUSED,
+          "BIOS hand-back answers REFUSED for a GONE restore");
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: disappearance during restore");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    LifeInitLegacy = LifeLegOffset;
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+    HostA.PciFail = RDCU_E_GONE;
+    writes = bind.Writes;
+    (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_BUSY,
+          "mapped binding reports busy before gone");
+    pswRelease(ctl);
+    HostA.PciFail = RDCU_OK;
+    outcome = 0xFFFFFFFFUL;
+    CHECK(bind.Writes == writes && !bind.State.Pending &&
+          RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_REFUSED &&
+          outcome == RDCU_BIOS_REFUSED && LifeLegWrites == 0 &&
+          RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_GONE,
+          "proven loss prevents writes, firmware return and handle reuse");
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: resume and teardown");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+    CHECK(RdcuCtlSuspend(ctl) == RDCU_OK, "suspended");
+    pswSeed(&HostA, PSW_USB3, 0x50UL);
+    pswSeed(&HostA, PSW_USB2, 0x60UL);
+    CHECK(RdcuCtlResume(ctl) == RDCU_OK && bind.ReapplyAt < LifeAtResume &&
+          pswWord(&HostA, PSW_USB3) == 0x5FUL &&
+          pswWord(&HostA, PSW_USB2) == 0x6FUL, "route reapplied before resume");
+    CHECK(RdcuCtlSuspend(ctl) == RDCU_OK, "suspended again");
+    pswSeed(&HostA, 0xDC, 0x3UL);
+    CHECK(RdcuCtlResume(ctl) == RDCU_E_LOST && LifeResumes == 1 &&
+          bind.RestoreCalls == 1 && pswWord(&HostA, PSW_USB3) == 0x52UL &&
+          pswWord(&HostA, PSW_USB2) == 0x64UL,
+          "failed reapply stops and restores the original baseline");
+    pswRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: unproved resume teardown");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+    CHECK(RdcuCtlSuspend(ctl) == RDCU_OK, "suspended");
+    pswSeed(&HostA, 0xDC, 0x3UL);
+    LifeStopProven = 0;
+    LifeUsbSts = 0;
+    CHECK(RdcuCtlResume(ctl) == RDCU_E_FAILED && LifeResumes == 0 &&
+          bind.ReapplyAt == 0 && bind.RestoreCalls == 0 && LifeDmaNotStopped == 1,
+          "unproved stop retains DMA and does not restore routing");
+    steps = HostA.StepCount;
+    RdcuXhciCore(ctl)->Hc.BusMasterCleared = 1;
+    HostA.Pci[XHCI_PCI_COMMAND] = XHCI_PCI_COMMAND_BME;
+    CHECK(RdcuCtlResume(ctl) == RDCU_E_FAILED && bind.RestoreCalls == 0 &&
+          HostA.StepCount == steps && LifeResumes == 0,
+          "resume retry stays in teardown and rejects stale fence proof");
+    LifeStopProven = 1;
+    CHECK(RdcuCtlResume(ctl) == RDCU_E_LOST && bind.RestoreCalls == 1 &&
+          HostA.StepCount == steps && LifeResumes == 0,
+          "a later resume retry restores without reapplying or handing back twice");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) && HostA.StepCount == steps,
+          "host stop after failed resume is idempotent");
+    pswRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: shutdown on a gone binding");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+    ((PXHCI_ADAPT_CTL)(PVOID)ctl)->Gone = 1;
+    CHECK(RdcuCtlShutdown(ctl) && bind.GoneCalls == 1 &&
+          bind.RestoreCalls == 0 && LifeQuirkShutdowns == 0,
+          "shutdown reports the gone routing cleanup");
+    pswRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: skipped and absent binding");
+    ctl = create(&HostA);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    pswSeed(&HostA, 0x2C, 0x90A8104DUL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK &&
+          RdcuCtlSuspend(ctl) == RDCU_OK && RdcuCtlResume(ctl) == RDCU_OK,
+          "helper skip preserves ordinary operation");
+    (void)RdcuCtlShutdown(ctl);
+    CHECK(!LifeQuirkPsw && bind.Writes == 0, "a skipped helper owns shutdown");
+    (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    pswRelease(ctl);
+    RdcuXhciCore(ctl)->PswHook = NULL;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "unbound start");
+    (void)RdcuCtlShutdown(ctl);
+    CHECK(LifeQuirkPsw == 1 && bind.Writes == 0,
+          "no binding preserves the existing shutdown verdict");
+    (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    pswRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    caseStart("private routing: one baseline per controller");
+    ctl = create(&HostA);
+    other = create(&HostB);
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    pswBind(other, &HostB, &second, 0x38UL, 0x41UL);
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK &&
+          RdcuCtlStart(other, &LStart, &LStarted) == RDCU_OK,
+          "both controllers start with independent snapshots");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) && RdcuCtlStop(other, RDCU_FALSE) &&
+          pswWord(&HostA, PSW_USB3) == 0x12UL &&
+          pswWord(&HostA, PSW_USB2) == 0x24UL &&
+          pswWord(&HostB, PSW_USB3) == 0x38UL &&
+          pswWord(&HostB, PSW_USB2) == 0x41UL,
+          "two routed controllers restore their own baselines");
+    pswRelease(ctl);
+    pswRelease(other);
+    RdcuCtlDestroy(ctl);
+    RdcuCtlDestroy(other);
+    caseEnd();
+}
+
 int main(void)
 {
     testTickInput();
@@ -6435,6 +6824,7 @@ int main(void)
     testStageLife();
     testScratchpadDma();
     testLife();
+    testPswLifecycle();
     testLifeNames();
     testPower();
     testPowerNames();

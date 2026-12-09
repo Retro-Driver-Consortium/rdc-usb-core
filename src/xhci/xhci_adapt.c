@@ -1715,8 +1715,14 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
             return RDCU_E_PARAM;
         }
     }
-    if (obj->Started || obj->Mapped) {
+    if (obj->Started || (obj->Mapped && !core->PswOwed)) {
         return RDCU_E_BUSY;
+    }
+    if (core->PswGone) {
+        return RDCU_E_GONE;
+    }
+    if (core->PswOwed) {
+        return RDCU_E_FAILED;
     }
     /* Design record 0073, section 4: a firmware record given is taken
      * before anything that may fail, so that a start failing before its
@@ -1888,7 +1894,7 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
      * 3), unless USBLEGSUP now reads OS Owned clear, which only a take-over
      * that wrote nothing leaves. A read of all ones keeps it owed: the
      * hand-back then refuses on its own reads. An earlier debt is kept. */
-    if (ext->LegacyCapOffset != 0) {
+    if (!core->PswGone && ext->LegacyCapOffset != 0) {
         claim = XhciRead32(ext, ext->LegacyCapOffset);
         if (claim == 0xFFFFFFFFUL ||
             (claim & XHCI_USBLEGSUP_OS_OWNED) != 0) {
@@ -1995,6 +2001,7 @@ static RDCU_BOOL xhciAdaptCtlStop(RDCU_CTL *ctl, RDCU_BOOL gone)
 
     obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
     obj->StopWork = 1;
+    gone = gone || obj->Core->PswGone;
     xhciAdaptLock(obj, &w);
     if (gone) {
         xhciAdaptGoneLocked(obj);
@@ -3313,6 +3320,19 @@ static ULONG xhciAdaptResumePorts(PXHCI_ADAPT_CTL obj, ULONG restored)
     return pending;
 }
 
+/* Exclusive resume work, without a contract lock. The stop keeps or
+ * retires DMA and restores routing with the same proof as an unload. */
+static RDCU_STATUS xhciAdaptPswResumeFailed(PXHCI_ADAPT_CTL obj)
+{
+    RDCU_BOOL proven;
+
+    proven = xhciAdaptCtlStop((RDCU_CTL *)(PVOID)obj, obj->Gone);
+    if (proven) {
+        obj->Suspended = 0;
+    }
+    return proven ? RDCU_E_LOST : RDCU_E_FAILED;
+}
+
 /*
  * RdcuCtlResume's core part, the controller's half of the bus driver's D0
  * (its hcdD0Finish and hcdResume): the shutdown's latch cleared, the
@@ -3335,6 +3355,8 @@ static ULONG xhciAdaptResumePorts(PXHCI_ADAPT_CTL obj, ULONG restored)
  * Answers RDCU_E_BUSY for a controller not suspended, RDCU_E_GONE for one
  * told gone, nothing touched; else RDCU_OK, a resume that failed into the
  * core's recovery and a terminal not resumed included (question 1281).
+ * With a routing binding, a failed resume instead tears down and reports
+ * LOST for a proved stop or FAILED for an unproved stop (record 0106).
  * Context: work; no other work entry of the controller running. May wait.
  */
 static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
@@ -3346,14 +3368,18 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
     ULONG restores;
     ULONG reinits;
     ULONG failures;
+    RDCU_STATUS status;
 
     core = obj->Core;
     ext = &core->Hc;
     if (!obj->Suspended) {
         return RDCU_E_BUSY;
     }
-    if (obj->Gone) {
+    if (obj->Gone || core->PswGone) {
         return RDCU_E_GONE;
+    }
+    if (core->PswHook != NULL && (core->ShutLatched || core->PswStopSeen)) {
+        return xhciAdaptPswResumeFailed(obj);
     }
     if (!core->QuirkPowerOwned) core->QuirkPowerAllowed = 1;
     xhciAdaptLock(obj, &w);
@@ -3377,7 +3403,30 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
          * tries, which may take a latched controller to D0, are a feature
          * off here). */
         XhciLogNote(ext, "resume.terminal", terminal);
+        if (core->PswHook != NULL) {
+            return xhciAdaptPswResumeFailed(obj);
+        }
     } else {
+        if (core->PswOwed) {
+            /* A suspend can report success without stopping the xHC.
+             * Check the powered controller before changing its routing. */
+            if (!XhciTolHaltProven(XhciReadOp(ext, XHCI_OP_USBSTS))) {
+                XhciLogNote(ext, "psw.resume.unhalted", 1);
+                return xhciAdaptPswResumeFailed(obj);
+            }
+            status = core->PswHook(core->PswContext, XHCI_PSW_REAPPLY);
+            XhciLogNote(ext, "psw.reapply", (ULONG)status);
+            if (status == RDCU_E_GONE) {
+                core->PswOwed = 0;
+                core->PswGone = 1;
+                xhciAdaptLock(obj, &w);
+                xhciAdaptGoneLocked(obj);
+                xhciAdaptUnlock(obj, w);
+            }
+            if (status != RDCU_OK) {
+                return xhciAdaptPswResumeFailed(obj);
+            }
+        }
         restores = ext->Quirk.Restores;
         reinits = ext->ResumeReinits;
         xhciAdaptLock(obj, &w);
@@ -3389,6 +3438,9 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
         core->ResumePortReady = 0;
         if (XhciResumeController(ext) != MP_STATUS_SUCCESS) {
             core->ResumeInvalidating = 0;
+            if (core->PswHook != NULL) {
+                return xhciAdaptPswResumeFailed(obj);
+            }
             core->QuirkPowerAllowed = 0;
             xhciAdaptLock(obj, &w);
             core->ResumePhase = XHCI_RETRY_RESUME_FAILED;
@@ -3441,8 +3493,8 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
  * as the bus driver's latch does; a resume or a start clears it), then the
  * core's shutdown quirks with the host's verdict (HcdQuirkShutdownRun: the
  * routing given back to the EHCI on the Intel parts that list it, and the
- * reset after a proven halt where its setting asks), the port switchover
- * allowing them, since a host of the contract routes no port at its start.
+ * reset after a proven halt where its setting asks). A helper binding
+ * owns restoration in place of the separate routing quirk.
  * No suspend, no flush and no log flush: the contract's shutdown is not a
  * stop, and the host's RdcuCtlStop after it retires what is outstanding.
  * Returns RDCU_TRUE when a quirk was attempted. Context: work; no other
@@ -3450,14 +3502,36 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
  */
 static RDCU_BOOL xhciAdaptPowerShutdown(PXHCI_ADAPT_CTL obj)
 {
+    PXHCI_CORE core;
+    PXHCI_EXTENSION ext;
     XHCI_LOCK_WORD w;
+    ULONG already;
+    ULONG proven;
+    ULONG attempted;
 
+    core = obj->Core;
+    ext = &core->Hc;
     xhciAdaptLock(obj, &w);
-    obj->Core->ShutLatched = 1;
+    already = core->ShutLatched;
+    core->ShutLatched = 1;
     xhciAdaptUnlock(obj, w);
-    return HcdQuirkShutdownRun(obj->Core, 1)
-               ? RDCU_TRUE
-               : RDCU_FALSE;
+
+    attempted = 0;
+    if (core->PswOwed && !already) {
+        proven = core->PswSafe;
+        if (obj->Mapped && !obj->Gone && !proven) {
+            /* Quiesce can skip an already closed controller. Read a
+             * real halt or use its confirmed PCI bus-master fence. */
+            (VOID)XhciQuiesceController(ext);
+            proven = XhciCtlPswSafe(ext);
+        }
+        (VOID)XhciCtlPswEnd(core, proven, obj->Gone);
+        attempted = 1;
+    }
+    if (!core->PswGone) {
+        attempted |= HcdQuirkShutdownRun(core, core->PswHook == NULL);
+    }
+    return attempted ? RDCU_TRUE : RDCU_FALSE;
 }
 
 /* ---- The halt from the host's own thread (question 1283) --------------- */
@@ -3872,6 +3946,7 @@ static RDCU_STATUS xhciAdaptPowerBios(PXHCI_ADAPT_CTL obj, RDCU_U32 *outcome)
     ULONG wait;
     ULONG dw0;
     ULONG ctl;
+    RDCU_STATUS status;
 
     if (outcome == RDCU_NULL) {
         return RDCU_E_PARAM;
@@ -3885,8 +3960,19 @@ static RDCU_STATUS xhciAdaptPowerBios(PXHCI_ADAPT_CTL obj, RDCU_U32 *outcome)
     if (obj->Started || obj->Mapped) {
         return RDCU_E_BUSY;
     }
-    if (obj->Gone) {
+    if (obj->Gone || core->PswGone) {
         return RDCU_E_REFUSED;
+    }
+    if (core->PswOwed) {
+        status = XhciCtlPswEnd(core, core->PswSafe, 0);
+        if (status == RDCU_E_GONE) {
+            return RDCU_E_REFUSED;
+        }
+        if (status != RDCU_OK) {
+            /* Routing still owed: refused, nothing written to the
+             * semaphore; a later call retries the restore. */
+            return RDCU_E_FAILED;
+        }
     }
     /* Design record 0073, section 4: the firmware's debt taken with a
      * record but no start of this core's has decoded the controller, so

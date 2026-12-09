@@ -325,6 +325,11 @@ typedef struct _HCD_HOLD_TO {
 } HCD_HOLD_TO, *PHCD_HOLD_TO;
 /* Hub ports remembered as deferred for the first answer. */
 #define HCD_SETTLE_DEFER_HUB 16UL
+#define XHCI_PSW_APPLY    0UL
+#define XHCI_PSW_REAPPLY  1UL
+#define XHCI_PSW_RESTORE  2UL
+#define XHCI_PSW_GONE     3UL
+
 /*
  * The core's state for one controller. Host is the host's handle, opaque to
  * the core; the rest are the bus driver's fields under their names, each
@@ -332,6 +337,18 @@ typedef struct _HCD_HOLD_TO {
  */
 typedef struct _XHCI_CORE {
     PVOID Host;             /* the host's handle, opaque to the core     */
+    /* Record 0106. Set the binding before start and hold it through
+     * release and firmware return. All phases run in serialized work
+     * with no contract lock. RESTORE conveys a halt or fence proof.
+     * GONE retires the bound state without any PCI access. */
+    RDCU_STATUS (*PswHook)(void *context, RDCU_U32 phase);
+    void *PswContext;
+    RDCU_STATUS PswStartStatus;
+    ULONG PswOwed;         /* Apply entered and Restore has not ended it */
+    ULONG PswSafe;         /* stop proof retained for release/hand-back */
+    ULONG PswGone;         /* this binding proved its PCI instance gone */
+    ULONG PswStopSeen;     /* routing-owned stop has notified the host */
+    ULONG PswStopProven;   /* successful stop, retained for repeat calls */
     ULONG BotTag;           /* work sequence; survives start-value reset */
     ULONG BotSleepGen;               /* each accepted system suspend */
     ULONG BotSleepMask;     /* portable sleep class; controller lock */

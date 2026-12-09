@@ -885,6 +885,53 @@ static VOID xhciCtlTimersShut(PXHCI_CORE hc, ULONG mask)
     }
 }
 
+/* Exclusive lifecycle work, no contract lock held, with a mapped and
+ * owned function. The fence latch can also mean bus master is owed back
+ * after a start that tried to enable it but could not verify the write. */
+ULONG XhciCtlPswSafe(PXHCI_EXTENSION ext)
+{
+    USHORT command;
+    RDCU_U32 moved;
+
+    if (XhciTolHaltProven(XhciReadOp(ext, XHCI_OP_USBSTS))) {
+        return 1;
+    }
+    command = 0xFFFFU;
+    moved = 0;
+    return ext->BusMasterCleared &&
+           RdcuSvcPciRead((RDCU_HOST *)XhciCoreFromExt(ext)->Host,
+                          XHCI_PCI_COMMAND, &command, sizeof(command),
+                          &moved) == RDCU_OK &&
+           moved == sizeof(command) && command != 0xFFFFU &&
+           !(command & XHCI_PCI_COMMAND_BME);
+}
+
+/* Exclusive lifecycle work, no contract lock held. */
+RDCU_STATUS XhciCtlPswEnd(PXHCI_CORE hc, ULONG proven, ULONG gone)
+{
+    RDCU_STATUS status;
+
+    if (!hc->PswOwed) {
+        return RDCU_OK;
+    }
+    hc->PswSafe = proven;
+    if (gone) {
+        (VOID)hc->PswHook(hc->PswContext, XHCI_PSW_GONE);
+        status = RDCU_E_GONE;
+    } else if (proven) {
+        status = hc->PswHook(hc->PswContext, XHCI_PSW_RESTORE);
+    } else {
+        status = RDCU_E_FAILED;
+    }
+    if (status == RDCU_OK || status == RDCU_E_GONE) {
+        hc->PswOwed = 0;
+        hc->PswGone = status == RDCU_E_GONE;
+    }
+    XhciLogNote(&hc->Hc, "psw.restore", (ULONG)status);
+    return status;
+}
+
+/* Exclusive lifecycle work, no contract lock held. */
 ULONG XhciCtlStop(PXHCI_CORE hc, ULONG gone)
 {
     PXHCI_EXTENSION ext;
@@ -892,6 +939,10 @@ ULONG XhciCtlStop(PXHCI_CORE hc, ULONG gone)
     ULONG parked;
 
     ext = &hc->Hc;
+    if (hc->PswStopProven && !gone) {
+        (VOID)XhciCtlPswEnd(hc, hc->PswSafe, 0);
+        return 1;
+    }
 
     /* Step 1. Staging hands out nothing from here; the timers that touch
      * the controller go before the poller and the halt, so none of their
@@ -963,10 +1014,35 @@ ULONG XhciCtlStop(PXHCI_CORE hc, ULONG gone)
         XhciLogNote(ext, "stop.fenced", hc->StopFenced);
     }
 
+    if (hc->PswHook != NULL) {
+        ULONG safe;
+
+        safe = hc->PswSafe;
+        if (!gone && (hc->PswOwed || hc->PswStopSeen) &&
+            HcdCtlWindowsMapped(xhciCtlHost(hc)) && ext->ResourceBase != 0) {
+            /* A stopped or suspended controller can take the
+             * no-running-flags shortcut without a fresh halt proof. */
+            safe = XhciCtlPswSafe(ext);
+            if (proven && !safe) {
+                proven = 0;
+                XhciFailClosedDma(ext);
+            }
+        } else if (!gone && (hc->PswOwed || hc->PswStopSeen) && !safe &&
+                   proven) {
+            HcdSvcDmaNotStopped(ext);
+            proven = 0;
+        }
+        (VOID)XhciCtlPswEnd(hc, safe, gone);
+        hc->PswStopProven = proven;
+    }
+
     /* Step 3. The host marks its lifetime not started inside its gate,
      * hands the connectors back once the controller has halted, and lets
      * its gate go before the devices go; its answer is ignored. */
-    (VOID)RdcuSvcCtlStep((RDCU_HOST *)hc->Host, RDCU_STEP_HALTED);
+    if (!hc->PswStopSeen) {
+        (VOID)RdcuSvcCtlStep((RDCU_HOST *)hc->Host, RDCU_STEP_HALTED);
+        hc->PswStopSeen = hc->PswHook != NULL;
+    }
 
     /*
      * Step 4. The devices go once the controller has halted, not before: a
@@ -1021,6 +1097,7 @@ VOID XhciCtlClose(PXHCI_CORE hc)
 /* Context: work, no contract lock held. The host has drained its maps. */
 VOID XhciCtlRelease(PXHCI_CORE hc)
 {
+    (VOID)XhciCtlPswEnd(hc, hc->PswSafe, hc->Hc.RemovedLatch);
     if (hc->CtlAdmitted) {
         /* The completions still queued, from this work context outside
          * every lock; then the kept transfers still queued told and the
@@ -1078,6 +1155,11 @@ VOID XhciCtlStartReset(PXHCI_CORE hc)
     hc->CtlAdmitted = 0;
     hc->CtlClosed = 0;
     hc->StopFenced = 0;
+    hc->PswStartStatus = RDCU_OK;
+    if (!hc->PswOwed) {
+        hc->PswStopSeen = hc->PswStopProven = 0;
+        hc->PswSafe = 0;
+    }
 }
 
 /* A failed start's part inside the entry (record 0039, section 3.5): from
@@ -1090,10 +1172,23 @@ static RDCU_STATUS xhciCtlStartFail(PXHCI_CORE hc, ULONG reset,
                                     RDCU_STATUS status)
 {
     PXHCI_EXTENSION ext;
+    ULONG proven;
+    RDCU_STATUS restored;
 
     ext = &hc->Hc;
-    if (reset && !XhciStopController(ext)) {
-        XhciFailClosedDma(ext);
+    proven = hc->PswSafe;
+    if (reset) {
+        proven = XhciStopController(ext);
+        if (proven && hc->PswOwed && !ext->RemovedLatch) {
+            proven = XhciCtlPswSafe(ext);
+        }
+        if (!proven) {
+            XhciFailClosedDma(ext);
+        }
+    }
+    restored = XhciCtlPswEnd(hc, proven, ext->RemovedLatch);
+    if (hc->PswStartStatus == RDCU_OK && restored != RDCU_OK) {
+        status = restored == RDCU_E_GONE ? RDCU_E_GONE : RDCU_E_FAILED;
     }
     HcdPollClose(hc);
     xhciCtlTimersShut(hc, XHCI_TIMERS_CONTROLLER);
@@ -1115,6 +1210,12 @@ RDCU_STATUS XhciCtlStart(PXHCI_CORE hc, PUSBPORT_RESOURCES res)
     RDCU_STATUS status;
 
     ext = &hc->Hc;
+    if (hc->PswGone) {
+        return RDCU_E_GONE;
+    }
+    if (hc->PswOwed) {
+        return RDCU_E_FAILED;
+    }
     /* The poller beside the timers: served under a polled delivery,
      * watching under a line in its automatic mode, closed otherwise. */
     HcdCtlPollOpen(hc);
@@ -1135,7 +1236,9 @@ RDCU_STATUS XhciCtlStart(PXHCI_CORE hc, PUSBPORT_RESOURCES res)
     if (mp != MP_STATUS_SUCCESS) {
         XhciLogNote(ext, "start.refused.step", ext->InitStep);
         XhciLogNote(ext, "start.refused.status", ext->InitStatus);
-        return xhciCtlStartFail(hc, 1, RDCU_E_FAILED);
+        return xhciCtlStartFail(hc, hc->PswStartStatus == RDCU_OK,
+                               hc->PswStartStatus == RDCU_OK
+                                   ? RDCU_E_FAILED : hc->PswStartStatus);
     }
     /* The tolerance, firmware, quirk and stream values, the lists matched
      * against the identity just read, and the ASMedia write before

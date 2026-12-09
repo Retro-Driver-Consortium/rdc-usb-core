@@ -231,6 +231,23 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     }
     ext->HcInfoStatus = XHCI_HC_OK;
     ext->HcInfo.OperationalOffset = LifeOpOffset;
+    if (XhciCoreFromExt(ext)->PswHook != NULL &&
+        (LifeInitLegacy == 0 || !LifeInitNoClaim)) {
+        PXHCI_CORE hc = XhciCoreFromExt(ext);
+        LifeUsbSts = XHCI_USBSTS_HCH;
+        hc->PswOwed = 1;
+        hc->PswSafe = 1;
+        hc->PswStartStatus = hc->PswHook(hc->PswContext, XHCI_PSW_APPLY);
+        if (hc->PswStartStatus == RDCU_E_GONE) {
+            hc->PswOwed = 0;
+            hc->PswGone = 1;
+        }
+        if (hc->PswStartStatus != RDCU_OK) {
+            return MP_STATUS_HW_ERROR;
+        }
+        hc->PswSafe = 0;
+        LifeUsbSts = 0;
+    }
     ext->Flags |= XHCI_EXT_FLAG_INITIALIZED;
     ext->EventRing.Base = (PVOID)resources->StartVA;
     return MP_STATUS_SUCCESS;
@@ -256,7 +273,17 @@ ULONG XhciStopController(PXHCI_EXTENSION ext)
     LifeStops++;
     /* Whether the removed latch was already set (design record 0070). */
     LifeStopRemoved = ext->RemovedLatch;
+    if (XhciCoreFromExt(ext)->PswOwed && LifeStopProven) {
+        LifeUsbSts = XHCI_USBSTS_HCH;
+        LifeUsbCmd = 0;
+    }
     return LifeStopProven;
+}
+
+/* Context: serialized shutdown work. */
+ULONG XhciQuiesceController(PXHCI_EXTENSION ext)
+{
+    return XhciStopController(ext);
 }
 
 /* The DMA retention as the core makes it (xhci_staging.c): the pin, then
@@ -862,6 +889,9 @@ VOID XhciSuspendController(PXHCI_EXTENSION ext)
     lifeIn(FH_CTX_WORK);
     LifeSuspends++;
     LifeAtSuspend = ++LifeSeq;
+    if (XhciCoreFromExt(ext)->PswOwed) {
+        LifeUsbSts = XHCI_USBSTS_HCH;
+    }
     ext->Flags |= XHCI_EXT_FLAG_SUSPENDED;
 }
 

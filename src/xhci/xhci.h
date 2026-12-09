@@ -3665,6 +3665,7 @@ ULONG XhciEventRingErdpValue(const XHCI_EVENT_RING *ring, ULONG ehb);
 #define XHCI_INIT_STEP_ROOT_HUB     20
 #define XHCI_INIT_STEP_NOOP         21  /* the No Op command self-test       */
 #define XHCI_INIT_STEP_DONE         22
+#define XHCI_INIT_STEP_PSW          23  /* private routing Apply refused */
 
 /*
  * Not a step of the sequence, and deliberately far outside its range: a

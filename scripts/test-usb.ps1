@@ -191,7 +191,7 @@ $Tests["test_xhci_adapt"] = @("tests\host\test_xhci_adapt.c", "tests\host\fakeho
     "src\xhci\xhci_msg4ctl.c", "src\xhci\xhci_msg4.c",
     "src\xhci\xhci_pipe.c", "src\xhci\xhci_xpipe.c", "src\xhci\xhci_pages.c", "src\xhci\xhci_tol.c",
     "src\xhci\xhci_timers.c", "src\xhci\xhci_poll.c", "src\common\rdcukept.c", "tests\host\xadapt_rest.c",
-    "tests\host\xadapt_life.c", "src\xhci\xhci_retryburst.c", "src\xhci\xhci_retry.c",
+    "tests\host\xadapt_life.c", "src\common\rdcupsw.c", "src\xhci\xhci_retryburst.c", "src\xhci\xhci_retry.c",
     "src\xhci\xhci_stagecontract.c", "src\xhci\xhci_suspctl.c")
 # The state record 0050's pair 1 moves into the xHCI core's own state:
 # the test includes src\xhci\xhci_core.c, with the hubs' records, the
@@ -323,6 +323,7 @@ $Tests["test_front"] = @("tests\host\test_front.c", "src\common\rdcufront.c")
 $Tests["test_hcwin"] = @("tests\host\test_hcwin.c", "src\common\rdcuhcwin.c")
 $Tests["test_clock"] = @("tests\host\test_clock.c", "src\common\rdcuclock.c")
 $Tests["test_isoslice"] = @("tests\host\test_isoslice.c", "src\common\rdcuiso.c")
+$Tests["test_rdcupsw"] = @("tests\host\test_rdcupsw.c", "src\common\rdcupsw.c")
 # The OHCI core on the contract with a model of its list processing and
 # root hub (design record 0056, step 5c's rest): it includes
 # src\ohci\hcohci.c, its table reached through the front over the shared

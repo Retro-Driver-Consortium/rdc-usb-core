@@ -650,6 +650,18 @@ RDCU_U32 RdcuSvcAtomicXchg(volatile RDCU_U32 *p, RDCU_U32 value)
     return old;
 }
 
+/* No live PCI function in this controller orchestration suite. */
+RDCU_STATUS RdcuSvcPciRead(RDCU_HOST *host, RDCU_U32 offset, void *value,
+                           RDCU_U32 bytes, RDCU_U32 *moved)
+{
+    (void)host;
+    (void)offset;
+    (void)value;
+    (void)bytes;
+    *moved = 0;
+    return RDCU_E_IO;
+}
+
 RDCU_STATUS RdcuSvcBusMasterOff(RDCU_HOST *host)
 {
     (void)host;

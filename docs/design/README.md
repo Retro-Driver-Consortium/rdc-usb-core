@@ -119,3 +119,4 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0101](0101-xdomain-local-generation-monotonic.md) | Keep XDomain local property generations increasing | Agreed under the overnight rule |
 | [0102](0102-xhci-usb2-reconnect-loop-guard.md) | Hold a USB 2 root port whose device reconnects in a loop | Directed by the maintainers for 0.1.3.0; implemented |
 | [0103](0103-bounded-waits-frozen-clock.md) | Bound synchronous xHCI waits when the sampled host clock stops | Agreed under the maintainers' standing decision. Windows host pairing in record 0235 |
+| [0106](0106-intel-port-switchover-helper.md) | Intel EHCI-to-xHCI routing helper, per-instance restoration and private initialization seam | Agreed under the maintainers' standing decision |
