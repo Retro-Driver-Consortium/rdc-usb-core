@@ -20,6 +20,8 @@
  *     record 0071);
  *   - the isochronous packets' exact statuses (RDCU_XHCI_XFER,
  *     RDCU_XFER_XHCI_USBD; question 1362);
+ *   - the optional port-switch binding (RdcuXhciPswBind,
+ *     RDCU_XHCI_PSW_*), from minor 39 (design record 0107);
  *   - the reach of a host with features of its own beyond the contract
  *     (rdc-usb-windows's rdcuxhci.sys: mode 4's watchdog, selective
  *     suspend, the Bulk-Only machine, the door, the retry's burst, staging
@@ -226,6 +228,28 @@ RDCU_STATUS RdcuSvcXhciCfgPrepare(RDCU_HOST *host, RDCU_XHCI_CFG_OP *op,
    source held live by the caller. The copy lives through FINISH. */
 RDCU_STATUS RdcuXhciCfgCopyComposite(RDCU_DEV *dev, RDCU_XHCI_CFG_PREP *prep,
                                       const RDCU_U8 *bytes, RDCU_U32 length);
+
+/* ---- Port-switch lifecycle (record 0107) --------------------------- */
+
+#define RDCU_XHCI_PSW_APPLY    0UL
+#define RDCU_XHCI_PSW_REAPPLY  1UL
+#define RDCU_XHCI_PSW_RESTORE  2UL
+#define RDCU_XHCI_PSW_GONE     3UL
+
+/* Bind before start, or after stop/release and any owed BIOS hand-back.
+   Context: serialized work, no contract lock held. The hook also runs in
+   that context. APPLY follows takeover and halt, REAPPLY precedes resume,
+   RESTORE supplies halt or fence proof, and GONE retires state without PCI
+   access. A hook returning RDCU_E_GONE has already retired its state.
+   Keep hook and context valid until a successful unbind or RdcuCtlDestroy,
+   through release and any hand-back retry.
+   A null hook clears both. PARAM: null or non-xHCI ctl. Checked in order:
+   BUSY running; FAILED restoration owed or unsafe stop retained; BUSY
+   mapped or awaiting release; REFUSED gone or firmware hand-back owed.
+   Refusal keeps both values. */
+RDCU_STATUS RdcuXhciPswBind(RDCU_CTL *ctl,
+                           RDCU_STATUS (*hook)(void *context, RDCU_U32 phase),
+                           void *context);
 
 /* ---- The handles' records ------------------------------------------ */
 

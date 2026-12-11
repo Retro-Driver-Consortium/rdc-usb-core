@@ -1590,10 +1590,13 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut)
  *
  * The flag decides only whether this driver is allowed to *fix* it, which is
  * the write half below. PCI configuration is usbport's and the bus driver's to
- * manage; the one exception this driver has claimed is undoing its own act.
- * A BME that is clear for somebody else's reason is therefore a refusal, not a
- * repair - and a loud one, because that state is worth a diagnostic rather than
- * a controller that silently never delivers an event.
+ * manage; this driver claims two exceptions. One is undoing its own act. The
+ * other is a host of the contract that owns PCI configuration itself and
+ * grants this start the set (RDCU_CAP_XHCI_RESTORE_BME, record 0108; the
+ * adapter marks it). A BME that is clear for somebody else's reason without
+ * that grant is therefore a refusal, not a repair - and a loud one, because
+ * that state is worth a diagnostic rather than a controller that silently
+ * never delivers an event.
  *
  * **A config read that fails refuses too, and this is where the analogy with the
  * INTx gate breaks.** That gate treats an unreadable Interrupt Pin as a service
@@ -1639,7 +1642,8 @@ static ULONG xhciCheckBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
         return 1;
     }
     if (ext->BusMasterCleared) {
-        /* Ours to put back, at XHCI_INIT_STEP_BUS_MASTER_RESTORE. */
+        /* Ours to put back, or granted, at
+         * XHCI_INIT_STEP_BUS_MASTER_RESTORE. */
         return 1;
     }
 
@@ -1650,8 +1654,9 @@ static ULONG xhciCheckBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
 }
 
 /*
- * Put back the Bus Master Enable this driver's own quiesce took away, and
- * **prove it is back**.
+ * Put back the Bus Master Enable this driver's own quiesce took away, or set
+ * the one a host of the contract granted (record 0108), and **prove it is
+ * back**.
  *
  * If that path fell back to clearing BME, the bit is still clear now: PCI sets
  * it when the bus driver starts the device, and a stop/start pair is not a PnP
@@ -1683,8 +1688,9 @@ static ULONG xhciRestoreBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
      * back, so the sequence refuses rather than running a controller that
      * cannot reach memory. Unreachable from the in-place recovery as things
      * stand - only a stop or a suspend clears BME, and neither of those leaves a
-     * controller for the recovery to find - which is exactly why it is a refusal
-     * and not a fallback.
+     * controller for the recovery to find; a host's grant marks a start, and
+     * only a start that ran, its mark cleared here, is recovered - which is
+     * exactly why it is a refusal and not a fallback.
      */
     if (ext->InitBelowPassive) {
         XHCI_DBG_TEXT("bus master: cleared by this driver and this sequence is "
@@ -2807,8 +2813,8 @@ static ULONG xhciZeroFence(PXHCI_EXTENSION ext)
  * access at that address as the low half is written, halted or not, and a
  * firmware's high half may name memory that is now the system's. With Bus
  * Master Enable clear nothing it makes reaches memory; the bit is put back
- * by XHCI_INIT_STEP_BUS_MASTER_RESTORE, after the reset and the programming,
- * as after a quiesce that cleared it (`BusMasterCleared`). When the fence
+ * by XHCI_INIT_STEP_BUS_MASTER_RESTORE, after the reset and before the event
+ * ring is programmed (record 0108), as after a quiesce that cleared it (`BusMasterCleared`). When the fence
  * is not proven nothing is written, the start going on as it did before
  * this record. USBCMD is written with every control off first, so that a
  * Host System Error the access may raise asserts nothing; HCRST clears it.
@@ -5644,19 +5650,20 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
                               MP_STATUS_NO_RESOURCES);
     }
 
-    /* Step 10. */
-    ext->InitStep = XHCI_INIT_STEP_EVENT_RING;
-    status = xhciProgramEventRing(ext);
-    if (status != XHCI_RING_OK) {
-        return xhciInitFailed(ext, XHCI_INIT_STEP_EVENT_RING, status,
-                              MP_STATUS_NO_RESOURCES);
-    }
-
     /*
      * A no-op unless a previous quiesce had to clear Bus Master Enable to prove
-     * the controller had stopped - the *gate* on bus mastering is step 3, in the
-     * preflight, and it has already run on every path that reaches here. This
-     * step is only the write, which is why it cannot be up there with it.
+     * the controller had stopped, or the host granted the set (record 0108) -
+     * the *gate* on bus mastering is step 3, in the preflight, and it has
+     * already run on every path that reaches here. This step is only the
+     * write, which is why it cannot be up there with it.
+     *
+     * After the reset, while the controller is halted, and **before step 10**
+     * (record 0108): writing ERSTBA starts the Event Ring's state machine and
+     * the controller fetches the segment table then (4.9.4, 5.5.2.3.2), so a
+     * fetch made with the bit clear is a Host Controller Error before Run/Stop
+     * is ever written (a reading on QEMU's xHCI: HCE, USBSTS 1000h). Nothing
+     * written before here makes the controller reach memory: DCBAAP and CRCR
+     * are only followed once it runs.
      *
      * Before the INITIALIZED transition below, so that a refusal here leaves
      * nothing published: a controller that never ran must not be admitted to
@@ -5666,6 +5673,14 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     if (!xhciRestoreBusMaster(ext, &value)) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_BUS_MASTER_RESTORE, value,
                               MP_STATUS_HW_ERROR);
+    }
+
+    /* Step 10. */
+    ext->InitStep = XHCI_INIT_STEP_EVENT_RING;
+    status = xhciProgramEventRing(ext);
+    if (status != XHCI_RING_OK) {
+        return xhciInitFailed(ext, XHCI_INIT_STEP_EVENT_RING, status,
+                              MP_STATUS_NO_RESOURCES);
     }
 
     /*

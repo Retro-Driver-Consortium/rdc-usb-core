@@ -887,7 +887,9 @@ static VOID xhciCtlTimersShut(PXHCI_CORE hc, ULONG mask)
 
 /* Exclusive lifecycle work, no contract lock held, with a mapped and
  * owned function. The fence latch can also mean bus master is owed back
- * after a start that tried to enable it but could not verify the write. */
+ * after a start that tried to enable it but could not verify the write, or
+ * granted by the host to a start that failed before its restore step
+ * (record 0108); the proof is the bit read clear either way. */
 ULONG XhciCtlPswSafe(PXHCI_EXTENSION ext)
 {
     USHORT command;

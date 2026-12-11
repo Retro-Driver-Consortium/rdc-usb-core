@@ -44,6 +44,9 @@ BOOLEAN LifeIsrClaim;
 MPSTATUS LifeInitAnswer;
 /* Record 0075: observed inside the controller start, before it succeeds. */
 ULONG LifeRootAtInit;
+/* Record 0108: the Bus Master Enable mark the start leaves for the
+ * controller's initialization. */
+ULONG LifeBmeAtInit;
 ULONG LifeStopProven;
 ULONG LifeRingPending;
 ULONG LifeDrainPortEvent;
@@ -105,6 +108,7 @@ void LifeReset(void)
     LifeIsrClaim = FALSE;
     LifeInitAnswer = MP_STATUS_SUCCESS;
     LifeRootAtInit = 0;
+    LifeBmeAtInit = 0xFFFFFFFFUL;
     LifeStopProven = 1;
     LifeRingPending = 0;
     LifeDrainPortEvent = 0;
@@ -215,6 +219,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     lifeIn(FH_CTX_WORK);
     LifeInits++;
     LifeRootAtInit = XhciCoreFromExt(ext)->RootHubStarted;
+    LifeBmeAtInit = ext->BusMasterCleared;
     LifeInitRes = *resources;
     /* The take-over's record of the capability it found (xhci_init.c,
      * xhciBiosHandoff, before any failure after it): step 3's second

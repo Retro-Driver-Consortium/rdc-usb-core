@@ -24,7 +24,15 @@
  *   mastering off before it and put back after the reset by the restore
  *   step, the start reaching Run/Stop; and a start refused at the layout,
  *   the restore left owed with bus mastering off; and a restore whose
- *   read-back answers all ones, refused there with the restore owed.
+ *   read-back answers all ones, refused there with the restore owed;
+ * - the host's grant of the set (design record 0108; the adapter's mark of
+ *   RDCU_CAP_XHCI_RESTORE_BME): a start that finds Bus Master Enable clear
+ *   sets it once, after the reset, before ERSTBA is written and before
+ *   the run step, and reads it back; one already set is not written; without the
+ *   grant the start refuses at the gate with nothing written; a Command
+ *   register that answers all ones refuses there too; a write that does not
+ *   take refuses at the restore step with no ERSTBA written after the
+ *   reset.
  *
  * xhci_init.c is compiled into this program unchanged, by #include, as
  * tests/xhci98/test_cmd.c compiles it, with the same files linked; its
@@ -108,7 +116,7 @@ static ULONG bar[BAR_WORDS];
 static ULONG barReads;
 static ULONG barAllOnesAt;      /* an offset that reads all ones, or 0 */
 
-#define WLOG_MAX 64
+#define WLOG_MAX 256
 static ULONG wlogOff[WLOG_MAX];
 static ULONG wlogVal[WLOG_MAX];
 static ULONG wlogCount;
@@ -130,6 +138,10 @@ static ULONG resetHadHigh;      /* DCBAAP's high half when HCRST was written */
 static ULONG waits;
 static ULONG delayMs;
 static ULONG delayAt;           /* wlogCount at the last wait */
+static ULONG wholeNoStale;      /* the whole start: no high half left */
+static USHORT wholeCommand;     /* the whole start: Command, when not 0 */
+static ULONG wholeGrant;        /* the whole start: the host's grant */
+static ULONG wholeStuck;        /* the whole start: pciStuck */
 
 static ULONG capRead(ULONG off)
 {
@@ -773,10 +785,18 @@ static ULONG startWholeLayout(ULONG withBuffer)
     gExt.ResourceBase = 0x1000UL;
     gExt.EventDelivery = XHCI_POLL_DELIVERY_POLL;
     pciAllOnes = wholeAllOnes;
+    pciStuck = wholeStuck;
     bar[(OPS + 0x04UL) / 4] = 0x00000001UL;     /* HCHalted */
     bar[(OPS + 0x08UL) / 4] = 0x00000001UL;     /* PAGESIZE 4 KB */
     bar[R_USBCMD / 4] = 0x80000000UL;
-    bar[(R_DCBAAP + 4UL) / 4] = 0x00000001UL;
+    if (!wholeNoStale) {
+        bar[(R_DCBAAP + 4UL) / 4] = 0x00000001UL;
+    }
+    if (wholeCommand != 0) {
+        pciCommand = wholeCommand;
+    }
+    /* What RdcuCtlStart leaves for a host stating the grant. */
+    gExt.BusMasterCleared = wholeGrant;
     /* Supported Protocol capabilities at 0xC00 (xECP 0x300 dwords):
      * USB 3.0 on ports 1-2, USB 2.0 on ports 3-4 (xHCI 1.2, 7.2). */
     bar[0xC00 / 4] = 0x03000402UL;              /* 3.0, next 4 dwords on */
@@ -860,6 +880,115 @@ static void test_whole_start(void)
     }
 }
 
+/* The index in the write log of the first write to `off` after `after`,
+ * or WLOG_MAX. */
+static ULONG writeAfter(ULONG off, ULONG after)
+{
+    ULONG i;
+
+    for (i = after + 1UL; i < wlogCount && i < WLOG_MAX; i++) {
+        if (wlogOff[i] == off) {
+            return i;
+        }
+    }
+    return WLOG_MAX;
+}
+
+/* The index of the HCRST write, or WLOG_MAX. */
+static ULONG resetWrite(void)
+{
+    ULONG i;
+
+    for (i = 0; i < wlogCount && i < WLOG_MAX; i++) {
+        if (wlogOff[i] == R_USBCMD && (wlogVal[i] & 0x2UL) != 0) {
+            return i;
+        }
+    }
+    return WLOG_MAX;
+}
+
+/* The index of the first USBCMD write with Run/Stop set, or WLOG_MAX. */
+static ULONG runWrite(void)
+{
+    ULONG i;
+
+    for (i = 0; i < wlogCount && i < WLOG_MAX; i++) {
+        if (wlogOff[i] == R_USBCMD && (wlogVal[i] & 0x1UL) != 0) {
+            return i;
+        }
+    }
+    return WLOG_MAX;
+}
+
+static void test_bme_grant(void)
+{
+    ULONG resetAt;
+    ULONG erstAt;
+
+    /* Granted, found clear: set once after the reset and before ERSTBA, and
+     * read back. The run step comes after (the step reached); the model
+     * never shows HCHalted at it, so Run/Stop itself is not written. */
+    wholeNoStale = 1;
+    wholeCommand = 0x0002U;
+    wholeGrant = 1;
+    startWhole();
+    CHECK(gExt.InitStep >= XHCI_INIT_STEP_RUN, "granted: the start reached Run/Stop");
+    CHECK(wlogCount <= WLOG_MAX, "granted: every write logged");
+    resetAt = resetWrite();
+    erstAt = resetAt == WLOG_MAX ? WLOG_MAX : writeAfter(R_ERSTBA, resetAt);
+    CHECK(resetAt != WLOG_MAX, "granted: HCRST written");
+    CHECK(erstAt != WLOG_MAX, "granted: ERSTBA programmed after the reset");
+    CHECK_EQ(pciLogCount, 1, "granted: Command written once");
+    CHECK_EQ(pciLogVal[0], 0x0006U, "granted: Bus Master Enable set, Memory Space kept");
+    CHECK(pciLogAt[0] > resetAt, "granted: bus mastering set after the reset");
+    CHECK(pciLogAt[0] <= erstAt, "granted: bus mastering set before ERSTBA");
+    CHECK((pciCommand & BME) != 0, "granted: bus mastering on");
+    CHECK_EQ(gExt.BusMasterCleared, 0, "granted: nothing owed after the read-back");
+
+    /* Granted, found set: nothing to write. */
+    wholeCommand = 0x0006U;
+    startWhole();
+    CHECK(gExt.InitStep >= XHCI_INIT_STEP_RUN, "granted, already set: reached Run/Stop");
+    CHECK_EQ(pciWrites, 0, "granted, already set: Command not written");
+    CHECK_EQ(gExt.BusMasterCleared, 0, "granted, already set: nothing owed");
+
+    /* No grant, found clear: refused at the gate, nothing written. */
+    wholeCommand = 0x0002U;
+    wholeGrant = 0;
+    startWhole();
+    CHECK_EQ(gExt.InitStep, XHCI_INIT_STEP_BUS_MASTER, "no grant: refused at the gate");
+    CHECK_EQ(gExt.InitStatus, 0x0002UL, "no grant: the Command read recorded");
+    CHECK_EQ(wlogCount, 0, "no grant: no register written");
+    CHECK_EQ(pciWrites, 0, "no grant: Command not written");
+
+    /* Granted, Command answering all ones: refused at the gate. */
+    wholeGrant = 1;
+    wholeAllOnes = 1;
+    startWhole();
+    wholeAllOnes = 0;
+    CHECK_EQ(gExt.InitStep, XHCI_INIT_STEP_BUS_MASTER, "granted, all ones: refused at the gate");
+    CHECK_EQ(wlogCount, 0, "granted, all ones: no register written");
+    CHECK_EQ(pciWrites, 0, "granted, all ones: Command not written");
+
+    /* Granted, the write does not take: refused at the restore step,
+     * before ERSTBA and Run/Stop, the set still owed. */
+    wholeStuck = 1;
+    startWhole();
+    wholeStuck = 0;
+    CHECK_EQ(gExt.InitStep, XHCI_INIT_STEP_BUS_MASTER_RESTORE, "stuck: refused at the restore");
+    CHECK_EQ(gExt.BusMasterCleared, 1, "stuck: the set still owed");
+    CHECK(pciWrites >= 1, "stuck: the set attempted");
+    resetAt = resetWrite();
+    CHECK(resetAt != WLOG_MAX, "stuck: the reset made");
+    CHECK(resetAt == WLOG_MAX || writeAfter(R_ERSTBA, resetAt) == WLOG_MAX,
+          "stuck: no ERSTBA written after the reset");
+    CHECK(runWrite() == WLOG_MAX, "stuck: no Run/Stop written");
+
+    wholeNoStale = 0;
+    wholeCommand = 0;
+    wholeGrant = 0;
+}
+
 int main(void)
 {
     test_nothing_stale();
@@ -877,6 +1006,7 @@ int main(void)
     test_fence_unreadable();
     test_cleared_elsewhere();
     test_whole_start();
+    test_bme_grant();
 
     printf("test_xhci_zero64: %d checks, %d failures\n", checks, failures);
     return failures;

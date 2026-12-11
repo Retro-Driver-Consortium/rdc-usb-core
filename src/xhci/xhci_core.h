@@ -325,10 +325,10 @@ typedef struct _HCD_HOLD_TO {
 } HCD_HOLD_TO, *PHCD_HOLD_TO;
 /* Hub ports remembered as deferred for the first answer. */
 #define HCD_SETTLE_DEFER_HUB 16UL
-#define XHCI_PSW_APPLY    0UL
-#define XHCI_PSW_REAPPLY  1UL
-#define XHCI_PSW_RESTORE  2UL
-#define XHCI_PSW_GONE     3UL
+#define XHCI_PSW_APPLY    RDCU_XHCI_PSW_APPLY
+#define XHCI_PSW_REAPPLY  RDCU_XHCI_PSW_REAPPLY
+#define XHCI_PSW_RESTORE  RDCU_XHCI_PSW_RESTORE
+#define XHCI_PSW_GONE     RDCU_XHCI_PSW_GONE
 
 /*
  * The core's state for one controller. Host is the host's handle, opaque to

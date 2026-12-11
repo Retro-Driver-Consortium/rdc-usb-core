@@ -1728,6 +1728,7 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
      * before anything that may fail, so that a start failing before its
      * decode still leaves the firmware's debt held (BiosGiven). */
     obj->StartSeen = 1;
+    obj->StartUnreleased = 1;
     if (start->Firmware != RDCU_NULL) {
         xhciAdaptTakeRecord(obj, start->Firmware);
     }
@@ -1752,6 +1753,14 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     core->QuirkMapped = core->QuirkStarted = 0;
     core->QuirkPowerAllowed = core->QuirkPowerOwned = 0;
     XhciCtlStartReset(core);
+    /* Record 0108: a host that owns PCI configuration may hand over a
+     * function with Bus Master Enable clear (a DOS host restoring its
+     * BARs) and grant the set. After the reset above, so the grant is
+     * this start's alone; the gate and the restore step make the write
+     * and prove it. Without the grant the mark stays clear, as before. */
+    if ((start->Caps & RDCU_CAP_XHCI_RESTORE_BME) != 0) {
+        ext->BusMasterCleared = 1;
+    }
     if (!prepared) {
         HcdCountersStartBegin(core);
     }
@@ -2065,6 +2074,7 @@ static void xhciAdaptCtlRelease(RDCU_CTL *ctl)
     XhciCountersPoll(obj->Core);
     obj->Mapped = 0;
     obj->Started = 0;
+    obj->StartUnreleased = 0;
     obj->StopWork = 0;
 }
 
@@ -2211,6 +2221,36 @@ const RDCU_CORE RdcuCoreXhci = {
     XhciAdaptDevSelectConfig,
     xhciAdaptCtlBiosRecord
 };
+
+/* Serialized work, no contract lock held (record 0107). */
+RDCU_STATUS RdcuXhciPswBind(RDCU_CTL *ctl,
+                           RDCU_STATUS (*hook)(void *context, RDCU_U32 phase),
+                           void *context)
+{
+    PXHCI_CORE core;
+    PXHCI_ADAPT_CTL obj;
+
+    core = RdcuXhciCore(ctl);
+    if (core == NULL) {
+        return RDCU_E_PARAM;
+    }
+    obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
+    if (obj->Started) {
+        return RDCU_E_BUSY;
+    }
+    if (core->PswOwed || core->CommonBufferPinned || obj->HaltKept) {
+        return RDCU_E_FAILED;
+    }
+    if (obj->Mapped || obj->StartUnreleased) {
+        return RDCU_E_BUSY;
+    }
+    if (core->PswGone || obj->Gone || obj->BiosOwed || obj->BiosGiven) {
+        return RDCU_E_REFUSED;
+    }
+    core->PswHook = hook;
+    core->PswContext = hook != NULL ? context : NULL;
+    return RDCU_OK;
+}
 
 /* ---- The xHCI part's handles' records (record 0065; rdcuxhc.h) ------- */
 
@@ -3957,7 +3997,7 @@ static RDCU_STATUS xhciAdaptPowerBios(PXHCI_ADAPT_CTL obj, RDCU_U32 *outcome)
     if (core->CommonBufferPinned || obj->HaltKept) {
         return RDCU_E_FAILED;
     }
-    if (obj->Started || obj->Mapped) {
+    if (obj->Started || obj->Mapped || obj->StartUnreleased) {
         return RDCU_E_BUSY;
     }
     if (obj->Gone || core->PswGone) {

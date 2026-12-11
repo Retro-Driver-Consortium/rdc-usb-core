@@ -167,6 +167,7 @@ static ULONG SettingsRootBefore;
 static ULONG SettingsPollClosed;
 static ULONG SettingsPollPreserved;
 extern ULONG LifeRootAtInit;
+extern ULONG LifeBmeAtInit;
 static void retrySetupCheck(PXHCI_CORE core);
 
 VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
@@ -3897,6 +3898,40 @@ static void testAttemptReset(void)
     }
 }
 
+/* Record 0108: RDCU_CAP_XHCI_RESTORE_BME reaches the controller's
+ * initialization as the restore step's mark for that start alone; a start
+ * without it, a restart included, finds no mark, a stale one cleared. */
+static void testBmeGrant(void)
+{
+    RDCU_CTL *ctl;
+    PXHCI_CORE core;
+
+    caseStart("record 0108: the host's grant of Bus Master Enable");
+    ctl = create(&HostA);
+    core = ((PXHCI_ADAPT_CTL)(PVOID)ctl)->Core;
+    lifeStartInit(RDCU_IRQ_LINE);
+    core->Hc.BusMasterCleared = 1;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "start without the grant");
+    CHECK(LifeBmeAtInit == 0, "no grant: no mark at the initialization, a stale one cleared");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped");
+    RdcuCtlRelease(ctl);
+
+    lifeStartInit(RDCU_IRQ_LINE);
+    LStart.Caps |= RDCU_CAP_XHCI_RESTORE_BME;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "restart with the grant");
+    CHECK(LifeBmeAtInit == 1, "grant: the mark at the initialization");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped again");
+    RdcuCtlRelease(ctl);
+
+    lifeStartInit(RDCU_IRQ_LINE);
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "restart without the grant");
+    CHECK(LifeBmeAtInit == 0, "the grant was the one start's");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped a third time");
+    RdcuCtlRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+}
+
 static void testRootPortsStart(void)
 {
     RDCU_CTL *ctl;
@@ -6446,23 +6481,28 @@ static RDCU_STATUS pswLifecycle(void *context, RDCU_U32 phase)
     PSW_BINDING *bind = context;
     RDCU_PSW_IO io;
 
+    CHECK(bind != NULL, "public binder delivers the callback context");
+    if (bind == NULL) {
+        return RDCU_E_IO;
+    }
     io.Context = bind;
     io.Read = pswRead;
     io.Write = pswWrite;
     io.HaltedOrFenced = RDCU_FALSE;
-    if (phase == XHCI_PSW_APPLY) {
+    if (phase == RDCU_XHCI_PSW_APPLY) {
         CHECK((LifeUsbSts & XHCI_USBSTS_HCH) != 0, "Apply sees a halted xHC");
         return RdcuPswApply(&io, &bind->State, NULL);
     }
-    if (phase == XHCI_PSW_REAPPLY) {
+    if (phase == RDCU_XHCI_PSW_REAPPLY) {
         bind->ReapplyAt = ++LifeSeq;
         return RdcuPswReapply(&io, &bind->State, NULL);
     }
-    if (phase == XHCI_PSW_GONE) {
+    if (phase == RDCU_XHCI_PSW_GONE) {
         bind->GoneCalls++;
         memset(&bind->State, 0, sizeof(bind->State));
         return RDCU_E_GONE;
     }
+    CHECK(phase == RDCU_XHCI_PSW_RESTORE, "known routing phase");
     bind->RestoreCalls++;
     bind->RestoreAt = ++LifeSeq;
     CHECK((LifeUsbSts & XHCI_USBSTS_HCH) != 0, "Restore follows halt proof");
@@ -6476,12 +6516,10 @@ static RDCU_STATUS pswLifecycle(void *context, RDCU_U32 phase)
 static void pswBind(RDCU_CTL *ctl, RDCU_HOST *host, PSW_BINDING *bind,
                     ULONG usb3, ULONG usb2)
 {
-    PXHCI_CORE core = RdcuXhciCore(ctl);
-
     memset(bind, 0, sizeof(*bind));
     bind->Host = host;
-    core->PswHook = pswLifecycle;
-    core->PswContext = bind;
+    CHECK(RdcuXhciPswBind(ctl, pswLifecycle, bind) == RDCU_OK,
+          "bind through the public entry before start");
     pswSeed(host, 0x00, 0x1E318086UL);
     pswSeed(host, 0x08, RDCU_PCI_CLASS_XHCI << 8);
     pswSeed(host, 0x2C, 0x12348086UL);
@@ -6507,6 +6545,203 @@ static void pswTraceEhci(RDCU_HOST *host, RDCU_U32 offset, RDCU_U32 length)
     if (host == &HostB) {
         PswEhciWrites++;
     }
+}
+
+/* Context: serialized work in the public hook, no contract lock held. */
+static RDCU_STATUS pswReplacement(void *context, RDCU_U32 phase)
+{
+    return pswLifecycle(context, phase);
+}
+
+/* Context: serialized host test, no contract lock held. */
+static void testPublicPswBindGuards(void)
+{
+    RDCU_CTL *ctl;
+    PXHCI_ADAPT_CTL obj;
+    PXHCI_CORE core;
+
+    caseStart("public routing binder: isolated guards");
+    ctl = create(&HostA);
+    obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
+    core = RdcuXhciCore(ctl);
+    {
+        static int sentinel;
+        CHECK(RdcuXhciPswBind(ctl, pswLifecycle, &sentinel) == RDCU_OK,
+              "guard cases start from a sentinel binding");
+#define PSW_GUARD_KEPT(name) \
+        CHECK(core->PswHook == pswLifecycle && core->PswContext == &sentinel, \
+              "public binder keeps the sentinel after " name)
+        /* Real transitions can set several guards together. Set and clear one
+         * flag at a time on a fresh controller to test each refusal on its own.
+         */
+        obj->Started = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_BUSY,
+              "public binder refuses Started alone with BUSY");
+        PSW_GUARD_KEPT("Started");
+        obj->Started = 0;
+
+        obj->Mapped = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_BUSY,
+              "public binder refuses Mapped alone with BUSY");
+        PSW_GUARD_KEPT("Mapped");
+        obj->Mapped = 0;
+
+        core->CommonBufferPinned = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_FAILED,
+              "public binder refuses CommonBufferPinned alone with FAILED");
+        PSW_GUARD_KEPT("CommonBufferPinned");
+        core->CommonBufferPinned = 0;
+
+        obj->HaltKept = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_FAILED,
+              "public binder refuses HaltKept alone with FAILED");
+        PSW_GUARD_KEPT("HaltKept");
+        obj->HaltKept = 0;
+
+        core->PswOwed = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_FAILED,
+              "public binder refuses PswOwed alone with FAILED");
+        PSW_GUARD_KEPT("PswOwed");
+        core->PswOwed = 0;
+
+        core->PswGone = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_REFUSED,
+              "public binder refuses PswGone alone with REFUSED");
+        PSW_GUARD_KEPT("PswGone");
+        core->PswGone = 0;
+
+        obj->Gone = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_REFUSED,
+              "public binder refuses Gone alone with REFUSED");
+        PSW_GUARD_KEPT("Gone");
+        obj->Gone = 0;
+
+        obj->BiosOwed = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_REFUSED,
+              "public binder refuses BiosOwed alone with REFUSED");
+        PSW_GUARD_KEPT("BiosOwed");
+        obj->BiosOwed = 0;
+
+        obj->BiosGiven = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_REFUSED,
+              "public binder refuses BiosGiven alone with REFUSED");
+        PSW_GUARD_KEPT("BiosGiven");
+        obj->BiosGiven = 0;
+
+        obj->StartUnreleased = 1;
+        CHECK(RdcuXhciPswBind(ctl, pswReplacement, &ctl) == RDCU_E_BUSY,
+              "public binder refuses StartUnreleased alone with BUSY");
+        PSW_GUARD_KEPT("StartUnreleased");
+        obj->StartUnreleased = 0;
+
+        CHECK(RdcuXhciPswBind(ctl, NULL, NULL) == RDCU_OK, "guard cases unbind"); }
+#undef PSW_GUARD_KEPT
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+}
+
+static void testPublicPswBind(void)
+{
+    RDCU_CTL *ctl;
+    PXHCI_ADAPT_CTL obj;
+    PXHCI_CORE core;
+    RDCU_CTL_HEAD other;
+    RDCU_CORE wrong;
+    RDCU_U32 outcome;
+    PSW_BINDING bind;
+    PSW_BINDING second;
+    ULONG calls;
+    ULONG length;
+
+    caseStart("public routing binder: release, retry and replacement");
+    LifeInitLegacy = LifeLegOffset;
+    ctl = create(&HostA);
+    obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
+    core = RdcuXhciCore(ctl);
+    memset(&other, 0, sizeof(other));
+    memset(&wrong, 0, sizeof(wrong));
+    wrong.Class = RDCU_PCI_CLASS_EHCI;
+    other.Core = &wrong;
+    CHECK(RdcuXhciPswBind(NULL, pswLifecycle, &bind) == RDCU_E_PARAM,
+          "public binder rejects a null controller");
+    CHECK(RdcuXhciPswBind((RDCU_CTL *)&other, pswLifecycle, &bind) == RDCU_E_PARAM,
+          "public binder rejects an EHCI controller");
+    pswBind(ctl, &HostA, &bind, 0x12UL, 0x24UL);
+    memset(&second, 0, sizeof(second));
+    second.Host = &HostA;
+    CHECK(bind.Writes == 0, "binding alone leaves PCI configuration alone");
+
+    lifeStartInit(RDCU_IRQ_LINE);
+    length = LStart.Windows[0].Length;
+    LStart.Windows[0].Length = 1;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_FAILED,
+          "short window fails before mapping");
+    CHECK(!obj->Mapped && !obj->Started && obj->StartUnreleased,
+          "short-window failure leaves only StartUnreleased among BUSY guards");
+    CHECK(RdcuXhciPswBind(ctl, NULL, NULL) == RDCU_E_BUSY,
+          "public binder refuses StartUnreleased alone with BUSY");
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_BUSY &&
+          outcome == RDCU_BIOS_REFUSED,
+          "BIOS hand-back refuses an unreleased short-window start");
+    pswRelease(ctl);
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_OK &&
+          outcome == RDCU_BIOS_NOT_ACQUIRED,
+          "BIOS hand-back after release reports nothing acquired");
+    LStart.Windows[0].Length = length;
+
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK &&
+          bind.Writes == 2 && pswWord(&HostA, PSW_USB3) == 0x1FUL,
+          "Apply routes through the original public binding");
+    CHECK(RdcuXhciPswBind(ctl, pswReplacement, &second) == RDCU_E_BUSY,
+          "public binder refuses a running controller with BUSY");
+    bind.RestoreError = RDCU_E_IO;
+    (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    pswRelease(ctl);
+    CHECK(RdcuXhciPswBind(ctl, pswReplacement, &second) == RDCU_E_FAILED,
+          "public binder refuses rebind while restoration is owed");
+    CHECK(RdcuXhciPswBind(ctl, NULL, NULL) == RDCU_E_FAILED,
+          "public binder refuses unbind while restoration is owed");
+    calls = bind.RestoreCalls;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_FAILED &&
+          outcome == RDCU_BIOS_REFUSED && bind.RestoreCalls == calls + 1 &&
+          second.RestoreCalls == 0,
+          "failed hand-back still calls the original context");
+    bind.RestoreError = RDCU_OK;
+    LifeLegCtlOnes = 1;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_E_REFUSED &&
+          outcome == RDCU_BIOS_REFUSED && bind.RestoreCalls == calls + 2 &&
+          pswWord(&HostA, PSW_USB3) == 0x12UL,
+          "hand-back restores routing before checking firmware");
+    CHECK(RdcuXhciPswBind(ctl, pswReplacement, &second) == RDCU_E_REFUSED,
+          "public binder refuses rebind while firmware hand-back is owed");
+    CHECK(core->PswHook == pswLifecycle && core->PswContext == &bind,
+          "refused firmware rebind preserves the original hook and context");
+    LifeLegCtlOnes = 0;
+    CHECK(RdcuCtlBiosReturn(ctl, &outcome) == RDCU_OK,
+          "firmware hand-back retry succeeds");
+    CHECK(RdcuXhciPswBind(ctl, pswReplacement, &second) == RDCU_OK,
+          "rebind succeeds after release and hand-back");
+    LifeInitLegacy = 0;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK &&
+          second.Writes == 2, "next Apply uses the replacement context");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE), "replacement stops");
+    CHECK(RdcuXhciPswBind(ctl, NULL, NULL) == RDCU_E_BUSY,
+          "stop alone does not allow unbind before release");
+    CHECK(core->PswHook == pswReplacement && core->PswContext == &second,
+          "refused stop-only unbind preserves the replacement hook and context");
+    pswRelease(ctl);
+    CHECK(RdcuXhciPswBind(ctl, NULL, &second) == RDCU_OK,
+          "null hook unbinds after stop and release");
+    CHECK(core->PswHook == NULL && core->PswContext == NULL,
+          "null-hook unbind clears the stored hook and context");
+    calls = second.Writes;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK &&
+          second.Writes == calls && pswWord(&HostA, PSW_USB3) == 0x12UL,
+          "start after unbind leaves the helper inactive");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE), "unbound controller stops");
+    pswRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
 }
 
 static void testPswLifecycle(void)
@@ -6753,7 +6988,8 @@ static void testPswLifecycle(void)
     CHECK(!LifeQuirkPsw && bind.Writes == 0, "a skipped helper owns shutdown");
     (void)RdcuCtlStop(ctl, RDCU_FALSE);
     pswRelease(ctl);
-    RdcuXhciCore(ctl)->PswHook = NULL;
+    CHECK(RdcuXhciPswBind(ctl, NULL, &bind) == RDCU_OK,
+          "unbind after release with no routing or firmware debt");
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "unbound start");
     (void)RdcuCtlShutdown(ctl);
     CHECK(LifeQuirkPsw == 1 && bind.Writes == 0,
@@ -6820,10 +7056,13 @@ int main(void)
     testGate();
     testHalt();
     testAttemptReset();
+    testBmeGrant();
     testRootPortsStart();
     testStageLife();
     testScratchpadDma();
     testLife();
+    testPublicPswBindGuards();
+    testPublicPswBind();
     testPswLifecycle();
     testLifeNames();
     testPower();

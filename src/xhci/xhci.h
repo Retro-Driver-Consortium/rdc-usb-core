@@ -3652,10 +3652,13 @@ ULONG XhciEventRingErdpValue(const XHCI_EVENT_RING *ring, ULONG ehb);
 #define XHCI_INIT_STEP_DCBAA        14  /* DCBAA + scratchpad + DCBAAP       */
 #define XHCI_INIT_STEP_COMMAND_RING 15  /* ring init + CRCR                  */
 #define XHCI_INIT_STEP_EVENT_RING   16  /* ring init + ERST + interrupter 0  */
-/* Putting back a BME this driver's own quiesce took. The *gate* on bus
- * mastering is step 3, in the preflight, because refusing a controller that
- * cannot DMA needs no more than a config read; this step is the write, and a
- * write cannot be in the preflight. */
+/* Putting back a BME this driver's own quiesce took, or setting one the host
+ * granted (record 0108). The *gate* on bus mastering is step 3, in the
+ * preflight, because refusing a controller that cannot DMA needs no more than
+ * a config read; this step is the write, and a write cannot be in the
+ * preflight. **Out of the order above**: since record 0108 it runs after
+ * COMMAND_RING and before EVENT_RING, whose ERSTBA write makes the controller
+ * fetch the segment table; the number is kept, as logs read it. */
 #define XHCI_INIT_STEP_BUS_MASTER_RESTORE 17
 #define XHCI_INIT_STEP_RUN          18  /* USBCMD.RUN, then HCHalted clears  */
 #define XHCI_INIT_STEP_PORT_POWER   19  /* PORTSC.PP per port class          */
@@ -5694,7 +5697,10 @@ typedef struct _XHCI_EXTENSION {
      * which is the state a later "unexplained" corruption bugcheck would want to
      * find recorded. `BusMasterCleared` says this driver took PCI Bus Master
      * Enable away as that path's last resort, so the next start knows to put it
-     * back; nothing else in the driver writes PCI configuration space.
+     * back; nothing else in the driver writes PCI configuration space. The
+     * adapter's start also sets it for a host that grants the set
+     * (RDCU_CAP_XHCI_RESTORE_BME, record 0108), after the start's reset of
+     * the extension, so that grant is the one start's.
      */
     ULONG QuiesceFailures;
     ULONG BusMasterCleared;

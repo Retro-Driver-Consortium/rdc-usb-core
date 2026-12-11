@@ -206,6 +206,7 @@ typedef struct _XHCI_ADAPT_CTL {
     ULONG               BiosGiven;
     ULONG               BiosCmdGiven;
     ULONG               StartSeen;
+    ULONG               StartUnreleased; /* includes failed admitted starts */
     /* Design record 0067 (the completion pass in the asking context):
      * AtOnce, the start's RDCU_CAP_PASS_AT_ONCE, written by the start
      * alone; under the controller lock, Passes, the completion passes

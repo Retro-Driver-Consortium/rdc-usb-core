@@ -4,8 +4,10 @@
 
 Add a source-level helper in `src/common/rdcupsw.c` and `rdcupsw.h`.
 Policy, ownership and PCI access come from the caller. The private Windows
-switchover path continues as before. `RdcuCtlStart`, `RDCU_START`, all
-`RDCU_SET_*` values and `RDCU_CONTRACT_MINOR` remain unchanged.
+switchover path continues as before. `RdcuCtlStart`, the `RDCU_START`
+layout and the `RDCU_SET_*` values stay as they are.
+[Record 0107](0107-public-port-switch-binding.md) exposes the opt-in
+callback through the xHCI part and advances the contract minor to 39.
 
 Use the PCI configuration offsets recorded in `src/xhci/xhci_psw.h`.
 USB3PRM (DCh) masks USB3_PSSEN (D8h), which enables SuperSpeed
@@ -87,9 +89,9 @@ takeover and halt and before HCRST, port power, Run/Stop and enumeration.
 `XhciCtlStart` propagates the exact status returned by a failing callback.
 The binding answers APPLY with RDCU_OK, RDCU_E_IO, RDCU_E_FAILED or
 RDCU_E_GONE; RDCU_E_PARAM stays RdcuCtlStart's own refusal.
-The caller's private binding supplies the callback, and `RdcuCtlStart`'s
-contract is unchanged. Bind `PswHook` and `PswContext` before an attempted
-start and keep them stable through release and any BIOS hand-back retry.
+Install the callback through `RdcuXhciPswBind` before an attempted
+start (record 0107). The adapter keeps the private hook and context
+stable through release and any BIOS hand-back retry.
 The hook and its per-instance helper state live for that interval.
 The binding owns all routing for the run, including skips. An unconfirmed legacy semaphore
 skips Apply while preserving the ordinary firmware handoff policy.

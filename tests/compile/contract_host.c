@@ -72,7 +72,11 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 38UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 40UL);
+RDCU_C_ASSERT(PswApply, RDCU_XHCI_PSW_APPLY == 0UL);
+RDCU_C_ASSERT(PswReapply, RDCU_XHCI_PSW_REAPPLY == 1UL);
+RDCU_C_ASSERT(PswRestore, RDCU_XHCI_PSW_RESTORE == 2UL);
+RDCU_C_ASSERT(PswGone, RDCU_XHCI_PSW_GONE == 3UL);
 
 /* 0.19 (record 0066): the transaction translators appended to
    RDCU_DEV_INFO after MaxControl, every field before them where 0.18 had
@@ -93,6 +97,14 @@ RDCU_C_ASSERT(CapSelectsConfig, RDCU_CAP_SELECTS_CONFIG == 0x00000008UL &&
               (RDCU_CAP_SELECTS_CONFIG & (RDCU_CAP_WORK_THREAD |
                                           RDCU_CAP_IRQ_STEERABLE |
                                           RDCU_CAP_PASS_AT_ONCE)) == 0);
+
+/* 0.40: the xHCI start's Bus Master Enable granted by the host (record
+   0108), a bit of its own. */
+RDCU_C_ASSERT(CapXhciRestoreBme, RDCU_CAP_XHCI_RESTORE_BME == 0x00000010UL &&
+              (RDCU_CAP_XHCI_RESTORE_BME & (RDCU_CAP_WORK_THREAD |
+                                            RDCU_CAP_IRQ_STEERABLE |
+                                            RDCU_CAP_PASS_AT_ONCE |
+                                            RDCU_CAP_SELECTS_CONFIG)) == 0);
 
 /* 0.18 (record 0065): the presentation's second success, not negative and
    apart from RDCU_OK; the xHCI part's flag in the parts' bits, apart from
@@ -749,6 +761,12 @@ static void DummyDone(RDCU_XFER *xfer)
     xfer->Context = RDCU_NULL;
 }
 
+static RDCU_STATUS DummyPsw(void *context, RDCU_U32 phase)
+{
+    return context != RDCU_NULL && phase == RDCU_XHCI_PSW_APPLY
+        ? RDCU_OK : RDCU_E_PARAM;
+}
+
 static RDCU_U32 DummyIrqFn(void *context)
 {
     return context != RDCU_NULL ? 1UL : 0UL;
@@ -805,6 +823,8 @@ RDCU_U32 ContractHostProbe(RDCU_HOST *host, RDCU_PIPE *pipe, RDCU_DEV *dev)
     RDCU_LOG_CURSOR cursor;
     RDCU_U8 data[18];
     RDCU_U32 i;
+    RDCU_STATUS (*bindPsw)(RDCU_CTL *,
+                          RDCU_STATUS (*)(void *, RDCU_U32), void *);
 #if defined(RDCU_TEST_BUILD)
     RDCU_HOOKS hooks;
 
@@ -860,6 +880,8 @@ RDCU_U32 ContractHostProbe(RDCU_HOST *host, RDCU_PIPE *pipe, RDCU_DEV *dev)
     sum += RdcuCoreVersion();
     if (RdcuCtlCreate(host, &start.Id, &ctl) != RDCU_OK)
         return sum;
+    bindPsw = RdcuXhciPswBind;
+    sum += (RDCU_U32)bindPsw(ctl, DummyPsw, host);
     if (RdcuCtlStart(ctl, &start, &started) != RDCU_OK) {
         RdcuCtlDestroy(ctl);
         return sum;

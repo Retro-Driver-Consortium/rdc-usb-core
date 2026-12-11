@@ -4446,6 +4446,78 @@
       "count": 1,
       "reason": "Invoke the private routing callback only after verified firmware takeover and halt, before reset.",
       "record": "record 0106"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "#define XHCI_PSW_APPLY    0UL\n#define XHCI_PSW_REAPPLY  1UL\n#define XHCI_PSW_RESTORE  2UL\n#define XHCI_PSW_GONE     3UL",
+      "arrived": "#define XHCI_PSW_APPLY    RDCU_XHCI_PSW_APPLY\n#define XHCI_PSW_REAPPLY  RDCU_XHCI_PSW_REAPPLY\n#define XHCI_PSW_RESTORE  RDCU_XHCI_PSW_RESTORE\n#define XHCI_PSW_GONE     RDCU_XHCI_PSW_GONE",
+      "count": 1,
+      "reason": "Keep the private lifecycle phases identical to the public callback phases.",
+      "record": "record 0107"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "/* Putting back a BME this driver's own quiesce took. The *gate* on bus\n * mastering is step 3, in the preflight, because refusing a controller that\n * cannot DMA needs no more than a config read; this step is the write, and a\n * write cannot be in the preflight. */",
+      "arrived": "/* Putting back a BME this driver's own quiesce took, or setting one the host\n * granted (record 0108). The *gate* on bus mastering is step 3, in the\n * preflight, because refusing a controller that cannot DMA needs no more than\n * a config read; this step is the write, and a write cannot be in the\n * preflight. **Out of the order above**: since record 0108 it runs after\n * COMMAND_RING and before EVENT_RING, whose ERSTBA write makes the controller\n * fetch the segment table; the number is kept, as logs read it. */",
+      "count": 1,
+      "reason": "Record 0108: the restore step's comment says it also sets a Bus Master Enable the host granted and now runs before the event ring, its number kept; the extension's BusMasterCleared comment says the adapter's start sets it for a host that grants the set.",
+      "record": "record 0108"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "     * back; nothing else in the driver writes PCI configuration space.",
+      "arrived": "     * back; nothing else in the driver writes PCI configuration space. The\n     * adapter's start also sets it for a host that grants the set\n     * (RDCU_CAP_XHCI_RESTORE_BME, record 0108), after the start's reset of\n     * the extension, so that grant is the one start's.",
+      "count": 1,
+      "reason": "Record 0108: the restore step's comment says it also sets a Bus Master Enable the host granted and now runs before the event ring, its number kept; the extension's BusMasterCleared comment says the adapter's start sets it for a host that grants the set.",
+      "record": "record 0108"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * manage; the one exception this driver has claimed is undoing its own act.\n * A BME that is clear for somebody else's reason is therefore a refusal, not a\n * repair - and a loud one, because that state is worth a diagnostic rather than\n * a controller that silently never delivers an event.",
+      "arrived": " * manage; this driver claims two exceptions. One is undoing its own act. The\n * other is a host of the contract that owns PCI configuration itself and\n * grants this start the set (RDCU_CAP_XHCI_RESTORE_BME, record 0108; the\n * adapter marks it). A BME that is clear for somebody else's reason without\n * that grant is therefore a refusal, not a repair - and a loud one, because\n * that state is worth a diagnostic rather than a controller that silently\n * never delivers an event.",
+      "count": 1,
+      "reason": "Record 0108: the bus-master gate also accepts a clear bit the host granted the set of (RDCU_CAP_XHCI_RESTORE_BME, marked by the adapter as BusMasterCleared); its comments say so.",
+      "record": "record 0108"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "        /* Ours to put back, at XHCI_INIT_STEP_BUS_MASTER_RESTORE. */",
+      "arrived": "        /* Ours to put back, or granted, at\n         * XHCI_INIT_STEP_BUS_MASTER_RESTORE. */",
+      "count": 1,
+      "reason": "Record 0108: the bus-master gate also accepts a clear bit the host granted the set of (RDCU_CAP_XHCI_RESTORE_BME, marked by the adapter as BusMasterCleared); its comments say so.",
+      "record": "record 0108"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * Put back the Bus Master Enable this driver's own quiesce took away, and\n * **prove it is back**.",
+      "arrived": " * Put back the Bus Master Enable this driver's own quiesce took away, or set\n * the one a host of the contract granted (record 0108), and **prove it is\n * back**.",
+      "count": 1,
+      "reason": "Record 0108: the restore step's comments name the host's grant beside this driver's own clear.",
+      "record": "record 0108"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     * controller for the recovery to find - which is exactly why it is a refusal\n     * and not a fallback.",
+      "arrived": "     * controller for the recovery to find; a host's grant marks a start, and\n     * only a start that ran, its mark cleared here, is recovered - which is\n     * exactly why it is a refusal and not a fallback.",
+      "count": 1,
+      "reason": "Record 0108: the restore step's comments name the host's grant beside this driver's own clear.",
+      "record": "record 0108"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * by XHCI_INIT_STEP_BUS_MASTER_RESTORE, after the reset and the programming,\n * as after a quiesce that cleared it (`BusMasterCleared`). When the fence",
+      "arrived": " * by XHCI_INIT_STEP_BUS_MASTER_RESTORE, after the reset and before the event\n * ring is programmed (record 0108), as after a quiesce that cleared it (`BusMasterCleared`). When the fence",
+      "count": 1,
+      "reason": "Record 0108: the zeroing's comment says the bit is put back after the reset and before the event ring is programmed.",
+      "record": "record 0108"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    /* Step 10. */\n    ext->InitStep = XHCI_INIT_STEP_EVENT_RING;\n    status = xhciProgramEventRing(ext);\n    if (status != XHCI_RING_OK) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_EVENT_RING, status,\n                              MP_STATUS_NO_RESOURCES);\n    }\n\n    /*\n     * A no-op unless a previous quiesce had to clear Bus Master Enable to prove\n     * the controller had stopped - the *gate* on bus mastering is step 3, in the\n     * preflight, and it has already run on every path that reaches here. This\n     * step is only the write, which is why it cannot be up there with it.\n     *\n     * Before the INITIALIZED transition below, so that a refusal here leaves\n     * nothing published: a controller that never ran must not be admitted to\n     * the ISR gate or to the callbacks keyed on that flag.\n     */\n    ext->InitStep = XHCI_INIT_STEP_BUS_MASTER_RESTORE;\n    if (!xhciRestoreBusMaster(ext, &value)) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_BUS_MASTER_RESTORE, value,\n                              MP_STATUS_HW_ERROR);\n    }\n",
+      "arrived": "\n    /*\n     * A no-op unless a previous quiesce had to clear Bus Master Enable to prove\n     * the controller had stopped, or the host granted the set (record 0108) -\n     * the *gate* on bus mastering is step 3, in the preflight, and it has\n     * already run on every path that reaches here. This step is only the\n     * write, which is why it cannot be up there with it.\n     *\n     * After the reset, while the controller is halted, and **before step 10**\n     * (record 0108): writing ERSTBA starts the Event Ring's state machine and\n     * the controller fetches the segment table then (4.9.4, 5.5.2.3.2), so a\n     * fetch made with the bit clear is a Host Controller Error before Run/Stop\n     * is ever written (a reading on QEMU's xHCI: HCE, USBSTS 1000h). Nothing\n     * written before here makes the controller reach memory: DCBAAP and CRCR\n     * are only followed once it runs.\n     *\n     * Before the INITIALIZED transition below, so that a refusal here leaves\n     * nothing published: a controller that never ran must not be admitted to\n     * the ISR gate or to the callbacks keyed on that flag.\n     */\n    ext->InitStep = XHCI_INIT_STEP_BUS_MASTER_RESTORE;\n    if (!xhciRestoreBusMaster(ext, &value)) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_BUS_MASTER_RESTORE, value,\n                              MP_STATUS_HW_ERROR);\n    }\n\n    /* Step 10. */\n    ext->InitStep = XHCI_INIT_STEP_EVENT_RING;\n    status = xhciProgramEventRing(ext);\n    if (status != XHCI_RING_OK) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_EVENT_RING, status,\n                              MP_STATUS_NO_RESOURCES);\n    }\n",
+      "count": 1,
+      "reason": "Record 0108: the Bus Master Enable restore step moves from after step 10 to before it, after the reset with the controller halted, because the ERSTBA write makes the controller fetch the segment table (4.9.4), and a fetch with the bit clear is a Host Controller Error; its comment says so and names the host's grant.",
+      "record": "record 0108"
     }
   ]
 }
