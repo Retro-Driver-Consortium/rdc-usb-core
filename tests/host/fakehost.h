@@ -43,6 +43,11 @@
 
 void FhSetContext(int ctx);
 int FhContext(void);
+extern int FhIrqSyncDepth;        /* the fake's callback is running */
+/* Simulated ISR arrival just before or just after the excluded callback,
+   with the fake in interrupt context. */
+extern void (*FhBeforeIrqSync)(RDCU_HOST *Host);
+extern void (*FhAfterIrqSync)(RDCU_HOST *Host);
 
 /* ---- The services, by number --------------------------------------- */
 
@@ -177,6 +182,18 @@ struct RdcuHost {
     RDCU_U32        StopStep;           /* the test's step of the stop order, 0 none */
 
     /* configuration space and the optional routes */
+    unsigned        IrqSyncCalls;
+    unsigned        PciReads, PciWrites;
+    unsigned        PciCommandHighWrites; /* explicit writes at offset 5 */
+    unsigned        PciCommandWrites;
+    struct {
+        RDCU_U32 Offset, Length, Value;
+    } PciCommandTrace[8];
+    RDCU_STATUS     PciReadFail;        /* independent read failure */
+    RDCU_STATUS     PciWriteNext;       /* next write refused or completed uncounted */
+    RDCU_BOOL       PciIntxReserved;    /* bit 10 reads zero on this function */
+    RDCU_STATUS     PciIntxWriteFail;   /* failure specific to the Command high byte */
+    RDCU_U32        PciWriteLimit;      /* nonzero: cap the counted bytes written */
     RDCU_U8         Pci[4096];
     RDCU_U32        PciSize;            /* bytes of Pci a read reaches; 256 or 4096 */
     RDCU_STATUS     PciFail;            /* nonzero: every read and write fails with it */
@@ -377,6 +394,9 @@ int FhSerialHeld(void);
 int FhTimerHeld(void);
 
 /* Optional firmware response after a PCI write; work context (record 0073). */
+/* Test context. Inspect the arguments supplied to the fake PCI service. */
+int FhPciCommandAt(RDCU_HOST *Host, unsigned Index, RDCU_U32 Offset,
+                   RDCU_U32 Length, RDCU_U32 Value);
 extern void (*FhPciWriteHook)(RDCU_HOST *Host, RDCU_U32 Offset, RDCU_U32 Length);
 
 #endif

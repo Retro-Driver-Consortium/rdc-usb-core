@@ -54,6 +54,8 @@
 #define INT_RHSC        0x00000040
 #define INT_OC          0x40000000
 #define INT_MIE         0x80000000
+/* OpenHCI 1.0a, sections 7.1.4 and 7.1.5. */
+#define INT_CAUSES      (0x7FUL | INT_OC)
 
 #define RH_CCS          0x00000001
 #define RH_PES          0x00000002
@@ -154,7 +156,7 @@ typedef struct _OHC {
     ULONG       TreePhys[USB_SCHED_NODES];
     struct _OED *TreeFirst[USB_SCHED_NODES];   /* the interrupt EDs under each node, by NodeNext */
     ULONG       Load[USB_SCHED_FRAMES];    /* the interrupt load of each frame slot */
-    BOOLEAN     UseIrq;         /* live: switched on by IrqStep, FALSE at every start (design record 0052) */
+    ULONG       IrqCauses;      /* claim mask at ON or after a valid OFF read (record 0109) */
     BOOLEAN     IrqBuilt;       /* RdcUsbUseInterrupts at the start: the last TDs interrupt on completion (design record 0052) */
     UCHAR       WdhSeen;        /* live: the poll has seen WritebackDoneHead set and enabled, not walked (design record 0052, section 7.2) */
     ULONG       WdhSince;       /* OsTimeMs at that first sight */
@@ -352,10 +354,22 @@ static void EdUnlink(OHC *o, OED *q, BOOLEAN Zombie)
  */
 static void OhciBusMaster(USB_HC *Hc, BOOLEAN On)
 {
-    ULONG c = HsPciRead(Hc, 4, 2) & 0xFFFF;
+    ULONG c = UsbIrqReadCommand(Hc);
+    RDCU_STATUS write;
 
     if (c != 0xFFFF) {
-        HsPciWrite(Hc, 4, On ? (c | 0x0004) : (c & ~0x0004UL), 2);
+        c = On ? (c | 4) : (c & ~4UL);
+        write = Hc->IrqCommand.Owned ? HsPciWrite(Hc, 4, c & 0xFF, 1) :
+                                       HsPciWrite(Hc, 4, c, 2);
+        if (write == RDCU_E_PCI_UNCOUNTED) {
+            ULONG read = HsPciRead(Hc, 4, 2) & 0xFFFF;
+
+            write = (read != 0xFFFF && !((read ^ c) & 4)) ? RDCU_OK : RDCU_E_IO;
+        }
+        if (write != RDCU_OK) {
+            UsbLog(LOG_ERR, "ohci: PCI Command bus-master %s write failed\n",
+                   On ? "enable" : "disable");
+        }
     }
 }
 
@@ -377,7 +391,7 @@ static void OhciStartReset(OHC *o)
     UsbMemSet(o->TreePhys, 0, sizeof(o->TreePhys));
     UsbMemSet(o->TreeFirst, 0, sizeof(o->TreeFirst));
     UsbMemSet(o->Load, 0, sizeof(o->Load));
-    o->UseIrq = FALSE;
+    o->IrqCauses = 0;
     o->IrqBuilt = FALSE;
     o->WdhSeen = 0;
     o->WdhSince = 0;
@@ -433,7 +447,7 @@ static int OhciStartUp(USB_HC *Hc)
     /* RdcUsbUseInterrupts is RDCU_START.IrqMode on the contract (design
        record 0056, section 6.2) */
     o->IrqBuilt = (BOOLEAN)(Hc->IrqMode != RDCU_IRQ_NONE);
-    o->UseIrq = FALSE;
+    o->IrqCauses = 0;
     o->OutPackets = HsGetConfig(Hc, RDCU_SET_OHCI_OUT_PACKETS, "RdcUsbOhciOutPackets", 0);
     if (o->OutPackets != 0 && o->OutPackets < OHCI_OUT_MIN) {
         o->OutPackets = OHCI_OUT_MIN;
@@ -1824,7 +1838,8 @@ static void DoneWalk(OHC *o)
        walked it, so that a later queue is aged from its own first sight
        (design record 0052, section 7.2) */
     o->WdhSeen = 0;
-    if (o->UseIrq) {
+    /* An OFF attempt can leave the ISR eligible while delivery is owed. */
+    if (o->Hc->Irq.Live) {
         Wr(o, OR_INTENABLE, INT_WDH);
     }
 }
@@ -1902,7 +1917,7 @@ static void OhciFail(OHC *o, const char *Why)
 
 static BOOLEAN DoneHeld(OHC *o)
 {
-    if (!o->UseIrq || o->Hc->Removed) {
+    if (!o->Hc->Irq.Live || o->Hc->Removed) {
         return FALSE;
     }
     if (!(Rd(o, OR_INTSTATUS) & INT_WDH) || !(Rd(o, OR_INTENABLE) & INT_WDH)) {
@@ -1941,17 +1956,35 @@ static BOOLEAN OhciFrameStopped(OHC *o)
     return TRUE;
 }
 
+/* Interrupt context inside HsIrqSync, controller lock already held.
+   Even with Live clear, residual MIE and UE can let the ISR claim UE. */
+static RDCU_U32 OhciPollFatal(void *Ctx)
+{
+    OHC *o = (OHC *)Ctx;
+    ULONG sts = Rd(o, OR_INTSTATUS);
+
+    if (sts == 0xFFFFFFFF || !(sts & INT_UE)) {
+        return 0;
+    }
+    Wr(o, OR_INTSTATUS, INT_UE);
+    return INT_UE;
+}
+
+/* Deferred context, controller lock held, poll and staging locks absent. */
 static void OhciPoll(USB_HC *Hc)
 {
     OHC *o = OHCP(Hc);
     int k;
     OED *q;
+    ULONG sts;
+    RDCU_U32 fatal = 0;
 
     if (o == NULL || Hc->Removed || Hc->Failed) {
         return;
     }
-    /* HcInterruptStatus reading all ones is the conventional sign of a
-       controller that no longer answers (removed, powered off, or its
+    /* Deferred context, controller lock held. All-ones HcInterruptStatus
+       is the conventional sign of a controller that no longer answers
+       (removed, powered off, or its
        decoding disabled): its bit 31 is reserved (OHCI 1.0a, section
        7.1.4). The controller is marked removed, as a removal marks it, and
        left alone, instead of taking the read for an unrecoverable error at
@@ -1961,20 +1994,17 @@ static void OhciPoll(USB_HC *Hc)
        or of a stop already past its own mark, give memory back to the
        pool only while DmaKept is clear (design record 0041,
        question 202) */
-    if (Rd(o, OR_INTSTATUS) == 0xFFFFFFFF) {
+    sts = Rd(o, OR_INTSTATUS);
+    if (sts == 0xFFFFFFFF) {
         Hc->Removed = 1;
         Hc->DmaKept = 1;
         UsbLog(LOG_ERR, "ohci: controller gone (status ffffffff)\n");
         return;
     }
-    /* a fatal error, kept by the handler or read here with interrupts off,
-       fails the controller (record 0018) */
-    /* the handler's word taken by an exchange (design record 0056, section
-       5.4): a fatal error it publishes after this is seen at the next poll */
-    if (RdcuSvcAtomicXchg(&o->FatalWord, 0) != 0 || (!o->UseIrq && (Rd(o, OR_INTSTATUS) & INT_UE))) {
-        if (!o->UseIrq) {
-            Wr(o, OR_INTSTATUS, INT_UE);
-        }
+    if (!Hc->Irq.Live && (sts & INT_UE)) {
+        fatal = HsIrqSync(Hc, OhciPollFatal, o);
+    }
+    if (RdcuSvcAtomicXchg(&o->FatalWord, 0) != 0 || fatal != 0) {
         OhciFail(o, NULL);
         return;
     }
@@ -1993,20 +2023,23 @@ static void OhciPoll(USB_HC *Hc)
     IsoPoll(o);
 }
 
+/* Interrupt context, no lock taken. */
 static BOOLEAN OhciInterrupt(USB_HC *Hc)
 {
     OHC *o = OHCP(Hc);
     ULONG sts;
+    ULONG en;
 
-    if (o == NULL || !Hc->Running || Hc->Removed) {
+    if (o == NULL || Hc->Removed || Hc->Retired || !o->IrqCauses) {
         return FALSE;
     }
     sts = Rd(o, OR_INTSTATUS);
     if (sts == 0xFFFFFFFF) {
         return FALSE;
     }
-    sts &= Rd(o, OR_INTENABLE);
-    if (!(sts & 0x7F)) {
+    en = Rd(o, OR_INTENABLE);
+    sts &= en & o->IrqCauses;
+    if (en == 0xFFFFFFFF || !(en & INT_MIE) || sts == 0) {
         return FALSE;
     }
     /* the done queue is the poll's to walk: WritebackDoneHead masked, not
@@ -2015,7 +2048,7 @@ static BOOLEAN OhciInterrupt(USB_HC *Hc)
     if (sts & INT_WDH) {
         Wr(o, OR_INTDISABLE, INT_WDH);
     }
-    Wr(o, OR_INTSTATUS, sts & 0x7F & ~INT_WDH);
+    Wr(o, OR_INTSTATUS, sts & ~INT_WDH);
     if (sts & INT_UE) {
         (void)RdcuSvcAtomicXchg(&o->FatalWord, 1);  /* for the poll (design record 0056, section 5.4) */
     }
@@ -2092,7 +2125,7 @@ static void OhciDevFree(USB_DEV *Dev)
 }
 
 /* Called only after every device/pipe is detached. Verify that DMA is
- * halted before returning private allocations; retain them on uncertainty. */
+ * halted before returning private allocations. Work context, no lock held. */
 static int OhciRelease(USB_HC *Hc)
 {
     OHC *o = OHCP(Hc);
@@ -2104,20 +2137,16 @@ static int OhciRelease(USB_HC *Hc)
        nothing freed, as the EHCI and interim xHCI cores keep theirs
        (records 0012 and 0044) */
     if (Hc->Removed || Hc->DmaKept) {
-        Hc->DmaKept = 1;
-        return USB_ERR_DMAKEPT;
+        return UsbCtlKeepRelease(Hc, USB_ERR_DMAKEPT);
     }
-    if (Hc->Running) return USB_ERR_IO;
+    if (Hc->Running) return UsbCtlKeepRelease(Hc, USB_ERR_IO);
     ctl = Rd(o, OR_CONTROL);
     if (ctl == 0xFFFFFFFF) {
-        Hc->DmaKept = 1;
-        return USB_ERR_DMAKEPT;
+        return UsbCtlKeepRelease(Hc, USB_ERR_DMAKEPT);
     }
-    /* not in USBRESET yet: refused, nothing freed, and a later call may
-       find the state the stop wrote */
-    if ((ctl & CTL_HCFS_MASK) != CTL_HCFS_RESET) return USB_ERR_IO;
-    if (o->IsoList != NULL) return USB_ERR_BUSY;
-    for (i = 0; i < 4; i++) if (o->Head[i].Next != NULL) return USB_ERR_BUSY;
+    if ((ctl & CTL_HCFS_MASK) != CTL_HCFS_RESET) return UsbCtlKeepRelease(Hc, USB_ERR_IO);
+    if (o->IsoList != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
+    for (i = 0; i < 4; i++) if (o->Head[i].Next != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
     ZombieReap(o, TRUE);    /* halted and reset: no TD is the controller's (record 0024) */
     for (i = 1; i < 4; i++) HsDmaFree(Hc, o->Head[i].Ed, 32);
     for (i = 0; i < USB_SCHED_NODES; i++) HsDmaFree(Hc, o->Tree[i], 32);
@@ -2188,42 +2217,13 @@ static int OhciHalt(USB_HC *Hc)
     return USB_ERR_DMAKEPT;
 }
 
-/*
- * The PCI Command register put back once, before the step that offers the
- * controller to the firmware and never after it (design record 0043,
- * section 5.0; question 192): bus mastering as discovery first read it,
- * the I/O and memory decoding as it read them or as Keep asks, whichever is
- * on, the other bits as they read now; written only where that changes the
- * register, and not at all when discovery read nothing. FALSE, nothing
- * written, when the register reads all ones: the function may have left
- * the bus, and the caller writes nothing more (question 362). Work
- * context, no lock held.
- */
-static BOOLEAN OhciBiosCommand(USB_HC *Hc, ULONG Keep)
-{
-    ULONG c;
-    ULONG v;
-
-    if (!Hc->Bios.CmdValid) {
-        return TRUE;
-    }
-    c = HsPciRead(Hc, 4, 2) & 0xFFFF;
-    if (c == 0xFFFF) {
-        return FALSE;
-    }
-    v = (c & ~0x0007UL) | (Hc->Bios.PciCmd & 0x0004) | ((Hc->Bios.PciCmd | Keep) & 0x0003);
-    if (v != c) {
-        HsPciWrite(Hc, 4, v, 2);
-    }
-    return TRUE;
-}
-
 
 /*
  * The controller offered back to its firmware by the SMM driver's re-entry
  * (UsbBiosReturn; OpenHCI 1.0a, section 5.1.1.3.6; design record 0043,
  * section 5.2). Step 0: InterruptRouting read set is the firmware's own
- * (an earlier request answered late): taken, nothing written. Otherwise,
+ * (an earlier request answered late): taken, with only the granted
+ * Command bit eligible for restore. Otherwise,
  * the first time (Offered clear): HcControl 0 (USBRESET, every list
  * disabled, InterruptRouting clear), held for 50 ms, the reset the USB
  * asks of a root port (OpenHCI 1.0a, section 5.1.2.1; USB 2.0, section
@@ -2237,8 +2237,9 @@ static BOOLEAN OhciBiosCommand(USB_HC *Hc, ULONG Keep)
  * there on nothing is written in this call: HcControl is read until
  * InterruptRouting reads set, within 100 ms. Not set: the request stays
  * issued and the controller as it was left; a later call (Offered set)
- * writes only OwnershipChangeRequest again, since the firmware may answer
- * at any moment and own the controller in whatever state it set up. No
+ * retries the granted Command bit and writes OwnershipChangeRequest again,
+ * since the firmware may answer at any moment and own the controller in
+ * whatever state it set up. No
  * schedule and no HceControl is written: the legacy emulation registers
  * are the firmware's to set up at its re-entry. With nothing owed nothing
  * is written; a read of all ones, at step 0, of the Command register or
@@ -2253,6 +2254,7 @@ static int OhciBiosReturn(USB_HC *Hc)
     UCHAR *r = Hc->Mmio;
     ULONG ctl;
     ULONG i;
+    int rc;
 
     if (!Hc->Bios.Owed) {
         Hc->Bios.Outcome = USB_BIOS_NOT_ACQUIRED;
@@ -2262,6 +2264,13 @@ static int OhciBiosReturn(USB_HC *Hc)
     if (ctl == 0xFFFFFFFF) {
         goto gone;
     }
+    if (Hc->IrqCommand.Owned && ((ctl & CTL_IR) || Hc->Bios.Offered)) {
+        /* Firmware can be active already. Use the existing source proof. */
+        rc = UsbIrqBiosCommand(Hc, 0, FALSE, FALSE);
+        if (rc != USB_OK) {
+            goto command_failed;
+        }
+    }
     if (!(ctl & CTL_IR)) {
         if (!Hc->Bios.Offered) {
             MmioWr32(r + OR_CONTROL, 0);
@@ -2270,8 +2279,13 @@ static int OhciBiosReturn(USB_HC *Hc)
             }
             MmioWr32(r + OR_INTDISABLE, 0xC000007F);
             MmioWr32(r + OR_INTSTATUS, 0x4000007F);
-            if (!OhciBiosCommand(Hc, 0x0002)) {
-                goto gone;
+            /* A previous mask refusal needs fresh proof before the
+               firmware offer opens the line or enables OwnershipChange. */
+            rc = UsbIrqBiosCommand(Hc, 0x0002, TRUE,
+                                  (BOOLEAN)(Hc->IrqCommand.Owned && Hc->Irq.Armed &&
+                                  !(MmioRd32(r + OR_INTENABLE) & (INT_MIE | INT_CAUSES))));
+            if (rc != USB_OK) {
+                goto command_failed;
             }
             MmioWr32(r + OR_INTENABLE, INT_OC);
             MmioWr32(r + OR_INTENABLE, INT_MIE);
@@ -2294,6 +2308,12 @@ static int OhciBiosReturn(USB_HC *Hc)
     Hc->Bios.Returned = 1;
     Hc->Bios.Outcome = USB_BIOS_TAKEN;
     return USB_OK;
+command_failed:
+    if (rc != USB_ERR_NODEV) {
+        Hc->Bios.Outcome = USB_BIOS_REFUSED;
+        UsbLog(LOG_ERR, "ohci: PCI Command restore failed at the hand-back\n");
+        return rc;
+    }
 gone:
     Hc->Bios.Outcome = USB_BIOS_REFUSED;
     UsbLog(LOG_ERR, "ohci: reads all ones at the hand-back; nothing more written\n");
@@ -2304,18 +2324,24 @@ gone:
  * The interrupt switch, one step at a time (design record 0052, sections
  * 4.1 and 5; record 0049, section 5.2). USB_IRQ_ON, USB_IRQ_OFF and
  * USB_IRQ_PENDING inside HsIrqSync with the lock held, register
- * access alone; OHCI has no PCI half. HcInterruptEnable and
+ * access alone. The common PCI step handles Command. HcInterruptEnable and
  * HcInterruptDisable as OpenHCI 1.0a, section 7.1.5, defines them.
  */
 static int OhciIrqStep(USB_HC *Hc, int Step)
 {
-    OHC *o = OHCP(Hc);
+    OHC *o = (OHC *)Hc->Priv;
     ULONG sts;
     ULONG en;
     int r;
 
     if (o == NULL) {
         return USB_ERR_NODEV;
+    }
+    if (Step == USB_IRQ_PCI_OFF || Step == USB_IRQ_PCI_OFF_MASKED) {
+        return USB_OK;
+    }
+    if (!o->Started) {
+        return Step == USB_IRQ_OFF ? USB_OK : USB_ERR_NODEV;
     }
     switch (Step) {
     case USB_IRQ_PCI_ON:
@@ -2329,21 +2355,23 @@ static int OhciIrqStep(USB_HC *Hc, int Step)
            the poll walks the queue: nothing of it is acknowledged here */
         o->WdhSeen = 0;
         Wr(o, OR_INTENABLE, INT_MIE | INT_WDH | INT_UE);
-        o->UseIrq = TRUE;
+        o->IrqCauses = 0x7F;
         return USB_OK;
     case USB_IRQ_OFF:
         if (Rd(o, OR_INTSTATUS) == 0xFFFFFFFF) {
-            o->UseIrq = FALSE;
             return USB_ERR_NODEV;
         }
         /* MasterInterruptEnable and every cause's enable: a done queue
            pending is left for the poll's DoneWalk, which walks it before it
            acknowledges WritebackDoneHead */
-        Wr(o, OR_INTDISABLE, 0xC000007F);
-        o->UseIrq = FALSE;
-        return USB_OK;
-    case USB_IRQ_PCI_OFF:
-        return USB_OK;
+        Wr(o, OR_INTDISABLE, INT_MIE | INT_CAUSES);
+        en = Rd(o, OR_INTENABLE);
+        if (en == 0xFFFFFFFF) {
+            return USB_ERR_IO;
+        }
+        /* A posted mask is owed until the enables read back clear. */
+        o->IrqCauses = (en & INT_MIE) ? en & INT_CAUSES : 0;
+        return (en & (INT_MIE | INT_CAUSES)) ? USB_ERR_IO : USB_OK;
     case USB_IRQ_PENDING:
         /* an enabled cause set, MasterInterruptEnable set (a
            WritebackDoneHead the handler masked for the poll is not
@@ -2354,7 +2382,7 @@ static int OhciIrqStep(USB_HC *Hc, int Step)
             return 0;
         }
         en = Rd(o, OR_INTENABLE);
-        r = ((en & INT_MIE) && (sts & en & 0x7F)) ? 1 : 0;
+        r = (en != 0xFFFFFFFF && (en & INT_MIE) && (sts & en & o->IrqCauses)) ? 1 : 0;
         if (o->PollTook != o->PollSeen) {
             o->PollSeen = o->PollTook;
             r = 1;
@@ -2475,7 +2503,8 @@ static RDCU_STATUS OhciCtlCreate(RDCU_HOST *host, const RDCU_PCI_ID *id, RDCU_CT
 
 /* A failed start stops the controller, its halt proven or its memory kept
    (rdcuhost.h, RdcuCtlStart); a host's step that failed answers the
-   host's own status */
+   host's own status. Work context, power gate held, no contract lock
+   held on entry. May wait. */
 static RDCU_STATUS OhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STARTED *started)
 {
     USB_HC *hc = CTL_HC(ctl);
@@ -2501,6 +2530,10 @@ static RDCU_STATUS OhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
             return UsbCtlStatus(r);
         }
         if (o->Started) {
+            /* The host still supplies exclusion until this start returns. */
+            if (!hc->Removed && (hc->Irq.Armed || hc->Irq.Live)) {
+                (void)UsbIrqQuiesce(hc);
+            }
             OhciStop(hc);
             if (!hc->DmaKept) {
                 OhciBusMaster(hc, FALSE);
@@ -2523,14 +2556,17 @@ static RDCU_STATUS OhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
     return RDCU_OK;
 }
 
+/* Interrupt context, no lock taken. */
 static RDCU_BOOL OhciCtlInterrupt(RDCU_CTL *ctl)
 {
     USB_HC *hc = CTL_HC(ctl);
 
-    if (!UsbInterruptController(hc)) {
+    if (hc->Sleeping || !UsbInterruptController(hc)) {
         return RDCU_FALSE;
     }
-    HsKick(hc);
+    if (hc->Running) {
+        HsKick(hc);
+    }
     return RDCU_TRUE;
 }
 

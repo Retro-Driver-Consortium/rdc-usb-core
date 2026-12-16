@@ -59,8 +59,11 @@
 #define STS_ASS             0x00008000
 #define STS_ACK_MASK        0x0000003F
 /* the causes enabled in USBINTR with interrupts on: the only bits of USBSTS
-   that can raise the controller's interrupt (EHCI 1.0, section 2.3.3) */
+   that can raise the controller's interrupt in normal live delivery
+   (EHCI 1.0, section 2.3.3) */
 #define STS_INTR            (STS_USBINT | STS_ERR | STS_HSE)
+/* EHCI 1.0, section 2.3.3: each defined USBINTR enable. */
+#define INTR_CAUSES         0x3FUL
 
 #define PORT_CCS            0x00000001
 #define PORT_CSC            0x00000002
@@ -147,7 +150,9 @@ typedef struct _EHC {
     ULONG       TreePhys[USB_SCHED_NODES];
     EQH        *TreeFirst[USB_SCHED_NODES];    /* the interrupt QHs under each node, by NodeNext */
     ULONG       Load[USB_SCHED_FRAMES * 8];    /* the interrupt load of each microframe slot */
-    BOOLEAN     UseIrq;         /* live: switched on by IrqStep, FALSE at every start (design record 0052) */
+    BOOLEAN     IrqResumed;     /* resume opened the ISR before the work sleep marks clear */
+    ULONG       IrqEnable;      /* causes enabled at ON or last valid OFF read (record 0109) */
+    volatile RDCU_U32 IrqAdvance; /* IAA acknowledged by the ISR */
     BOOLEAN     HasCompanions;
     volatile UCHAR Fatal;       /* host system error acknowledged by the handler, for the poll to log */
     ULONG     **IsoFirst;       /* first isochronous descriptor of every frame list slot */
@@ -312,16 +317,36 @@ static BOOLEAN WaitOp(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
  * controller may make long (its answer to the doorbell, the end of a port
  * reset) is then a sleep, at which a host with no thread can park the
  * worker once the call's time budget is spent (design record 0010; record
- * 0007, section 4.4). Worker context, no lock held.
+ * 0007, section 4.4). With IrqAdvance set, the ISR may have taken
+ * the doorbell answer from USBSTS. Worker context, no lock held.
  */
-static BOOLEAN WaitOpSleep(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
+static BOOLEAN WaitOpSleep(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs,
+                           BOOLEAN IrqAdvance)
 {
     ULONG start = OsTimeMs();
     ULONG stalls = 0;
+    ULONG value;
+    BOOLEAN last = FALSE;
 
-    while ((OpRd(e, Reg) & Mask) != Val) {
-        if (OsTimeMs() - start > TimeoutMs) {
+    for (;;) {
+        value = OpRd(e, Reg);
+        if (IrqAdvance && value == 0xFFFFFFFF) {
             return FALSE;
+        }
+        if ((value & Mask) == Val ||
+            (IrqAdvance && RdcuSvcAtomicXchg(&e->IrqAdvance, 0) != 0)) {
+            return TRUE;
+        }
+        if (last) {
+            return FALSE;
+        }
+        if (OsTimeMs() - start > TimeoutMs) {
+            if (!IrqAdvance) {
+                return FALSE;
+            }
+            /* An ISR can publish IAA between the first look and the deadline. */
+            last = TRUE;
+            continue;
         }
         if (stalls < 20) {
             stalls++;
@@ -330,7 +355,6 @@ static BOOLEAN WaitOpSleep(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG Timeo
             SleepP(e->Hc);
         }
     }
-    return TRUE;
 }
 
 /*
@@ -435,6 +459,17 @@ static BOOLEAN WaitSuspendHalt(EHC *e)
     }
 }
 
+/* Interrupt context under exclusion, controller lock held. Clear stale
+   IAA and its latch together before the next doorbell. */
+static RDCU_U32 AsyncClearAdvance(void *Ctx)
+{
+    EHC *e = (EHC *)Ctx;
+
+    OpWr(e, EOP_USBSTS, STS_IAA);
+    (void)RdcuSvcAtomicXchg(&e->IrqAdvance, 0);
+    return 0;
+}
+
 /*
  * Rings the doorbell after an asynchronous QH was unlinked and waits up to
  * 20 ms for the answer. TRUE when the controller can no longer hold a
@@ -442,9 +477,9 @@ static BOOLEAN WaitSuspendHalt(EHC *e)
  * idle when Asynchronous Schedule Status reads 0), the controller answered
  * (Interrupt on Async Advance set: "Software may re-use the memory ...
  * after it observes" it, section 4.8.2), or it reads halted (section 2.3.2).
- * FALSE when none of these was seen, or the controller read all ones, which
- * also satisfies the wait with no handshake: the QH is not proven free
- * (record 0016). Worker context, no lock held.
+ * FALSE when none of these was seen or when the status is inaccessible
+ * (all ones): the QH is not proven free (record 0016). Serialized worker
+ * context, no lock held.
  *
  * A counted register user (design record 0042, section 4.1): at its entry,
  * under the lock and before any read, a controller marked asleep proves the
@@ -475,7 +510,6 @@ static BOOLEAN AsyncWaitAdvance(EHC *e)
         UsersDown(e);
         return TRUE;
     }
-    OpWr(e, EOP_USBSTS, STS_IAA);
     /* the doorbell, a turn (design record 0056, section 5.7): counted in
        CtlWriters before the marks are read, so that the host's halt either
        waits for its end or is seen by it; refused by any of the three
@@ -495,10 +529,17 @@ static BOOLEAN AsyncWaitAdvance(EHC *e)
         UsersDown(e);
         return (BOOLEAN)(sts != 0xFFFFFFFF && (sts & STS_HALTED) != 0);
     }
+    if (e->IrqEnable & STS_IAA) {
+        HsIrqSync(e->Hc, AsyncClearAdvance, e);
+    } else {
+        OpWr(e, EOP_USBSTS, STS_IAA);
+        (void)RdcuSvcAtomicXchg(&e->IrqAdvance, 0);
+    }
     OpWr(e, EOP_USBCMD, OpRd(e, EOP_USBCMD) | CMD_IAAD);
     (void)RdcuSvcAtomicAdd(&e->CtlWriters, -1);
     HsUnlock(e->Hc, irql);
-    answered = WaitOpSleep(e, EOP_USBSTS, STS_IAA, STS_IAA, 20);
+    /* An OFF read-back can leave IAA enabled while this wait is active. */
+    answered = WaitOpSleep(e, EOP_USBSTS, STS_IAA, STS_IAA, 20, TRUE);
     sts = OpRd(e, EOP_USBSTS);
     if (sts == 0xFFFFFFFF) {
         UsersDown(e);
@@ -1061,6 +1102,16 @@ static void EhciChipFixes(USB_HC *Hc)
     }
 }
 
+/* Keep the high byte outside the write when the core also writes
+   Interrupt Disable separately. Work context, no lock held. */
+static RDCU_STATUS EhciWriteCommandLow(USB_HC *Hc, ULONG Value, ULONG Mask)
+{
+    if (Hc->IrqCommand.Owned) {
+        return EhciPciWrite(Hc, 4, Value & 0xFF, 1, Mask, Value & Mask);
+    }
+    return EhciPciWrite(Hc, 4, Value, 2, Mask, Value & Mask);
+}
+
 /*
  * PCI bus mastering (bit 2 of the Command register, offset 04h, PCI Local
  * Bus 2.x) turned on or off by a read-modify-write of that register; one
@@ -1072,12 +1123,11 @@ static void EhciChipFixes(USB_HC *Hc)
  */
 static void EhciBusMaster(USB_HC *Hc, BOOLEAN On)
 {
-    ULONG c = HsPciRead(Hc, 4, 2) & 0xFFFF;
-
+    ULONG c = UsbIrqReadCommand(Hc);
     ULONG want = On ? 0x0004UL : 0;
 
     if (c != 0xFFFF &&
-        EhciPciWrite(Hc, 4, (c & ~0x0004UL) | want, 2, 0x0004UL, want) != RDCU_OK) {
+        EhciWriteCommandLow(Hc, (c & ~4UL) | want, 4) != RDCU_OK) {
         UsbLog(LOG_ERR, "ehci: PCI Command bus-master %s write failed\n",
                On ? "enable" : "disable");
     }
@@ -1110,7 +1160,9 @@ static void EhciStartReset(EHC *e)
     UsbMemSet(e->TreePhys, 0, sizeof(e->TreePhys));
     UsbMemSet(e->TreeFirst, 0, sizeof(e->TreeFirst));
     UsbMemSet(e->Load, 0, sizeof(e->Load));
-    e->UseIrq = FALSE;
+    e->IrqEnable = 0;
+    e->IrqResumed = FALSE;
+    (void)RdcuSvcAtomicXchg(&e->IrqAdvance, 0);
     e->HasCompanions = FALSE;
     e->Fatal = 0;
     UsbMemSet(e->IsoFirst, 0, 1024 * sizeof(ULONG *));
@@ -1165,10 +1217,10 @@ static int EhciStartUp(USB_HC *Hc)
        bits; the start enables nothing, whatever it says, and the mode is
        live only once the host's handler is connected and the switch made
        (design record 0052, section 3) */
-    /* RdcUsbUseInterrupts is RDCU_START.IrqMode on the contract (design
-       record 0056, section 6.2) */
+    /* Work context, no lock held on entry. The start mode decides
+       which descriptors can raise causes once delivery is enabled. */
     e->IrqBuilt = (BOOLEAN)(Hc->IrqMode != RDCU_IRQ_NONE);
-    e->UseIrq = FALSE;
+    e->IrqEnable = 0;
     if (e->HcsParams == 0xFFFFFFFF) {
         return USB_ERR_NODEV;
     }
@@ -1469,7 +1521,7 @@ static int EhciPortReset(USB_HC *Hc, int Port, UCHAR *Speed)
     OpWr(e, EOP_PORTSC(Port), (sc & ~PORT_RWC) & ~PORT_PR);
     /* the controller ends the reset within 2 ms of the write (EHCI 1.0,
        section 2.3.9); up to 20 ms, as before */
-    if (!WaitOpSleep(e, EOP_PORTSC(Port), PORT_PR, 0, 20)) {
+    if (!WaitOpSleep(e, EOP_PORTSC(Port), PORT_PR, 0, 20, FALSE)) {
         UsbLog(LOG_ERR, "ehci: port %d reset did not complete\n", Port);
         return USB_ERR_TIMEOUT;
     }
@@ -2616,8 +2668,8 @@ static void EhciPoll(USB_HC *Hc)
     EQH *q;
     ULONG sts;
 
-    /* a controller marked asleep is not read (design record 0042, section
-       5.1) */
+    /* Deferred context, controller lock held. An asleep controller
+       cannot service register accesses (design record 0042, section 5.1). */
     if (e == NULL || Hc->Removed || Hc->Failed || e->Asleep) {
         return;
     }
@@ -2641,7 +2693,7 @@ static void EhciPoll(USB_HC *Hc)
        fails the controller (record 0018) */
     /* the handler's word taken by an exchange (design record 0056, section
        5.4): an error it publishes after this is seen at the next poll */
-    if (RdcuSvcAtomicXchg(&e->FatalWord, 0) != 0 || (!e->UseIrq && (sts & STS_HSE))) {
+    if (RdcuSvcAtomicXchg(&e->FatalWord, 0) != 0 || (sts & STS_HSE & ~e->IrqEnable)) {
         if (sts & STS_HSE) {
             OpWr(e, EOP_USBSTS, STS_HSE);
         }
@@ -2659,34 +2711,40 @@ static void EhciPoll(USB_HC *Hc)
         CheckQh(q);
     }
     IsoPoll(e);
-    if (!e->UseIrq) {
-        if (sts & (STS_USBINT | STS_ERR | STS_PCD)) {
-            OpWr(e, EOP_USBSTS, sts & (STS_USBINT | STS_ERR | STS_PCD));
+    if (!Hc->Irq.Live) {
+        sts &= ~e->IrqEnable & (STS_USBINT | STS_ERR | STS_PCD);
+        if (sts) {
+            OpWr(e, EOP_USBSTS, sts);
         }
     }
 }
 
+/* Interrupt context, no lock taken. */
 static BOOLEAN EhciInterrupt(USB_HC *Hc)
 {
     EHC *e = EHCP(Hc);
     ULONG sts;
 
-    /* with interrupts off USBINTR is 0 and the controller raises nothing */
-    if (e == NULL || !Hc->Running || Hc->Removed || !e->UseIrq || e->Asleep) {
+    /* Suspend proves USBINTR masked before publishing the sleep gate. */
+    if (e == NULL || Hc->Removed || Hc->Retired || !e->IrqEnable ||
+        e->Asleep || (Hc->Sleeping && !e->IrqResumed)) {
         return FALSE;
     }
-    /* ours only for a cause enabled in USBINTR. Port Change Detect, Frame
-       List Rollover and Interrupt on Async Advance are set in USBSTS without
-       raising the interrupt (section 2.3.3): claiming them on a shared line
-       would take another device's interrupt, and Interrupt on Async Advance,
-       which nothing here acknowledges, would be claimed until the unlink
-       wait clears it. That wait polls and acknowledges it (AsyncWaitAdvance;
-       section 4.8.2), so it is not touched here */
+    /* ON enables only STS_INTR. A valid partial OFF read can leave
+       PCD, FLR or IAA enabled as well (EHCI 1.0, section 2.3.3). */
     sts = OpRd(e, EOP_USBSTS);
-    if (sts == 0xFFFFFFFF || !(sts & STS_INTR)) {
+    if (sts == 0xFFFFFFFF) {
         return FALSE;
     }
-    OpWr(e, EOP_USBSTS, sts & STS_INTR);
+    sts &= e->IrqEnable;
+    if (sts == 0) {
+        return FALSE;
+    }
+    if (sts & STS_IAA) {
+        /* A waiter that sees USBSTS cleared must be able to see the answer. */
+        (void)RdcuSvcAtomicXchg(&e->IrqAdvance, 1);
+    }
+    OpWr(e, EOP_USBSTS, sts);
     if (sts & STS_HSE) {
         (void)RdcuSvcAtomicXchg(&e->FatalWord, 1);  /* for the poll (design record 0056, section 5.4) */
     }
@@ -2775,11 +2833,12 @@ static void EhciDevFree(USB_DEV *Dev)
 }
 
 /* Called only after every device/pipe is detached. Verify that DMA is
- * halted before returning private allocations; retain them on uncertainty. */
+ * halted before returning private allocations. Work context, no lock held. */
 static int EhciRelease(USB_HC *Hc)
 {
     EHC *e = EHCP(Hc);
     ULONG i;
+    ULONG sts;
     if (e == NULL) return USB_OK;
     /* a register user still counted (the host's halt in its loop, after a
        drain that ran out): nothing is freed while it may read EHC (design
@@ -2788,21 +2847,20 @@ static int EhciRelease(USB_HC *Hc)
         OS_IRQL irql = HsLock(Hc);
         ULONG users = e->RegUsers;
         HsUnlock(Hc, irql);
-        if (users != 0) return USB_ERR_BUSY;
+        if (users != 0) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
     }
     /* removed, or its halt not seen: the controller may still master this
        memory, which is kept for the rest of the run, nothing read or freed
        (records 0012 and 0016) */
     if (Hc->Removed || Hc->DmaKept) {
-        Hc->DmaKept = 1;
-        return USB_ERR_DMAKEPT;
+        return UsbCtlKeepRelease(Hc, USB_ERR_DMAKEPT);
     }
-    if (Hc->Running) return USB_ERR_IO;
-    if (!(OpRd(e, EOP_USBSTS) & STS_HALTED) || OpRd(e, EOP_USBSTS) == 0xFFFFFFFF) {
-        Hc->DmaKept = 1;
-        return USB_ERR_DMAKEPT;
+    if (Hc->Running) return UsbCtlKeepRelease(Hc, USB_ERR_IO);
+    sts = OpRd(e, EOP_USBSTS);
+    if (sts == 0xFFFFFFFF || !(sts & STS_HALTED)) {
+        return UsbCtlKeepRelease(Hc, USB_ERR_DMAKEPT);
     }
-    if (e->AsyncHead.Next != NULL || e->IntHead.Next != NULL || e->IsoList != NULL) return USB_ERR_BUSY;
+    if (e->AsyncHead.Next != NULL || e->IntHead.Next != NULL || e->IsoList != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
     /* halted: what an unanswered doorbell kept goes back (record 0016) */
     EndHeld(e);
     while (e->Kept != NULL) {
@@ -2993,6 +3051,20 @@ static BOOLEAN SleepPortWr(EHC *e, int Port, ULONG Val)
     return TRUE;
 }
 
+/* Controller lock held. */
+static void EhciSleepMarks(USB_HC *Hc, UCHAR Mark);
+
+/* Interrupt context inside HsIrqSync, controller lock held.
+   Complete the USBINTR write (EHCI 1.0, section 2.3.3) before the
+   sleep gate can decline an IRQ. */
+static RDCU_U32 EhciSuspendMask(void *Ctx)
+{
+    EHC *e = (EHC *)Ctx;
+
+    OpWr(e, EOP_USBINTR, 0);
+    return OpRd(e, EOP_USBINTR);
+}
+
 /*
  * The suspend (design record 0042, section 5.1; EHCI 1.0, sections 4.3 and
  * 4.14): the interrupts masked and their causes acknowledged, the
@@ -3005,16 +3077,17 @@ static BOOLEAN SleepPortWr(EHC *e, int Port, ULONG Val)
  * the controller again after its halt. CONFIGFLAG, the list bases and bus
  * mastering are not written. USB_OK; USB_ERR_DMAKEPT, the halt not seen
  * or the drain run out (DmaKept set); USB_ERR_IO, a host system error
- * pending (failed) or a halt the host asked for; USB_ERR_NODEV, all ones
- * at any read (marked removed). Work context, no lock held; called by
- * UsbSuspendController only, the controller's devices marked; may wait,
- * typically a few milliseconds, at worst about 175 ms.
+ * pending (failed), an unproven interrupt mask or a halt the host asked
+ * for; USB_ERR_NODEV for all-ones status (marked removed). Work context,
+ * no lock held; may wait, typically a few milliseconds, at worst about
+ * 175 ms.
  */
 static int EhciSuspend(USB_HC *Hc)
 {
     EHC *e = EHCP(Hc);
     OS_IRQL irql;
     ULONG sts;
+    ULONG intr;
     ULONG cmd;
     ULONG sc;
     ULONG mask = 0;
@@ -3030,25 +3103,30 @@ static int EhciSuspend(USB_HC *Hc)
     if (e == NULL) {
         return USB_ERR_NODEV;
     }
-    /* 1: the marks, the interrupts masked, their causes acknowledged so
-       that a level-triggered shared line is not held asserted through the
-       sleep (EHCI 1.0, sections 2.3.2 and 4.15); a host system error found
-       here is the controller's failure (record 0018) */
+    /* 1: prove the interrupt mask before publishing the sleep marks.
+       Acknowledge causes so a level-triggered shared line stays quiet
+       through sleep (EHCI 1.0, sections 2.3.2 and 4.15). A host system
+       error here fails the controller (record 0018). */
     irql = HsLock(Hc);
     r = SleepRefused(e);
     if (r != USB_OK) {
         HsUnlock(Hc, irql);
         goto out;
     }
-    /* the suspend's own mark alone (design record 0056, section 5.7) */
-    e->Suspending = 1;
-    OpWr(e, EOP_USBINTR, 0);
+    intr = HsIrqSync(Hc, EhciSuspendMask, e);
     sts = OpRd(e, EOP_USBSTS);
     if (sts == 0xFFFFFFFF) {
         HsUnlock(Hc, irql);
         r = SleepGone(e, sts);
         goto out;
     }
+    if (intr == 0xFFFFFFFF || (intr & INTR_CAUSES)) {
+        HsUnlock(Hc, irql);
+        r = USB_ERR_IO;
+        goto out;
+    }
+    EhciSleepMarks(Hc, USB_SLEEP_KEPT);
+    e->Suspending = 1;
     OpWr(e, EOP_USBSTS, sts & STS_ACK_MASK);
     /* the error the handler acknowledged and kept (Fatal) as well as one
        still pending */
@@ -3241,6 +3319,20 @@ out:
     return r;
 }
 
+/* Interrupt context inside HsIrqSync, controller lock held.
+   Work and polling stay asleep until the retained devices are checked. */
+static RDCU_U32 EhciResumeIrq(void *Ctx)
+{
+    EHC *e = (EHC *)Ctx;
+
+    (void)RdcuSvcAtomicXchg(&e->Asleep, 0);
+    e->IrqResumed = TRUE;
+    /* The restored mask defines what the handler may claim after wake. */
+    e->IrqEnable &= STS_INTR;
+    OpWr(e, EOP_USBINTR, e->IrqEnable);
+    return 0;
+}
+
 /*
  * The resume (design record 0042, sections 5.2 and 5.1; EHCI 1.0, sections
  * 4.1, 4.3 and 4.3.1), after the host raised D0: the chip fixes and the
@@ -3298,6 +3390,7 @@ static int EhciResume(USB_HC *Hc)
     }
     EhciChipFixes(Hc);
     r = EhciHandoff(e, &gone);
+    e->HandoffResult = r;
     if (r == USB_ERR_IO) {
         /* The firmware may own the controller. Skip the operational
            halt in UsbCtlStop and retain anything DMA could still reach. */
@@ -3400,12 +3493,11 @@ static int EhciResume(USB_HC *Hc)
     OpWr(e, EOP_PERIODICBASE, e->FramesPhys);
     OpWr(e, EOP_ASYNCLISTADDR, e->AsyncHead.QhPhys);
     OpWr(e, EOP_USBSTS, STS_ACK_MASK);
-    OpWr(e, EOP_USBINTR, e->UseIrq ? STS_INTR : 0);
     /* the resume's turn, whole (design record 0056, section 5.7): the
        count raised; HostHalt and CoreHalt read, with Failed and DmaKept;
        one set, the count lowered, Suspending and Asleep left as they are;
-       none, Run/Stop written, Suspending cleared, Asleep cleared by an
-       exchange, the count lowered */
+       none, Run/Stop written, Suspending cleared, interrupt eligibility
+       and USBINTR restored together, the count lowered */
     irql = HsLock(Hc);
     (void)RdcuSvcAtomicAdd(&e->CtlWriters, 1);
     r = TurnRefused(e);
@@ -3422,7 +3514,7 @@ static int EhciResume(USB_HC *Hc)
     }
     OpWr(e, EOP_USBCMD, CMD_RS | CMD_ITC_1UF);
     e->Suspending = 0;
-    (void)RdcuSvcAtomicXchg(&e->Asleep, 0);
+    HsIrqSync(Hc, EhciResumeIrq, e);
     running = TRUE;
     (void)RdcuSvcAtomicAdd(&e->CtlWriters, -1);
     HsUnlock(Hc, irql);
@@ -3598,21 +3690,12 @@ out:
     return r;
 }
 
-/*
- * The PCI Command register put back once, before the step that offers the
- * controller to the firmware and never after it (design record 0043,
- * section 5.0; question 192): bus mastering as discovery first read it,
- * the I/O and memory decoding as it read them or as Keep asks, whichever is
- * on, the other bits as they read now; written only where that changes the
- * register, and not at all when discovery read nothing. An all-ones
- * read leaves the register untouched and returns USB_ERR_NODEV
- * (question 362). A failed write returns USB_ERR_IO.
- * Work context, no lock held.
- */
-static int EhciBiosCommand(USB_HC *Hc, ULONG Keep)
+/* Restore decode and bus mastering before giving up ownership. Work
+   context, serialized with the other PCI writers, no lock held. */
+static int EhciBiosCommand(USB_HC *Hc)
 {
     ULONG c;
-    ULONG v;
+    ULONG want;
 
     if (!Hc->Bios.CmdValid) {
         return USB_OK;
@@ -3621,8 +3704,8 @@ static int EhciBiosCommand(USB_HC *Hc, ULONG Keep)
     if (c == 0xFFFF) {
         return USB_ERR_NODEV;
     }
-    v = (c & ~0x0007UL) | (Hc->Bios.PciCmd & 0x0004) | ((Hc->Bios.PciCmd | Keep) & 0x0003);
-    if (v != c && EhciPciWrite(Hc, 4, v, 2, 7, v & 7) != RDCU_OK) {
+    want = (c & ~7UL) | (Hc->Bios.PciCmd & 7);
+    if (want != c && EhciWriteCommandLow(Hc, want, 7) != RDCU_OK) {
         return USB_ERR_IO;
     }
     return USB_OK;
@@ -3690,18 +3773,16 @@ static int EhciBiosReturn(USB_HC *Hc)
             Hc->Bios.Outcome = USB_BIOS_REFUSED;
             return USB_ERR_IO;
         }
-        Hc->Bios.Owed = 0;
         if (!e->OsOwnedSeen) {
+            Hc->Bios.Owed = 0;
             Hc->Bios.Outcome = USB_BIOS_NOT_ACQUIRED;
             return USB_ERR_NODEV;
         }
-        /* A previous clear may have raised an SMI we cannot verify. */
-        leg = 0;
-        goto returned;
+        goto restore_only;
     }
     /* A late assertion may arrive before firmware stops its schedule. */
     if (!e->OsOwnedSeen || e->OsOwnedPending || (leg & (1UL << 16))) {
-        goto relinquish;
+        goto restore_only;
     }
     /* CAPLENGTH read as all ones is refused as any other read is, before
        it is taken as the operational registers' offset (question 362) */
@@ -3734,18 +3815,38 @@ static int EhciBiosReturn(USB_HC *Hc)
         if (i == 0xFFFF) {
             goto gone;
         }
-        if (EhciPciWrite(Hc, 4, i & ~0x0004UL, 2, 0x0004UL, 0) != RDCU_OK) {
+        if (EhciWriteCommandLow(Hc, i & ~4UL, 4) != RDCU_OK) {
             UsbLog(LOG_ERR, "ehci: PCI Command bus-master disable failed at the hand-back\n");
         }
         Hc->Bios.Outcome = USB_BIOS_RESET_FAILED;
         return USB_ERR_TIMEOUT;
     }
-    r = EhciBiosCommand(Hc, 0);
+    r = EhciBiosCommand(Hc);
+    if (r == USB_OK) {
+        r = UsbIrqBiosCommand(Hc, 0, FALSE, TRUE);
+    }
     if (r == USB_ERR_NODEV) {
         goto gone;
     }
     if (r != USB_OK) {
         goto write_failed;
+    }
+    goto relinquish;
+restore_only:
+    /* Firmware may already be using the operational window. */
+    if (Hc->IrqCommand.Owned) {
+        r = UsbIrqBiosCommand(Hc, 0, FALSE, FALSE);
+        if (r == USB_ERR_NODEV) {
+            goto gone;
+        }
+        if (r != USB_OK) {
+            goto write_failed;
+        }
+    }
+    if (!(leg & (1UL << 24))) {
+        /* A previous clear may have raised an SMI we cannot verify. */
+        leg = 0;
+        goto returned;
     }
 relinquish:
     leg = HsPciRead(Hc, off + 4, 4);
@@ -3777,16 +3878,22 @@ write_failed:
  * The interrupt switch, one step at a time (design record 0052, sections
  * 4.1 and 5; record 0049, section 5.2). USB_IRQ_ON, USB_IRQ_OFF and
  * USB_IRQ_PENDING inside HsIrqSync with the lock held, register
- * access alone; EHCI has no PCI half. USBINTR and USBSTS as EHCI 1.0,
+ * access alone. The common PCI step handles Command. USBINTR and USBSTS as EHCI 1.0,
  * sections 2.3.2 and 2.3.3, define them.
  */
 static int EhciIrqStep(USB_HC *Hc, int Step)
 {
-    EHC *e = EHCP(Hc);
+    EHC *e = (EHC *)Hc->Priv;
     ULONG sts;
 
     if (e == NULL) {
         return USB_ERR_NODEV;
+    }
+    if (Step == USB_IRQ_PCI_OFF || Step == USB_IRQ_PCI_OFF_MASKED) {
+        return USB_OK;
+    }
+    if (!e->Started) {
+        return Step == USB_IRQ_OFF ? USB_OK : USB_ERR_NODEV;
     }
     switch (Step) {
     case USB_IRQ_PCI_ON:
@@ -3798,18 +3905,24 @@ static int EhciIrqStep(USB_HC *Hc, int Step)
         /* a set USB interrupt, USB error interrupt or host system error
            raises the line at once and is claimed */
         OpWr(e, EOP_USBINTR, STS_INTR);
-        e->UseIrq = TRUE;
+        e->IrqEnable = STS_INTR;
         return USB_OK;
     case USB_IRQ_OFF:
+        /* Firmware may own the registers after a failed resume hand-off. */
+        if (e->HandoffResult == USB_ERR_IO) {
+            return USB_ERR_IO;
+        }
         if (OpRd(e, EOP_USBSTS) == 0xFFFFFFFF) {
-            e->UseIrq = FALSE;
             return USB_ERR_NODEV;
         }
         OpWr(e, EOP_USBINTR, 0);
-        e->UseIrq = FALSE;
-        return USB_OK;
-    case USB_IRQ_PCI_OFF:
-        return USB_OK;
+        sts = OpRd(e, EOP_USBINTR);
+        if (sts == 0xFFFFFFFF) {
+            return USB_ERR_IO;
+        }
+        /* A partial mask leaves only the enabled causes ours to claim. */
+        e->IrqEnable = sts & INTR_CAUSES;
+        return e->IrqEnable != 0 ? USB_ERR_IO : USB_OK;
     case USB_IRQ_PENDING:
         /* the causes USBINTR enables, as the handler reads them,
            acknowledging nothing; the poll acknowledges none of them while
@@ -3818,7 +3931,7 @@ static int EhciIrqStep(USB_HC *Hc, int Step)
         if (sts == 0xFFFFFFFF) {
             return 0;
         }
-        return (sts & STS_INTR) ? 1 : 0;
+        return (sts & e->IrqEnable) ? 1 : 0;
     default:
         return USB_ERR_PARAM;
     }
@@ -3973,7 +4086,8 @@ static RDCU_STATUS EhciCtlCreate(RDCU_HOST *host, const RDCU_PCI_ID *id, RDCU_CT
 
 /* A failed start stops the controller, its halt proven or its memory kept
    (rdcuhost.h, RdcuCtlStart); a host's step that failed answers the
-   host's own status */
+   host's own status. Work context, power gate held, no contract lock
+   held on entry. May wait. */
 static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STARTED *started)
 {
     USB_HC *hc = CTL_HC(ctl);
@@ -4003,6 +4117,10 @@ static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
         /* Halt or keep the controller if the start could have run it.
            A failed takeover write must leave its registers alone. */
         if (e->HandoffResult != USB_ERR_IO) {
+            /* The host still supplies exclusion until this start returns. */
+            if (!hc->Removed && (hc->Irq.Armed || hc->Irq.Live)) {
+                (void)UsbIrqQuiesce(hc);
+            }
             EhciStop(hc);
         }
         if (!hc->DmaKept && e->BmeOn) {
@@ -4025,6 +4143,7 @@ static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
     return RDCU_OK;
 }
 
+/* Interrupt context, no lock taken. */
 static RDCU_BOOL EhciCtlInterrupt(RDCU_CTL *ctl)
 {
     USB_HC *hc = CTL_HC(ctl);
@@ -4032,7 +4151,9 @@ static RDCU_BOOL EhciCtlInterrupt(RDCU_CTL *ctl)
     if (!UsbInterruptController(hc)) {
         return RDCU_FALSE;
     }
-    HsKick(hc);
+    if (hc->Running) {
+        HsKick(hc);
+    }
     return RDCU_TRUE;
 }
 
@@ -4070,36 +4191,45 @@ static RDCU_U32 EhciCtlWork(RDCU_CTL *ctl, RDCU_U32 *not_before)
 }
 
 /* the sleep marks of the controller and its devices (usbnt.h,
-   USB_HC.Sleeping, USB_DEV.Sleeping; design record 0042, section 4), as
-   the seam's suspend and resume write them; lock taken. The frame
+   USB_HC.Sleeping, USB_DEV.Sleeping; design record 0042, section 4), with
+   the controller lock held. The frame
    counter's watch and the ports' change runs start afresh at each: no
    pass is made in the sleep, and its time is not one the watch saw
    (design record 0074, sections 3 and 5) */
-static void EhciCtlMarks(USB_HC *Hc, UCHAR Mark)
+static void EhciSleepMarks(USB_HC *Hc, UCHAR Mark)
 {
-    OS_IRQL irql;
     int i;
 
-    irql = HsLock(Hc);
     for (i = 0; i < USB_MAX_DEVICES; i++) {
         USB_DEV *d = HsDev(Hc, i);
         if (d->InUse) {
             d->Sleeping = (UCHAR)(Mark == USB_SLEEP_KEPT ? 1 : 0);
         }
     }
+    if (Mark == USB_SLEEP_KEPT) {
+        EHCP(Hc)->IrqResumed = FALSE;
+    }
     Hc->Sleeping = Mark;
+    Hc->Irq.Looked = 0;
     Hc->FrameWatch.Synced = 0;
     for (i = 0; i <= USB_MAX_PORTS; i++) {
         Hc->PortStand[i] = 0;
     }
+}
+
+/* Work context, no lock held, when the kept window is no longer asleep. */
+static void EhciCtlClearMarks(USB_HC *Hc)
+{
+    OS_IRQL irql = HsLock(Hc);
+
+    EhciSleepMarks(Hc, 0);
     HsUnlock(Hc, irql);
 }
 
 /* The suspend with the devices kept (design record 0042, section 3.1):
-   the marks first, so that the deferred run, the interrupt entry, the
-   port poll and the hub service pass the controller and its devices over;
-   then EhciSuspend. Not suspended, the stop's steps 1 to 3 made here, as
-   the seam's suspend stops it and as the resume's RDCU_E_LOST has them
+   EhciSuspend masks USBINTR before setting the marks that gate the
+   interrupt entry, deferred poll and hub service. On failure the stop's
+   steps 1 to 3 run here, as on resume with RDCU_E_LOST
    (design record 0056, question 1140): RDCU_E_GONE for a controller gone,
    RDCU_E_FAILED otherwise, the memory kept and its notice made when the
    halt was not proven */
@@ -4117,14 +4247,13 @@ static RDCU_STATUS EhciCtlSuspend(RDCU_CTL *ctl)
     if (!hc->Running || hc->Sleeping || EHCP(hc) == NULL) {
         return RDCU_E_BUSY;
     }
-    EhciCtlMarks(hc, USB_SLEEP_KEPT);
     r = EhciSuspend(hc);
     if (r == USB_OK) {
         /* the callbacks of the transfers the suspend ended */
         HsPollAfter(hc);
         return RDCU_OK;
     }
-    EhciCtlMarks(hc, 0);
+    EhciCtlClearMarks(hc);
     (void)UsbCtlStop(hc, (BOOLEAN)(r == USB_ERR_NODEV));
     return (r == USB_ERR_NODEV) ? RDCU_E_GONE : RDCU_E_FAILED;
 }
@@ -4167,12 +4296,12 @@ static RDCU_STATUS EhciCtlResume(RDCU_CTL *ctl)
                 HubResumed(d);
             }
         }
-        EhciCtlMarks(hc, 0);
+        EhciCtlClearMarks(hc);
         HsKick(hc);
         HsWake(hc);
         return RDCU_OK;
     }
-    EhciCtlMarks(hc, 0);
+    EhciCtlClearMarks(hc);
     /* a host's halt counted in RegUsers is waited out before the stop,
        which may not run beside it (rdcuhost.h, RdcuCtlHalt): the resume's
        early answers return without the drain its later ones make; one not

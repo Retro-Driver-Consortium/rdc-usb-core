@@ -34,7 +34,9 @@
  *   HsEventSet, HsEventReset   any, held allowed
  *   HsEventWait             work, no lock. Its answer is read with
  *                           HsSignalled and HsCancelled and no other way
- *   HsIrqSync               held. fn is an RDCU_IRQ_FN, whose value it is
+ *   HsIrqSync               deferred, work, controller lock held or not,
+ *                           poll and staging locks free, before stop step 4.
+ *                           Returns the value of its RDCU_IRQ_FN.
  *   HsWake                  any, held allowed
  *   HsKick                  any, held allowed: asks for the deferred run
  *   HsPciRead, HsPciWrite   work, no lock: the controller's own function,

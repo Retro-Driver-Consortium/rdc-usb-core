@@ -1222,18 +1222,24 @@ void UsbDlStart(USB_HC *Hc)
     Hc->KeptStart = 0;
 }
 
-void UsbDlRelease(USB_HC *Hc)
+/* Work context after queued completions, delivery drained, no lock held. */
+void UsbDlReleaseNotices(USB_HC *Hc)
 {
-    OS_IRQL irql;
-    USB_XFER *free;
-    int i;
-
     /* the start's end: what is still queued told, then RdcuSvcKeptDone,
        once for a start a stop followed (record 0038) */
     if (Hc->KeptStart) {
         RdcuKeptEnd(Hc->Kept, Hc->Host);
         Hc->KeptStart = 0;
     }
+}
+
+/* Work context after backend release proved safe, no lock held. */
+void UsbDlRelease(USB_HC *Hc)
+{
+    OS_IRQL irql;
+    USB_XFER *free;
+    int i;
+
     Reap(Hc, TRUE);
     /* the default pipes' free requests, every callback having run */
     for (i = 0; i < USB_MAX_DEVICES; i++) {

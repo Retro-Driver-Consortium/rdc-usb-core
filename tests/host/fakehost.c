@@ -357,6 +357,7 @@ void FhDmaGive(void *cpu, RDCU_DEVADDR devaddr, RDCU_SIZE size)
     GiveSize = size;
 }
 
+/* Test setup in work context, with no contract lock or callback active. */
 void FhReset(void)
 {
     int i;
@@ -391,6 +392,8 @@ void FhReset(void)
     FhDmaFailAt = 0;
     FhDmaNext = 0x00100000UL;
     FhPciWriteHook = NULL;
+    FhBeforeIrqSync = NULL;
+    FhAfterIrqSync = NULL;
     FhLogLines = 0;
     FhLogDropped = 0;
     FhLogDrop = RDCU_FALSE;
@@ -802,16 +805,31 @@ RDCU_U32 RdcuSvcAtomicXchg(volatile RDCU_U32 *p, RDCU_U32 value)
 
 /* ---- The interrupt ----------------------------------------------------- */
 
+int FhIrqSyncDepth;
+void (*FhBeforeIrqSync)(RDCU_HOST *Host);
+void (*FhAfterIrqSync)(RDCU_HOST *Host);
+
+/* Deferred or work context, with or without the controller lock.
+   Calls fn in interrupt context before stop step 4. */
 RDCU_U32 RdcuSvcIrqSync(RDCU_HOST *host, RDCU_IRQ_FN fn, void *context)
 {
     int saved;
     RDCU_U32 r;
     CheckHost(FH_SVC_IRQ_SYNC, host);
-    if (host != (RDCU_HOST *)RDCU_NULL && host->StopStep >= 4)
-        Violate(FH_SVC_IRQ_SYNC, FH_WHY_STOP_STEP);
+    if (host != RDCU_NULL) {
+        host->IrqSyncCalls++;
+        if (host->StopStep >= 4)
+            Violate(FH_SVC_IRQ_SYNC, FH_WHY_STOP_STEP);
+    }
     saved = FhCtx;
     FhCtx = FH_CTX_INTERRUPT;
+    if (FhBeforeIrqSync != NULL)
+        FhBeforeIrqSync(host);
+    FhIrqSyncDepth++;
     r = fn(context);
+    FhIrqSyncDepth--;
+    if (FhAfterIrqSync != NULL)
+        FhAfterIrqSync(host);
     FhCtx = saved;
     return r;
 }
@@ -1009,12 +1027,14 @@ RDCU_U32 RdcuSvcWaitCancelled(RDCU_HOST *host)
 
 /* ---- PCI configuration ----------------------------------------------- */
 
+/* Work context, no contract lock held. */
 RDCU_STATUS RdcuSvcPciRead(RDCU_HOST *host, RDCU_U32 offset, void *buffer,
                            RDCU_U32 length, RDCU_U32 *moved)
 {
     RDCU_U32 n;
     CheckHost(FH_SVC_PCI_READ, host);
     *moved = 0;
+    host->PciReads++;
     memset(buffer, 0, (size_t)length);
     if (length == 0)
         return RDCU_E_PARAM;
@@ -1023,9 +1043,23 @@ RDCU_STATUS RdcuSvcPciRead(RDCU_HOST *host, RDCU_U32 offset, void *buffer,
     if (offset >= host->PciSize)
         return RDCU_E_SHORT;
     n = host->PciSize - offset < length ? host->PciSize - offset : length;
+    if (host->PciReadFail != RDCU_OK)
+        return host->PciReadFail;
     memcpy(buffer, host->Pci + offset, (size_t)n);
     *moved = n;
     return n == length ? RDCU_OK : RDCU_E_SHORT;
+}
+
+/* Work context, no contract lock held. The hook sees the bytes written. */
+/* Test context, after the PCI call whose arguments are checked. */
+int FhPciCommandAt(RDCU_HOST *Host, unsigned Index, RDCU_U32 Offset,
+                   RDCU_U32 Length, RDCU_U32 Value)
+{
+    return Index < Host->PciCommandWrites &&
+           Index < sizeof(Host->PciCommandTrace) / sizeof(Host->PciCommandTrace[0]) &&
+           Host->PciCommandTrace[Index].Offset == Offset &&
+           Host->PciCommandTrace[Index].Length == Length &&
+           Host->PciCommandTrace[Index].Value == Value;
 }
 
 RDCU_STATUS RdcuSvcPciWrite(RDCU_HOST *host, RDCU_U32 offset,
@@ -1033,8 +1067,27 @@ RDCU_STATUS RdcuSvcPciWrite(RDCU_HOST *host, RDCU_U32 offset,
                             RDCU_U32 *moved)
 {
     RDCU_U32 n;
+    RDCU_STATUS write;
     CheckHost(FH_SVC_PCI_WRITE, host);
     *moved = 0;
+    host->PciWrites++;
+    if (offset == 5)
+        host->PciCommandHighWrites++;
+    if (offset == 4 || offset == 5) {
+        unsigned index = host->PciCommandWrites++;
+        const RDCU_U8 *bytes = (const RDCU_U8 *)buffer;
+        RDCU_U32 value = 0;
+        RDCU_U32 i;
+
+        for (i = 0; i < length && i < 4; i++) {
+            value |= (RDCU_U32)bytes[i] << (i * 8);
+        }
+        if (index < sizeof(host->PciCommandTrace) / sizeof(host->PciCommandTrace[0])) {
+            host->PciCommandTrace[index].Offset = offset;
+            host->PciCommandTrace[index].Length = length;
+            host->PciCommandTrace[index].Value = value;
+        }
+    }
     if (length == 0)
         return RDCU_E_PARAM;
     if (host->PciFail != RDCU_OK)
@@ -1042,9 +1095,21 @@ RDCU_STATUS RdcuSvcPciWrite(RDCU_HOST *host, RDCU_U32 offset,
     if (offset >= host->PciSize)
         return RDCU_E_SHORT;
     n = host->PciSize - offset < length ? host->PciSize - offset : length;
+    write = host->PciWriteNext;
+    host->PciWriteNext = RDCU_OK;
+    if (write != RDCU_OK && write != RDCU_E_PCI_UNCOUNTED)
+        return write;
+    if (host->PciWriteLimit && n > host->PciWriteLimit)
+        n = host->PciWriteLimit;
+    if (offset == 5 && host->PciIntxWriteFail != RDCU_OK)
+        return host->PciIntxWriteFail;
     memcpy(host->Pci + offset, buffer, (size_t)n);
+    if (offset <= 5 && offset + n > 5 && host->PciIntxReserved)
+        host->Pci[5] &= (RDCU_U8)~4;
     if (FhPciWriteHook != NULL)
         FhPciWriteHook(host, offset, n);
+    if (write == RDCU_E_PCI_UNCOUNTED)
+        return write;
     *moved = n;
     return n == length ? RDCU_OK : RDCU_E_SHORT;
 }

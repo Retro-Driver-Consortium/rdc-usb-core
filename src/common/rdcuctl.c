@@ -123,6 +123,7 @@ static void UsbCtlTakeRecord(USB_HC *Hc, const RDCU_BIOS_RECORD *Rec)
     Hc->Bios.Legsup = (USHORT)Rec->Legsup;
     Hc->Bios.Noted = 1;
     if (Rec->CmdValid) {
+        Hc->Bios.GivenCmd = 1;
         Hc->Bios.PciCmd = (USHORT)Rec->PciCmd;
         Hc->Bios.CmdValid = 1;
     }
@@ -151,6 +152,7 @@ RDCU_STATUS UsbCtlBiosRecord(RDCU_CTL *Ctl, RDCU_BIOS_RECORD *Out)
     return RDCU_OK;
 }
 
+/* Work context, serialized with PCI writers, no lock held on entry. */
 int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
 {
     OS_IRQL irql;
@@ -202,6 +204,19 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
     Hc->MmioLen = (ULONG)Start->Windows[0].Length;
     Hc->IoBase = (ULONG)Start->Windows[0].Port;
     Hc->IrqMode = Start->IrqMode;
+    /* A failed restore can leave our own bit or a pending write behind. */
+    if (!Hc->IrqCommand.Valid || !Hc->IrqCommand.Changed) {
+        UsbMemSet(&Hc->IrqCommand, 0, sizeof(Hc->IrqCommand));
+    } else {
+        Hc->IrqCommand.StartedLine = 0;
+        Hc->IrqCommand.Implemented = 0;
+        Hc->IrqCommand.Masked = 0;
+    }
+    Hc->IrqCommand.Owned = (UCHAR)((Start->Caps & RDCU_CAP_INTX_OWNED) != 0);
+    if (Hc->IrqCommand.Owned && Hc->Bios.GivenCmd) {
+        Hc->IrqCommand.Valid = 1;
+        Hc->IrqCommand.Initial = (UCHAR)((Hc->Bios.PciCmd & USB_PCI_INTX_DISABLE) != 0);
+    }
 
     /* USB_HC's row of section 5.6's inventory: what each start resets. The
        rest is kept: the host, type, identity and table; the firmware's
@@ -245,6 +260,8 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
         Hc->Shut = 1;
         USB_COUNT(Hc, RDCU_CTLC_STARTS_FAILED);
     } else {
+        Hc->IrqCommand.StartedLine = (UCHAR)(Hc->IrqMode == RDCU_IRQ_LINE ||
+                                             Hc->IrqMode == RDCU_IRQ_MESSAGE);
         USB_COUNT(Hc, RDCU_CTLC_STARTS);
     }
     HsUnlock(Hc, irql);
@@ -276,9 +293,14 @@ static BOOLEAN Cancelled(USB_HC *Hc)
     return (BOOLEAN)(RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE);
 }
 
+/* Work context inside the host power gate, no contract lock held. */
 RDCU_U32 UsbCtlWork(USB_HC *Hc, RDCU_U32 *NotBefore)
 {
     (void)NotBefore;
+    if (!Hc->Closed && !Cancelled(Hc) && Hc->Irq.Live && Hc->Running &&
+        !Hc->Sleeping && !Hc->Failed && !Hc->Removed && !Hc->Retired) {
+        (void)UsbIrqWatch(Hc, Hc->IrqClaims);
+    }
     /* the hardware part of each request form's cancel owed (step 7) */
     UsbDlWork(Hc);
     /* the translators' buffers first, so that the ports and hubs served
@@ -362,11 +384,14 @@ void UsbCtlRetire(USB_HC *Hc, BOOLEAN Proven)
     HsPollAfter(Hc);
 }
 
+/* Work context, serialized, no lock held on entry. */
 BOOLEAN UsbCtlStop(USB_HC *Hc, BOOLEAN Gone)
 {
     OS_IRQL irql;
     BOOLEAN proven;
     BOOLEAN fenced = FALSE;
+    UCHAR armed;
+    UCHAR maskReported;
     int port;
     int i;
 
@@ -391,16 +416,24 @@ BOOLEAN UsbCtlStop(USB_HC *Hc, BOOLEAN Gone)
     }
     HsUnlock(Hc, irql);
 
-    /* 2: the halt, the core's; it marks the controller kept when the halt
-       is not seen. A controller removed is fenced through the host
-       (record 0018): with its mastering off, the client pages its
-       transfers name may go back, its own memory staying kept */
+    /* 2: mask before halt, while the host still supplies interrupt
+       exclusion. Only the halt proves that DMA has stopped. */
+    if (!Hc->Removed) {
+        (void)UsbIrqQuiesce(Hc);
+    }
+    /* The core keeps memory when it cannot prove the halt. The host
+       fences a removed controller (record 0018), so the client pages
+       may go back after mastering is off while core memory stays kept. */
     if (Hc->Running) {
         Hc->Ops->Stop(Hc);
     }
     irql = HsLock(Hc);
     proven = (BOOLEAN)(Hc->DmaKept == 0);
+    armed = Hc->Irq.Armed;
+    maskReported = Hc->Irq.MaskReported;
     UsbMemSet(&Hc->Irq, 0, sizeof(Hc->Irq));
+    Hc->Irq.Armed = armed;
+    Hc->Irq.MaskReported = maskReported;
     HsUnlock(Hc, irql);
     if (!proven && Hc->Removed) {
         fenced = (BOOLEAN)HsBusMasterOff(Hc);
@@ -430,27 +463,41 @@ void UsbCtlClose(USB_HC *Hc)
     (void)RdcuSvcAtomicXchg(&Hc->Closed, 1);
 }
 
+/* Work context after delivery drains, with no contract lock held. */
+int UsbCtlKeepRelease(USB_HC *Hc, int Status)
+{
+    OS_IRQL irql = HsLock(Hc);
+
+    Hc->DmaKept = 1;
+    HsUnlock(Hc, irql);
+    UsbCtlTell(Hc);
+    return Status;
+}
+
+/* Work context after delivery drains, with no contract lock held. */
 void UsbCtlRelease(USB_HC *Hc)
 {
     int i;
+    int released;
 
     /* the completions still queued, from this work context, no deferred
        run running (rdcuhost.h); the callbacks wake and kick nothing, the
        controller being closed */
     UsbXferRunDone(Hc);
-    /* the kept transfers told and their end, the pipes spent and the free
-       requests freed (step 7) */
-    UsbDlRelease(Hc);
-    /* every callback run: the hubs detached are freed, but those of a
-       controller whose halt was not proven, whose kept state may name
-       their pipes */
-    if (!Hc->DmaKept) {
-        UsbHubReap(Hc, TRUE);
-    }
+    UsbDlReleaseNotices(Hc);
+    /* The private schedules may still name detached state. Verify the
+       backend can release them before reaping it or returning the pool. */
     if (Hc->Ops->Release != NULL) {
-        (void)Hc->Ops->Release(Hc);
+        released = Hc->Ops->Release(Hc);
+        if (released != USB_OK && !Hc->DmaKept) {
+            (void)UsbCtlKeepRelease(Hc, released);
+        }
     }
     if (!Hc->DmaKept) {
+        /* EHCI may have ended held transfers that still name detached state. */
+        UsbXferRunDone(Hc);
+        UsbDlRelease(Hc);
+        UsbHubReap(Hc, TRUE);
         UsbDmaRelease(Hc);
         for (i = 0; i < USB_MAX_DEVICES; i++) {
             USB_DEV *d = HsDev(Hc, i);
@@ -467,6 +514,8 @@ void UsbCtlRelease(USB_HC *Hc)
         }
     }
     UsbCtlTell(Hc);
+    /* Reopening INTx must follow even the backend's late completions. */
+    UsbIrqReleaseCommand(Hc);
 }
 
 /* ---- The notices (section 2) and the statuses (section 6.3) -------- */

@@ -77,7 +77,7 @@ static void DeadLine(void)
     CoDeferred();
     CHECK(!Xf[0].Busy && XfDone[0] == 1 && Xf[0].Status == USB_OK && Xf[0].Actual == 512,
           "collected once without ISR");
-    CHECK(E->UseIrq && Intr != 0, "line mode kept");
+    CHECK(Hc->Irq.Live && Intr == STS_INTR, "line mode kept");
     UsbClosePipe(&p);
     CHECK(StopIt(RDCU_FALSE), "stopped");
     EndIt();

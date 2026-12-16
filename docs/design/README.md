@@ -122,3 +122,4 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0106](0106-intel-port-switchover-helper.md) | Intel EHCI-to-xHCI routing helper, per-instance restoration and private initialization seam | Agreed under the maintainers' standing decision |
 | [0107](0107-public-port-switch-binding.md) | Public xHCI port-switch binding | Contract 0.39, maintainer option (a) |
 | [0108](0108-xhci-host-granted-bus-master.md) | xHCI Bus Master Enable granted by the host, set before the event ring | Contract 0.40; agreed under the maintainers' standing decision |
+| [0109](0109-irq-source-quiesce-at-stop.md) | Quiesce the UHCI, OHCI and EHCI interrupt sources before halt, verify the UHCI PCI mask, and decline with delivery NONE | Contract 0.41, slice 1 |

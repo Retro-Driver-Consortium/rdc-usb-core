@@ -49,6 +49,9 @@ RDCU_C_ASSERT(StallSame, RDCU_E_STALL == USB_ERR_STALL);
 RDCU_C_ASSERT(NoMemSame, RDCU_E_NOMEM == USB_ERR_NOMEM);
 RDCU_C_ASSERT(BusySame, RDCU_E_BUSY == USB_ERR_BUSY);
 
+/* The NT host's opt-in is part of the shared 0.41 contract. */
+RDCU_C_ASSERT(NtIntxOwned, RDCU_CAP_INTX_OWNED == 0x00000020UL);
+
 RDCU_TOKEN NtKitLockProbe(PKSPIN_LOCK lock)
 {
     KIRQL irql;

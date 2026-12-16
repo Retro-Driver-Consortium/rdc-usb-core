@@ -347,7 +347,7 @@ $Tests["test_ctlcommon"] = @("tests\host\test_ctlcommon.c", "src\common\usblogw.
 # src\ohci\hcohci.c, its table reached through the front over the shared
 # layer's contract build, on the fake host; RDCU_ON_CONTRACT below.
 $Tests["test_ohci_ct"] = @("tests\host\test_ohci_ct.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcufront.c",
-    "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbhub.c",
+    "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
     "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
     "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 # The device layer of src\common's contract build (design record 0056,
@@ -362,11 +362,11 @@ $Tests["test_ctdev"] = @("tests\host\test_ctdev.c", "src\common\usblogw.c", "tes
 # front over src\common's contract build, against a register model on the
 # fake host of the host contract; RDCU_ON_CONTRACT below.
 $Tests["test_uhci_ct"] = @("tests\host\test_uhci_ct.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
-    "src\common\rdcufront.c", "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbhub.c",
+    "src\common\rdcufront.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
     "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
     "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 $Tests["test_x98_uhci"] = @("tests\host\test_x98_uhci.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
-    "src\common\rdcufront.c", "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbhub.c",
+    "src\common\rdcufront.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
     "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
     "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 # The EHCI core on the host contract (design record 0056, step 6): it
@@ -374,11 +374,11 @@ $Tests["test_x98_uhci"] = @("tests\host\test_x98_uhci.c", "src\common\usblogw.c"
 # RdcuCoreEhci over the shared layer's contract build, against a register
 # model, the host's halt on a second thread (a fiber); RDCU_ON_CONTRACT below.
 $Tests["test_ehci_ct"] = @("tests\host\test_ehci_ct.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
-    "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbhub.c", "src\common\usbclass.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
     "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
     "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 $Tests["test_x98_ehci"] = @("tests\host\test_x98_ehci.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
-    "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbhub.c", "src\common\usbclass.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
     "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
     "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 # xHCI98's suites of the connection manager's tiers A and P (roadmap task

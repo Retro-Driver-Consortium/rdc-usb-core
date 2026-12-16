@@ -314,12 +314,17 @@ void UsbXferRunDone(USB_HC *Hc)
 
 /* The interrupt of one controller, for a host with one interrupt per
    controller (design record 0041, section 3.6): no other slot read, so a
-   removal of another controller never meets it; FALSE for a sleeping
-   controller, without a call (design record 0042, section 4). Interrupt
-   context; takes no lock, never waits. */
+   removal of another controller never meets it. Interrupt context;
+   takes no lock, never waits. The backend owns the sleep claim gate. */
 BOOLEAN UsbInterruptController(USB_HC *Hc)
 {
-    return (BOOLEAN)(Hc->Running && !Hc->Sleeping && Hc->Ops->Interrupt != NULL && Hc->Ops->Interrupt(Hc));
+    /* An unmasked source can still assert after the controller halts.
+       The core's handler owns the claim gate until the mask is proven. */
+    if (Hc->Closed || Hc->Ops->Interrupt == NULL || !Hc->Ops->Interrupt(Hc)) {
+        return FALSE;
+    }
+    (void)RdcuSvcAtomicAdd(&Hc->IrqClaims, 1);
+    return TRUE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -333,27 +338,35 @@ typedef struct _IRQ_SYNC {
     USB_HC *Hc;
     int     Step;
     int     Answer;
+    const RDCU_U32 *ExpectedClaims;
 } IRQ_SYNC;
 
-/* the contract's RDCU_IRQ_FN answers a value, which the answer in the
-   context makes unused (design record 0056, section 2) */
+#define IRQ_OFF_VETOED 2  /* private answer of the excluded watchdog OFF */
+
+/* Interrupt context inside HsIrqSync, controller lock already held.
+   The result travels through the context (record 0056, section 2). */
 static RDCU_U32 IrqSyncRun(void *Ctx)
 {
     IRQ_SYNC *s = (IRQ_SYNC *)Ctx;
 
-    s->Answer = s->Hc->Ops->IrqStep(s->Hc, s->Step);
+    if (s->ExpectedClaims != NULL && s->Hc->IrqClaims != *s->ExpectedClaims) {
+        s->Answer = IRQ_OFF_VETOED;
+    } else {
+        s->Answer = s->Hc->Ops->IrqStep(s->Hc, s->Step);
+    }
     return 0;
 }
 
 /* The step run excluded from the controller's handler. Lock held, so that
    the poll does not run meanwhile (record 0049, section 5.2) */
-static int IrqSync(USB_HC *Hc, int Step)
+static int IrqSync(USB_HC *Hc, int Step, const RDCU_U32 *ExpectedClaims)
 {
     IRQ_SYNC s;
 
     s.Hc = Hc;
     s.Step = Step;
     s.Answer = USB_ERR_NODEV;
+    s.ExpectedClaims = ExpectedClaims;
     HsIrqSync(Hc, IrqSyncRun, &s);
     return s.Answer;
 }
@@ -402,29 +415,309 @@ static void IrqCountsClear(USB_HC *Hc)
     Hc->Irq.StaleMs = 0;
 }
 
-/* UHCI's PIRQ enable written off after the lock was released, unless a poll
-   on another processor has marked the controller removed since: read under
-   the lock, where a poll's mark is whole. The write itself is made with no
-   lock held, as it must be, so a removal found between the two still meets
-   it: one configuration write to a function that no longer answers, which
-   changes nothing (design record 0052, section 4.3). Work context,
-   serialized, no lock held. USB_OK; USB_ERR_NODEV, nothing written */
-static int IrqPciOff(USB_HC *Hc)
+/* Reuse the first Command read before a write. Work context, serialized
+   with the other Command writers, no lock held. */
+ULONG UsbIrqReadCommand(USB_HC *Hc)
 {
-    OS_IRQL irql = HsLock(Hc);
-    BOOLEAN removed = (BOOLEAN)(Hc->Removed != 0);
+    ULONG command = HsPciRead(Hc, 4, 2) & 0xFFFF;
 
-    HsUnlock(Hc, irql);
-    if (removed) {
-        return USB_ERR_NODEV;
+    if (Hc->IrqCommand.Owned && !Hc->IrqCommand.Valid && command != 0xFFFF) {
+        Hc->IrqCommand.Valid = 1;
+        Hc->IrqCommand.Initial = (UCHAR)((command & USB_PCI_INTX_DISABLE) != 0);
     }
-    Hc->Ops->IrqStep(Hc, USB_IRQ_PCI_OFF);
+    return command;
+}
+
+/* Verify even an uncounted write. Use byte enables so a late config
+   write cannot undo bus mastering in the low byte. Work, no lock. */
+static int IrqWriteCommandByte(USB_HC *Hc, ULONG Offset, ULONG Value, ULONG Mask)
+{
+    RDCU_STATUS write = HsPciWrite(Hc, Offset, Value, 1);
+    ULONG read = HsPciRead(Hc, 4, 2) & 0xFFFF;
+    ULONG byte = read >> ((Offset - 4) * 8);
+
+    if (Offset == 5) {
+        Hc->IrqCommand.Pending = (UCHAR)(write == RDCU_E_TIMEOUT || write == RDCU_E_BUSY);
+    }
+    if ((write != RDCU_OK && write != RDCU_E_PCI_UNCOUNTED) ||
+        read == 0xFFFF || (byte & Mask) != (Value & Mask)) {
+        return USB_ERR_IO;
+    }
     return USB_OK;
 }
 
+/* Work context, serialized, no lock held. IRQ_ON follows only if the
+   line is verified open. MSI uses its own capability (PCI 2.3, 6.8). */
+static int IrqCommandOn(USB_HC *Hc)
+{
+    ULONG command;
+
+    if (!Hc->IrqCommand.Owned || Hc->IrqMode != RDCU_IRQ_LINE) {
+        return USB_OK;
+    }
+    command = UsbIrqReadCommand(Hc);
+    if (command == 0xFFFF) {
+        return USB_ERR_IRQ_ENABLE;
+    }
+    if ((command & USB_PCI_INTX_DISABLE) || Hc->IrqCommand.Pending) {
+        Hc->IrqCommand.Changed = 1;
+        if (IrqWriteCommandByte(Hc, 5, (command & ~USB_PCI_INTX_DISABLE) >> 8,
+                                USB_PCI_INTX_DISABLE >> 8) != USB_OK) {
+            return USB_ERR_IRQ_ENABLE;
+        }
+    }
+    return USB_OK;
+}
+
+/* Work context, serialized, no lock held, with the ownership grant.
+   Return the failed proof, or NULL on success. Require an accepted write
+   even if the bit reads set now: a failed ON can still be in flight. */
+const char *UsbIrqCommandOff(USB_HC *Hc)
+{
+    ULONG command = UsbIrqReadCommand(Hc);
+    RDCU_STATUS write;
+    ULONG read;
+
+    if (command == 0xFFFF) {
+        return "Command unreadable";
+    }
+    Hc->IrqCommand.Changed = 1;
+    write = HsPciWrite(Hc, 5, (command | USB_PCI_INTX_DISABLE) >> 8, 1);
+    Hc->IrqCommand.Pending = (UCHAR)(write == RDCU_E_TIMEOUT || write == RDCU_E_BUSY);
+    read = HsPciRead(Hc, 4, 2) & 0xFFFF;
+    if (write != RDCU_OK && write != RDCU_E_PCI_UNCOUNTED) {
+        return "Command write refused";
+    }
+    if (read == 0xFFFF) {
+        return "Command unreadable";
+    }
+    if (!(read & USB_PCI_INTX_DISABLE)) {
+        return Hc->IrqCommand.Implemented ? "Interrupt Disable read back clear" :
+                                           "Interrupt Disable not implemented";
+    }
+    Hc->IrqCommand.Implemented = 1;
+    return NULL;
+}
+
+/* Work context, serialized, no lock held. Only a proved source mask or
+   a hand-back reset allows us to reopen the line after disconnect. */
+static int IrqRestoreCommand(USB_HC *Hc, ULONG Keep, BOOLEAN RestoreDecode,
+                             BOOLEAN SourceMasked, BOOLEAN RestoreFirmware)
+{
+    ULONG command;
+    ULONG want;
+    BOOLEAN restoreIntx = (BOOLEAN)(Hc->IrqCommand.Owned && Hc->IrqCommand.Valid &&
+                                    (Hc->IrqCommand.StartedLine || Hc->IrqCommand.Changed || RestoreFirmware));
+
+    if (Hc->Removed || Hc->Retired) {
+        return USB_ERR_NODEV;
+    }
+    if (!restoreIntx && !(RestoreDecode && Hc->Bios.CmdValid)) {
+        return USB_OK;
+    }
+    command = HsPciRead(Hc, 4, 2) & 0xFFFF;
+    if (command == 0xFFFF) {
+        return USB_ERR_NODEV;
+    }
+    want = Hc->IrqCommand.Initial ? USB_PCI_INTX_DISABLE : 0;
+    if (restoreIntx && !SourceMasked && !want &&
+        ((command & USB_PCI_INTX_DISABLE) || Hc->IrqCommand.Pending)) {
+        UsbLog(LOG_ERR, "%s at %02x:%02x.%u: keeping PCI Interrupt Disable at hand-back, source mask owed\n",
+               Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn);
+        return USB_ERR_IO;
+    }
+    if (RestoreDecode && Hc->Bios.CmdValid) {
+        ULONG decode = (command & ~7UL) | (Hc->Bios.PciCmd & 4) |
+                       ((Hc->Bios.PciCmd | Keep) & 3);
+
+        if (decode != command) {
+            if (Hc->IrqCommand.Owned) {
+                if (IrqWriteCommandByte(Hc, 4, decode & 0xFF, 7) != USB_OK) {
+                    return USB_ERR_IO;
+                }
+            } else {
+                /* Legacy hand-back preserves the other bits in the word. */
+                HsPciWrite(Hc, 4, decode, 2);
+            }
+        }
+    }
+    if (restoreIntx) {
+        if ((command & USB_PCI_INTX_DISABLE) != want || Hc->IrqCommand.Pending) {
+            Hc->IrqCommand.Changed = 1;
+            if (IrqWriteCommandByte(Hc, 5, ((command & ~USB_PCI_INTX_DISABLE) | want) >> 8,
+                                    USB_PCI_INTX_DISABLE >> 8) != USB_OK) {
+                return USB_ERR_IO;
+            }
+        }
+        Hc->IrqCommand.Changed = 0;
+    }
+    return USB_OK;
+}
+
+/* Work context after disconnect and drain, no lock held. */
+void UsbIrqReleaseCommand(USB_HC *Hc)
+{
+    if (!Hc->IrqCommand.Owned || !Hc->IrqCommand.Changed || Hc->Removed || Hc->Retired) {
+        return;
+    }
+    if (Hc->DmaKept || ((Hc->Irq.Armed || Hc->Irq.Live) && !Hc->IrqCommand.Initial)) {
+        UsbLog(LOG_ERR, "%s at %02x:%02x.%u: keeping PCI Interrupt Disable at release (%s)\n",
+               Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn,
+               Hc->DmaKept ? "DMA kept" : "source mask owed");
+    } else if (IrqRestoreCommand(Hc, 0, FALSE,
+                                 (BOOLEAN)(!Hc->Irq.Armed && !Hc->Irq.Live), FALSE) != USB_OK) {
+        UsbLog(LOG_ERR, "%s at %02x:%02x.%u: cannot restore PCI Interrupt Disable\n",
+               Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn);
+    }
+}
+
+/* Work context before the firmware offer, no lock held. */
+int UsbIrqBiosCommand(USB_HC *Hc, ULONG Keep, BOOLEAN RestoreDecode,
+                     BOOLEAN SourceMasked)
+{
+    return IrqRestoreCommand(Hc, Keep, RestoreDecode,
+                             (BOOLEAN)(SourceMasked || (!Hc->Irq.Armed && !Hc->Irq.Live)),
+                             (BOOLEAN)(Hc->Bios.Owed && Hc->Bios.GivenCmd));
+}
+
+/* PCI configuration is a work service. Check for a removal under the
+   lock, then drop it before the PCI step (record 0052, section 4.3).
+   Work context, serialized, no lock held on entry. */
+static int IrqPciOff(USB_HC *Hc, int Step)
+{
+    OS_IRQL irql = HsLock(Hc);
+    BOOLEAN gone = (BOOLEAN)(Hc->Removed || Hc->Retired);
+
+    HsUnlock(Hc, irql);
+    if (gone) {
+        return USB_ERR_NODEV;
+    }
+    if (Step == USB_IRQ_PCI_OFF_MASKED &&
+        RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE) {
+        return USB_ERR_ABORTED;
+    }
+    return Hc->Ops->IrqStep(Hc, Step);
+}
+
+/* Work context, serialized, with or without the controller lock.
+   A polled takeover with no source owed leaves the host's line alone. */
+static BOOLEAN IrqNeedsCommand(USB_HC *Hc)
+{
+    return (BOOLEAN)(Hc->IrqCommand.Owned &&
+                     (Hc->IrqCommand.StartedLine || Hc->Irq.Armed || Hc->Irq.Live));
+}
+
+/* Work context, serialized, no lock held, before step 4 of the stop.
+   A stop also masks the registers of a controller started polled. */
+static int IrqQuiesce(USB_HC *Hc, UCHAR Kind, const RDCU_U32 *ExpectedClaims)
+{
+    OS_IRQL irql;
+    int pci;
+    int regs;
+    BOOLEAN report;
+    BOOLEAN intx = FALSE;
+    BOOLEAN commandNeeded = IrqNeedsCommand(Hc);
+    const char *command = "Interrupt Disable not attempted";
+
+    if (Hc->Removed || Hc->Retired) {
+        return USB_ERR_NODEV;
+    }
+    if (Hc->Ops->IrqStep == NULL) {
+        return USB_OK;
+    }
+    /* Close UHCI's PIRQ first so it cannot assert after the handler's
+       decline is published. A failed write still owes a PCI mask, and
+       the register mask can still suppress its maskable causes. */
+    pci = USB_OK;
+    if (Kind == 0) {
+        if (Hc->Irq.Armed || Hc->Irq.Live) {
+            pci = IrqPciOff(Hc, USB_IRQ_PCI_OFF);
+        }
+        if (commandNeeded && !Hc->Removed && !Hc->Retired) {
+            command = UsbIrqCommandOff(Hc);
+        }
+    }
+    if (Kind != 0 && RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE) {
+        IrqCountsClear(Hc);
+        return USB_ERR_ABORTED;
+    }
+    irql = HsLock(Hc);
+    if (Hc->Removed || Hc->Retired) {
+        pci = USB_ERR_NODEV;
+        regs = USB_ERR_NODEV;
+    } else {
+        if (Kind != 0) {
+            regs = IrqUsable(Hc);
+            if (regs != USB_OK) {
+                HsUnlock(Hc, irql);
+                return regs;
+            }
+        }
+        regs = IrqSync(Hc, USB_IRQ_OFF, ExpectedClaims);
+    }
+    IrqCountsClear(Hc);
+    if (regs == IRQ_OFF_VETOED) {
+        HsUnlock(Hc, irql);
+        return regs;
+    }
+    /* The OHCI poll must not re-enable WDH after the register proof. */
+    Hc->Irq.Live = 0;
+    if (Kind != 0 && !Hc->Removed && !Hc->Retired) {
+        /* Keep UHCI's fatal gate until PCI OFF proves the line closed. */
+        HsUnlock(Hc, irql);
+        pci = IrqPciOff(Hc, USB_IRQ_PCI_OFF_MASKED);
+        if (commandNeeded && pci != USB_ERR_ABORTED && !Hc->Removed && !Hc->Retired) {
+            command = UsbIrqCommandOff(Hc);
+        }
+        irql = HsLock(Hc);
+        if (pci == USB_ERR_ABORTED) {
+            /* Stop still owes PIRQ even though the register mask committed. */
+            Hc->Irq.Armed = 1;
+            Hc->Irq.Fallback = 0;
+            HsUnlock(Hc, irql);
+            return pci;
+        }
+    }
+    if (Hc->Removed || Hc->Retired) {
+        pci = USB_ERR_NODEV;
+    } else if (command == NULL) {
+        intx = (BOOLEAN)(Hc->IrqMode != RDCU_IRQ_MESSAGE);
+        command = intx ? "Interrupt Disable set" : "Interrupt Disable does not mask MSI";
+    }
+    if (intx) {
+        Hc->IrqCommand.Masked = 1;
+    }
+    /* A committed register mask publishes fallback even if PIRQ is owed. */
+    Hc->Irq.Fallback = (!Hc->Removed && !Hc->Retired && regs == USB_OK) ? Kind : 0;
+    /* An unreadable mask gives neither a removal nor a halt proof. */
+    Hc->Irq.Armed = (UCHAR)(pci != USB_OK || regs != USB_OK);
+    report = (BOOLEAN)(Hc->Irq.Armed && !Hc->Irq.MaskReported &&
+                       !Hc->Removed && !Hc->Retired);
+    Hc->Irq.MaskReported = Hc->Irq.Armed;
+    HsUnlock(Hc, irql);
+    if (report && Hc->IrqCommand.Owned) {
+        UsbLog(LOG_ERR, "%s at %02x:%02x.%u: %s (LEGSUP %d, registers %d, %s)\n",
+               Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn,
+               intx ? "PCI Command bit 10 applied, source mask owed" : "cannot quiesce interrupts",
+               pci, regs, command);
+    } else if (report) {
+        UsbLog(LOG_ERR, "%s at %02x:%02x.%u: cannot quiesce interrupts (PCI %d, registers %d)\n",
+               Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn, pci, regs);
+    }
+    return pci != USB_OK ? pci : regs;
+}
+
+/* Work context, serialized, no lock held, before step 4 of the stop. */
+int UsbIrqQuiesce(USB_HC *Hc)
+{
+    return IrqQuiesce(Hc, 0, NULL);
+}
+
+/* Work context, serialized, no lock held. */
 int UsbControllerInterrupts(USB_HC *Hc)
 {
     OS_IRQL irql;
+    UCHAR armed;
     int r;
 
     r = IrqRefused(Hc);
@@ -434,42 +727,68 @@ int UsbControllerInterrupts(USB_HC *Hc)
     if (Hc->Irq.Live) {
         return USB_OK;
     }
-    /* the PCI half first: on NT configuration space is written at
-       PASSIVE_LEVEL with no lock held. From here UHCI's two fatal causes,
-       which USBINTR cannot mask, can reach the line, whose handler is
-       connected and, the mode not yet live, claims and acknowledges
-       exactly those (record 0012, A.3). A controller not built for
-       interrupts is refused here, nothing written */
-    r = Hc->Ops->IrqStep(Hc, USB_IRQ_PCI_ON);
+    if (Hc->IrqMode == RDCU_IRQ_LINE && Hc->IrqCommand.Masked && Hc->Irq.Armed) {
+        irql = HsLock(Hc);
+        r = IrqUsable(Hc);
+        HsUnlock(Hc, irql);
+        if (r != USB_OK) {
+            return r;
+        }
+        /* Finish the owed masks before opening a line that can already
+           have pending enabled causes at the PCI step. */
+        r = UsbIrqQuiesce(Hc);
+        if (r == USB_ERR_NODEV && (Hc->Removed || Hc->Retired)) {
+            return r;
+        }
+        if (Hc->Irq.Armed) {
+            return USB_ERR_IRQ_ENABLE;
+        }
+    }
+    irql = HsLock(Hc);
+    r = IrqUsable(Hc);
+    armed = Hc->Irq.Armed;
+    if (r == USB_OK) {
+        Hc->Irq.Armed = 1;
+    }
+    HsUnlock(Hc, irql);
     if (r != USB_OK) {
         return r;
     }
-    /* the controller tested again under the lock, which excludes the poll
-       to the end of the section: between the test above and here a poll on
-       another processor may have failed it or marked it removed. The
-       enables then set inside HsIrqSync, a handler already running
-       having returned first, so that a register it read and writes back
-       (the interim xHCI handler's IMAN) is written before the enable, not
-       after it; the shared state set in the same hold, so that no poll
-       finds the controller live in the core and not here */
-    irql = HsLock(Hc);
-    r = IrqUsable(Hc);
+
+    /* UHCI's fatal causes can reach the connected handler from PCI_ON,
+       before the register enables are set (record 0012, A.3). */
+    r = Hc->Ops->IrqStep(Hc, USB_IRQ_PCI_ON);
     if (r == USB_OK) {
-        r = IrqSync(Hc, USB_IRQ_ON);
+        r = IrqCommandOn(Hc);
+    }
+    irql = HsLock(Hc);
+    if (r == USB_ERR_PARAM) {
+        /* A controller that declined to build interrupts wrote nothing. */
+        Hc->Irq.Armed = armed;
     }
     if (r == USB_OK) {
+        r = IrqUsable(Hc);
+        if (r == USB_OK) {
+            Hc->Irq.Armed = 1;
+            r = IrqSync(Hc, USB_IRQ_ON, NULL);
+        }
+    }
+    /* Inaccessibility during ON is a failed enable until removal is
+       established. The unwind may still owe a mask on a present device. */
+    if (r == USB_ERR_NODEV && !Hc->Removed && !Hc->Retired) {
+        r = USB_ERR_IO;
+    }
+    if (r == USB_OK) {
+        Hc->IrqCommand.Masked = 0;
         Hc->Irq.Live = 1;
         Hc->Irq.Fallback = 0;
+        Hc->Irq.MaskReported = 0;
         IrqCountsClear(Hc);
     }
     HsUnlock(Hc, irql);
     if (r != USB_OK) {
-        /* UHCI's PIRQ enable unwound for a controller that still reads its
-           registers, so that a halted controller's fatal causes reach no
-           line; nothing written to one marked removed or reading all ones,
-           which may have left the bus (design record 0043's rule) */
-        if (r != USB_ERR_NODEV) {
-            IrqPciOff(Hc);
+        if (r != USB_ERR_PARAM && !Hc->Removed && !Hc->Retired) {
+            (void)UsbIrqQuiesce(Hc);
         }
         return r;
     }
@@ -481,54 +800,56 @@ int UsbControllerInterrupts(USB_HC *Hc)
     return USB_OK;
 }
 
-/* The move to polling, Kind the watchdog's reason (0 at the host's
-   request): record 0049, section 5.2's order, step 1 with the lock held
-   inside the host's interrupt synchronization, step 2 after the lock is
-   released, step 3 the deferred run asked for (HsPollAfter, a kick), last,
-   with no lock held */
-static int IrqToPolled(USB_HC *Hc, UCHAR Kind)
+/* Work context, serialized, no lock held. Kind names a watchdog move,
+   or is zero for an explicit request. A kept start lets a stopped
+   controller retry an owed mask until release. */
+static int IrqToPolled(USB_HC *Hc, UCHAR Kind, const RDCU_U32 *ExpectedClaims)
 {
     OS_IRQL irql;
     int r;
 
-    r = IrqRefused(Hc);
-    if (r != USB_OK) {
-        return r;
-    }
-    if (!Hc->Irq.Live) {
-        return USB_OK;
-    }
     irql = HsLock(Hc);
-    r = IrqUsable(Hc);
-    if (r == USB_OK) {
-        /* the enables cleared, then the mode; nothing acknowledged: the
-           poll owns that from here */
-        r = IrqSync(Hc, USB_IRQ_OFF);
-        /* the core's mode is polled after the step whatever it answered */
-        Hc->Irq.Live = 0;
-        Hc->Irq.Fallback = Kind;
-        IrqCountsClear(Hc);
+    if (Hc->Removed || Hc->Retired) {
+        r = USB_ERR_NODEV;
+    } else if (Hc->Ops->IrqStep == NULL) {
+        r = USB_ERR_PARAM;
+    } else if (Kind != 0) {
+        r = IrqUsable(Hc);
+    } else if (Hc->Closed || (!Hc->Running && !Hc->KeptStart) ||
+               (Hc->Sleeping && (Hc->Irq.Armed || Hc->Irq.Live))) {
+        r = USB_ERR_BUSY;
+    } else {
+        r = USB_OK;
+    }
+    if (r != USB_OK || Hc->Sleeping ||
+        (!Hc->Irq.Armed && !Hc->Irq.Live && !IrqNeedsCommand(Hc))) {
+        HsUnlock(Hc, irql);
+        return r;
     }
     HsUnlock(Hc, irql);
-    if (r != USB_OK) {
+
+    r = IrqQuiesce(Hc, Kind, ExpectedClaims);
+    if (r == IRQ_OFF_VETOED || r == USB_ERR_ABORTED) {
         return r;
     }
-    /* a poll may have found the controller gone since the lock was
-       released: nothing more is written to it, and it is not live */
-    r = IrqPciOff(Hc);
-    if (r != USB_OK) {
-        return r;
+    /* Publish the new delivery before asking the host to run the poll. */
+    if (Kind != 0 && Hc->Irq.Fallback == Kind) {
+        RdcuSvcDeliveryPolled(Hc->Host);
     }
-    /* the causes still set, acknowledged by the poll as in polled mode;
-       OHCI's done queue walked through DoneWalk before WritebackDoneHead
-       is acknowledged */
-    HsPollAfter(Hc);
-    return USB_OK;
+    if (r == USB_ERR_NODEV && !Hc->Removed && !Hc->Retired) {
+        r = USB_ERR_IO;
+    }
+    /* Pending causes belong to the poll, including OHCI's done queue. */
+    if (Hc->Running && !Hc->Removed && !Hc->Retired) {
+        HsPollAfter(Hc);
+    }
+    return r;
 }
 
+/* Work context, serialized, no lock held. */
 int UsbControllerPolled(USB_HC *Hc)
 {
-    return IrqToPolled(Hc, 0);
+    return IrqToPolled(Hc, 0, NULL);
 }
 
 /* the looks' figures (design record 0052, section 7.2; question 416) */
@@ -538,7 +859,8 @@ int UsbControllerPolled(USB_HC *Hc)
 #define IRQ_STORM_PER_MS    200         /* 200,000 claimed interrupts a second */
 #define IRQ_STORM_T_MAX     21474836UL  /* the longest T whose 200 * T fits 32 bits */
 
-int UsbIrqWatch(USB_HC *Hc, ULONG Claims)
+/* Work context, no lock held, serialized with delivery and stop. */
+int UsbIrqWatch(USB_HC *Hc, RDCU_U32 Claims)
 {
     USB_IRQ_STATE *w = &Hc->Irq;
     OS_IRQL irql;
@@ -548,7 +870,8 @@ int UsbIrqWatch(USB_HC *Hc, ULONG Claims)
     int pending;
     int r;
 
-    if (!w->Live || !Hc->Running || Hc->Failed || Hc->Sleeping || Hc->Removed || Hc->Retired) {
+    if (Hc->Closed || !w->Live || !Hc->Running || Hc->Failed || Hc->Sleeping ||
+        Hc->Removed || Hc->Retired) {
         IrqCountsClear(Hc);
         return 0;
     }
@@ -571,25 +894,28 @@ int UsbIrqWatch(USB_HC *Hc, ULONG Claims)
     /* a storm, compared exactly: the product cannot overflow for T up to
        IRQ_STORM_T_MAX, and for a longer T no 32-bit D exceeds 200 * T */
     if (t <= IRQ_STORM_T_MAX && d > IRQ_STORM_PER_MS * t) {
-        UsbLog(LOG_ERR, "%s at %02x:%02x.%u: %lu interrupts claimed in %lu ms, polling\n",
-               Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn, d, t);
-        r = IrqToPolled(Hc, USB_IRQ_STORM);
-        return (r == USB_OK) ? USB_IRQ_STORM : r;
+        r = IrqToPolled(Hc, USB_IRQ_STORM, NULL);
+        if (r == USB_OK) {
+            UsbLog(LOG_ERR, "%s at %02x:%02x.%u: %lu interrupts claimed in %lu ms, polling\n",
+                   Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn, d, t);
+        }
+        return w->Fallback ? w->Fallback : r;
     }
     if (d != 0) {
         w->Stale = 0;
         return 0;
     }
-    /* no claim since the last look: a cause the controller enabled set
-       now, or one its poll had to acknowledge itself, is not reaching the
-       handler. Read with the lock held, so that the poll's count is read
-       whole and the poll does not run meanwhile, and through
-       HsIrqSync, so that a handler running at this moment returns
-       first; the read acknowledges nothing */
+    /* An enabled cause may be waiting for a handler that never runs.
+       Read it with the poll and the handler excluded. Leave it pending
+       for the next look or for the poll after a successful move. */
     pending = 0;
+    if (RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE) {
+        IrqCountsClear(Hc);
+        return 0;
+    }
     irql = HsLock(Hc);
     if (IrqUsable(Hc) == USB_OK && w->Live) {
-        pending = IrqSync(Hc, USB_IRQ_PENDING);
+        pending = IrqSync(Hc, USB_IRQ_PENDING, NULL);
     }
     HsUnlock(Hc, irql);
     if (pending != 1) {
@@ -603,10 +929,12 @@ int UsbIrqWatch(USB_HC *Hc, ULONG Claims)
         w->Stale++;
     }
     if (w->Stale >= IRQ_STALE_LOOKS && ((now - w->StaleMs) & 0xFFFFFFFFUL) >= IRQ_STALE_MS) {
-        UsbLog(LOG_ERR, "%s at %02x:%02x.%u: interrupts do not arrive, polling\n",
-               Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn);
-        r = IrqToPolled(Hc, USB_IRQ_UNROUTED);
-        return (r == USB_OK) ? USB_IRQ_UNROUTED : r;
+        r = IrqToPolled(Hc, USB_IRQ_UNROUTED, &Claims);
+        if (r == USB_OK) {
+            UsbLog(LOG_ERR, "%s at %02x:%02x.%u: interrupts do not arrive, polling\n",
+                   Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn);
+        }
+        return w->Fallback ? w->Fallback : (r == IRQ_OFF_VETOED ? 0 : r);
     }
     return 0;
 }

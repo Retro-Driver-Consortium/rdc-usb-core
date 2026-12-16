@@ -176,6 +176,42 @@ path rule and recorded reductions applied. The harness manifest and archived pol
 
 **RDCUQUAL** (`rdcuqual/`, record 0028) is recorded in `rdcuqual/ARRIVAL.tsv`, including the rewritten field guide. Its historical plan and rename map are in `scripts/arrival/`.
 
+Record 0109 changes the interrupt switch in the UHCI, OHCI and EHCI
+copies, and in the shared ranges in usbxfer.c and usbnt.h. The source
+anchors remain in the permitted source and range maps. The stop call
+in rdcuctl.c, the bounded UHCI failed-start retry, the separate mask
+and halt proofs, the publication callback and the read-back checks and
+claim rules for partial masks were written here. UHCI gives the poll
+pending causes after PIRQ proof even while the USBINTR mask is owed.
+The polled takeover and failure mask publish claim changes under
+interrupt exclusion. The OHCI and EHCI partial-mask claims and the
+EHCI unlink acknowledgement also come from record 0109. The takeover
+retries its mask. The EHCI ISR publishes the IAA latch before acknowledging
+status, and the unlink wait looks once more at the deadline. The record
+also adds the ISR claim generation, work watchdog and its hardware boundary
+checks, the silent-line claim veto, release refusal retention,
+kept-transfer notice ordering, the completion drain after EHCI release
+and the synchronized EHCI suspend mask and enable restoration. A
+proven watchdog register mask publishes polled delivery even when
+the UHCI PCI mask stays owed. Under the host's RDCU_CAP_INTX_OWNED
+grant, the shared PCI Command step saves and restores Interrupt Disable
+and verifies it as a second INTx mask. The source proofs govern the
+claim gates under exclusion and are required for NONE success. Only
+register proof permits a watchdog notice. UHCI and OHCI re-read and
+acknowledge fatal status under interrupt exclusion when the handler
+could also own it. UHCI shares the checked bus-master write with the
+reset-timeout path. The shared start preserves an outstanding
+restore across restart. With the grant, decode and bus-master writes
+use the low byte, before any bit 10 restore at hand-back. Without
+the grant the original Command word writes apply. The shared release
+and the three firmware hand-back paths use the Command step, including
+relinquish-only paths that use the existing source proof. An owed
+hand-back restores a supplied firmware Command even after a polled
+run without a bit 10 write. These changes
+were written here, using PCI Local Bus 2.3, section 6.2.2 for the
+Command bit. The
+destination fingerprints describe the working files after these changes.
+
 The rules for a row:
 
 - **One row per file here.** A file made from several source files names each of them; a source file split across several files here gives each its own row. A file whose parts come from different projects (the adapters of record 0005) names the project of each part and its lines.

@@ -51,6 +51,7 @@ static RDCU_U32 TAdd(volatile RDCU_U32 *P, RDCU_I32 Delta);
 static RDCU_U32 TXchg(volatile RDCU_U32 *P, RDCU_U32 Value);
 static RDCU_U32 TSleep(RDCU_HOST *Host, RDCU_U32 Ms);
 static void TStall(RDCU_U32 Us);
+static RDCU_U32 TClockMs(void);
 static RDCU_TOKEN TLock(RDCU_HOST *Host);
 static RDCU_STATUS TPciWrite(RDCU_HOST *Host, RDCU_U32 Offset, const void *Buffer,
                              RDCU_U32 Length, RDCU_U32 *Moved);
@@ -64,6 +65,8 @@ static RDCU_STATUS TPciRead(RDCU_HOST *Host, RDCU_U32 Offset, void *Buffer,
 #undef RdcuSvcPciWrite
 #undef RdcuSvcPciRead
 
+#undef OsTimeMs
+#define OsTimeMs()                  TClockMs()
 #undef OsStallUs
 #define OsStallUs(us)               TStall((RDCU_U32)(us))
 #define RdcuSvcAtomicAdd(p, d)      TAdd((p), (d))
@@ -71,7 +74,22 @@ static RDCU_STATUS TPciRead(RDCU_HOST *Host, RDCU_U32 Offset, void *Buffer,
 #define RdcuSvcSleep(h, ms)         TSleep((h), (ms))
 #define RdcuSvcCtlLock(h)           TLock((h))
 
+static unsigned DmaFrees;
+static int ReleaseFreeKeptDone; /* kept end notices at the first private DMA free */
+static void CountDmaFree(USB_HC *Hc, void *Ptr, ULONG Size);
+#define HsDmaFree(hc, p, size) CountDmaFree((hc), (p), (size))
 #include "../../src/ehci/hcehci.c"
+#undef HsDmaFree
+
+/* Work context, as the backend returns private DMA blocks to its pool. */
+static void CountDmaFree(USB_HC *Hc, void *Ptr, ULONG Size)
+{
+    DmaFrees++;
+    if (ReleaseFreeKeptDone < 0) {
+        ReleaseFreeKeptDone = Hc->Host->KeptDoneCount;
+    }
+    HsDmaFree(Hc, Ptr, Size);
+}
 
 /* A word of a snapshot image (design record 0072) */
 static RDCU_U32 SnapW(const unsigned char *b, RDCU_U32 off)
@@ -83,6 +101,7 @@ static RDCU_U32 SnapW(const unsigned char *b, RDCU_U32 off)
 /* The body's head word i */
 #define SNAPB(b, i) SnapW((b), RDCU_SNAP_HEADER_BYTES + 4UL * (i))
 
+#undef OsTimeMs
 #undef OsStallUs
 #undef RdcuSvcAtomicAdd
 #undef RdcuSvcAtomicXchg
@@ -278,9 +297,31 @@ static int ServeConfig, ConfigQtds;
 static UCHAR ConfigReply[65535];
 static RDCU_U32 Hccp;
 static int Gone, HaltNever, DoorbellDead, AssStuck, SchedLag;
+static EHC *E;
+static RDCU_U32 AdvanceDeadline;
+
+static void IrqAdvanceAnswer(void);
+
+/* Any model context. Inject IAA between the wait's first look and its
+   deadline decision. */
+static RDCU_U32 TClockMs(void)
+{
+    RDCU_U32 now = RdcuSvcClockMs();
+
+    if (AdvanceDeadline && now >= AdvanceDeadline) {
+        AdvanceDeadline = 0;
+        Sts |= STS_IAA;
+        IrqAdvanceAnswer();
+    }
+    return now;
+}
 static int CmdWrites, ResetWrites, IaadWrites, RsSets, PortWrites, CfgFlagWrites;
 static int Halting;             /* the host's halt is running, on either thread */
 static int RegT2;               /* register accesses made by the halt */
+static int IrqMaskAt, HaltAt, RestoreAt;
+static int IrqStatusMiss, IrqMaskStuck, IrqReadback, IrqReadMiss;
+static RDCU_U32 IrqBeforeMask;
+static void (*OnIrqRestore)(void);
 static int RegAll;              /* every register access */
 static RDCU_U32 HcsExtra;       /* bits added to HCSPARAMS (0x10: port power control) */
 static int HaltLag;             /* reads of USBSTS that still show the controller running once halted */
@@ -315,6 +356,7 @@ static void FrameTick(void)
     FrameAt = now;
 }
 
+/* Register model, any context, including interrupt exclusion. */
 static RDCU_U32 ModelRead(volatile void *Base, RDCU_U32 Offset, int Width)
 {
     RDCU_U32 off = (RDCU_U32)((volatile RDCU_U8 *)Base + Offset - Win);
@@ -344,6 +386,10 @@ static RDCU_U32 ModelRead(volatile void *Base, RDCU_U32 Offset, int Width)
         Point(PT_CMD_READ);
         return v;
     case OPB + EOP_USBSTS:
+        if (FhIrqSyncDepth && IrqStatusMiss) {
+            IrqStatusMiss--;
+            return 0xFFFFFFFFUL;
+        }
         SchedFollow();
         if (HaltLag > 0 && !(Cmd & CMD_RS) && (Sts & STS_HALTED)) {
             HaltLag--;
@@ -351,6 +397,13 @@ static RDCU_U32 ModelRead(volatile void *Base, RDCU_U32 Offset, int Width)
         }
         return Sts;
     case OPB + EOP_USBINTR:
+        if (FhIrqSyncDepth && FhCtlHeld()) {
+            IrqReadback++;
+            if (IrqReadMiss) {
+                IrqReadMiss--;
+                return 0xFFFFFFFFUL;
+            }
+        }
         return Intr;
     case OPB + EOP_FRINDEX:
         if (FrameStep && !FrameFreeze) Frx = (Frx + 8) & 0x3FFF;
@@ -372,6 +425,7 @@ static RDCU_U32 ModelRead(volatile void *Base, RDCU_U32 Offset, int Width)
     }
 }
 
+/* Register model, any context, including interrupt exclusion. */
 static void ModelWrite(volatile void *Base, RDCU_U32 Offset, int Width, RDCU_U32 Value)
 {
     RDCU_U32 off = (RDCU_U32)((volatile RDCU_U8 *)Base + Offset - Win);
@@ -387,6 +441,9 @@ static void ModelWrite(volatile void *Base, RDCU_U32 Offset, int Width, RDCU_U32
     }
     switch (off) {
     case OPB + EOP_USBCMD:
+        if (!(Value & CMD_RS)) {
+            HaltAt = RegAll;
+        }
         CmdWrites++;
         if (Value & CMD_HCRESET) {
             ResetWrites++;
@@ -416,10 +473,29 @@ static void ModelWrite(volatile void *Base, RDCU_U32 Offset, int Width, RDCU_U32
         Point(PT_CMD_WR);
         return;
     case OPB + EOP_USBSTS:
+        if ((Value & STS_IAA) && FhContext() == FH_CTX_INTERRUPT && !FhIrqSyncDepth) {
+            CHECK(E->IrqAdvance, "IAA latch is visible before the ISR acknowledges status");
+        }
         Sts &= ~(Value & STS_ACK_MASK);
         return;
     case OPB + EOP_USBINTR:
+        if (Value == 0 && FhIrqSyncDepth && FhCtlHeld()) {
+            IrqMaskAt = RegAll;
+            IrqBeforeMask = Intr;
+            if (IrqMaskStuck == 2) {
+                return;
+            }
+            if (IrqMaskStuck == 3) {
+                Value = Intr & STS_USBINT;
+            }
+        } else if (Value == 0 && IrqMaskStuck == 1) {
+            return;
+        }
         Intr = Value;
+        if (Value != 0 && OnIrqRestore != NULL) {
+            RestoreAt = RegAll;
+            OnIrqRestore();
+        }
         return;
     case OPB + EOP_CTRLDSSEGMENT:
         CtrlDs = Value;
@@ -457,7 +533,6 @@ static int HaltStalls10;        /* the halt's stalls of 10 us */
 static int CancelledSleeps;
 static int MainStalls;
 static int (*StallHook)(void);  /* run at each stall of the second thread or the halt */
-static EHC *E;
 
 static RDCU_U32 TAdd(volatile RDCU_U32 *P, RDCU_I32 Delta)
 {
@@ -746,6 +821,7 @@ static void NoViolationButHaltKeep(void)
     CHECK(FhViolations() == 1 && other == 0, "no call the contract forbids but the halt's notice beside the held lock");
 }
 
+/* Model setup in work context with no callback running. */
 static void ModelReset(void)
 {
     memset(Win, 0, sizeof(Win));
@@ -757,10 +833,14 @@ static void ModelReset(void)
     memset(Portsc, 0, sizeof(Portsc));
     Hccp = 0;
     Gone = HaltNever = DoorbellDead = AssStuck = SchedLag = 0;
+    AdvanceDeadline = 0;
     CmdWrites = ResetWrites = IaadWrites = RsSets = PortWrites = CfgFlagWrites = 0;
     RegT2 = RegAll = 0;
     HcsExtra = 0;
     HaltLag = HaltYield = 0;
+    IrqStatusMiss = IrqMaskStuck = IrqReadback = IrqReadMiss = 0;
+    IrqMaskAt = HaltAt = RestoreAt = 0;
+    IrqBeforeMask = 0;
 }
 
 /* a fresh fake, model and controller, created; work context */
@@ -771,6 +851,7 @@ static void Fresh(const char *Name, RDCU_U32 Vendor, RDCU_U32 Device)
     Case = Name;
     FhReset();
     FhHostInit(&Host);
+    Host.PciIntxReserved = RDCU_TRUE;
     Host.WaitHook = Hook;
     Host.Pci[0x04] = 0x06;
     ModelReset();
@@ -1073,6 +1154,9 @@ static void CaseCreate(void)
     CHECK(Hc->Head.Core == &RdcuCoreEhci && Hc->Ops == &EhciOps && Hc->Type == HC_EHCI, "its table and type");
     CHECK(E->Hc == Hc && E->IsoFirst != NULL && !E->Started && EHCP(Hc) == NULL, "EHC made, not started");
     CHECK(FhDmaLive == 0, "no DMA memory at the create");
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_BUSY, "EHCI NONE before start is busy");
+    CHECK(RegAll == 0 && Host.PciReads == 0 && Host.PciWrites == 0 &&
+          Host.IrqSyncCalls == 0, "EHCI NONE before start makes no register, PCI or IRQ sync access");
     CHECK(FhMemLive > 0, "plain memory at the create");
     RdcuCoreEhci.CtlDestroy(Ctl);
     CHECK(FhMemLive == 0, "the destroy frees what the create made");
@@ -1093,7 +1177,7 @@ static void CaseLife(void)
     CHECK(Started.DeferredPeriodMs == 10 && Started.WorkPeriodMs == 100, "the periods stated");
     CHECK(Hc->Running && E->Started && EHCP(Hc) == E, "running, started");
     CHECK((Cmd & CMD_RS) && (Cmd & CMD_SCHED) == CMD_SCHED && !(Sts & STS_HALTED), "the model runs");
-    CHECK(Intr == 0 && !E->UseIrq && !E->IrqBuilt, "polled: nothing enabled, IrqBuilt clear");
+    CHECK(Intr == 0 && !E->IrqEnable && !E->IrqBuilt, "polled: nothing enabled, IrqBuilt clear");
     CHECK(CfgFlag == 1 && Hc->NumPorts == NPORTS, "CONFIGFLAG 1, two ports");
     /* the snapshot (design record 0072, section 2) */
     {
@@ -1189,12 +1273,12 @@ static void CaseLife(void)
     Start.IrqMode = RDCU_IRQ_LINE;
     CHECK(StartIt() == RDCU_OK, "started");
     CHECK(Host.StepCount == 2 && E->IrqBuilt, "IrqBuilt from IrqMode");
-    CHECK(E->UseIrq && Intr == STS_INTR, "switched on inside the start, after its steps (section 6.1)");
-    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !E->UseIrq && Intr == 0, "polled");
+    CHECK(E->IrqEnable && Intr == STS_INTR, "switched on inside the start, after its steps (section 6.1)");
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !E->IrqEnable && Intr == 0, "polled");
     CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_LINE) == RDCU_OK, "delivery switched on again");
-    CHECK(E->UseIrq && Intr == STS_INTR, "USBINTR enabled");
+    CHECK(E->IrqEnable && Intr == STS_INTR, "USBINTR enabled");
     CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_MESSAGE) == RDCU_E_PARAM, "another mode refused");
-    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !E->UseIrq && Intr == 0, "back to polled");
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !E->IrqEnable && Intr == 0, "back to polled");
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "the stop proven");
     EndIt();
     CHECK(FhMemLive == 0 && FhDmaLive == 0, "all freed");
@@ -1236,7 +1320,7 @@ static void CaseTwoStarts(void)
     CHECK(E->CtlWriters == 0 && E->RegUsers == 0 && E->FatalWord == 0, "the counts and the pending word reset");
     CHECK(E->Kept == NULL && E->Held == NULL && E->Tts == NULL && E->IsoList == NULL, "the lists reset");
     CHECK(E->Fence == 0 && E->HaltMark == 0 && E->SmbusRevRead == 0 && E->HandoffResult == 0, "the rest reset");
-    CHECK(E->Fatal == 0 && E->SuspendAt == 0 && E->UseIrq == 0 && E->StepFail == RDCU_OK, "and the words of the row");
+    CHECK(E->Fatal == 0 && E->SuspendAt == 0 && E->IrqEnable == 0 && E->StepFail == RDCU_OK, "and the words of the row");
     dirty = 0;
     for (i = 0; i < USB_SCHED_FRAMES * 8; i++) {
         if (E->Load[i] != 0) {
@@ -3802,8 +3886,795 @@ static void CaseConfigDmaKept(int halt)
     NoViolation();
 }
 
+/* The model injects the host halt's first store during the excluded
+   restore. The halt can set this word without the controller lock. */
+static void FailAfterIrqRestore(void)
+{
+    (void)RdcuSvcAtomicXchg(&E->HostHalt, 1);
+}
+
+/* Test driver in work context. */
+static void CaseIrqQuiesce(void)
+{
+    int access;
+    unsigned pci;
+
+    Fresh("0109 EHCI live stop", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK && Intr == STS_INTR, "started on the line");
+    IrqMaskAt = HaltAt = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop proven");
+    CHECK(IrqMaskAt > 0 && HaltAt > IrqMaskAt && Intr == 0 && !Hc->Irq.Armed,
+          "USBINTR cleared inside IRQ sync before halt");
+    EndIt();
+    NoViolation();
+
+    Fresh("0109 EHCI failed resume after USBINTR restore", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK && RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_OK, "started and suspended");
+    access = RegAll;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_BUSY && RegAll == access,
+          "kept suspend refuses a mask with no register access");
+    OnIrqRestore = FailAfterIrqRestore;
+    RestoreAt = IrqMaskAt = 0;
+    CHECK(RdcuCoreEhci.CtlResume(Ctl) == RDCU_E_FAILED, "resume refused after restore");
+    OnIrqRestore = NULL;
+    CHECK(RestoreAt > 0 && IrqMaskAt > RestoreAt && Intr == 0 && !Hc->Irq.Armed,
+          "the failed resume's stop masked USBINTR inside IRQ sync");
+    access = RegAll;
+    pci = Host.PciWrites;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && RegAll == access &&
+          Host.PciWrites == pci, "NONE accepts the stopped controller without touching it");
+    EndIt();
+    NoViolation();
+
+    Fresh("0109 EHCI stop before start", 0x8086, 0x293A);
+    access = RegAll;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && RegAll == access, "unmapped registers untouched");
+    EndIt();
+    NoViolation();
+}
+
+
+/* Test driver in work context, with explicit interrupt and deferred calls. */
+static void CaseIrqFailurePaths(void)
+{
+    int stopOnly;
+    unsigned sync;
+
+    for (stopOnly = 0; stopOnly < 2; stopOnly++) {
+        Fresh(stopOnly ? "0109 EHCI poll failure then stop alone" : "0109 EHCI poll failure then NONE", 0x8086, 0x293A);
+        Start.IrqMode = RDCU_IRQ_LINE;
+        CHECK(StartIt() == RDCU_OK, "started on the line");
+        IrqMaskStuck = 1;   /* the model drops masks outside interrupt exclusion */
+        Sts |= STS_HSE;
+        FhSetContext(FH_CTX_INTERRUPT);
+        CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_TRUE, "HSE delivered");
+        FhSetContext(FH_CTX_DEFERRED);
+        RdcuCoreEhci.CtlDeferred(Ctl);
+        CHECK(Hc->Failed && Intr == STS_INTR && (Sts & STS_HALTED), "HSE poll halted with the enable still present");
+        FhSetContext(FH_CTX_WORK);
+        if (!stopOnly) {
+            CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && IrqBeforeMask == STS_INTR &&
+                  Intr == 0 && IrqReadback == 1 && !Hc->Irq.Armed, "NONE verified the failed controller's mask");
+        }
+        CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && Intr == 0 && !Hc->Irq.Armed &&
+              IrqReadback == (stopOnly ? 1 : 2) && (!stopOnly || IrqBeforeMask == STS_INTR),
+              "stop verified the failed controller's mask");
+        EndIt();
+        NoViolation();
+    }
+
+    Fresh("0109 EHCI stop with Running already clear", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK && RdcuCoreEhci.CtlHalt(Ctl) == RDCU_TRUE && Intr == STS_INTR,
+          "halt leaves the interrupt enable outstanding");
+    Hc->Running = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && Intr == 0 && !Hc->Irq.Armed &&
+          IrqBeforeMask == STS_INTR && IrqReadback == 1, "stop masks even with Running clear on entry");
+    EndIt();
+    NoViolation();
+
+    Fresh("0109 EHCI host system error during a line suspend", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK && Intr == STS_INTR, "started on the line");
+    Sts |= STS_HSE;
+    CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_E_FAILED && Hc->Failed && !Hc->Running &&
+          !Hc->DmaKept && Intr == 0 && IrqReadback == 2 && !Hc->Irq.Armed,
+          "suspend and its failure stop each verify the mask without host NONE");
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && IrqReadback == 2,
+          "NONE accepts the controller after the suspend failure's stop");
+    EndIt();
+    NoViolation();
+
+    Fresh("0109 EHCI start retries an unreadable unwind", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    IrqStatusMiss = 2;
+    CHECK(StartIt() == RDCU_E_IO && IrqStatusMiss == 0 && IrqReadback == 1 &&
+          !Hc->Irq.Armed && !Hc->DmaKept, "failed ON and first OFF precede a verified direct-stop mask");
+    sync = Host.IrqSyncCalls;
+    Host.StopStep = 4;
+    EndIt();
+    CHECK(Host.IrqSyncCalls == sync, "failed-start disconnect and release need no further IRQ sync");
+    NoViolation();
+}
+
+/* Test driver in work context except for interrupt acknowledgement. */
+static void CaseIrqUnverifiedMask(void)
+{
+    int stopFirst, readFault;
+
+    for (stopFirst = 0; stopFirst < 2; stopFirst++) {
+        Fresh(stopFirst ? "0109 EHCI transient OFF at stop" : "0109 EHCI transient OFF at NONE", 0x8086, 0x293A);
+        Start.IrqMode = RDCU_IRQ_LINE;
+        CHECK(StartIt() == RDCU_OK, "started on the line");
+        IrqStatusMiss = 1;
+        if (stopFirst) {
+            CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && !Hc->Running, "next access proved the halt");
+        } else {
+            CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED, "transient status is an unproven mask");
+        }
+        CHECK(IrqStatusMiss == 0 && Hc->Irq.Armed && !Hc->Removed && !Hc->DmaKept &&
+              IrqMaskAt == 0 && Intr == STS_INTR, "transient OFF avoided the write and left only the mask owed");
+        CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && Intr == 0 && IrqReadback == 1 &&
+              !Hc->Irq.Armed, "valid subsequent OFF proves the mask");
+        if (!stopFirst) {
+            CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "halt proven after mask retry");
+        }
+        EndIt();
+        NoViolation();
+    }
+
+    for (readFault = 0; readFault < 2; readFault++) {
+        Fresh(readFault ? "0109 EHCI all-ones USBINTR read-back" : "0109 EHCI USBINTR mask read-back mismatch",
+              0x8086, 0x293A);
+        Start.IrqMode = RDCU_IRQ_LINE;
+        CHECK(StartIt() == RDCU_OK, "started on the line");
+        IrqMaskStuck = 2;
+        IrqReadMiss = readFault;
+        Sts |= STS_HSE;
+        CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED &&
+              Intr == STS_INTR && IrqReadback == 1 && Hc->Irq.Armed && E->IrqEnable,
+              "unproven read-back in exclusion left the handler available");
+        FhSetContext(FH_CTX_INTERRUPT);
+        CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_TRUE && !(Sts & STS_HSE), "unmasked HSE was acknowledged");
+        FhSetContext(FH_CTX_WORK);
+        IrqMaskStuck = 0;
+        CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !Hc->Irq.Armed && !E->IrqEnable,
+              "retry proved mask");
+        Sts |= STS_HSE;
+        FhSetContext(FH_CTX_INTERRUPT);
+        CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_FALSE && (Sts & STS_HSE), "only proof makes the handler decline");
+        FhSetContext(FH_CTX_WORK);
+        CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "halt proven");
+        EndIt();
+        NoViolation();
+    }
+}
+
+/* Work and interrupt contexts on a shared line after a partial mask. */
+static void CaseIrqPartialMask(void)
+{
+    Fresh("0109 EHCI partial USBINTR mask", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK, "started on the line");
+    IrqMaskStuck = 3;
+    Sts |= STS_HSE;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED &&
+          Intr == STS_USBINT && Hc->Irq.Armed, "partial read-back still owes a mask");
+    FhSetContext(FH_CTX_INTERRUPT);
+    CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_FALSE && (Sts & STS_HSE) && !E->FatalWord,
+          "shared interrupt with only disabled HSE pending is declined");
+    Sts |= STS_USBINT;
+    CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_TRUE && !(Sts & STS_USBINT) &&
+          (Sts & STS_HSE) && !E->FatalWord, "ISR acknowledges only the enabled pending cause");
+    FhSetContext(FH_CTX_WORK);
+    IrqMaskStuck = 0;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !Intr && !Hc->Irq.Armed,
+          "retry verifies the complete mask");
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "halt proven");
+    EndIt();
+    NoViolation();
+}
+
+/* Work context. The register window ends at release. */
+static void CaseIrqReleased(void)
+{
+    unsigned sync;
+    int access;
+
+    Fresh("0109 EHCI NONE after release", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK, "started on the line");
+    IrqMaskStuck = 2;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && Hc->Irq.Armed, "halt proven with mask owed");
+    Host.StopStep = 4;
+    RdcuCtlClose(Ctl);
+    RdcuCtlRelease(Ctl);
+    CHECK(!E->Started, "register run released");
+    sync = Host.IrqSyncCalls;
+    access = RegAll;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_BUSY && Hc->Irq.Armed &&
+          Host.IrqSyncCalls == sync && RegAll == access,
+          "released NONE preserves the mask debt without register access or synchronization");
+    RdcuCtlDestroy(Ctl);
+    NoViolation();
+}
+
+/* Interrupt entry injected when the model answers the doorbell. */
+static void IrqAdvanceAnswer(void)
+{
+    int was = FhContext();
+
+    FhSetContext(FH_CTX_INTERRUPT);
+    CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_TRUE && !(Sts & STS_IAA),
+          "ISR consumes the enabled doorbell answer before the unlink wait reads it");
+    FhSetContext(was);
+}
+
+/* Work context inside the doorbell wait, with the controller lock dropped. */
+static int IrqAdvanceAfterOff(void)
+{
+    StallHook = NULL;
+    Intr = STS_IAA;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED && Hc->Irq.Armed,
+          "OFF read-back exposes enabled IAA during an active unlink wait");
+    Sts |= STS_IAA;
+    IrqAdvanceAnswer();
+    return 0;
+}
+
+/* Work and interrupt contexts. Test each additional enable in isolation. */
+static void CaseIrqExtraCauses(void)
+{
+    static const ULONG causes[] = { STS_PCD, STS_FLR, STS_IAA };
+    ULONG cause;
+    unsigned i;
+
+    Fresh("0109 EHCI partial mask with extra enables", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK, "started on the line");
+    Sts |= STS_PCD | STS_FLR | STS_IAA;
+    FhSetContext(FH_CTX_INTERRUPT);
+    CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_FALSE &&
+          (Sts & (STS_PCD | STS_FLR | STS_IAA)) == (STS_PCD | STS_FLR | STS_IAA),
+          "normal live delivery leaves disabled PCD, FLR and IAA for their owners");
+    FhSetContext(FH_CTX_WORK);
+    IrqMaskStuck = 2;
+    for (i = 0; i < sizeof(causes) / sizeof(causes[0]); i++) {
+        cause = causes[i];
+        Intr = cause;
+        Sts |= STS_PCD | STS_FLR | STS_IAA;
+        CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED &&
+              Hc->Irq.Armed && Intr == cause, "each defined extra enable leaves the mask owed");
+        FhSetContext(FH_CTX_INTERRUPT);
+        CHECK(RdcuCoreEhci.CtlInterrupt(Ctl) == RDCU_TRUE &&
+              (Sts & (STS_PCD | STS_FLR | STS_IAA)) == ((STS_PCD | STS_FLR | STS_IAA) & ~cause),
+              "ISR acknowledges each enabled extra cause and leaves disabled causes pending");
+        FhSetContext(FH_CTX_WORK);
+    }
+    Sts |= STS_ASS | STS_IAA;
+    Arm(PT_CMD_WR, 1, IrqAdvanceAnswer);
+    PtNested = 1;
+    CHECK(AsyncWaitAdvance(E), "unlink wait sees the enabled IAA consumed by the ISR");
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_LINE) == RDCU_OK && Intr == STS_INTR,
+          "start the next unlink wait with IAA disabled");
+    DoorbellDead = 1;
+    StallHook = IrqAdvanceAfterOff;
+    CHECK(AsyncWaitAdvance(E) && StallHook == NULL,
+          "unlink wait sees IAA consumed after a concurrent partial OFF");
+    StallHook = NULL;
+    Sts |= STS_IAA;
+    CHECK(!AsyncWaitAdvance(E), "stale IAA cannot prove a new doorbell");
+    Intr = 0x40;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !Hc->Irq.Armed && !E->IrqEnable,
+          "a reserved read-back bit is outside the proof and claim masks");
+    IrqMaskStuck = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "halt proven");
+    EndIt();
+    NoViolation();
+}
+
+/* Interrupt context inside HsIrqSync, controller lock held. */
+static RDCU_U32 WatchPendingLook(void *Context)
+{
+    return EhciIrqStep((USB_HC *)Context, USB_IRQ_PENDING);
+}
+
+/* Work context, with an ISR at the turn where the deadline expires. */
+static void CaseAdvanceDeadline(void)
+{
+    OS_IRQL irql;
+
+    Fresh("0109 EHCI stale latch and deadline ISR", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK, "started on the line");
+    Sts |= STS_IAA;
+    irql = HsLock(Hc);
+    CHECK(HsIrqSync(Hc, WatchPendingLook, Hc) == 0, "pending look ignores disabled IAA");
+    HsUnlock(Hc, irql);
+    IrqMaskStuck = 2;
+    Intr = STS_IAA;
+    CHECK(RdcuCoreEhci.CtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED, "IAA remains enabled");
+    irql = HsLock(Hc);
+    CHECK(HsIrqSync(Hc, WatchPendingLook, Hc) == 1 && (Sts & STS_IAA),
+          "pending look sees enabled IAA without acknowledging it");
+    HsUnlock(Hc, irql);
+    Sts |= STS_ASS;
+    DoorbellDead = 1;
+    AdvanceDeadline = RdcuSvcClockMs() + 21;
+    CHECK(AsyncWaitAdvance(E) && !AdvanceDeadline && IaadWrites == 1,
+          "the final observation sees IAA consumed by the ISR at the deadline");
+    Sts |= STS_IAA;
+    IrqAdvanceAnswer();
+    CHECK(!AsyncWaitAdvance(E) && IaadWrites == 2,
+          "a stale latch alone cannot answer a new doorbell");
+    IrqMaskStuck = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "halt proven");
+    EndIt();
+    NoViolation();
+}
+
+#define RdcuCtlWork(c, n) RdcuCoreEhci.CtlWork((c), (n))
+#define RdcuCtlInterrupt(c) RdcuCoreEhci.CtlInterrupt(c)
+#define RdcuCtlDeferred(c) RdcuCoreEhci.CtlDeferred(c)
+#define RdcuCtlDelivery(c, m) RdcuCoreEhci.CtlDelivery((c), (m))
+
+/* Work context, with the model's line connected before start. */
+static void WatchStart(const char *Name)
+{
+    Fresh(Name, 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    CHECK(StartIt() == RDCU_OK && Hc->Irq.Live, "started on the line");
+}
+
+/* Work context after the model's IRQ scenario. */
+static void WatchFinish(void)
+{
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "watch case stopped");
+    EndIt();
+    NoViolation();
+}
+
+/* Model injection in work or simulated interrupt context. */
+static void WatchPending(void)
+{
+    Sts |= STS_USBINT;
+}
+
+/* Model injection in work or simulated interrupt context. */
+static void WatchCause(void)
+{
+    WatchPending();
+}
+
+/* Work context, after a look or a deferred pass. */
+static int WatchPendingSet(void)
+{
+    return (Sts & STS_USBINT) != 0;
+}
+
+/* Work context, after a delivery attempt. */
+static int WatchMasked(void)
+{
+    return !Intr && !E->IrqEnable;
+}
+
+/* Work context, reads only the model's OFF trace. */
+static unsigned WatchMaskWrites(void)
+{
+    return (unsigned)IrqMaskAt;
+}
+
+#include "irq_watch_cases.h"
+
+USB_XFER *FhArmHub(USB_DEV *Dev, struct _HUB **Hub);
+
+static USB_XFER_DONE ReleaseHubDone;
+static USB_DEV *ReleaseHubDev;
+static int ReleaseHubCompletions;
+
+/* Work context during the release, with no lock held. */
+static void CompleteReleaseHub(USB_XFER *X)
+{
+    CHECK(FhContext() == FH_CTX_WORK && !FhCtlHeld() && Hc->Closed &&
+          Hc->HubsSpent == X->Context && ReleaseHubDev->Page != NULL &&
+          X->Status == USB_ERR_ABORTED,
+          "held hub completion precedes hub and device page release");
+    CHECK((Host.Pci[5] & 4) != 0, "Command stays masked through the held hub completion");
+    ReleaseHubCompletions++;
+    ReleaseHubDone(X);
+}
+
+/* Work context, with a held hub status transfer left for release to end. */
+static void TestReleaseHeldHub(void)
+{
+    USB_DEV *d;
+    USB_XFER *x;
+    struct _HUB *hub;
+    EQH *q;
+
+    Fresh("0109 release drains a held hub completion before restart", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = RDCU_FALSE;
+    CHECK(StartIt() == RDCU_OK && Hc->Irq.Live, "started on the line");
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    d->Page = (UCHAR *)HsPageAlloc(Hc, USB_PAGE_SIZE, &d->PagePhys);
+    CHECK(d->Page != NULL, "device page allocated");
+    x = d->Page != NULL ? FhArmHub(d, &hub) : NULL;
+    CHECK(x != NULL && x->Busy && x->Req == NULL, "core-owned hub status transfer active");
+    if (x == NULL || !x->Busy) {
+        WatchFinish();
+        return;
+    }
+    Pfns[0] = d->PagePhys >> 12;
+    x->Pfn = Pfns;
+    x->PageOff = USB_DEV_SCRATCH_OFF;
+    q = (EQH *)x->Pipe->HcPriv;
+    (void)QhUnlink(E, q);
+    QhKeep(E, q);
+    CHECK(E->Held == x && E->Kept == q, "the unlink fixture holds the hub transfer");
+    ReleaseHubDev = d;
+    ReleaseHubCompletions = 0;
+    ReleaseHubDone = x->Complete;
+    x->Complete = CompleteReleaseHub;
+
+    /* Reserve this held transfer for the backend's release-time halt proof. */
+    E->Held = NULL;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop proved the halt");
+    E->Held = x;
+    HubDetach(d);
+    d->InUse = 0;
+    CHECK(Hc->HubsSpent == hub && Hc->DoneHead == NULL && x->Busy,
+          "detached hub still owns its held transfer at release");
+    RdcuCtlClose(Ctl);
+    RdcuCtlRelease(Ctl);
+    CHECK(ReleaseHubCompletions == 1 && Hc->DoneHead == NULL &&
+          Hc->DoneTail == NULL && Hc->HubsSpent == NULL && d->Page == NULL,
+          "release drains the held hub completion before reclaiming its state");
+    CHECK((Host.Pci[5] & 4) == 0, "release restores Command after the held completion drains");
+    if (Hc->DoneHead != NULL) {
+        /* A failed assertion left a stale pointer. Do not run it. */
+        RdcuCtlDestroy(Ctl);
+        return;
+    }
+    CHECK(StartIt() == RDCU_OK, "new start after release");
+    FhSetContext(FH_CTX_DEFERRED);
+    RdcuCtlDeferred(Ctl);
+    FhSetContext(FH_CTX_WORK);
+    CHECK(ReleaseHubCompletions == 1 && Hc->DoneHead == NULL,
+          "the new start and deferred run have no old completion");
+    WatchFinish();
+}
+
+/* Work context, release after successful stop and close. */
+static void TestReleaseProof(void)
+{
+    int mode;
+    int dma;
+    unsigned frees;
+    struct _HUB *hub;
+
+    for (mode = 0; mode < 3; mode++) {
+        WatchStart(mode == 0 ? "0109 release with halt proof" :
+                   mode == 1 ? "0109 release loses halt proof" :
+                               "0109 release has a nonempty schedule");
+        CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && !Hc->DmaKept, "stop proved the halt");
+        RdcuCtlClose(Ctl);
+        hub = FhSpentHub(Hc);
+        CHECK(hub != NULL, "detached hub queued for reaping");
+        dma = FhDmaLive;
+        frees = DmaFrees;
+        if (mode == 1) {
+            Sts &= ~STS_HALTED;
+        } else if (mode == 2) {
+            E->AsyncHead.Next = &E->IntHead;
+        }
+        ReleaseFreeKeptDone = -1;
+        RdcuCtlRelease(Ctl);
+        CHECK(Host.KeptDoneCount == 1, "release ends kept notices once");
+        if (mode == 0) {
+            CHECK(!Hc->DmaKept && Host.DmaKept == 0 && !Hc->HubsSpent &&
+                  !FhDmaLive && DmaFrees > frees,
+                  "ordinary release returns hubs and DMA");
+            CHECK(ReleaseFreeKeptDone == 1, "kept end notice precedes the first private DMA free");
+        } else {
+            CHECK(Hc->DmaKept && Host.DmaKept == 1 && Hc->HubsSpent == hub &&
+                  FhDmaLive == dma && DmaFrees == frees, "release refusal keeps the hub and DMA with one notice");
+            UsbCtlTell(Hc);
+            CHECK(Host.DmaKept == 1, "keep notice stays once-only");
+            Host.Cancel = RDCU_CANCEL_NONE;
+            CHECK(StartIt() == RDCU_E_FAILED, "controller cannot start again");
+        }
+        if (mode != 0 && Hc->HubsSpent == hub) {
+            Hc->HubsSpent = NULL;
+            FhFreeSpentHub(hub);
+        }
+        ReleaseFreeKeptDone = 0;
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+}
+
+/* Simulated interrupt entry at the boundary before the suspend mask. */
+static void WatchSuspendClaim(RDCU_HOST *HostArg)
+{
+    (void)HostArg;
+    FhBeforeIrqSync = NULL;
+    Sts |= STS_USBINT;
+    CHECK(Hc->Sleeping != USB_SLEEP_KEPT && Intr == STS_INTR &&
+          RdcuCtlInterrupt(Ctl) == RDCU_TRUE,
+          "handler can still claim before the retained suspend mask");
+}
+
+/* Work context with line delivery and no contract lock held. */
+static void TestSuspendIrqMask(void)
+{
+    WatchStart("0109 retained suspend masks IRQ before marking kept");
+    FhBeforeIrqSync = WatchSuspendClaim;
+    CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_OK, "controller suspended");
+    FhBeforeIrqSync = NULL;
+    CHECK(Hc->IrqClaims == 1 && Hc->Sleeping == USB_SLEEP_KEPT &&
+          IrqMaskAt > 0 && IrqBeforeMask == STS_INTR && IrqReadback == 1 && Intr == 0,
+          "suspend proves USBINTR off under exclusion before marking kept");
+    WatchFinish();
+
+    WatchStart("0109 retained suspend refuses an unproven IRQ mask");
+    IrqMaskStuck = 2;
+    CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_E_FAILED && !Hc->Sleeping &&
+          !Hc->Running && Hc->Irq.Armed, "unproven mask leaves no kept sleep");
+    IrqMaskStuck = 0;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK, "final NONE proves the mask");
+    EndIt();
+    NoViolation();
+}
+
+static int ResumeRestored, ResumeClaimed;
+
+/* Register write observation in the resume's excluded callback. */
+static void WatchResumeRestore(void)
+{
+    ResumeRestored = FhIrqSyncDepth && FhCtlHeld() && Hc->Sleeping;
+    Sts |= STS_USBINT;
+}
+
+/* Simulated interrupt context just after the resume callback. */
+static void WatchResumeClaim(RDCU_HOST *HostArg)
+{
+    (void)HostArg;
+    if (RestoreAt != 0) {
+        FhAfterIrqSync = NULL;
+        ResumeClaimed = RdcuCtlInterrupt(Ctl) == RDCU_TRUE;
+    }
+}
+
+/* Work context, no contract lock held. */
+static void TestResumeIrqEligibility(void)
+{
+    WatchStart("0109 retained resume restores IRQ eligibility");
+    CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_OK, "controller suspended");
+    RestoreAt = ResumeRestored = ResumeClaimed = 0;
+    OnIrqRestore = WatchResumeRestore;
+    FhAfterIrqSync = WatchResumeClaim;
+    CHECK(RdcuCoreEhci.CtlResume(Ctl) == RDCU_OK, "retained resume succeeded");
+    FhAfterIrqSync = NULL;
+    OnIrqRestore = NULL;
+    CHECK(ResumeRestored && ResumeClaimed && !(Sts & STS_USBINT) && Hc->IrqClaims == 1,
+          "restore under exclusion makes a pending cause claimable immediately");
+    WatchFinish();
+}
+
+/* Work, interrupt and deferred contexts. BUSY or TIMEOUT is an
+   enable failure with no live source after the failed-start unwind. */
+static void CaseIntxCommand(void)
+{
+    static const RDCU_STATUS faults[] = { RDCU_E_BUSY, RDCU_E_TIMEOUT };
+    unsigned i;
+
+    for (i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
+        Fresh("0109 EHCI LINE Command write refusal", 0x8086, 0x293A);
+        Start.IrqMode = RDCU_IRQ_LINE;
+        Start.Caps |= RDCU_CAP_INTX_OWNED;
+        Host.PciIntxReserved = RDCU_FALSE;
+        Host.Pci[5] = 4;
+        Host.PciIntxWriteFail = faults[i];
+        CHECK(StartIt() == RDCU_E_FAILED && !Hc->Irq.Live && Intr == 0 &&
+              Host.PciCommandHighWrites >= 2,
+              "EHCI BUSY or TIMEOUT fails LINE and attempts Command OFF on unwind");
+        EndIt();
+        NoViolation();
+    }
+
+    Fresh("0109 EHCI Command contains a pending cause", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = RDCU_FALSE;
+    Host.Pci[5] = 4;
+    CHECK(StartIt() == RDCU_OK && Host.Pci[5] == 0, "EHCI enables INTx at PCI_ON");
+    IrqMaskStuck = 3;
+    Intr = STS_USBINT;
+    Sts |= STS_USBINT;
+    FhSetClock(1000);
+    (void)UsbIrqWatch(Hc, 0);
+    FhSetClock(1100);
+    CHECK(UsbIrqWatch(Hc, 20001) == USB_ERR_IO && Hc->Irq.Armed &&
+          Host.Pci[5] == 4 && Host.DeliveryPolled == 0,
+          "EHCI watchdog with only bit 10 applied gives no polled notice");
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED &&
+          Intr == STS_USBINT && E->IrqEnable == STS_USBINT && Host.Pci[5] == 4,
+          "EHCI NONE with bit 10 applied and USBINTR stuck keeps handler dispatch eligible");
+    FhSetContext(FH_CTX_INTERRUPT);
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_TRUE && !(Sts & STS_USBINT),
+          "Command proof keeps EHCI USBINT claimable");
+    FhSetContext(FH_CTX_WORK);
+    IrqMaskStuck = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "EHCI stopped");
+    EndIt();
+    CHECK(Host.Pci[5] == 4, "EHCI release restores the initial set bit");
+    NoViolation();
+}
+
+
+/* Work and interrupt contexts with bit 10 reserved to the host. */
+static void CaseIntxHostOwned(void)
+{
+    Fresh("0109 EHCI host-owned Command", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    Host.PciIntxReserved = RDCU_FALSE;
+    Host.Pci[5] = 4;
+    Host.PciIntxWriteFail = RDCU_E_TIMEOUT;
+    CHECK(StartIt() == RDCU_OK && Host.Pci[5] == 4 &&
+          Host.PciCommandHighWrites == 0, "no-cap EHCI start leaves the host gate untouched");
+    IrqMaskStuck = 3;
+    Intr = STS_USBINT;
+    Sts |= STS_USBINT;
+    FhSetClock(1000);
+    (void)UsbIrqWatch(Hc, 0);
+    FhSetClock(1100);
+    CHECK(UsbIrqWatch(Hc, 20001) == USB_ERR_IO && Hc->Irq.Armed &&
+          Host.DeliveryPolled == 0 && Host.PciCommandHighWrites == 0,
+          "no-cap EHCI watchdog needs register proof");
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED,
+          "no-cap EHCI NONE needs register proof");
+    FhSetContext(FH_CTX_INTERRUPT);
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_TRUE, "no-cap EHCI handler claims owed causes");
+    FhSetContext(FH_CTX_WORK);
+    IrqMaskStuck = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "no-cap EHCI stopped");
+    EndIt();
+    CHECK(Host.Pci[5] == 4 && Host.PciCommandHighWrites == 0,
+          "no-cap EHCI stop and release leave the host gate untouched");
+    NoViolation();
+}
+
+/* Work context. Model the host's NONE before Dx and LINE after D0. */
+static void CaseIntxPower(void)
+{
+    unsigned writes;
+
+    Fresh("0109 EHCI retained LINE suspend preserves Command", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = RDCU_FALSE;
+    CHECK(StartIt() == RDCU_OK && Hc->Irq.Live, "started on the line");
+    writes = Host.PciCommandHighWrites;
+    CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_OK && Hc->Sleeping == USB_SLEEP_KEPT &&
+          Intr == 0 && Host.Pci[5] == 0 && Host.PciCommandHighWrites == writes,
+          "retained suspend masks USBINTR and preserves the open Command gate");
+    CHECK(RdcuCoreEhci.CtlResume(Ctl) == RDCU_OK && Intr != 0 &&
+          Host.Pci[5] == 0 && Host.PciCommandHighWrites == writes,
+          "retained LINE resume restores USBINTR and preserves Command");
+    WatchFinish();
+
+    Fresh("0109 EHCI Command across retained suspend", 0x8086, 0x293A);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = RDCU_FALSE;
+    CHECK(StartIt() == RDCU_OK && RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK &&
+          Host.Pci[5] == 4, "EHCI sets the gate before Dx");
+    writes = Host.PciCommandHighWrites;
+    CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_OK && RdcuCoreEhci.CtlResume(Ctl) == RDCU_OK &&
+          Host.Pci[5] == 4 && Host.PciCommandHighWrites == writes && Intr == 0,
+          "EHCI resume leaves the polled gate closed");
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_LINE) == RDCU_OK && Host.Pci[5] == 0 &&
+          Host.PciCommandHighWrites == writes + 1 && Intr != 0,
+          "EHCI LINE after D0 reopens the gate");
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "EHCI stopped after D0");
+    EndIt();
+    NoViolation();
+}
+
+/* Work context. Match the pre-grant PCI Command trace with the host's gate set. */
+static void TestLegacyCommandTrace(void)
+{
+    RDCU_U32 outcome;
+
+    Fresh("0109 EHCI legacy Command write sequence", 0x8086, 0x1234);
+    R73Firmware(1);
+    Start.IrqMode = RDCU_IRQ_LINE;
+    Host.PciIntxReserved = RDCU_FALSE;
+    Start.PciCommand = 2;
+    Host.Pci[4] = 0x46;
+    Host.Pci[5] = 5;
+    CHECK(StartIt() == RDCU_OK && Host.PciCommandWrites == 2 &&
+          FhPciCommandAt(&Host, 0, 4, 2, 0x0542) &&
+          FhPciCommandAt(&Host, 1, 4, 2, 0x0546),
+          "EHCI legacy start writes the two original Command words");
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && Host.PciCommandWrites == 2,
+          "EHCI legacy stop leaves Command alone");
+    RdcuCtlClose(Ctl);
+    RdcuCtlRelease(Ctl);
+    CHECK(Host.PciCommandWrites == 2, "EHCI legacy release leaves Command alone");
+    Sts &= ~STS_HALTED;
+    CHECK(RdcuCtlBiosReturn(Ctl, &outcome) == RDCU_E_TIMEOUT &&
+          outcome == RDCU_BIOS_RESET_FAILED && Host.PciCommandWrites == 3 &&
+          FhPciCommandAt(&Host, 2, 4, 2, 0x0542),
+          "EHCI legacy reset failure writes the original BME-clear word");
+    Sts |= STS_HALTED;
+    Host.Pci[4] = 0x46;
+    CHECK(RdcuCtlBiosReturn(Ctl, &outcome) == RDCU_OK && outcome == RDCU_BIOS_NOTIFIED &&
+          Host.PciCommandWrites == 4 && FhPciCommandAt(&Host, 3, 4, 2, 0x0542),
+          "EHCI legacy hand-back writes the original decode and BME word");
+    RdcuCtlDestroy(Ctl);
+    NoViolation();
+}
+
+/* Work context. Firmware can be active in the operational window already. */
+static void TestIntxBiosRelinquish(void)
+{
+    RDCU_U32 outcome;
+    unsigned writes;
+    int alreadyClear, accesses;
+
+    for (alreadyClear = 0; alreadyClear <= 1; alreadyClear++) {
+        Fresh("0109 EHCI Command on relinquish-only hand-back", 0x8086, 0x1234);
+        R73Firmware(1);
+        Start.IrqMode = RDCU_IRQ_LINE;
+        Start.Caps |= RDCU_CAP_INTX_OWNED;
+        Host.PciIntxReserved = RDCU_FALSE;
+        Host.Pci[5] = 1;
+        CHECK(StartIt() == RDCU_OK && StopIt(RDCU_FALSE) == RDCU_TRUE,
+              "EHCI started and stopped with source proof");
+        RdcuCtlClose(Ctl);
+        RdcuCtlRelease(Ctl);
+        Host.Pci[5] = 5;
+        if (alreadyClear) {
+            Host.Pci[0x6B] = 0;
+        } else {
+            Host.Pci[0x6A] = 1;
+        }
+        writes = Host.PciCommandWrites;
+        accesses = RegAll;
+        CHECK(RdcuCtlBiosReturn(Ctl, &outcome) == RDCU_OK &&
+              outcome == (alreadyClear ? RDCU_BIOS_SILENT : RDCU_BIOS_NOTIFIED) &&
+              Host.Pci[0x6B] == 0 && !Hc->Bios.Owed && RegAll == accesses + 1 &&
+              Host.PciCommandWrites == writes + 1 && FhPciCommandAt(&Host, writes, 5, 1, 1),
+              "EHCI relinquish-only restores bit 10 without touching operational registers");
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+}
+
 int main(void)
 {
+    CaseIntxCommand();
+    TestLegacyCommandTrace();
+    TestIntxBiosRelinquish();
+    CaseIntxHostOwned();
+    CaseIntxPower();
+    TestContractWatch();
+    TestReleaseProof();
+    TestReleaseHeldHub();
+    TestSuspendIrqMask();
+    TestResumeIrqEligibility();
+    CaseIrqReleased();
+    CaseIrqExtraCauses();
+    CaseAdvanceDeadline();
+    CaseIrqQuiesce();
+    CaseIrqFailurePaths();
+    CaseIrqUnverifiedMask();
+    CaseIrqPartialMask();
     CaseLargeConfig();
     CaseConfigDmaKept(1);
     CaseConfigDmaKept(0);

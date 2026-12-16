@@ -151,6 +151,7 @@ BOOLEAN UsbFrameWatch(USB_FRAME_WATCH *W, BOOLEAN Counts, ULONG Frame, ULONG Now
    queued; or a packet not sent because its frame had passed when it was
    submitted. The contract's RDCU_E_FRAME */
 #define USB_ERR_FRAME       (-13)
+#define USB_ERR_IRQ_ENABLE  (-14)  /* Command Interrupt Disable could not be cleared */
 
 /* ------------------------------------------------------------------ */
 /* Core objects                                                         */
@@ -529,7 +530,7 @@ typedef struct _HCD_OPS {
     void    (*Poll)(USB_HC *Hc);
     BOOLEAN (*Interrupt)(USB_HC *Hc);
     int     (*StreamsOpen)(USB_PIPE *Pipe, USB_PIPE *Child, int Count);
-    int     (*Release)(USB_HC *Hc); /* detached, stopped controller; refuse unsafe DMA release */
+    int     (*Release)(USB_HC *Hc); /* work, no lock held, after detach; keeps DMA on refusal */
     /* halts the controller now, from any thread, with no lock taken (record
        0018, section 7); appended, so a table without it reads NULL */
     int     (*Halt)(USB_HC *Hc);
@@ -558,9 +559,8 @@ typedef struct _HCD_OPS {
     /* the controller's interrupt mode switched, and what it has pending
        read (design record 0052, section 4.1; record 0049, section 5.2):
        one step of USB_IRQ_*, each in the context its code states. Called
-       by UsbControllerInterrupts, UsbControllerPolled and UsbIrqWatch only.
-       Appended, so a table without it reads NULL, which those entries
-       answer USB_ERR_PARAM */
+       only by the delivery switch, the watchdog and the common stop.
+       NULL means the core has no shared interrupt source to quiesce. */
     int     (*IrqStep)(USB_HC *Hc, int Step);
     /* the contract build alone: retirement's part of the core (design
        record 0056, section 5.5, step 5b), called by the stop after the
@@ -599,29 +599,34 @@ typedef struct _HCD_OPS {
 /* HCD_OPS.IrqStep's steps (design record 0052, section 4.1). The steps run
    inside HsIrqSync take no lock, never wait and call no service but
    register access. */
-/* work context, no lock held: USB_ERR_PARAM, nothing written, for a
-   controller not built for interrupts (RdcUsbUseInterrupts 0 at its
-   start); UHCI's PIRQ enable written on (LEGSUP 2000h); every other core
-   writes nothing. USB_OK */
+/* Work context, no lock held on entry. USB_ERR_PARAM if interrupts
+   were not built. UHCI publishes the claim window inside HsIrqSync with
+   the controller lock held, then sets and verifies PIRQ without the lock. The shared switch
+   verifies Command Interrupt Disable clear for LINE before register ON. */
 #define USB_IRQ_PCI_ON      1
 /* inside HsIrqSync, the lock held: USB_ERR_NODEV, nothing written,
    for a controller whose status reads all ones; else its own enables set,
    then its live mode. USB_OK */
 #define USB_IRQ_ON          2
-/* inside HsIrqSync, the lock held: its own enables cleared, then its
-   live mode; nothing acknowledged. USB_OK; USB_ERR_NODEV, nothing written
-   and the live mode cleared, for a controller whose status reads all
-   ones */
+/* Inside HsIrqSync, lock held. Masks and reads back the enables without
+   acknowledging pending causes. A live source remains serviceable when
+   the mask is unproven. USB_ERR_NODEV for an all-ones status before the
+   write, USB_ERR_IO for an unproven read-back. No register access before
+   start. */
 #define USB_IRQ_OFF         3
-/* work context, no lock held: UHCI's PIRQ enable written off (LEGSUP
-   8F00h); every other core writes nothing. USB_OK */
+/* Work context, no lock held. UHCI clears and verifies PIRQ in LEGSUP.
+   Either UHCI PCI step returns USB_ERR_IO for a failed counted write,
+   wrong bit or all-ones read-back. An uncounted write can be verified. */
 #define USB_IRQ_PCI_OFF     4
 /* inside HsIrqSync, the lock held; writes no register: 1 when a
    cause the controller has enabled is set, or its poll has itself
    acknowledged an enabled cause since this step last ran; else 0; 0 for a
    controller reading all ones */
 #define USB_IRQ_PENDING     5
-
+/* Work context, no lock held, after the excluded register OFF attempt.
+   UHCI closes its fatal claim gate under exclusion with the controller
+   lock held after PCI OFF is proven. */
+#define USB_IRQ_PCI_OFF_MASKED 6
 /* USB_IRQ_STATE.Fallback, and UsbIrqWatch's answer for a move (design
    record 0052, section 7) */
 #define USB_IRQ_UNROUTED    1       /* a cause pending at three looks, no claim */
@@ -629,18 +634,42 @@ typedef struct _HCD_OPS {
 
 /* The interrupt switch's state (USB_HC.Irq; design record 0052, section
    6.1). Written in work context by UsbControllerInterrupts,
-   UsbControllerPolled and UsbIrqWatch, which the host serializes, Live and
-   Fallback under the lock; cleared under the lock before each start and at
-   each stop. */
+   UsbControllerPolled, UsbIrqQuiesce and UsbIrqWatch, which the host
+   serializes. Live, Fallback and the mask state are written under the lock.
+   The stop preserves the mask state for the pre-disconnect retry. */
 typedef struct _USB_IRQ_STATE {
     UCHAR   Live;           /* switched on, as the shared layer set it; the host may read it */
     UCHAR   Fallback;       /* 0, USB_IRQ_UNROUTED or USB_IRQ_STORM: the watchdog's move since the start */
     UCHAR   Stale;          /* looks in a row that found a cause pending and no claim */
     UCHAR   Looked;         /* the first look since the switch on, or since the counts were cleared, taken */
-    ULONG   Claims;         /* the host's count of claims at the last look */
+    ULONG   Claims;         /* the core's count of claims at the last look */
     ULONG   LookMs;         /* OsTimeMs at the last look */
     ULONG   StaleMs;        /* OsTimeMs at the first stale look of the run */
+    UCHAR   Armed;          /* a register or LEGSUP proof is owed (record 0109) */
+    UCHAR   MaskReported;   /* the current obligation has been logged */
 } USB_IRQ_STATE;
+
+/* Command's PCI state, kept across stop for release and hand-back.
+   An outstanding restore keeps its saved value across start.
+   Work sequence only, no controller lock required. */
+typedef struct _USB_IRQ_COMMAND {
+    UCHAR Owned;          /* the host granted ownership of bit 10 */
+    UCHAR StartedLine;    /* a LINE or MESSAGE start can leave a source */
+    UCHAR Valid;          /* a pre-write Command sample is available */
+    UCHAR Initial;        /* bit 10 in the pre-write sample or given record */
+    UCHAR Changed;        /* a write may have changed bit 10 */
+    UCHAR Implemented;    /* an accepted set write read back set this start */
+    UCHAR Pending;        /* a timed-out high-byte write might still complete */
+    UCHAR Masked;         /* Command has read back set since the last enable */
+} USB_IRQ_COMMAND;
+
+/* PCI Local Bus 2.3, section 6.2.2. Work context, no lock held. */
+#define USB_PCI_INTX_DISABLE 0x0400UL
+ULONG   UsbIrqReadCommand(USB_HC *Hc);
+const char *UsbIrqCommandOff(USB_HC *Hc);
+void    UsbIrqReleaseCommand(USB_HC *Hc);
+int     UsbIrqBiosCommand(USB_HC *Hc, ULONG Keep, BOOLEAN RestoreDecode,
+                         BOOLEAN SourceMasked);
 
 /* USB_HC.Sleeping (design record 0042, section 4) */
 #define USB_SLEEP_KEPT      1       /* suspended with its devices kept */
@@ -674,6 +703,7 @@ typedef struct _USB_BIOS_STATE {
     USHORT  PciCmd;         /* PCI Command as discovery first read it */
     USHORT  Legsup;         /* UHCI: LEGSUP as first found */
     UCHAR   Given;          /* a firmware record taken (record 0073, section 4) */
+    UCHAR   GivenCmd;       /* that record supplied a valid Command value */
 } USB_BIOS_STATE;
 
 /* USB_BIOS_STATE.Outcome (design record 0043, section 4.1) */
@@ -747,6 +777,7 @@ struct _USB_HC {
     /* the interrupt switch and the watchdog (design record 0052, section
        6.1); appended, so that no member moves */
     USB_IRQ_STATE   Irq;
+    USB_IRQ_COMMAND IrqCommand;
     /* its done list and its runs of callbacks by epoch (usbxfer.c), read and
        written under the lock; DoneGone: removed, freed by its last run
        (UsbXferRemoved); appended (design record 0056, section 5.1) */
@@ -826,6 +857,7 @@ struct _USB_HC {
        start. Appended to the contract build's members */
     RDCU_U32        Counts[RDCU_CTLC_WORDS];
     ULONG           PortSeen[USB_MAX_PORTS + 1];
+    volatile RDCU_U32 IrqClaims;  /* ISR claims since create, modulo 2^32 */
     /* the isochronous slice (design record 0063, sections 4.1, 5 and 7,
        step 2), in both builds. IsoAxis: the controller's frame axis,
        zeroed with the state where it is made (OsAlloc zeroes; UsbCtlNew
@@ -892,7 +924,7 @@ BOOLEAN UsbInterruptController(USB_HC *Hc);
  * the interrupt handler itself. The cores' polls do not depend on whether
  * the interrupt entry was called from the handler or from the poll path.
  *
- * Each of the three entries below is work context, no lock held,
+ * Each of the entries below is work context, no lock held,
  * serialized with the controller's other work entries. UsbControllerInterrupts
  * requests a deferred run after successfully enabling interrupts;
  * UsbControllerPolled and UsbIrqWatch request one when IrqToPolled
@@ -905,39 +937,41 @@ BOOLEAN UsbInterruptController(USB_HC *Hc);
    deferred run asked for (a kick). USB_OK, or
    already live; USB_ERR_PARAM (a table without IrqStep, or a controller
    started with RdcUsbUseInterrupts 0, nothing written); USB_ERR_NODEV
-   (marked removed, retired, or reading all ones); USB_ERR_BUSY (not
-   running, failed or sleeping when called; not running or sleeping when
-   tested again); USB_ERR_IO (failed by its poll during the entry). A
-   controller a refusal leaves is not live, its enables and
-   UHCI's PIRQ enable clear, and is served by the host's polls. Accepted
+   (marked removed or retired); USB_ERR_BUSY (not running, failed or
+   sleeping when called; not running or sleeping when tested again);
+   USB_ERR_IO (failed by its poll during the entry, a legacy PCI enable
+   failure or an all-ones status on a present controller), and
+   USB_ERR_IRQ_ENABLE if the Command gate cannot safely be opened. The raw USB_IRQ_ON
+   step returns USB_ERR_NODEV for that all-ones status. A failed enable
+   unwinds both halves while present. A failed unwind
+   leaves Armed set for a later mask attempt. Accepted
    too for a controller moved to polling, by the host or the watchdog
    (section 8). */
 int     UsbControllerInterrupts(USB_HC *Hc);
-/* Moves a controller to polling (record 0049, section 5.2): its enables
-   and live mode cleared inside the host's interrupt synchronization with
-   the lock held, UHCI's PIRQ enable after the lock is released, unless a
-   poll has marked it removed since, then the deferred run asked for (a
-   kick), whose poll acknowledges what is still set. USB_OK, or not live, nothing written;
-   USB_ERR_PARAM (a table without IrqStep); USB_ERR_NODEV (marked removed,
-   retired, or reading all ones: not live, nothing more written);
-   USB_ERR_BUSY (not running, failed or sleeping when called); USB_ERR_IO
-   (failed by its poll during the entry). */
+/* Moves a present controller to polling (record 0109), even after
+   failure or stop. The PCI masks precede the excluded register mask.
+   Success requires all applicable source masks. Command bit 10 adds
+   a mask under the ownership grant. A kept suspend with
+   a mask owed answers USB_ERR_BUSY. After close, including after
+   release, a present controller answers USB_ERR_BUSY and preserves
+   the mask obligation. An unproven source mask on a present controller
+   answers USB_ERR_IO. Owed source masks are retried on the next call
+   or stop. A running present controller is
+   kicked for its poll. */
 int     UsbControllerPolled(USB_HC *Hc);
-/* The watchdog of a live controller (design record 0052, section 7):
-   Claims is the host's running count of the interrupts its handler for
-   that controller claimed, counted by the handler alone and never by a
-   poll path's call of the interrupt entry, wrapping at 2^32. Called at the
-   host's worker pass or another regular point, as often as it likes; a
-   look is made at least 100 ms after the last. 0: still live, or not
-   judged; USB_IRQ_STORM (more than 200 claims for each millisecond since
-   the last look) or USB_IRQ_UNROUTED (three looks in a row, the first and
-   the third at least 200 ms apart, with no claim and a cause pending):
-   moved to polling, as UsbControllerPolled moves it, Hc->Irq.Fallback
-   set, one line logged; a negative status when that move refused. A
-   controller not live, not running, failed, sleeping or marked removed
-   answers 0 and has its counts cleared. It never switches a controller
-   on. */
-int     UsbIrqWatch(USB_HC *Hc, ULONG Claims);
+/* Masks a present controller's interrupt source before halt. Work
+   context, no lock held, serialized with the other controller work
+   entries. Never from step 4 of the stop order on. */
+int     UsbIrqQuiesce(USB_HC *Hc);
+/* UsbCtlWork calls the watchdog of a live controller with the core's
+   sampled claim count (records 0052 and 0109). Looks are at least 100 ms
+   apart. A storm requires strictly more than 200 claims per elapsed
+   ms. Three unclaimed pending looks over at least 200 ms indicate an
+   unrouted line. The excluded OFF vetoes only a silent-line move when
+   the sample is outdated.
+   Returns USB_IRQ_STORM or USB_IRQ_UNROUTED on success, a negative
+   status on failure, or zero when it has no move to report. */
+int     UsbIrqWatch(USB_HC *Hc, RDCU_U32 Claims);
 
 void    UsbXferDone(USB_XFER *Xfer, LONG Status, ULONG Actual);
 
@@ -1353,6 +1387,7 @@ void    UsbCtlRelease(USB_HC *Hc);
 /* The notices of section 2 for the marks set since the last (DmaKept,
    Failed, Removed), each once, after the lock is let go. Any context but
    interrupt, no lock held. */
+int     UsbCtlKeepRelease(USB_HC *Hc, int Status);
 void    UsbCtlTell(USB_HC *Hc);
 /* A status of the shared layer and the cores as the contract's (section
    6.3): USB_OK to USB_ERR_BUSY as they are, USB_ERR_DMAKEPT
@@ -1470,9 +1505,11 @@ void    UsbDlWork(USB_HC *Hc);
    Deferred context, no lock held */
 void    UsbDlDeferred(USB_HC *Hc);
 /* The start's part (the kept transfers' counts, the lists empty), the
-   stop's (RdcuSvcKeptDone owed) and the release's (the kept transfers told
-   and their end, every pipe spent and every free list freed) */
+   stop's (RdcuSvcKeptDone owed). Work context, no lock held. */
 void    UsbDlStart(USB_HC *Hc);
+/* Release: notices after completions, reaping after backend release proof.
+   Work context, delivery drained, no lock held. */
+void    UsbDlReleaseNotices(USB_HC *Hc);
 void    UsbDlRelease(USB_HC *Hc);
 /* The presentation (question 1161): from UsbClassArrival and
    UsbClassDetach. Work context, no lock held; may wait */

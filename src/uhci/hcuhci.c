@@ -127,6 +127,8 @@ typedef struct _UHC {
     ULONG       TreePhys[USB_SCHED_NODES];
     UQH        *TreeFirst[USB_SCHED_NODES];    /* the interrupt QHs under each node, by NodeNext */
     ULONG       Load[USB_SCHED_FRAMES];    /* the interrupt load of each frame slot */
+    BOOLEAN     LineOpen;       /* PIRQ is open or unproven */
+    BOOLEAN     PirqOff;        /* the PCI_OFF write and read-back proved PIRQ clear */
     BOOLEAN     UseIrq;         /* live: switched on by IrqStep, FALSE at every start (design record 0052) */
     BOOLEAN     IrqBuilt;       /* RdcUsbUseInterrupts at the start: the descriptors carry TD_IOC (design record 0052) */
     ULONG     **IsoFirst;       /* first iso TD of every frame list slot */
@@ -231,6 +233,24 @@ static void QhUnlink(UHC *u, UQH *q)
 /* Controller                                                           */
 /* ------------------------------------------------------------------ */
 
+/* Work context, no lock held, after a valid Command read. */
+static void UhciWriteBusMaster(USB_HC *Hc, ULONG Command, BOOLEAN On)
+{
+    ULONG c = On ? (Command | 4) : (Command & ~4UL);
+    RDCU_STATUS write = Hc->IrqCommand.Owned ? HsPciWrite(Hc, 4, c & 0xFF, 1) :
+                                               HsPciWrite(Hc, 4, c, 2);
+
+    if (write == RDCU_E_PCI_UNCOUNTED) {
+        ULONG read = HsPciRead(Hc, 4, 2) & 0xFFFF;
+
+        write = (read != 0xFFFF && !((read ^ c) & 4)) ? RDCU_OK : RDCU_E_IO;
+    }
+    if (write != RDCU_OK) {
+        UsbLog(LOG_ERR, "uhci: PCI Command bus-master %s write failed\n",
+               On ? "enable" : "disable");
+    }
+}
+
 /*
  * PCI bus mastering (bit 2 of the Command register, offset 04h, PCI Local
  * Bus 2.x) turned on or off by a read-modify-write of that register; one
@@ -242,13 +262,19 @@ static void QhUnlink(UHC *u, UQH *q)
  */
 static void UhciBusMaster(USB_HC *Hc, BOOLEAN On)
 {
-    ULONG c = HsPciRead(Hc, 4, 2) & 0xFFFF;
+    ULONG c = UsbIrqReadCommand(Hc);
 
     if (c != 0xFFFF) {
-        HsPciWrite(Hc, 4, On ? (c | 0x0004) : (c & ~0x0004UL), 2);
+        UhciWriteBusMaster(Hc, c, On);
     }
 }
 
+/* Excluded interrupt callbacks, and the work-only LEGSUP step. */
+static RDCU_U32 UhciIrqOpen(void *Ctx);
+static RDCU_U32 UhciIrqClose(void *Ctx);
+static int UhciIrqPci(USB_HC *Hc, BOOLEAN On);
+
+/* Work context, no controller lock held on entry. May wait. */
 static int UhciStartUp(USB_HC *Hc)
 {
     UHC *u;
@@ -284,6 +310,8 @@ static int UhciStartUp(USB_HC *Hc)
         UsbMemSet(u->TreeFirst, 0, sizeof(u->TreeFirst));
         UsbMemSet(u->Load, 0, sizeof(u->Load));
         u->UseIrq = FALSE;
+        u->LineOpen = FALSE;
+        u->PirqOff = FALSE;
         u->IrqBuilt = FALSE;
         UsbMemSet(u->IsoFirst, 0, 1024 * sizeof(ULONG *));
         u->IsoList = NULL;
@@ -302,6 +330,7 @@ static int UhciStartUp(USB_HC *Hc)
        record 0056, section 6.2) */
     u->IrqBuilt = (BOOLEAN)(Hc->IrqMode != RDCU_IRQ_NONE);
     u->UseIrq = FALSE;
+    u->LineOpen = FALSE;
 
     /* what the firmware had, read before the core's first write: any of
        LEGSUP's bits 4:0 set (the SMI on the USB interrupt and the four
@@ -323,8 +352,43 @@ static int UhciStartUp(USB_HC *Hc)
             Hc->Bios.Owed = 1;
         }
     }
-    /* legacy support: stop SMI and keyboard emulation, clear status */
-    HsPciWrite(Hc, 0xC0, 0x8F00, 2);
+    /* Stop SMI and keyboard emulation. Even a polled start owes a
+       PCI mask if firmware's PIRQ enable could still be set. */
+    {
+        int attempt;
+        USHORT leg;
+        RDCU_STATUS write = RDCU_OK;
+
+        for (attempt = 0; attempt < 3; attempt++) {
+            write = HsPciWrite(Hc, 0xC0, 0x8F00, 2);
+            leg = (USHORT)HsPciRead(Hc, 0xC0, 2);
+            if (leg != 0xFFFF && !(leg & 0x2000)) {
+                break;
+            }
+        }
+        if (attempt == 3) {
+            OS_IRQL irql = HsLock(Hc);
+            Hc->Irq.Armed = 1;
+            HsUnlock(Hc, irql);
+            HsIrqSync(Hc, UhciIrqOpen, u);
+            if (Hc->IrqMode == RDCU_IRQ_NONE && Hc->IrqCommand.Owned) {
+                const char *proof = UsbIrqCommandOff(Hc);
+
+                if (proof == NULL) {
+                    Hc->IrqCommand.Masked = 1;
+                }
+                UsbLog(LOG_ERR, "%s at %02x:%02x.%u: PIRQ unproven after LEGSUP takeover (%s)\n",
+                       Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn,
+                       proof != NULL ? proof : "INTx contained by Interrupt Disable");
+            } else {
+                UsbLog(LOG_ERR, "%s at %02x:%02x.%u: PIRQ unproven after LEGSUP takeover\n",
+                       Hc->Ops->Name, Hc->Bus, Hc->Dev, Hc->Fn);
+            }
+        } else if (write != RDCU_OK && write != RDCU_E_PCI_UNCOUNTED) {
+            /* PIRQ is clear, but the other takeover bits may not have changed. */
+            UsbLog(LOG_ERR, "uhci: cannot write LEGSUP at takeover (%d)\n", write);
+        }
+    }
 
     Wr16(u, UR_USBCMD, 0);
     Wr16(u, UR_USBINTR, 0);
@@ -1234,6 +1298,21 @@ static void UhciFailPipe(USB_PIPE *p)
     }
 }
 
+/* Interrupt context under exclusion, controller lock held. Leave the
+   transaction claim gate open if USBINTR can still assert the line. */
+static RDCU_U32 UhciIrqMask(void *Ctx)
+{
+    UHC *u = (UHC *)Ctx;
+
+    Wr16(u, UR_USBINTR, 0);
+    if (Rd16(u, UR_USBINTR) != 0) {
+        return FALSE;
+    }
+    u->UseIrq = FALSE;
+    return TRUE;
+}
+
+/* Deferred context, controller lock held, poll and staging locks absent. */
 static void UhciFail(UHC *u, USHORT Sts, const char *Why)
 {
     USB_HC *hc = u->Hc;
@@ -1252,7 +1331,7 @@ static void UhciFail(UHC *u, USHORT Sts, const char *Why)
                (Sts & STS_HSE) && (Sts & STS_HCPE) ? " and " : "",
                (Sts & STS_HCPE) ? "process error" : "", Sts);
     }
-    Wr16(u, UR_USBINTR, 0);
+    HsIrqSync(hc, UhciIrqMask, u);
     cmd = Rd16(u, UR_USBCMD);
     if (cmd != 0xFFFF) {
         Wr16(u, UR_USBCMD, (USHORT)(cmd & ~1));
@@ -1306,6 +1385,24 @@ static BOOLEAN UhciFrameStopped(UHC *u, USHORT Sts)
     return TRUE;
 }
 
+/* Interrupt context inside HsIrqSync, controller lock already held.
+   Re-read because the ISR may have acknowledged the earlier snapshot. */
+static RDCU_U32 UhciPollFatal(void *Ctx)
+{
+    UHC *u = (UHC *)Ctx;
+    USHORT sts = Rd16(u, UR_USBSTS);
+    USHORT fatal = (USHORT)(sts & (STS_HSE | STS_HCPE));
+
+    if (sts == 0xFFFF) {
+        return 0;
+    }
+    if (fatal != 0) {
+        Wr16(u, UR_USBSTS, fatal);
+    }
+    return fatal;
+}
+
+/* Deferred context, controller lock held, poll and staging locks absent. */
 static void UhciPoll(USB_HC *Hc)
 {
     UHC *u = UHCP(Hc);
@@ -1334,22 +1431,26 @@ static void UhciPoll(USB_HC *Hc)
         UsbLog(LOG_ERR, "uhci: controller gone (status %04x)\n", sts);
         return;
     }
-    /* a fatal error, kept by the handler or read here with interrupts off,
-       fails the controller (record 0018) */
-    /* the handler's two words taken by exchanges (design record 0056,
-       section 5.4): an error it publishes after this is seen at the next
-       poll */
-    fatal = 0;
+    fatal = (USHORT)(sts & (STS_HSE | STS_HCPE));
+    if (fatal != 0 && u->LineOpen) {
+        fatal = (USHORT)HsIrqSync(Hc, UhciPollFatal, u);
+    }
     if (RdcuSvcAtomicXchg(&u->FatalHse, 0) != 0) {
         fatal = (USHORT)(fatal | STS_HSE);
     }
     if (RdcuSvcAtomicXchg(&u->FatalHcpe, 0) != 0) {
         fatal = (USHORT)(fatal | STS_HCPE);
     }
-    if (fatal != 0 || (!u->UseIrq && (sts & (STS_HSE | STS_HCPE)))) {
-        fatal = (USHORT)(fatal | (sts & (STS_HSE | STS_HCPE)));
-        if (sts & 0x1F) {
-            Wr16(u, UR_USBSTS, (USHORT)(sts & 0x1F));
+    if (fatal != 0) {
+        /* With the line closed the poll owns all causes. With only
+           USBINTR masked it owns just the transaction causes here. */
+        if (u->LineOpen) {
+            sts = u->UseIrq ? 0 : (USHORT)(sts & (STS_USBINT | STS_ERR | STS_RD));
+        } else {
+            sts &= STS_USBINT | STS_ERR | STS_RD | STS_HSE | STS_HCPE;
+        }
+        if (sts != 0) {
+            Wr16(u, UR_USBSTS, sts);
         }
         UhciFail(u, fatal, NULL);
         return;
@@ -1364,28 +1465,31 @@ static void UhciPoll(USB_HC *Hc)
         }
     }
     IsoPoll(u);
-    if (!u->UseIrq) {
-        if (sts & 0x1F) {
-            Wr16(u, UR_USBSTS, (USHORT)(sts & 0x1F));
+    /* Leave transaction causes to the ISR only while both gates allow it. */
+    if (!u->LineOpen || !u->UseIrq) {
+        sts &= STS_USBINT | STS_ERR | STS_RD;
+        if (sts != 0) {
+            Wr16(u, UR_USBSTS, sts);
         }
     }
 }
 
+/* Interrupt context, no lock taken. */
 static BOOLEAN UhciInterrupt(USB_HC *Hc)
 {
     UHC *u = UHCP(Hc);
     USHORT sts;
     USHORT mask;
 
-    if (u == NULL || !Hc->Running || Hc->Removed) {
+    if (u == NULL || Hc->Removed || Hc->Retired) {
         return FALSE;
     }
-    /* ours for a cause enabled in USBINTR, all four with interrupts on (USB
-       interrupt, error, resume detect), or for the two fatal errors, which
-       no enable masks (UHCI 1.1, sections 2.1.3, 4.2.2 and 4.2.3). With
-       interrupts off USBINTR is 0: the transaction causes still appear in
-       USBSTS (section 2.1.3) but raise nothing, and the poll acknowledges
-       them */
+    /* The fatal causes bypass USBINTR while PIRQ is open (UHCI 1.1,
+       sections 2.1.3, 4.2.2 and 4.2.3). Once closed, pending causes belong
+       to the poll even if another controller asserts this line. */
+    if (!u->LineOpen) {
+        return FALSE;
+    }
     mask = (USHORT)(u->UseIrq ? (STS_USBINT | STS_ERR | STS_RD | STS_HSE | STS_HCPE) : (STS_HSE | STS_HCPE));
     sts = Rd16(u, UR_USBSTS);
     if (sts == 0xFFFF || !(sts & mask)) {
@@ -1480,7 +1584,7 @@ static void UhciDevFree(USB_DEV *Dev)
 }
 
 /* Called only after every device/pipe is detached. Verify that DMA is
- * halted before returning private allocations; retain them on uncertainty. */
+ * halted before returning private allocations. Work context, no lock held. */
 static int UhciRelease(USB_HC *Hc)
 {
     UHC *u = UHCP(Hc);
@@ -1492,20 +1596,17 @@ static int UhciRelease(USB_HC *Hc)
        nothing freed, as the EHCI and interim xHCI cores keep theirs
        (records 0012 and 0044) */
     if (Hc->Removed || Hc->DmaKept) {
-        Hc->DmaKept = 1;
-        return USB_ERR_DMAKEPT;
+        return UsbCtlKeepRelease(Hc, USB_ERR_DMAKEPT);
     }
-    if (Hc->Running) return USB_ERR_IO;
+    if (Hc->Running) return UsbCtlKeepRelease(Hc, USB_ERR_IO);
     sts = Rd16(u, UR_USBSTS);
     if (sts == 0xFFFF) {
-        Hc->DmaKept = 1;
-        return USB_ERR_DMAKEPT;
+        return UsbCtlKeepRelease(Hc, USB_ERR_DMAKEPT);
     }
-    /* not halted yet: refused, nothing freed, and a later call may find
-       the halt the stop asked for */
-    if (!(sts & STS_HALTED)) return USB_ERR_IO;
-    if (u->IsoList != NULL) return USB_ERR_BUSY;
-    for (i = 0; i < 3; i++) if (u->Skel[i].Next != NULL) return USB_ERR_BUSY;
+    /* Without a halt proof the refusal latches DmaKept for this run. */
+    if (!(sts & STS_HALTED)) return UsbCtlKeepRelease(Hc, USB_ERR_IO);
+    if (u->IsoList != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
+    for (i = 0; i < 3; i++) if (u->Skel[i].Next != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
     for (i = 1; i < 3; i++) HsDmaFree(Hc, u->Skel[i].Qh, 32);
     for (i = 0; i < USB_SCHED_NODES; i++) HsDmaFree(Hc, u->Tree[i], 32);
     HsDmaFree(Hc, u->Frames, 4096);
@@ -1560,36 +1661,6 @@ static int UhciHalt(USB_HC *Hc)
 }
 
 /*
- * The PCI Command register put back once, before the step that offers the
- * controller to the firmware and never after it (design record 0043,
- * section 5.0; question 192): bus mastering as discovery first read it,
- * the I/O and memory decoding as it read them or as Keep asks, whichever is
- * on, the other bits as they read now; written only where that changes the
- * register, and not at all when discovery read nothing. FALSE, nothing
- * written, when the register reads all ones: the function may have left
- * the bus, and the caller writes nothing more (question 362). Work
- * context, no lock held.
- */
-static BOOLEAN UhciBiosCommand(USB_HC *Hc, ULONG Keep)
-{
-    ULONG c;
-    ULONG v;
-
-    if (!Hc->Bios.CmdValid) {
-        return TRUE;
-    }
-    c = HsPciRead(Hc, 4, 2) & 0xFFFF;
-    if (c == 0xFFFF) {
-        return FALSE;
-    }
-    v = (c & ~0x0007UL) | (Hc->Bios.PciCmd & 0x0004) | ((Hc->Bios.PciCmd | Keep) & 0x0003);
-    if (v != c) {
-        HsPciWrite(Hc, 4, v, 2);
-    }
-    return TRUE;
-}
-
-/*
  * The controller given back to its firmware (UsbBiosReturn; design record
  * 0043, section 5.1): HCRESET, each root port's enable and change bits
  * cleared, the Command register put back, then LEGSUP's status bits
@@ -1612,6 +1683,7 @@ static int UhciBiosReturn(USB_HC *Hc)
     ULONG i;
     USHORT cmd;
     int port;
+    int r;
 
     if (!Hc->Bios.Owed) {
         Hc->Bios.Outcome = USB_BIOS_NOT_ACQUIRED;
@@ -1632,7 +1704,7 @@ static int UhciBiosReturn(USB_HC *Hc)
             if (pc == 0xFFFF) {
                 goto gone;
             }
-            HsPciWrite(Hc, 4, pc & ~0x0004UL, 2);
+            UhciWriteBusMaster(Hc, pc, FALSE);
             Hc->Bios.Outcome = USB_BIOS_RESET_FAILED;
             return USB_ERR_TIMEOUT;
         }
@@ -1644,8 +1716,18 @@ static int UhciBiosReturn(USB_HC *Hc)
     for (port = 1; port <= Hc->NumPorts; port++) {
         OsOut16(io + UR_PORTSC(port), PORT_CSC | PORT_PEDC);
     }
-    if (!UhciBiosCommand(Hc, 0)) {
+    /* HCRESET masked USBINTR. PIRQ can still be open if the previous
+       LEGSUP write failed, so prove it before reopening the line. */
+    r = UsbIrqBiosCommand(Hc, 0, TRUE,
+                          (BOOLEAN)(!Hc->Irq.Armed || (Hc->IrqCommand.Owned &&
+                                    UhciIrqPci(Hc, FALSE) == USB_OK)));
+    if (r == USB_ERR_NODEV) {
         goto gone;
+    }
+    if (r != USB_OK) {
+        Hc->Bios.Outcome = USB_BIOS_REFUSED;
+        UsbLog(LOG_ERR, "uhci: PCI Command restore failed at the hand-back\n");
+        return r;
     }
     /* every write-clear status bit cleared and every enable 0, then
        USBPIRQDEN (bit 13) alone as the firmware had it (UHCI 1.1, section
@@ -1662,48 +1744,103 @@ gone:
     return USB_ERR_NODEV;
 }
 
-/*
- * The interrupt switch, one step at a time (design record 0052, sections
- * 4.1 and 5; record 0049, section 5.2). The PCI halves in work context with
- * no lock held; USB_IRQ_ON, USB_IRQ_OFF and USB_IRQ_PENDING inside
- * HsIrqSync with the lock held, register access alone. LEGSUP's
- * status bits 8 to 15 are written 0 and so left (UHCI 1.1, section 5.2.1).
- */
+/* Set and verify LEGSUP. Work context with no lock held.
+   Bit 13 permits PIRQ (UHCI 1.1, section 5.2.1). */
+static int UhciIrqPci(USB_HC *Hc, BOOLEAN On)
+{
+    RDCU_STATUS write = HsPciWrite(Hc, 0xC0, On ? 0x2000 : 0x8F00, 2);
+    USHORT leg = (USHORT)HsPciRead(Hc, 0xC0, 2);
+
+    /* An uncounted write can be verified. Other write failures and
+       incomplete reads still owe a mask, even if PCI remains reachable. */
+    if ((write != RDCU_OK && write != RDCU_E_PCI_UNCOUNTED) || leg == 0xFFFF) {
+        return USB_ERR_IO;
+    }
+    return ((leg & 0x2000) != 0) == On ? USB_OK : USB_ERR_IO;
+}
+
+/* Interrupt context inside HsIrqSync, controller lock held during a
+   running switch. At polled takeover the poll cannot run yet. */
+static RDCU_U32 UhciIrqOpen(void *Ctx)
+{
+    UHC *u = (UHC *)Ctx;
+
+    u->PirqOff = FALSE;
+    u->LineOpen = TRUE;
+    return 0;
+}
+
+/* Interrupt context inside HsIrqSync with the controller lock held.
+   PIRQ is proven off. */
+static RDCU_U32 UhciIrqClose(void *Ctx)
+{
+    UHC *u = (UHC *)Ctx;
+
+    u->LineOpen = FALSE;
+    return 0;
+}
+
+/* The PCI steps run in work context with no lock held on entry.
+   ON, OFF and PENDING run under interrupt exclusion with the
+   controller lock held (records 0052 and 0109). */
 static int UhciIrqStep(USB_HC *Hc, int Step)
 {
-    UHC *u = UHCP(Hc);
+    UHC *u = (UHC *)Hc->Priv;
     USHORT sts;
+    OS_IRQL irql;
+    int r;
 
     if (u == NULL) {
         return USB_ERR_NODEV;
+    }
+    if (!u->Started) {
+        return (Step == USB_IRQ_OFF || Step == USB_IRQ_PCI_OFF ||
+                Step == USB_IRQ_PCI_OFF_MASKED) ?
+               USB_OK : USB_ERR_NODEV;
     }
     switch (Step) {
     case USB_IRQ_PCI_ON:
         if (!u->IrqBuilt) {
             return USB_ERR_PARAM;
         }
-        HsPciWrite(Hc, 0xC0, 0x2000, 2);
-        return USB_OK;
+        irql = HsLock(Hc);
+        if (Hc->Removed || Hc->Retired) {
+            HsUnlock(Hc, irql);
+            return USB_ERR_NODEV;
+        }
+        HsIrqSync(Hc, UhciIrqOpen, u);
+        HsUnlock(Hc, irql);
+        return UhciIrqPci(Hc, TRUE);
     case USB_IRQ_ON:
         if (Rd16(u, UR_USBSTS) == 0xFFFF) {
             return USB_ERR_NODEV;
         }
-        /* a transaction cause already in USBSTS raises the line as soon as
-           USBINTR enables it, and the handler claims it */
+        /* A transaction cause already in USBSTS raises the line as soon as
+           USBINTR enables it, and the handler claims it. */
         Wr16(u, UR_USBINTR, 0x000F);
         u->UseIrq = TRUE;
         return USB_OK;
     case USB_IRQ_OFF:
+        /* With PIRQ still unproven, service the unmaskable fatal causes. */
+        if (u->PirqOff) {
+            u->LineOpen = FALSE;
+        }
         if (Rd16(u, UR_USBSTS) == 0xFFFF) {
-            u->UseIrq = FALSE;
             return USB_ERR_NODEV;
         }
-        Wr16(u, UR_USBINTR, 0);
-        u->UseIrq = FALSE;
-        return USB_OK;
+        return UhciIrqMask(u) ? USB_OK : USB_ERR_IO;
     case USB_IRQ_PCI_OFF:
-        HsPciWrite(Hc, 0xC0, 0x8F00, 2);
-        return USB_OK;
+    case USB_IRQ_PCI_OFF_MASKED:
+        r = UhciIrqPci(Hc, FALSE);
+        if (r == USB_OK) {
+            u->PirqOff = TRUE;
+            if (Step == USB_IRQ_PCI_OFF_MASKED) {
+                irql = HsLock(Hc);
+                HsIrqSync(Hc, UhciIrqClose, u);
+                HsUnlock(Hc, irql);
+            }
+        }
+        return r;
     case USB_IRQ_PENDING:
         /* the live mask, as the handler reads it, acknowledging nothing;
            the poll acknowledges none of these while live */
@@ -1847,7 +1984,8 @@ static RDCU_STATUS UhciCtlCreate(RDCU_HOST *host, const RDCU_PCI_ID *id, RDCU_CT
 
 /* A failed start stops the controller, its halt proven or its memory kept
    (rdcuhost.h, RdcuCtlStart); a host's step that failed answers the
-   host's own status */
+   host's own status. Work context, power gate held, no contract lock
+   held on entry. May wait. */
 static RDCU_STATUS UhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STARTED *started)
 {
     USB_HC *hc = CTL_HC(ctl);
@@ -1877,6 +2015,13 @@ static RDCU_STATUS UhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
            unless kept (the start's own failures have turned it off),
            admission closed */
         if (u->Started) {
+            int attempt;
+
+            /* The failed-start handshake offers no exclusion after return. */
+            for (attempt = 0; attempt < 3 && !hc->Removed && !hc->Retired &&
+                 (hc->Irq.Armed || hc->Irq.Live); attempt++) {
+                (void)UsbIrqQuiesce(hc);
+            }
             UhciStop(hc);
             if (!hc->DmaKept && u->BmeOn) {
                 UhciBusMaster(hc, FALSE);
@@ -1899,14 +2044,17 @@ static RDCU_STATUS UhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
     return RDCU_OK;
 }
 
+/* Interrupt context, no lock taken. */
 static RDCU_BOOL UhciCtlInterrupt(RDCU_CTL *ctl)
 {
     USB_HC *hc = CTL_HC(ctl);
 
-    if (!UsbInterruptController(hc)) {
+    if (hc->Sleeping || !UsbInterruptController(hc)) {
         return RDCU_FALSE;
     }
-    HsKick(hc);
+    if (hc->Running) {
+        HsKick(hc);
+    }
     return RDCU_TRUE;
 }
 

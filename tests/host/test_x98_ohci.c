@@ -64,7 +64,7 @@ static void RootSpeed(int low)
         FhSetContext(FH_CTX_WORK);
         CHECK(!x.Busy && x.Status == USB_OK && x.Actual == 8 && Calls == 1,
               "issue12 done queue collected once without ISR");
-        CHECK(((OHC *)Hc->Priv)->UseIrq && (R.Enable & INT_MIE), "line mode kept");
+        CHECK(Hc->Irq.Live && (R.Enable & INT_MIE), "line mode kept");
         UsbClosePipe(&p);
     }
     CHECK(DoStop() == RDCU_TRUE, "stopped");

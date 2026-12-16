@@ -72,7 +72,7 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 40UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 41UL);
 RDCU_C_ASSERT(PswApply, RDCU_XHCI_PSW_APPLY == 0UL);
 RDCU_C_ASSERT(PswReapply, RDCU_XHCI_PSW_REAPPLY == 1UL);
 RDCU_C_ASSERT(PswRestore, RDCU_XHCI_PSW_RESTORE == 2UL);
@@ -105,6 +105,13 @@ RDCU_C_ASSERT(CapXhciRestoreBme, RDCU_CAP_XHCI_RESTORE_BME == 0x00000010UL &&
                                             RDCU_CAP_IRQ_STEERABLE |
                                             RDCU_CAP_PASS_AT_ONCE |
                                             RDCU_CAP_SELECTS_CONFIG)) == 0);
+
+RDCU_C_ASSERT(CapIntxOwned, RDCU_CAP_INTX_OWNED == 0x00000020UL &&
+              (RDCU_CAP_INTX_OWNED & (RDCU_CAP_WORK_THREAD |
+                                    RDCU_CAP_IRQ_STEERABLE |
+                                    RDCU_CAP_PASS_AT_ONCE |
+                                    RDCU_CAP_SELECTS_CONFIG |
+                                    RDCU_CAP_XHCI_RESTORE_BME)) == 0);
 
 /* 0.18 (record 0065): the presentation's second success, not negative and
    apart from RDCU_OK; the xHCI part's flag in the parts' bits, apart from
