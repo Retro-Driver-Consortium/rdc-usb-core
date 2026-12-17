@@ -198,6 +198,12 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext,
                       ULONG timeoutMs,
                       ULONG *lastValue);
 
+/* Same context. Returns the sum of requested stalls and sleeps in us
+ * through waitedUs when supplied, including zero for an immediate read. */
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                           ULONG want, ULONG timeoutMs, ULONG *lastValue,
+                           ULONG *waitedUs);
+
 /*
  * Sleep for a fixed interval with no register to poll - the port-power settle
  * delay is the only such wait in the driver, because the spec states it as a

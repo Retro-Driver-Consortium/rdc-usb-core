@@ -1664,13 +1664,13 @@ static VOID xhciAdaptRootPortsStart(PXHCI_ADAPT_CTL obj)
  * waits cleared, the values above, the delivery (RDCU_IRQ_NONE polled,
  * RDCU_IRQ_LINE a line, RDCU_IRQ_MESSAGE a message whose capability is not
  * read), then HCSPARAMS2 to size the controller block. A short capability
- * window, an all-ones read or a count above XHCI_MAX_SCRATCHPAD is
- * logged and refused with RDCU_E_FAILED before allocating DMA. The
- * demand-sized controller block and the enumeration's scratch come
- * from RdcuSvcDmaAlloc (a refused block: RDCU_E_NOMEM; no scratch: the
- * controller started with nothing enumerated, as the bus driver's), the
- * timer table opened at the host's tick, and the resource packet the core
- * reads made from the first window and the block; then the core's start
+ * window or an all-ones read is logged and refused with RDCU_E_FAILED
+ * before allocating DMA. The demand-sized controller block and the
+ * enumeration's scratch come from RdcuSvcDmaAlloc (a refused block:
+ * RDCU_E_NOMEM; no scratch: the controller started with nothing
+ * enumerated, as the bus driver's), the timer table opened at the host's
+ * tick, and the resource packet the core reads made from the first
+ * window and the block; then the core's start
  * (XhciCtlStart), whose refusal is the failed start's handshake (rdcuhost.h,
  * RdcuCtlStart). On RDCU_OK the lifetime marked started, then the poller's
  * grant, which arms a polled delivery's service (the bus driver grants once
@@ -1696,7 +1696,10 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     ULONG hcsparams2;
     ULONG scratchpads;
     ULONG commonBytes;
+    ULONG commonAlign;
     ULONG i;
+    USHORT command;
+    RDCU_U32 moved;
 
     obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
     core = obj->Core;
@@ -1832,11 +1835,17 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
         return RDCU_E_FAILED;
     }
     scratchpads = XHCI_HCSPARAMS2_MAXSCRATCHPAD(hcsparams2);
-    if (scratchpads > XHCI_MAX_SCRATCHPAD) {
-        RdcuLogPut("xhci: start refused: scratchpad count above 64\n");
-        return RDCU_E_FAILED;
+    if (scratchpads > 64UL) {
+        char line[] = "xhci: scratchpad buffers 0x00000000\n";
+
+        XhciLogHex32((PUCHAR)line + sizeof(line) - sizeof("00000000\n"),
+                     scratchpads);
+        RdcuLogPut(line);
     }
     commonBytes = XHCI_HC_BYTES_FOR_SCRATCHPADS(scratchpads);
+    /* A two-page array must stay within 64 KiB (xHCI 1.2, section 6). */
+    commonAlign = XHCI_SPA_EXTRA_BYTES(scratchpads) > XHCI_PAGE_SIZE
+        ? 2UL * XHCI_PAGE_SIZE : XHCI_PAGE_SIZE;
 
     /* A block kept by an earlier stop stays kept by the host; this start's
      * blocks start unpinned (the bus driver's HcdDmaOpen). */
@@ -1851,7 +1860,12 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
         }
     }
     obj->Common = RdcuSvcDmaAlloc(obj->Host, commonBytes,
-                                  XHCI_PAGE_SIZE, XHCI_ADAPT_DMA_BOUNDARY, &pa);
+                                  commonAlign, XHCI_ADAPT_DMA_BOUNDARY, &pa);
+    if (obj->Common != RDCU_NULL && (pa & (commonAlign - 1)) != 0) {
+        RdcuLogPut("xhci: start refused: misaligned controller DMA block\n");
+        RdcuSvcDmaFree(obj->Host, obj->Common, commonBytes);
+        obj->Common = RDCU_NULL;
+    }
     if (obj->Common == RDCU_NULL) {
         XhciStageDrain(core);
         return RDCU_E_NOMEM;
@@ -1895,6 +1909,16 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     res.StartVA = ext->StartVA;
     res.StartPA = ext->StartPA;
 
+    /* Record 0108, section 3: record what the host handed us. Step 17
+     * owns the set after HCRST and before ERSTBA, while the xHC is halted. */
+    if ((start->Caps & RDCU_CAP_XHCI_RESTORE_BME) != 0 &&
+        RdcuSvcPciRead(obj->Host, XHCI_PCI_COMMAND, &command,
+                       sizeof(command), &moved) == RDCU_OK &&
+        moved == sizeof(command) && command != 0xFFFFU) {
+        XhciLogNote(ext, (command & XHCI_PCI_COMMAND_BME) != 0
+                             ? "bme.set.granted" : "bme.clear.granted",
+                    command);
+    }
     status = XhciCtlStart(core, &res);
     /* The take-over found the capability (xhci_init.c, xhciBiosHandoff,
      * which records its offset before its first read of USBLEGSUP, and
@@ -3476,6 +3500,12 @@ static RDCU_STATUS xhciAdaptPowerResume(PXHCI_ADAPT_CTL obj)
         core->ResumeSlotsInvalidated = 0;
         core->ResumeKeepReady = 0;
         core->ResumePortReady = 0;
+        /* A D3hot to D0 transition can reset PCI Command. Carry this
+         * start's grant into either resume path, which proves the halt. */
+        if ((obj->StartCaps & RDCU_CAP_XHCI_RESTORE_BME) != 0) {
+            ext->BusMasterCleared = 1;
+            XhciLogNote(ext, "bme.resume.granted", 1);
+        }
         if (XhciResumeController(ext) != MP_STATUS_SUCCESS) {
             core->ResumeInvalidating = 0;
             if (core->PswHook != NULL) {

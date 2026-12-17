@@ -627,6 +627,11 @@ typedef struct _HCD_OPS {
    UHCI closes its fatal claim gate under exclusion with the controller
    lock held after PCI OFF is proven. */
 #define USB_IRQ_PCI_OFF_MASKED 6
+#define USB_IRQ_SLEEP_OFF      7
+/* Inside HsIrqSync, lock held. Reconcile D0 source eligibility and mask. */
+#define USB_IRQ_RESUME_OFF     8
+/* Work context after RESUME_OFF. Same closure as PCI_OFF_MASKED. */
+#define USB_IRQ_RESUME_PCI_OFF 9
 /* USB_IRQ_STATE.Fallback, and UsbIrqWatch's answer for a move (design
    record 0052, section 7) */
 #define USB_IRQ_UNROUTED    1       /* a cause pending at three looks, no claim */
@@ -661,6 +666,7 @@ typedef struct _USB_IRQ_COMMAND {
     UCHAR Implemented;    /* an accepted set write read back set this start */
     UCHAR Pending;        /* a timed-out high-byte write might still complete */
     UCHAR Masked;         /* Command has read back set since the last enable */
+    UCHAR PowerMaskOwed;  /* a power transition owes Command proof */
 } USB_IRQ_COMMAND;
 
 /* PCI Local Bus 2.3, section 6.2.2. Work context, no lock held. */
@@ -749,6 +755,10 @@ struct _USB_HC {
     UCHAR           IsoOk;          /* isochronous transfers implemented */
     UCHAR           Hot;            /* found after the start (PCIe hot plug: Thunderbolt / USB4 dock) */
     UCHAR           Removed;        /* the PCI function went away */
+    UCHAR           IrqWindowClosed; /* published under HsIrqSync */
+    UCHAR           SleepStopMaskOwed; /* stopped with the window closed */
+    UCHAR           HaltMaskDeferred; /* power stop could not drain a halt */
+    volatile RDCU_U32 HaltAdmission; /* 0 open, 1 admitted, -1 closed and drained */
     UCHAR           Sleeping;      /* retained children; suppress root/companion polling */
     /* Sleeping: 0 awake, USB_SLEEP_KEPT or USB_SLEEP_STOPPED; written under
        the lock by UsbSuspendController and UsbResumeController only, and
@@ -963,6 +973,10 @@ int     UsbControllerPolled(USB_HC *Hc);
    context, no lock held, serialized with the other controller work
    entries. Never from step 4 of the stop order on. */
 int     UsbIrqQuiesce(USB_HC *Hc);
+int     UsbIrqQuiesceSleep(USB_HC *Hc);
+int     UsbIrqQuiesceResume(USB_HC *Hc);
+int     UsbIrqQuiescePowerStop(USB_HC *Hc);
+void    UsbIrqCloseWindow(USB_HC *Hc);
 /* UsbCtlWork calls the watchdog of a live controller with the core's
    sampled claim count (records 0052 and 0109). Looks are at least 100 ms
    apart. A storm requires strictly more than 200 claims per elapsed
@@ -1372,6 +1386,12 @@ RDCU_U32 UsbCtlWork(USB_HC *Hc, RDCU_U32 *NotBefore);
    was made; every root port's device detached; the notices. TRUE when the
    halt was proven. */
 BOOLEAN UsbCtlStop(USB_HC *Hc, BOOLEAN Gone);
+void UsbCtlSleepMarks(USB_HC *Hc, UCHAR Mark);
+void UsbCtlResumeDevices(USB_HC *Hc, ULONG Keep);
+void UsbCtlWakeDevices(USB_HC *Hc);
+BOOLEAN UsbCtlHaltEnter(USB_HC *Hc);
+void UsbCtlHaltLeave(USB_HC *Hc);
+RDCU_STATUS UsbCtlSleepFailed(USB_HC *Hc, int Error);
 /* The retirement (section 5.5) between the halt and the detach: the
    core's Retire, then every transfer on a pipe of the controller's devices
    ended as aborted, but, Proven FALSE, one on client pages (Pfn) that was

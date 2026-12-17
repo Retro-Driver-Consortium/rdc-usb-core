@@ -56,6 +56,7 @@ static ULONG xhciIsAligned(ULONG offset, ULONG alignment)
     return ((offset & (alignment - 1)) == 0) ? 1 : 0;
 }
 
+/* Context: any IRQL, no locks taken. The caller owns the layout. */
 ULONG XhciComputeLayout(ULONG contextSize,
                         ULONG hwMaxSlots,
                         ULONG scratchpadCount,
@@ -63,6 +64,7 @@ ULONG XhciComputeLayout(ULONG contextSize,
                         PXHCI_HC_LAYOUT layout)
 {
     ULONG maxSlotsEn;
+    ULONG arrayPagesBytes;
     ULONG i;
 
     if (contextSize != XHCI_CONTEXT_SIZE_SMALL &&
@@ -92,7 +94,7 @@ ULONG XhciComputeLayout(ULONG contextSize,
      * Clamping rather than refusing is deliberate: MaxSlots is the number of
      * slots the hardware *offers*, and using fewer than offered is legal
      * (CONFIG.MaxSlotsEn). Scratchpad demand is the opposite - the controller
-     * dictates it - which is why that one is a refusal above.
+     * dictates it within the 10-bit field (xHCI 1.2, section 5.3.4).
      */
     maxSlotsEn = (hwMaxSlots > XHCI_MAX_SLOTS) ? XHCI_MAX_SLOTS : hwMaxSlots;
 
@@ -103,8 +105,17 @@ ULONG XhciComputeLayout(ULONG contextSize,
     layout->DcbaaOffset = XHCI_DCBAA_OFFSET;
     layout->DcbaaBytes = (maxSlotsEn + 1) * XHCI_DCBAA_ENTRY_BYTES;
 
-    layout->ScratchpadArrayOffset = XHCI_SPA_OFFSET;
-    layout->ScratchpadArrayBytes = scratchpadCount * XHCI_SCRATCHPAD_ENTRY_BYTES;
+    /*
+     * xHCI 1.2 Table 6-1 requires 64-byte alignment and lists a PAGESIZE
+     * boundary. Section 6 states the page rule for objects that fit in
+     * a page. Section 6.6 sizes the array from HCSPARAMS2, so more than
+     * 512 entries on 4 KiB pages need two contiguous pages. The adapter
+     * aligns that grant to two pages to keep the array within 64 KiB.
+     */
+    arrayPagesBytes = XHCI_SPA_EXTRA_BYTES(scratchpadCount);
+    layout->ScratchpadArrayOffset = arrayPagesBytes != 0
+        ? XHCI_REGION_SCRATCHPAD_PAGES : XHCI_SPA_OFFSET;
+    layout->ScratchpadArrayBytes = XHCI_SPA_BYTES(scratchpadCount);
 
     layout->CommandRingOffset = XHCI_CMD_RING_OFFSET;
     layout->CommandRingTrbs = XHCI_CMD_RING_TRBS;
@@ -134,7 +145,7 @@ ULONG XhciComputeLayout(ULONG contextSize,
      * unusable - it only reduces how many devices can compete for one. */
     layout->PoolRingCount = XHCI_MAX_POOL_RINGS;
 
-    layout->ScratchpadPageOffset = XHCI_REGION_SCRATCHPAD_PAGES;
+    layout->ScratchpadPageOffset = XHCI_REGION_SCRATCHPAD_PAGES + arrayPagesBytes;
     layout->ScratchpadPageStride = XHCI_PAGE_SIZE;
 
     layout->TotalBytes = XHCI_HC_BYTES_FOR_SCRATCHPADS(scratchpadCount);
@@ -145,7 +156,6 @@ ULONG XhciComputeLayout(ULONG contextSize,
      * breaks another region. They are cheap and they run once per start.
      */
     if (layout->DcbaaBytes > XHCI_DCBAA_RESERVED ||
-        layout->ScratchpadArrayBytes > XHCI_SPA_RESERVED ||
         layout->InputContextBytes > XHCI_INPUT_CONTEXT_RESERVED ||
         layout->DeviceContextBytes > XHCI_DEVICE_CONTEXT_STRIDE) {
         return XHCI_LAYOUT_OVERFLOW;
@@ -162,8 +172,6 @@ ULONG XhciComputeLayout(ULONG contextSize,
 
     if (xhciCrossesBoundary(layout->DcbaaOffset, layout->DcbaaBytes,
                             XHCI_PAGE_SIZE) ||
-        xhciCrossesBoundary(layout->ScratchpadArrayOffset,
-                            layout->ScratchpadArrayBytes, XHCI_PAGE_SIZE) ||
         xhciCrossesBoundary(layout->InputContextOffset,
                             layout->InputContextBytes, XHCI_PAGE_SIZE) ||
         xhciCrossesBoundary(layout->CommandRingOffset,
@@ -173,11 +181,22 @@ ULONG XhciComputeLayout(ULONG contextSize,
         return XHCI_LAYOUT_OVERFLOW;
     }
 
-    if (layout->DcbaaOffset + XHCI_DCBAA_RESERVED >
-            layout->ScratchpadArrayOffset ||
-        layout->ScratchpadArrayOffset + XHCI_SPA_RESERVED >
-            layout->CommandRingOffset ||
-        layout->CommandRingOffset + XHCI_CMD_RING_BYTES >
+    if (arrayPagesBytes == 0) {
+        if (layout->DcbaaOffset + XHCI_DCBAA_RESERVED >
+                layout->ScratchpadArrayOffset ||
+            layout->ScratchpadArrayOffset + XHCI_SPA_RESERVED >
+                layout->CommandRingOffset) {
+            return XHCI_LAYOUT_OVERFLOW;
+        }
+    } else if (!xhciIsAligned(layout->ScratchpadArrayOffset, XHCI_PAGE_SIZE) ||
+               layout->PoolRingOffset + XHCI_REGION_POOL_RINGS_BYTES >
+                   layout->ScratchpadArrayOffset ||
+               layout->ScratchpadArrayOffset + layout->ScratchpadArrayBytes >
+                   layout->ScratchpadPageOffset) {
+        return XHCI_LAYOUT_OVERFLOW;
+    }
+
+    if (layout->CommandRingOffset + XHCI_CMD_RING_BYTES >
             layout->ErstOffset ||
         layout->ErstOffset + XHCI_ERST_RESERVED >
             layout->EventRingOffset ||
@@ -661,10 +680,11 @@ ULONG XhciCheckResourceRange(ULONG_PTR startVA, ULONG startPA, ULONG bytes)
     return XHCI_LAYOUT_OK;
 }
 
-/* Context: any. The historical fixed-buffer check. */
+/* Context: any, no locks. The historical 64-scratchpad fixed-buffer check. */
 ULONG XhciCheckResourceBase(ULONG_PTR startVA, ULONG startPA)
 {
-    return XhciCheckResourceRange(startVA, startPA, XHCI_HC_RESOURCES_SIZE);
+    return XhciCheckResourceRange(startVA, startPA,
+                                  XHCI_HC_BYTES_FOR_SCRATCHPADS(64UL));
 }
 
 ULONG XhciCommonBufferAllocationBytes(ULONG resourcesSize)

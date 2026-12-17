@@ -3,10 +3,12 @@
 RDCUQUAL is a DOS program that checks a machine's USB host controllers
 (xHCI, EHCI and OHCI) before a driver is installed. This guide says how to
 run it on a real machine, what each step reads and touches, how to read
-what it prints, and what to send back. `README.md` beside it says what the
-program is, how it is built and where it came from; the limits of the
-program are listed in `docs/issues/rdcuqual-stated-limits.md` of
-rdc-usb-core.
+what it prints, and what to send back.
+
+An emulator can show how RDCUQUAL runs and cleans up with the controller,
+devices and firmware that the emulator models. Checking a board's BIOS
+hand-off, physical port routing or interrupt wiring requires readings
+from that board.
 
 The guide is written to be read as plain text too: a download may carry it
 beside `RDCUQUAL.EXE` under the name `RDCUQUAL.TXT`.
@@ -854,7 +856,5 @@ before you send them if that matters to you.
 
 ## Where this guide came from
 
-Carried, rewritten, from the XHCIQUAL field guide
-(`xhciqual/hardware-testing.md` in the xHCI98 3.6.0.0 snapshot),
-under rdc-usb-core's roadmap question 54. The record is
-`docs/legal-provenance.md` of rdc-usb-core.
+Carried, rewritten, from the XHCIQUAL field guide in the xHCI98 3.6.0.0
+snapshot.

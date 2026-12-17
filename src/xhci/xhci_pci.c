@@ -326,18 +326,22 @@ static ULONG xhciWaitRead(PXHCI_EXTENSION ext, ULONG barOffset)
 /* IRQL: PASSIVE_LEVEL, or DISPATCH_LEVEL with `ext->InitBelowPassive` set
  * (the in-place recovery's DPC) - see the contract in xhci_hw.h and the
  * branch below. */
-ULONG XhciWaitForBits(PXHCI_EXTENSION ext,
-                      ULONG barOffset,
-                      ULONG mask,
-                      ULONG want,
-                      ULONG timeoutMs,
-                      ULONG *lastValue)
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext,
+                           ULONG barOffset,
+                           ULONG mask,
+                           ULONG want,
+                           ULONG timeoutMs,
+                           ULONG *lastValue,
+                           ULONG *waitedUs)
 {
     ULONG value;
     ULONG i;
     ULONG stalledMs;
     ULONG sleeps;
 
+    if (waitedUs != NULL) {
+        *waitedUs = 0;
+    }
     value = xhciWaitRead(ext, barOffset);
     if (xhciWaitSettled(value, mask, want, lastValue)) {
         return value != 0xFFFFFFFFUL;
@@ -345,6 +349,9 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext,
 
     for (i = 0; i < XHCI_STALL_STEPS; i++) {
         RdcuSvcStall(XHCI_STALL_STEP_US);
+        if (waitedUs != NULL) {
+            *waitedUs += XHCI_STALL_STEP_US;
+        }
         value = xhciWaitRead(ext, barOffset);
         if (xhciWaitSettled(value, mask, want, lastValue)) {
             return value != 0xFFFFFFFFUL;
@@ -387,6 +394,9 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext,
              XHCI_SLEEP_STEP_MS;
     for (i = 0; i < sleeps; i++) {
         HcdSvcWaitMs(ext, XHCI_SLEEP_STEP_MS);
+        if (waitedUs != NULL) {
+            *waitedUs += XHCI_SLEEP_STEP_MS * 1000UL;
+        }
         value = xhciWaitRead(ext, barOffset);
         if (xhciWaitSettled(value, mask, want, lastValue)) {
             return value != 0xFFFFFFFFUL;
@@ -397,6 +407,14 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext,
         *lastValue = value;
     }
     return 0;
+}
+
+/* Same wait without the accounted delay. Context as above. */
+ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                      ULONG want, ULONG timeoutMs, ULONG *lastValue)
+{
+    return XhciWaitForBitsTimed(ext, barOffset, mask, want, timeoutMs,
+                                lastValue, NULL);
 }
 
 /*

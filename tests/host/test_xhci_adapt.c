@@ -168,6 +168,11 @@ static ULONG SettingsPollClosed;
 static ULONG SettingsPollPreserved;
 extern ULONG LifeRootAtInit;
 extern ULONG LifeBmeAtInit;
+extern ULONG LifeResumeBmeAtEntry;
+extern ULONG LifeResumeBmeReadback;
+extern const char *XaBmeNote;
+extern unsigned long XaBmeValue;
+extern unsigned long XaBmeNotes;
 static void retrySetupCheck(PXHCI_CORE core);
 
 VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
@@ -3898,7 +3903,7 @@ static void testAttemptReset(void)
     }
 }
 
-/* Record 0108: RDCU_CAP_XHCI_RESTORE_BME reaches the controller's
+/* Context: host work, no lock held. Record 0108: the grant reaches the controller's
  * initialization as the restore step's mark for that start alone; a start
  * without it, a restart included, finds no mark, a stale one cleared. */
 static void testBmeGrant(void)
@@ -3911,14 +3916,20 @@ static void testBmeGrant(void)
     core = ((PXHCI_ADAPT_CTL)(PVOID)ctl)->Core;
     lifeStartInit(RDCU_IRQ_LINE);
     core->Hc.BusMasterCleared = 1;
+    XaBmeNotes = 0;
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "start without the grant");
+    CHECK(XaBmeNotes == 0, "no grant: no BME note");
     CHECK(LifeBmeAtInit == 0, "no grant: no mark at the initialization, a stale one cleared");
     CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped");
     RdcuCtlRelease(ctl);
 
     lifeStartInit(RDCU_IRQ_LINE);
     LStart.Caps |= RDCU_CAP_XHCI_RESTORE_BME;
+    HostA.Pci[XHCI_PCI_COMMAND] = 0x02U;
+    HostA.Pci[XHCI_PCI_COMMAND + 1] = 0x04U;
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "restart with the grant");
+    CHECK(XaBmeNotes == 1 && strcmp(XaBmeNote, "bme.clear.granted") == 0 &&
+          XaBmeValue == 0x0402UL, "grant: clear BME note carries PCI Command 0402h");
     CHECK(LifeBmeAtInit == 1, "grant: the mark at the initialization");
     CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped again");
     RdcuCtlRelease(ctl);
@@ -3927,6 +3938,24 @@ static void testBmeGrant(void)
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "restart without the grant");
     CHECK(LifeBmeAtInit == 0, "the grant was the one start's");
     CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped a third time");
+    RdcuCtlRelease(ctl);
+
+    lifeStartInit(RDCU_IRQ_LINE);
+    LStart.Caps |= RDCU_CAP_XHCI_RESTORE_BME;
+    HostA.Pci[XHCI_PCI_COMMAND] = 0xFFU;
+    HostA.Pci[XHCI_PCI_COMMAND + 1] = 0xFFU;
+    XaBmeNotes = 0;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "all ones: fake init ran");
+    CHECK(XaBmeNotes == 0, "grant: all-ones PCI Command produces no note");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "all ones: stopped");
+    RdcuCtlRelease(ctl);
+
+    lifeStartInit(RDCU_IRQ_LINE);
+    LStart.Caps |= RDCU_CAP_XHCI_RESTORE_BME;
+    HostA.PciSize = XHCI_PCI_COMMAND + 1;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "short read: fake init ran");
+    CHECK(XaBmeNotes == 0, "grant: short PCI Command read produces no note");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "short read: stopped");
     RdcuCtlRelease(ctl);
     RdcuCtlDestroy(ctl);
     caseEnd();
@@ -4718,6 +4747,78 @@ static void powerEnd(RDCU_CTL *ctl)
     RdcuCtlClose(ctl);
     RdcuCtlRelease(ctl);
     RdcuCtlDestroy(ctl);
+}
+
+static ULONG bmeCommandWrites;
+
+/* Context: fake PCI service in work, no lock held. */
+static void bmePciWrite(RDCU_HOST *host, RDCU_U32 offset, RDCU_U32 length)
+{
+    if (host == &HostA && offset == XHCI_PCI_COMMAND && length == 2) {
+        bmeCommandWrites++;
+    }
+}
+
+/* Context: host work, no lock held. The fake starts with BME already set,
+ * then loses it across suspend. Reuse one handle to check grant lifetime. */
+static void testBmeResume(void)
+{
+    RDCU_CTL *ctl;
+    PXHCI_CORE core;
+    ULONG phase;
+
+    caseStart("Bus Master Enable across PCI power loss");
+    ctl = create(&HostA);
+    core = RdcuXhciCore(ctl);
+    for (phase = 0; phase < 3; phase++) {
+        lifeStartInit(RDCU_IRQ_LINE);
+        if (phase < 2) {
+            LStart.Caps |= RDCU_CAP_XHCI_RESTORE_BME;
+        }
+        HostA.Pci[XHCI_PCI_COMMAND] = 0x06U;
+        XaBmeNotes = 0;
+        CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "BME resume: started");
+        if (phase < 2) {
+            CHECK(XaBmeNotes == 1 && strcmp(XaBmeNote, "bme.set.granted") == 0 &&
+                  XaBmeValue == 0x0006UL, "grant: set BME note carries PCI Command 0006h");
+        }
+        /* The core has consumed the start mark, as step 17 does. */
+        core->Hc.BusMasterCleared = 0;
+        CHECK(RdcuCtlSuspend(ctl) == RDCU_OK, "BME resume: suspended");
+        LifeUsbSts = XHCI_USBSTS_HCH;
+        HostA.Pci[XHCI_PCI_COMMAND] = 0x02U;
+        LifeResumeReinit = phase == 1;
+        LifeResumeRestore = phase != 1;
+        LifeResumeBmeReadback = 0;
+        XaBmeNotes = 0;
+        bmeCommandWrites = 0;
+        FhPciWriteHook = bmePciWrite;
+        CHECK(RdcuCtlResume(ctl) == RDCU_OK, "BME resume: resumed");
+        if (phase < 2) {
+            CHECK(LifeResumeBmeAtEntry == 1 &&
+                  bmeCommandWrites == 1 &&
+                  HostA.Pci[XHCI_PCI_COMMAND] == 0x06U &&
+                  LifeResumeBmeReadback == 0x0006UL,
+                  "grant: resume sets and reads back BME");
+            CHECK(XaBmeNotes == 1 && strcmp(XaBmeNote, "bme.resume.granted") == 0,
+                  "grant: resume notes BME re-apply");
+            CHECK((core->Hc.Flags & XHCI_EXT_FLAG_STARTED) != 0 &&
+                  (core->Hc.Flags & XHCI_EXT_FLAG_SUSPENDED) == 0 &&
+                  core->ResumePhase != XHCI_RETRY_RESUME_FAILED &&
+                  core->Hc.ResumeReinits == (phase == 1 ? 1UL : 0UL) &&
+                  core->Hc.Quirk.Restores == (phase == 0 ? 1UL : 0UL),
+                  "grant: the start keeps running");
+        } else {
+            CHECK(LifeResumeBmeAtEntry == 0 && XaBmeNotes == 0 &&
+                  bmeCommandWrites == 0 &&
+                  HostA.Pci[XHCI_PCI_COMMAND] == 0x02U,
+                  "no grant: resume leaves PCI Command alone");
+        }
+        CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "BME resume: stopped");
+        RdcuCtlRelease(ctl);
+    }
+    RdcuCtlDestroy(ctl);
+    caseEnd();
 }
 
 static void testPower(void)
@@ -6368,31 +6469,51 @@ static void testPollInput(void)
     caseEnd();
 }
 
+/* Context: host test thread, no locks. */
 static void testScratchpadDma(void)
 {
-    static const RDCU_U32 caps[] = {0, (1UL << 21) | (2UL << 27), 2UL << 21};
-    static const ULONG pages[] = {36, 70, 100};
+    /* HCSPARAMS2 hi:lo (xHCI 1.2 section 5.3.4), including 200 and 513. */
+    static const RDCU_U32 caps[] = {
+        0, (1UL << 21) | (2UL << 27), 2UL << 21,
+        (6UL << 21) | (8UL << 27), (16UL << 21) | (1UL << 27)
+    };
+    static const ULONG pages[] = {36, 70, 100, 236, 551};
     static const char * const refused[] = {
         "short capability window",
-        "HCSPARAMS2 reads all ones",
-        "scratchpad count above 64"
+        "HCSPARAMS2 reads all ones"
     };
     RDCU_CTL *ctl;
     PXHCI_ADAPT_CTL obj;
     ULONG i;
     RDCU_U32 base;
+    RDCU_STATUS status;
 
     for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
         caseStart("scratchpad demand sizes the common block");
+        adaptLogSetup();
         ctl = create(&HostA);
         obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
         lifeStartInit(RDCU_IRQ_LINE);
         LRegs[XHCI_CAP_HCSPARAMS2 / 4] = caps[i];
-        base = FhDmaNext;
+        /* A 4 KiB-only base here would put the two-page array across
+         * a 64 KiB boundary (xHCI 1.2 section 6). */
+        if (i == 4) {
+            FhDmaNext = 0x0010B000UL;
+        }
+        base = i == 4 ? 0x0010C000UL : FhDmaNext;
         if (i == 2) {
             FhDmaFailAt = 2;
         }
         CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+        CHECK(LifeInits == 1 && LifeInitRes.StartPA == base,
+              "init receives the aligned controller block");
+        if (i == 3) {
+            CHECK(adaptLogged("xhci: scratchpad buffers 0x000000C8"),
+                  "the adapter logs the count used for the request");
+        }
+        RdcuLogxForget();
+        CHECK(obj->CommonBytes == pages[i] * 4096UL,
+              "adapter requests the full controller block");
         CHECK(obj->Core->Hc.Layout.TotalBytes == pages[i] * XHCI_PAGE_SIZE,
               "the allocation bounds the first carve");
         CHECK(FhDmaNext == base + pages[i] * XHCI_PAGE_SIZE +
@@ -6409,7 +6530,31 @@ static void testScratchpadDma(void)
         caseEnd();
     }
 
-    for (i = 0; i < 3; i++) {
+    caseStart("misaligned two-page scratchpad array");
+    adaptLogSetup();
+    ctl = create(&HostA);
+    lifeStartInit(RDCU_IRQ_LINE);
+    LRegs[XHCI_CAP_HCSPARAMS2 / 4] = caps[4];
+    /* The array starts at base + 0x24000, or 0x12F000 here. Its 513th
+     * entry would cross the 64 KiB boundary at 0x130000. */
+    FhDmaForceNext = 0x0010B000UL;
+    status = RdcuCtlStart(ctl, &LStart, &LStarted);
+    CHECK(status == RDCU_E_NOMEM, "misaligned controller block refused");
+    CHECK(adaptLogged("misaligned controller DMA block"),
+          "controller DMA alignment refusal logged");
+    CHECK(FhDmaForceNext == 0 && FhDmaLive == 0,
+          "misaligned grant obtained and freed before return");
+    CHECK(LifeInits == 0, "controller init never sees the misaligned grant");
+    RdcuLogxForget();
+    if (status == RDCU_OK) {
+        (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    }
+    RdcuCtlClose(ctl);
+    RdcuCtlRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+
+    for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         caseStart("invalid scratchpad demand refuses before any allocation");
         adaptLogSetup();
         ctl = create(&HostA);
@@ -6417,11 +6562,10 @@ static void testScratchpadDma(void)
         if (i == 0) {
             LStart.Windows[0].Length = XHCI_CAP_HCSPARAMS2;
         } else {
-            LRegs[XHCI_CAP_HCSPARAMS2 / 4] =
-                i == 1 ? 0xFFFFFFFFUL : (2UL << 21) | (1UL << 27);
+            LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0xFFFFFFFFUL;
         }
         CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_FAILED,
-              "short BAR, all ones or 65 scratchpads refused");
+              "short BAR or all ones refused");
         CHECK(adaptLogged(refused[i]), "start refusal cause logged");
         RdcuLogxForget();
         RdcuCtlClose(ctl);
@@ -7057,6 +7201,7 @@ int main(void)
     testHalt();
     testAttemptReset();
     testBmeGrant();
+    testBmeResume();
     testRootPortsStart();
     testStageLife();
     testScratchpadDma();

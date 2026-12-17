@@ -38,11 +38,13 @@
 #define STS_HSE         0x0008
 #define STS_HCPE        0x0010
 #define STS_HALTED      0x0020
+#define STS_TRANSACTION (STS_USBINT | STS_ERR | STS_RD)
 
 #define PORT_CCS        0x0001
 #define PORT_CSC        0x0002
 #define PORT_PED        0x0004
 #define PORT_PEDC       0x0008
+#define PORT_RD         0x0040  /* UHCI 1.1, section 2.1.7 */
 #define PORT_LSDA       0x0100
 #define PORT_PR         0x0200
 #define PORT_SUSP       0x1000
@@ -129,6 +131,7 @@ typedef struct _UHC {
     ULONG       Load[USB_SCHED_FRAMES];    /* the interrupt load of each frame slot */
     BOOLEAN     LineOpen;       /* PIRQ is open or unproven */
     BOOLEAN     PirqOff;        /* the PCI_OFF write and read-back proved PIRQ clear */
+    USHORT      IrqCauses;      /* transaction claim eligibility in USBSTS bits */
     BOOLEAN     UseIrq;         /* live: switched on by IrqStep, FALSE at every start (design record 0052) */
     BOOLEAN     IrqBuilt;       /* RdcUsbUseInterrupts at the start: the descriptors carry TD_IOC (design record 0052) */
     ULONG     **IsoFirst;       /* first iso TD of every frame list slot */
@@ -151,6 +154,12 @@ typedef struct _UHC {
     UCHAR       Entered;
     UCHAR       Pad5[2];
     RDCU_STATUS StepFail;
+    volatile RDCU_U32 HostHalt;
+    volatile RDCU_U32 CtlWriters;
+    volatile RDCU_U32 Asleep;  /* the host may now remove register power */
+    USHORT SleepCmd, SleepFrame, SleepIrq;
+    UCHAR SleepSof;
+    BOOLEAN SleepIrqSaved;
 } UHC;
 
 /* the state is made at the create and kept across starts (design record
@@ -310,6 +319,7 @@ static int UhciStartUp(USB_HC *Hc)
         UsbMemSet(u->TreeFirst, 0, sizeof(u->TreeFirst));
         UsbMemSet(u->Load, 0, sizeof(u->Load));
         u->UseIrq = FALSE;
+        u->IrqCauses = 0;
         u->LineOpen = FALSE;
         u->PirqOff = FALSE;
         u->IrqBuilt = FALSE;
@@ -317,6 +327,10 @@ static int UhciStartUp(USB_HC *Hc)
         u->IsoList = NULL;
         u->Fatal = 0;
         u->BmeOn = 0;
+        (void)RdcuSvcAtomicXchg(&u->HostHalt, 0);
+        (void)RdcuSvcAtomicXchg(&u->CtlWriters, 0);
+        (void)RdcuSvcAtomicXchg(&u->Asleep, 0);
+        u->SleepIrqSaved = FALSE;
         u->StepFail = RDCU_OK;
         u->Started = 1;
         HsUnlock(Hc, irql);
@@ -760,15 +774,11 @@ static int IsoOpen(UHC *u, USB_PIPE *Pipe)
     return USB_OK;
 }
 
-static void IsoCancel(UHC *u, UISO *iso)
+/* Controller lock held. */
+static void IsoUnlinkAll(UHC *u, UISO *iso)
 {
-    OS_IRQL irql;
     ULONG i;
 
-    if (iso == NULL) {
-        return;
-    }
-    irql = HsLock(u->Hc);
     for (i = 0; i < iso->Used; i++) {
         ULONG *t = iso->Td[(iso->Head + UISO_TDS - iso->Used + i) % UISO_TDS];
         t[1] &= ~TD_ACTIVE;
@@ -776,6 +786,17 @@ static void IsoCancel(UHC *u, UISO *iso)
     }
     iso->Used = 0;
     iso->Started = FALSE;
+}
+
+static void IsoCancel(UHC *u, UISO *iso)
+{
+    OS_IRQL irql;
+
+    if (iso == NULL) {
+        return;
+    }
+    irql = HsLock(u->Hc);
+    IsoUnlinkAll(u, iso);
     HsUnlock(u->Hc, irql);
     HsSleepWhole(u->Hc, 2);
 }
@@ -896,6 +917,13 @@ static int IsoSubmit(UHC *u, USB_XFER *X)
     return USB_OK;
 }
 
+/* Controller lock held, with a retired TD's status word. */
+static void IsoReadPacket(USB_ISO_PACKET *Packet, ULONG Ctl)
+{
+    Packet->Status = (Ctl & TD_ERRMASK) ? TdStatus(Ctl) : USB_OK;
+    Packet->Actual = (USHORT)(((Ctl & 0x7FF) + 1) & 0x7FF);
+}
+
 /* lock held: completes transfers whose last frame has passed. The frame is
    the axis's; packets answered late at the submit (IsoSubmit's Hc[3], the
    first ones) are left with their USB_ERR_FRAME and not unlinked. */
@@ -927,12 +955,8 @@ static void IsoPoll(UHC *u)
                 if (ctl & TD_ACTIVE) {
                     t[1] = ctl & ~TD_ACTIVE;
                     pk->Status = USB_ERR_IO;
-                } else if (ctl & TD_ERRMASK) {
-                    pk->Status = TdStatus(ctl);
-                    pk->Actual = (USHORT)(((ctl & 0x7FF) + 1) & 0x7FF);
                 } else {
-                    pk->Status = USB_OK;
-                    pk->Actual = (USHORT)(((ctl & 0x7FF) + 1) & 0x7FF);
+                    IsoReadPacket(pk, ctl);
                 }
                 total += pk->Actual;
                 IsoUnlink(u, t);
@@ -1298,14 +1322,30 @@ static void UhciFailPipe(USB_PIPE *p)
     }
 }
 
+/* Any context. The USBSTS causes an USBINTR value lets through: the two
+   registers encode different bits (UHCI 1.1, sections 2.1.2 and 2.1.3),
+   and IOC and Short Packet share USB Interrupt. */
+static USHORT UhciIrqCauses(USHORT Intr)
+{
+    return (USHORT)(((Intr & 0x1) ? STS_ERR : 0) |
+                    ((Intr & 0x2) ? STS_RD : 0) |
+                    ((Intr & 0xC) ? STS_USBINT : 0));
+}
+
 /* Interrupt context under exclusion, controller lock held. Leave the
    transaction claim gate open if USBINTR can still assert the line. */
 static RDCU_U32 UhciIrqMask(void *Ctx)
 {
     UHC *u = (UHC *)Ctx;
+    USHORT intr;
 
     Wr16(u, UR_USBINTR, 0);
-    if (Rd16(u, UR_USBINTR) != 0) {
+    intr = Rd16(u, UR_USBINTR);
+    if (intr == 0xFFFF) {
+        return FALSE;
+    }
+    u->IrqCauses = UhciIrqCauses(intr);
+    if (intr != 0) {
         return FALSE;
     }
     u->UseIrq = FALSE;
@@ -1410,8 +1450,9 @@ static void UhciPoll(USB_HC *Hc)
     UQH *q;
     USHORT sts;
     USHORT fatal;
+    USHORT polled;
 
-    if (u == NULL || Hc->Removed || Hc->Failed) {
+    if (u == NULL || Hc->Removed || Hc->Failed || Hc->Sleeping) {
         return;
     }
     /* USBSTS reading all ones is the conventional sign of a controller
@@ -1441,14 +1482,10 @@ static void UhciPoll(USB_HC *Hc)
     if (RdcuSvcAtomicXchg(&u->FatalHcpe, 0) != 0) {
         fatal = (USHORT)(fatal | STS_HCPE);
     }
+    /* Leave eligible causes to the ISR while the line is open. */
+    polled = (USHORT)(STS_TRANSACTION & ~(u->LineOpen ? u->IrqCauses : 0));
     if (fatal != 0) {
-        /* With the line closed the poll owns all causes. With only
-           USBINTR masked it owns just the transaction causes here. */
-        if (u->LineOpen) {
-            sts = u->UseIrq ? 0 : (USHORT)(sts & (STS_USBINT | STS_ERR | STS_RD));
-        } else {
-            sts &= STS_USBINT | STS_ERR | STS_RD | STS_HSE | STS_HCPE;
-        }
+        sts &= u->LineOpen ? polled : (USHORT)(polled | STS_HSE | STS_HCPE);
         if (sts != 0) {
             Wr16(u, UR_USBSTS, sts);
         }
@@ -1465,12 +1502,9 @@ static void UhciPoll(USB_HC *Hc)
         }
     }
     IsoPoll(u);
-    /* Leave transaction causes to the ISR only while both gates allow it. */
-    if (!u->LineOpen || !u->UseIrq) {
-        sts &= STS_USBINT | STS_ERR | STS_RD;
-        if (sts != 0) {
-            Wr16(u, UR_USBSTS, sts);
-        }
+    sts &= polled;
+    if (sts != 0) {
+        Wr16(u, UR_USBSTS, sts);
     }
 }
 
@@ -1490,7 +1524,7 @@ static BOOLEAN UhciInterrupt(USB_HC *Hc)
     if (!u->LineOpen) {
         return FALSE;
     }
-    mask = (USHORT)(u->UseIrq ? (STS_USBINT | STS_ERR | STS_RD | STS_HSE | STS_HCPE) : (STS_HSE | STS_HCPE));
+    mask = (USHORT)(u->IrqCauses | STS_HSE | STS_HCPE);
     sts = Rd16(u, UR_USBSTS);
     if (sts == 0xFFFF || !(sts & mask)) {
         return FALSE;
@@ -1639,14 +1673,27 @@ static int UhciHalt(USB_HC *Hc)
     if (u == NULL) {
         return USB_OK;
     }
-    if (!Hc->Removed) {
-        for (i = 0; i <= 500; i++) {
+    if (!UsbCtlHaltEnter(Hc)) {
+        /* The power stop can already have proved the halt. */
+        if (!Hc->Running && !Hc->DmaKept) {
+            return USB_OK;
+        }
+        Hc->DmaKept = 1;
+        return USB_ERR_DMAKEPT;
+    }
+    (void)RdcuSvcAtomicXchg(&u->HostHalt, 1);
+    for (i = 0; u->CtlWriters != 0 && i < 100; i++) {
+        OsStallUs(10);
+    }
+    if (!Hc->Removed && !u->Asleep && u->CtlWriters == 0) {
+        for (i = 0; i <= 500 && !u->Asleep; i++) {
             USHORT cmd = Rd16(u, UR_USBCMD);
             USHORT sts = Rd16(u, UR_USBSTS);
             if (cmd == 0xFFFF || sts == 0xFFFF) {
                 break;
             }
-            if (!(cmd & 1) && (sts & STS_HALTED)) {
+            if (!(cmd & CMD_RS) && (sts & STS_HALTED)) {
+                UsbCtlHaltLeave(Hc);
                 return USB_OK;
             }
             if (cmd & 1) {
@@ -1656,6 +1703,7 @@ static int UhciHalt(USB_HC *Hc)
         }
     }
     Hc->DmaKept = 1;
+    UsbCtlHaltLeave(Hc);
     UsbLog(LOG_ERR, "uhci: did not halt at the host's request; its memory kept\n");
     return USB_ERR_DMAKEPT;
 }
@@ -1787,6 +1835,7 @@ static int UhciIrqStep(USB_HC *Hc, int Step)
 {
     UHC *u = (UHC *)Hc->Priv;
     USHORT sts;
+    USHORT intr;
     OS_IRQL irql;
     int r;
 
@@ -1795,7 +1844,7 @@ static int UhciIrqStep(USB_HC *Hc, int Step)
     }
     if (!u->Started) {
         return (Step == USB_IRQ_OFF || Step == USB_IRQ_PCI_OFF ||
-                Step == USB_IRQ_PCI_OFF_MASKED) ?
+                Step == USB_IRQ_PCI_OFF_MASKED || Step == USB_IRQ_SLEEP_OFF) ?
                USB_OK : USB_ERR_NODEV;
     }
     switch (Step) {
@@ -1817,10 +1866,22 @@ static int UhciIrqStep(USB_HC *Hc, int Step)
         }
         /* A transaction cause already in USBSTS raises the line as soon as
            USBINTR enables it, and the handler claims it. */
-        Wr16(u, UR_USBINTR, 0x000F);
+        intr = (USHORT)(u->SleepIrqSaved ? u->SleepIrq : 0x000F);
+        u->IrqCauses = UhciIrqCauses(intr);
+        Wr16(u, UR_USBINTR, intr);
+        u->SleepIrqSaved = FALSE;
         u->UseIrq = TRUE;
         return USB_OK;
+    case USB_IRQ_RESUME_OFF:
+    case USB_IRQ_SLEEP_OFF:
     case USB_IRQ_OFF:
+        if (Step == USB_IRQ_RESUME_OFF || (Step == USB_IRQ_OFF && Hc->IrqWindowClosed)) {
+            /* A reopened window must service any causes whose masks
+               have not been proved in this turn. */
+            u->LineOpen = (BOOLEAN)(Hc->IrqCommand.StartedLine && !u->PirqOff);
+            u->UseIrq = u->LineOpen;
+            u->IrqCauses = STS_TRANSACTION;
+        }
         /* With PIRQ still unproven, service the unmaskable fatal causes. */
         if (u->PirqOff) {
             u->LineOpen = FALSE;
@@ -1828,17 +1889,29 @@ static int UhciIrqStep(USB_HC *Hc, int Step)
         if (Rd16(u, UR_USBSTS) == 0xFFFF) {
             return USB_ERR_NODEV;
         }
+        if (Step == USB_IRQ_SLEEP_OFF && Hc->Irq.Live) {
+            USHORT saved = Rd16(u, UR_USBINTR);
+            if (saved == 0xFFFF) {
+                return USB_ERR_IO;
+            }
+            u->SleepIrq = (USHORT)(saved & 0x000F);
+            u->SleepIrqSaved = TRUE;
+        }
         return UhciIrqMask(u) ? USB_OK : USB_ERR_IO;
     case USB_IRQ_PCI_OFF:
     case USB_IRQ_PCI_OFF_MASKED:
+    case USB_IRQ_RESUME_PCI_OFF:
         r = UhciIrqPci(Hc, FALSE);
         if (r == USB_OK) {
             u->PirqOff = TRUE;
-            if (Step == USB_IRQ_PCI_OFF_MASKED) {
+            if (Step != USB_IRQ_PCI_OFF) {
                 irql = HsLock(Hc);
                 HsIrqSync(Hc, UhciIrqClose, u);
                 HsUnlock(Hc, irql);
             }
+        } else if (Step == USB_IRQ_PCI_OFF && Hc->IrqWindowClosed) {
+            /* A powered stop cannot rely on the earlier suspend proof. */
+            u->PirqOff = FALSE;
         }
         return r;
     case USB_IRQ_PENDING:
@@ -2049,7 +2122,7 @@ static RDCU_BOOL UhciCtlInterrupt(RDCU_CTL *ctl)
 {
     USB_HC *hc = CTL_HC(ctl);
 
-    if (hc->Sleeping || !UsbInterruptController(hc)) {
+    if (!UsbInterruptController(hc)) {
         return RDCU_FALSE;
     }
     if (hc->Running) {
@@ -2091,17 +2164,312 @@ static RDCU_U32 UhciCtlWork(RDCU_CTL *ctl, RDCU_U32 *not_before)
     return UsbCtlWork(CTL_HC(ctl), not_before);
 }
 
-/* the core has no suspend with its devices kept (UhciOps, no pair) */
-static RDCU_STATUS UhciCtlSuspend(RDCU_CTL *ctl)
+/* Work context with the power gate held. Serialize a command write with
+   the host's out-of-band halt (record 0056, section 5.7). */
+static BOOLEAN UhciPowerCommand(UHC *u, USHORT Cmd)
 {
-    (void)ctl;
-    return RDCU_E_NOT_SUPPLIED;
+    BOOLEAN allowed;
+
+    (void)RdcuSvcAtomicAdd(&u->CtlWriters, 1);
+    allowed = (BOOLEAN)(!u->HostHalt && !u->Hc->Removed);
+    if (allowed) {
+        Wr16(u, UR_USBCMD, Cmd);
+    }
+    (void)RdcuSvcAtomicAdd(&u->CtlWriters, -1);
+    return allowed;
 }
 
+/* Work context, no lock held. UHCI 1.1 sections 2.1.1 and 2.1.2. */
+static int UhciPowerWait(UHC *u, USHORT Command, BOOLEAN Halted, ULONG Stalls)
+{
+    ULONG i;
+
+    for (i = 0; i <= Stalls; i++) {
+        USHORT cmd = Rd16(u, UR_USBCMD);
+        USHORT sts = Rd16(u, UR_USBSTS);
+
+        if (cmd == 0xFFFF || sts == 0xFFFF) {
+            return USB_ERR_NODEV;
+        }
+        if (u->HostHalt || u->FatalHse || u->FatalHcpe || (sts & (STS_HSE | STS_HCPE))) {
+            return USB_ERR_IO;
+        }
+        if (cmd == Command && ((sts & STS_HALTED) != 0) == Halted) {
+            return USB_OK;
+        }
+        if (i < Stalls) {
+            OsStallUs(100);
+        }
+    }
+    return USB_ERR_IO;
+}
+
+/* Serialized work, no lock held on entry. */
+static int UhciSuspend(UHC *u)
+{
+    USB_HC *hc = u->Hc;
+    OS_IRQL irql;
+    USHORT cmd;
+    int r;
+    USHORT sts;
+    USHORT intr;
+    ULONG base;
+    UISO *iso;
+    UQH *q;
+    int k;
+
+    r = UsbIrqQuiesceSleep(hc);
+    if (r != USB_OK) {
+        return hc->Removed || Rd16(u, UR_USBSTS) == 0xFFFF ? USB_ERR_NODEV : USB_ERR_IO;
+    }
+    irql = HsLock(hc);
+    if (hc->Removed || hc->Failed || hc->DmaKept || u->HostHalt) {
+        HsUnlock(hc, irql);
+        return hc->Removed ? USB_ERR_NODEV : USB_ERR_IO;
+    }
+    UsbCtlSleepMarks(hc, USB_SLEEP_KEPT);
+    HsUnlock(hc, irql);
+
+    cmd = Rd16(u, UR_USBCMD);
+    if (cmd == 0xFFFF) {
+        return USB_ERR_NODEV;
+    }
+    u->SleepCmd = (USHORT)(cmd & (CMD_CF | CMD_MAXP));
+    if (!UhciPowerCommand(u, u->SleepCmd)) {
+        return USB_ERR_IO;
+    }
+    r = UhciPowerWait(u, u->SleepCmd, TRUE, 500);
+    if (r != USB_OK) {
+        return r;
+    }
+    u->SleepFrame = Rd16(u, UR_FRNUM);
+    u->SleepSof = OsIn8(u->Io + UR_SOFMOD);
+    if (u->SleepFrame == 0xFFFF || u->SleepSof == 0xFF) {
+        return USB_ERR_NODEV;
+    }
+    /* EGSM suspends the bus. Leaving the ports out of selective suspend
+       lets Force Global Resume signal them (UHCI 1.1, sections 2.1.1
+       and 2.1.7.1). */
+    if (!UhciPowerCommand(u, (USHORT)(u->SleepCmd | CMD_EGSM))) {
+        return USB_ERR_IO;
+    }
+    cmd = Rd16(u, UR_USBCMD);
+    if (cmd == 0xFFFF) {
+        return USB_ERR_NODEV;
+    }
+    if ((cmd & (CMD_RS | CMD_EGSM)) != CMD_EGSM) {
+        return USB_ERR_IO;
+    }
+    irql = HsLock(hc);
+    if (u->FatalHse || u->FatalHcpe) {
+        HsUnlock(hc, irql);
+        return USB_ERR_IO;
+    }
+    for (k = 0; k < 3; k++) {
+        for (q = u->Skel[k].Next; q != NULL; q = q->Next) {
+            CheckQh(q);
+        }
+    }
+    for (iso = u->IsoList; iso != NULL; iso = iso->Next) {
+        USB_XFER *x;
+
+        /* Unlinking clears TD_ACTIVE, which still identifies unfinished packets. */
+        while ((x = iso->Pipe->Cur) != NULL && x->Busy) {
+            ULONG total = 0;
+            ULONG i;
+            int status = USB_OK;
+
+            for (i = x->Hc[3]; i < x->IsoCount; i++) {
+                ULONG ctl = iso->Td[(x->Hc[1] + i) % UISO_TDS][1];
+
+                if (ctl & TD_ACTIVE) {
+                    status = USB_ERR_ABORTED;
+                } else {
+                    IsoReadPacket(&x->Iso[i], ctl);
+                    total += x->Iso[i].Actual;
+                }
+            }
+            UsbXferDone(x, status, total);
+        }
+        IsoUnlinkAll(u, iso);
+    }
+    HsUnlock(hc, irql);
+    /* USB devices have to enter suspend before a following resume. */
+    HsSleepB(hc, 10, return HsAbandon(hc));
+    irql = HsLock(hc);
+    if (hc->Removed) {
+        HsUnlock(hc, irql);
+        return USB_ERR_NODEV;
+    }
+    cmd = Rd16(u, UR_USBCMD);
+    sts = Rd16(u, UR_USBSTS);
+    intr = Rd16(u, UR_USBINTR);
+    base = OsIn32(u->Io + UR_FRBASE);
+    if (cmd == 0xFFFF || sts == 0xFFFF || intr == 0xFFFF || base == 0xFFFFFFFFUL) {
+        r = USB_ERR_NODEV;
+    } else if ((cmd & ~CMD_FGR) != (u->SleepCmd | CMD_EGSM) ||
+               !(sts & STS_HALTED) || (sts & (STS_HSE | STS_HCPE)) ||
+               intr != 0 || base != u->FramesPhys || u->FatalHse || u->FatalHcpe) {
+        r = USB_ERR_IO;
+    } else {
+        UsbIrqCloseWindow(hc);
+        (void)RdcuSvcAtomicXchg(&u->Asleep, 1);
+        r = u->HostHalt || hc->DmaKept ? USB_ERR_IO : USB_OK;
+    }
+    HsUnlock(hc, irql);
+    return r;
+}
+
+/* Serialized work, no lock held. UHCI 1.1 sections 2.1.1 and 2.1.7. */
+static int UhciResume(UHC *u)
+{
+    USB_HC *hc = u->Hc;
+    USHORT cmd;
+    USHORT sts;
+    ULONG base;
+    ULONG i;
+    ULONG keep = 0;
+    OS_IRQL irql;
+    int port;
+    int r;
+
+    if (hc->Removed) {
+        return USB_ERR_NODEV;
+    }
+    /* D0 can reopen PIRQ even after a polled start. An all-ones
+       sample also owes the mask until a write and read-back prove it. */
+    u->PirqOff = (BOOLEAN)((HsPciRead(hc, 0xC0, 2) & 0x2000) == 0);
+    if (!u->PirqOff) {
+        irql = HsLock(hc);
+        hc->Irq.Armed = 1;
+        HsUnlock(hc, irql);
+    }
+    r = UsbIrqQuiesceResume(hc);
+    if (r != USB_OK) {
+        return hc->Removed || Rd16(u, UR_USBSTS) == 0xFFFF ? USB_ERR_NODEV : USB_ERR_IO;
+    }
+    (void)RdcuSvcAtomicXchg(&u->Asleep, 0);
+    if (u->HostHalt || hc->Failed || hc->DmaKept) {
+        return USB_ERR_IO;
+    }
+    cmd = Rd16(u, UR_USBCMD);
+    sts = Rd16(u, UR_USBSTS);
+    base = OsIn32(u->Io + UR_FRBASE);
+    if (cmd == 0xFFFF || sts == 0xFFFF || base == 0xFFFFFFFFUL) {
+        return USB_ERR_NODEV;
+    }
+    if ((cmd & (CMD_RS | CMD_CF | CMD_EGSM | CMD_GRESET | CMD_HCRESET)) !=
+        (CMD_CF | CMD_EGSM) || !(sts & STS_HALTED) || base != u->FramesPhys) {
+        /* The halt marks itself before it changes USBCMD. */
+        return u->HostHalt ? USB_ERR_IO : USB_ERR_LOST;
+    }
+    if (sts & (STS_HSE | STS_HCPE)) {
+        return USB_ERR_IO;
+    }
+    /* Restore framing while halted. Issue only SOFs during recovery. */
+    OsOut32(u->Io + UR_FRBASE, u->FramesPhys);
+    Wr16(u, UR_FRNUM, (USHORT)(u->SleepFrame & 0x07FF));
+    OsOut8(u->Io + UR_SOFMOD, (UCHAR)(u->SleepSof & 0x7F));
+    for (i = 0; i < 1024; i++) {
+        u->Frames[i] = LINK_T;
+    }
+    if (!UhciPowerCommand(u, (USHORT)(u->SleepCmd | CMD_EGSM | CMD_FGR))) {
+        return USB_ERR_IO;
+    }
+    cmd = Rd16(u, UR_USBCMD);
+    if (cmd == 0xFFFF) {
+        return USB_ERR_NODEV;
+    }
+    if (!(cmd & CMD_FGR)) {
+        return USB_ERR_IO;
+    }
+    HsSleepB(hc, 20, return HsAbandon(hc));
+    r = UhciPowerWait(u, (USHORT)(u->SleepCmd | CMD_EGSM | CMD_FGR), TRUE, 0);
+    if (r != USB_OK) {
+        return r;
+    }
+    if (!UhciPowerCommand(u, u->SleepCmd)) {
+        return USB_ERR_IO;
+    }
+    r = UhciPowerWait(u, u->SleepCmd, TRUE, 20);
+    if (r != USB_OK) {
+        return r;
+    }
+    if (!UhciPowerCommand(u, (USHORT)(u->SleepCmd | CMD_RS))) {
+        return USB_ERR_IO;
+    }
+    r = UhciPowerWait(u, (USHORT)(u->SleepCmd | CMD_RS), FALSE, 500);
+    if (r != USB_OK) {
+        return r;
+    }
+    HsSleepB(hc, 10, return HsAbandon(hc));
+    for (port = 1; port <= hc->NumPorts && port <= USB_MAX_PORTS; port++) {
+        USHORT sc = Rd16(u, UR_PORTSC(port));
+
+        if (sc == 0xFFFF) {
+            return USB_ERR_NODEV;
+        }
+        if ((sc & (PORT_CCS | PORT_PED | PORT_RWC | PORT_SUSP | PORT_RD | PORT_PR)) ==
+            (PORT_CCS | PORT_PED)) {
+            keep |= 1UL << (port - 1);
+        }
+    }
+    UsbCtlResumeDevices(hc, keep);
+    if (hc->DmaKept) {
+        return USB_ERR_IO;
+    }
+    r = UhciPowerWait(u, (USHORT)(u->SleepCmd | CMD_RS), FALSE, 0);
+    if (r != USB_OK) {
+        return r;
+    }
+    if (u->HostHalt) {
+        return USB_ERR_IO;
+    }
+    for (i = 0; i < 1024; i++) {
+        u->Frames[i] = u->TreePhys[UsbSchedLeaf(i)] | LINK_QH;
+    }
+    if (u->HostHalt) {
+        return USB_ERR_IO;
+    }
+    UsbCtlWakeDevices(hc);
+    /* Check after publishing wake so a halt racing the sleep marks
+       fails resume. A later halt belongs to the running controller. */
+    return u->HostHalt ? USB_ERR_IO : USB_OK;
+}
+
+/* Serialized work, no lock held. */
+static RDCU_STATUS UhciCtlSuspend(RDCU_CTL *ctl)
+{
+    USB_HC *hc = CTL_HC(ctl);
+    UHC *u = UHCP(hc);
+    int r;
+
+    if (hc->Removed) {
+        return RDCU_E_GONE;
+    }
+    if (!hc->Running || hc->Sleeping || u == NULL) {
+        return RDCU_E_BUSY;
+    }
+    r = hc->Failed || hc->DmaKept ? USB_ERR_IO : UhciSuspend(u);
+    if (r != USB_OK) {
+        return UsbCtlSleepFailed(hc, r);
+    }
+    HsPollAfter(hc);
+    return RDCU_OK;
+}
+
+/* Serialized work, no lock held. */
 static RDCU_STATUS UhciCtlResume(RDCU_CTL *ctl)
 {
-    (void)ctl;
-    return RDCU_E_NOT_SUPPLIED;
+    USB_HC *hc = CTL_HC(ctl);
+    UHC *u = UHCP(hc);
+    int r;
+
+    if (hc->Sleeping != USB_SLEEP_KEPT) {
+        return hc->Removed ? RDCU_E_GONE : RDCU_E_BUSY;
+    }
+    r = UhciResume(u);
+    return r == USB_OK ? RDCU_OK : UsbCtlSleepFailed(hc, r);
 }
 
 static RDCU_BOOL UhciCtlStop(RDCU_CTL *ctl, RDCU_BOOL gone)
@@ -2109,10 +2477,10 @@ static RDCU_BOOL UhciCtlStop(RDCU_CTL *ctl, RDCU_BOOL gone)
     return UsbCtlStop(CTL_HC(ctl), (BOOLEAN)(gone != RDCU_FALSE)) ? RDCU_TRUE : RDCU_FALSE;
 }
 
-/* UhciHalt takes no lock already, and no write of USBCMD after the start
-   sets Run/Stop, so the core has no turn for a mark to refuse (design
-   record 0056, section 5.7). The notice of memory kept made here, not by
-   UsbCtlTell, which takes the lock */
+/* No controller lock is held or taken. Resume sets Run/Stop through
+   UhciPowerCommand, which counts its writer and refuses the write once
+   HostHalt is set. UhciHalt waits for counted writers before checking the
+   halt. Report kept memory here because UsbCtlTell takes the lock. */
 static RDCU_BOOL UhciCtlHalt(RDCU_CTL *ctl)
 {
     USB_HC *hc = CTL_HC(ctl);

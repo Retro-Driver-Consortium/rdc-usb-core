@@ -82,6 +82,8 @@ static XHCI_CORE gCore;
 #define gExt (gCore.Hc)
 
 static ULONG bar[BAR_WORDS];
+static ULONG commandDead;       /* USBCMD unreadable; 2 once read, USBSTS halted then */
+static ULONG settleAtRead;      /* USBSTS reads halted and ready at this read alone */
 static ULONG haltNever;         /* Run/Stop cleared, HCHalted never set   */
 static ULONG goneAtTick;        /* from this tick on, every read all ones */
 static ULONG restartAtTick;     /* the firmware sets Run/Stop again       */
@@ -102,6 +104,17 @@ static ULONG haltLateMs;        /* HCHalted this long after Run/Stop clear */
 static ULONG haltDueMs;         /* the clock at which it is set, or 0     */
 static ULONG goneAtRead;        /* the Nth operational read and on: ones  */
 static ULONG opReads;
+static ULONG mmioReads;
+static ULONG pciReads;
+#define FAULT_HANDOFF   1
+#define FAULT_RESET     2
+#define FAULT_PAGESIZE  3
+#define FAULT_LAYOUT    4
+#define FAULT_PORT_MAP  5
+#define FAULT_BME       6
+#define FAULT_NOOP      7
+#define FAULT_HALT      8
+static ULONG startFault;
 static ULONG cancelAtAsk;       /* the cancel word set from this ask on   */
 static ULONG cancelAsks;
 static ULONG fwPending;         /* the firmware's events not yet consumed */
@@ -203,6 +216,7 @@ static ULONG capRead(ULONG off)
     }
     case 0x10: return 0x03000000UL;     /* HCCPARAMS1: xECP at 0xC00 */
     case 0x14: return 0x00000800UL;     /* DBOFF */
+    case 0x1C: return 0x00000001UL;     /* raw HCCPARAMS2 */
     case 0x18: return RTS;              /* RTSOFF */
     default:   return 0;
     }
@@ -221,6 +235,7 @@ static void setHalted(void)
 ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
 {
     (void)ext;
+    mmioReads++;
     if (barOffset >= OPS && barOffset < RTS) {
         opReads++;
         if (goneAtRead != 0 && opReads >= goneAtRead) {
@@ -229,6 +244,17 @@ ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
     }
     if (gone) {
         return 0xFFFFFFFFUL;
+    }
+    if (barOffset == R_USBCMD && commandDead) {
+        commandDead = 2;
+        return 0xFFFFFFFFUL;
+    }
+    if (barOffset == R_USBSTS && commandDead == 2) {
+        return XHCI_USBSTS_HCH;
+    }
+    if (barOffset == R_USBSTS && settleAtRead != 0 &&
+        mmioReads == settleAtRead) {
+        return XHCI_USBSTS_HCH;
     }
     if ((barOffset == R_USBCMD && onesCmdAtTick != 0 && ticks >= onesCmdAtTick) ||
         (barOffset == R_USBSTS && onesStsAtTick != 0 && ticks >= onesStsAtTick)) {
@@ -250,7 +276,7 @@ VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
     if (gone) {
         return;
     }
-    if (routeHook && barOffset == R_USBSTS) {
+    if ((routeHook || startFault == FAULT_NOOP) && barOffset == R_USBSTS) {
         bar[R_USBSTS / 4] &= ~(value & XHCI_USBSTS_RW1C_MASK);
         return;
     }
@@ -263,6 +289,9 @@ VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
     }
     if (barOffset == R_USBCMD && (value & XHCI_USBCMD_RS) != 0) {
         runWrites++;
+        if (startFault == FAULT_NOOP) {
+            ext->CommandHalted = 1;
+        }
         bar[R_USBSTS / 4] &= ~XHCI_USBSTS_HCH;
     }
     if (barOffset == R_USBCMD && (value & 0x2UL) != 0) {
@@ -274,6 +303,9 @@ VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
             fwPendingAtReset = fwPending;
         }
         resets++;
+        if (startFault == FAULT_RESET) {
+            bar[R_USBSTS / 4] |= XHCI_USBSTS_CNR;
+        }
     } else if (barOffset == R_USBCMD && (value & 0x1UL) == 0 && !haltNever &&
                (bar[R_USBSTS / 4] & 0x1UL) == 0) {
         if (haltLateMs != 0) {
@@ -362,7 +394,11 @@ MPSTATUS XhciReadPciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
                            ULONG length)
 {
     (void)ext;
+    pciReads++;
     memset(buffer, 0, length);
+    if (offset == XHCI_PCI_INTERRUPT_PIN && length == 1) {
+        *(UCHAR *)buffer = 1;
+    }
     if (offset == 0x04UL && length == 2) {
         memcpy(buffer, &pciCommand, 2);
     }
@@ -380,14 +416,18 @@ MPSTATUS XhciWritePciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
 
 /* A bounded wait on the model's clock: a reading each millisecond until
  * the bits are as wanted or the bound has passed. */
-ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
-                      ULONG want, ULONG timeoutMs, ULONG *lastValue)
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                      ULONG want, ULONG timeoutMs, ULONG *lastValue,
+                           ULONG *waitedUs)
 {
     ULONG v;
     ULONG waited;
 
     for (waited = 0;; waited++) {
         v = XhciRead32(ext, barOffset);
+        if (waitedUs != NULL) {
+            *waitedUs = waited * 1000UL;
+        }
         if (lastValue != NULL) {
             *lastValue = v;
         }
@@ -399,6 +439,13 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
         }
         tick1();
     }
+}
+
+ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                      ULONG want, ULONG timeoutMs, ULONG *lastValue)
+{
+    return XhciWaitForBitsTimed(ext, barOffset, mask, want, timeoutMs,
+                                lastValue, NULL);
 }
 
 
@@ -617,6 +664,8 @@ static ULONG run(ULONG running, ULONG start)
     delays10 = 0;
     haltDueMs = 0;
     opReads = 0;
+    mmioReads = 0;
+    pciReads = 0;
     cancelAsks = 0;
     fwPending = 0;
     fwConsumed = 0;
@@ -643,6 +692,26 @@ static ULONG run(ULONG running, ULONG start)
         bar[0xC10 / 4] |= 4UL << 8;
         bar[0xC20 / 4] = 1UL | XHCI_USBLEGSUP_BIOS_OWNED;
     }
+    switch (startFault) {
+    case FAULT_HANDOFF:
+        bar[0xC20 / 4] = 1 | XHCI_USBLEGSUP_BIOS_OWNED;
+        bar[0xC24 / 4] = 0xFFFFFFFFUL;
+        break;
+    case FAULT_PAGESIZE:
+        bar[(OPS + XHCI_OP_PAGESIZE) / 4] = 0xFFFFFFFFUL;
+        break;
+    case FAULT_LAYOUT:
+        /* The fake grant crosses 4 GB, so init must refuse before DMA setup. */
+        gExt.StartPA = 0xFFFF0000UL;
+        break;
+    case FAULT_PORT_MAP:
+        bar[0xC08 / 4] = 1;
+        bar[0xC18 / 4] = 3;
+        break;
+    case FAULT_BME:
+        pciCommand = 2;
+        break;
+    }
     if (routeHook) {
         gCore.PswHook = routeBeforeReset;
         gCore.PswContext = &gCore;
@@ -653,6 +722,9 @@ static ULONG run(ULONG running, ULONG start)
 static void knobs(void)
 {
     haltNever = 0;
+    settleAtRead = 0;
+    commandDead = 0;
+    startFault = 0;
     goneAtTick = 0;
     restartAtTick = 0;
     unhaltAtTick = 0;
@@ -814,6 +886,12 @@ static void test_scratchpad_recheck(void)
     CHECK_EQ(gExt.InitStep, XHCI_INIT_STEP_LAYOUT,
              "decoded count must match the grant before the reset");
     CHECK_EQ(resets, 0, "mismatched grant never reaches reset");
+    CHECK_EQ(gExt.InitEvidence.Step, XHCI_INIT_STEP_LAYOUT, "early layout evidence");
+    CHECK_EQ(gExt.InitEvidence.Valid, 0x0EF7, "early layout never reads PAGESIZE");
+    CHECK_EQ(gExt.InitEvidence.StepWord[XHCI_INIT_DMA_COMMON_BYTES],
+             grantedBytes, "early layout records the grant");
+    CHECK_EQ(gExt.InitEvidence.StepWord[XHCI_INIT_DMA_FLAGS],
+             XHCI_INIT_DMA_SIZE_REFUSED, "early layout records the size refusal");
 
     knobs();
     grantedBytes = 36UL * XHCI_PAGE_SIZE;
@@ -823,35 +901,54 @@ static void test_scratchpad_recheck(void)
              "scratchpad demand changed across reset");
     CHECK_EQ(gExt.HcInfoStatus, XHCI_HC_CHANGED,
              "changed decode refused before DMA setup");
+    CHECK_EQ(gExt.InitEvidence.Step, XHCI_INIT_STEP_RECHECK, "recheck evidence");
+    CHECK_EQ(gExt.InitEvidence.Valid, 0xF7, "recheck carries identity only");
+    CHECK_EQ(gExt.InitEvidence.HcsParams2, 1UL << 27, "identity uses the latest HCSPARAMS2");
 }
 
+/* Context: host test thread, no locks. The real init writes the DMA data. */
 static void test_scratchpad_dcbaa(void)
 {
-    static const ULONG counts[] = {0, 64};
-    ULONG i, dcbaaPa, dcbaaOffset, arrayPa;
+    static const struct {
+        ULONG Count;
+        ULONG Grant;
+        ULONG ArrayOffset;
+        ULONG PageOffset;
+    } cases[] = {
+        {0,    0x024000UL, 0,         0},
+        {64,   0x064000UL, 0x00800UL, 0x24000UL},
+        {200,  0x0EC000UL, 0x00800UL, 0x24000UL},
+        {513,  0x227000UL, 0x24000UL, 0x26000UL},
+        {1023, 0x425000UL, 0x24000UL, 0x26000UL}
+    };
+    ULONG i, j, dcbaaPa, arrayPa, offset;
     ULONG entry[2];
 
-    for (i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         knobs();
-        scratchpadsBeforeReset = counts[i];
-        scratchpadsAfterReset = counts[i];
-        grantedBytes = (36UL + counts[i]) * XHCI_PAGE_SIZE;
+        scratchpadsBeforeReset = cases[i].Count;
+        scratchpadsAfterReset = cases[i].Count;
+        grantedBytes = cases[i].Grant;
         (void)run(1, 1);
-        CHECK_EQ(gExt.Layout.ScratchpadCount, counts[i], "scratchpads carved");
+        CHECK_EQ(gExt.Layout.ScratchpadCount, cases[i].Count, "scratchpads carved");
         dcbaaPa = bar[(OPS + XHCI_OP_DCBAAP) / 4];
-        CHECK_EQ(dcbaaPa, gExt.StartPA + gExt.Layout.DcbaaOffset,
-                 "DCBAAP points to the DCBAA in the granted block");
+        CHECK_EQ(dcbaaPa, gExt.StartPA, "DCBAAP points to the granted block");
         CHECK_EQ(bar[(OPS + XHCI_OP_DCBAAP + 4) / 4], 0,
                  "DCBAAP stays below 4 GB");
-        dcbaaOffset = dcbaaPa - gExt.StartPA;
-        if (dcbaaOffset > grantedBytes - sizeof(entry)) {
-            CHECK(0, "DCBAA is inside the granted block");
+        if (dcbaaPa != gExt.StartPA) {
             continue;
         }
-        memcpy(entry, (const void *)(gExt.StartVA + dcbaaOffset), sizeof(entry));
-        arrayPa = counts[i] ? gExt.StartPA + gExt.Layout.ScratchpadArrayOffset : 0;
+        memcpy(entry, (const void *)gExt.StartVA, sizeof(entry));
+        arrayPa = cases[i].Count ? gExt.StartPA + cases[i].ArrayOffset : 0;
         CHECK_EQ(entry[0], arrayPa, "DCBAA[0] is zero or the scratchpad array PA");
         CHECK_EQ(entry[1], 0, "DCBAA[0] high half is clear");
+        offset = cases[i].ArrayOffset;
+        for (j = 0; j < cases[i].Count; j++, offset += 8UL) {
+            memcpy(entry, (const void *)(gExt.StartVA + offset), sizeof(entry));
+            CHECK_EQ(entry[0], gExt.StartPA + cases[i].PageOffset + j * 4096UL,
+                     "array entry points to its scratchpad page");
+            CHECK_EQ(entry[1], 0, "scratchpad page address high half is clear");
+        }
     }
 }
 
@@ -900,6 +997,8 @@ static void test_route_hook(void)
     CHECK(routeCalls == 1 && resets == 0 && runWrites == 0 &&
           gCore.PswStartStatus == RDCU_E_IO, "route refusal preserved before reset");
     CHECK(gCore.Hc.InitStep == XHCI_INIT_STEP_PSW, "routing refusal has its own init step");
+    CHECK_EQ(gExt.InitEvidence.Step, XHCI_INIT_STEP_PSW, "routing evidence step");
+    CHECK_EQ(gExt.InitEvidence.Valid, 0xF7, "routing evidence carries identity only");
 
     knobs();
     routeHook = 1;
@@ -915,8 +1014,109 @@ static void test_route_hook(void)
           "reinitialization does not invoke the start routing hook");
 }
 
+static void test_start_evidence(void)
+{
+    static const struct {
+        ULONG step;
+        ULONG valid;
+        ULONG words[4];
+        ULONG waited;
+        ULONG reads;
+    } cases[] = {
+        { XHCI_INIT_STEP_HANDOFF, 0x1F00,
+          {0x00010001UL, 0x01010001UL, 0xFFFFFFFFUL, 0xFFFFFFFFUL}, 1000000, 1024 },
+        { XHCI_INIT_STEP_RESET, 0x1700,
+          {0, XHCI_USBSTS_CNR | XHCI_USBSTS_HCH, XHCI_INIT_WAIT_CNR_CLEAR, 0},
+          1001000, 1029 },
+        { XHCI_INIT_STEP_PAGESIZE, 0x0700, {0xFFFFFFFFUL, 0, 0, 0}, 0, 44 },
+        { XHCI_INIT_STEP_LAYOUT, 0x0F00,
+          {1, 1023, XHCI_INIT_DMA_SIZE_REFUSED | XHCI_INIT_DMA_SCRATCH_HIGH |
+                    XHCI_INIT_DMA_COMMON_HIGH, 0x425000UL}, 0, 44 },
+        { XHCI_INIT_STEP_PORT_MAP, 0x0F00, {XHCI_CAPS_OK, 0, 0, 2}, 0, 14 },
+        { XHCI_INIT_STEP_BUS_MASTER, 0x0300, {2, 1, 0, 0}, 0, 0 },
+        { XHCI_INIT_STEP_NOOP, 0x0D00,
+          {XHCI_CMD_FAILED, 0, 0x80000000UL, 0x80000000UL}, 0, 61 },
+        { XHCI_INIT_STEP_HALT, 0x1700, {1, 0, XHCI_INIT_WAIT_HCH_SET, 0}, 32000, 54 }
+    };
+    const XHCI_INIT_EVIDENCE *evidence;
+    ULONG fault;
+    ULONG result;
+    ULONG word;
+    ULONG identity;
+
+    for (fault = FAULT_HANDOFF; fault <= FAULT_HALT; fault++) {
+        const ULONG i = fault - 1;
+        knobs();
+        startFault = fault;
+        if (fault == FAULT_HANDOFF) {
+            routeLegacy = 2;
+        }
+        if (fault == FAULT_LAYOUT) {
+            scratchpadsBeforeReset = scratchpadsAfterReset = 1023;
+            grantedBytes = 0x425000UL;
+        }
+        haltNever = (fault == FAULT_HALT);
+        result = run(haltNever, 0);
+        CHECK(result != MP_STATUS_SUCCESS, "fixture refuses start");
+        CHECK_EQ(gExt.InitStep, cases[i].step, "fixture refuses at expected step");
+        CHECK_EQ(mmioReads, cases[i].reads, "baseline MMIO read count");
+        CHECK_EQ(pciReads, 3, "baseline PCI read count");
+
+        evidence = &gExt.InitEvidence;
+        identity = fault == FAULT_BME ? 0 : 0xF7;
+        CHECK_EQ(evidence->Step, cases[i].step, "evidence step");
+        CHECK_EQ(evidence->Valid, identity | cases[i].valid, "evidence valid mask");
+        for (word = 0; word < 4; word++) {
+            CHECK_EQ(evidence->StepWord[word], cases[i].words[word], "step evidence word");
+        }
+        CHECK_EQ(evidence->WaitedUs, cases[i].waited, "step wait in us");
+        CHECK_EQ(evidence->CapDword0, identity ? capRead(0) : 0, "raw CAPLENGTH/version");
+        CHECK_EQ(evidence->HcsParams1, identity ? capRead(4) : 0, "raw HCSPARAMS1");
+        CHECK_EQ(evidence->HcsParams2, identity ? capRead(8) : 0, "raw HCSPARAMS2");
+        CHECK_EQ(evidence->HcsParams3, 0, "HCSPARAMS3 has no read");
+        CHECK_EQ(evidence->HccParams1, identity ? capRead(0x10) : 0, "raw HCCPARAMS1");
+        CHECK_EQ(evidence->HccParams2, identity ? capRead(0x1C) : 0, "raw HCCPARAMS2");
+        CHECK_EQ(evidence->DbOff, identity ? capRead(0x14) : 0, "raw DBOFF");
+        CHECK_EQ(evidence->RtsOff, identity ? capRead(0x18) : 0, "raw RTSOFF");
+    }
+}
+
+/* The controller settles between the sample that refused the step and the
+ * status read after it. The evidence keeps the first, InitStatus the second. */
+static void test_decisive_status(void)
+{
+    ULONG halt;
+
+    for (halt = 0; halt < 2; halt++) {
+        knobs();
+        startFault = halt ? FAULT_HALT : FAULT_RESET;
+        haltNever = halt;
+        settleAtRead = halt ? 54 : 1029;
+        CHECK(run(haltNever, 0) != MP_STATUS_SUCCESS, "fixture refuses start");
+        CHECK_EQ(mmioReads, settleAtRead, "the status read is the last one");
+        CHECK_EQ(gExt.InitStep, halt ? XHCI_INIT_STEP_HALT : XHCI_INIT_STEP_RESET,
+                 "refused at the expected step");
+        CHECK_EQ(gExt.InitStatus, XHCI_USBSTS_HCH, "status is the later read");
+        CHECK_EQ(gExt.InitEvidence.StepWord[XHCI_INIT_WAIT_USBSTS],
+                 halt ? 0 : XHCI_USBSTS_CNR | XHCI_USBSTS_HCH,
+                 "evidence keeps the sample that refused");
+    }
+
+    /* The step ends on USBCMD: the later status is the useful one. */
+    knobs();
+    commandDead = 1;
+    CHECK(run(1, 0) != MP_STATUS_SUCCESS, "unreadable USBCMD refuses start");
+    CHECK_EQ(gExt.InitStep, XHCI_INIT_STEP_HALT, "refused at the halt");
+    CHECK_EQ(gExt.InitEvidence.StepWord[XHCI_INIT_WAIT_USBCMD], 0xFFFFFFFFUL,
+             "evidence holds the unreadable USBCMD");
+    CHECK_EQ(gExt.InitEvidence.StepWord[XHCI_INIT_WAIT_USBSTS], XHCI_USBSTS_HCH,
+             "evidence takes the status read after it");
+}
+
 int main(void)
 {
+    test_start_evidence();
+    test_decisive_status();
     test_route_hook();
     test_running_phases();
     test_halted();

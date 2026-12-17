@@ -4,6 +4,7 @@
 
 Records of test runs: what was run, on what, and what was read. A record carries no date; it names the commit of the build it read and the versions of what it ran on (`AGENTS.md`, "Maintainers decide").
 
+- [uhci-ohci-suspend-resume.md](uhci-ohci-suspend-resume.md): record 0110, retained suspend and resume, failed-power stop, and the interrupt and done-queue interleavings on the build host.
 - [xhci-invalid-stream-type-drain.md](xhci-invalid-stream-type-drain.md): record 0098, build-host readings of the code 10 endpoint drain and its code 34 and pointer-zero controls.
 - [xhci-link-recovery-continuation.md](xhci-link-recovery-continuation.md): record 0100, build-host readings of downstream reset follow-up and the root fallback budget transition.
 - [xhci-abort-failed-stop.md](xhci-abort-failed-stop.md): record 0095, xHCI work-form abort failure and its configuration queue result on the build host.

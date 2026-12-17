@@ -368,6 +368,8 @@ extern FH_MEM_HOOK FhMemHook;
 extern void *FhMemHookContext;
 extern int FhDmaLive;
 extern int FhDmaFailAt;
+/* Force the next device address to model an allocator that ignores alignment. */
+extern RDCU_DEVADDR FhDmaForceNext;
 extern RDCU_U32 FhDmaNext;              /* where the next device address is placed from */
 /* The next RdcuSvcDmaAlloc gives this memory under this device address (a
    model's own), zeroed, where it fits what is asked; one block. */

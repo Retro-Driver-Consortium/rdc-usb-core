@@ -191,6 +191,7 @@ FH_MEM_HOOK FhMemHook;
 void *FhMemHookContext;
 int FhDmaLive;
 int FhDmaFailAt;
+RDCU_DEVADDR FhDmaForceNext;
 RDCU_U32 FhDmaNext = 0x00100000UL;
 void (*FhPciWriteHook)(RDCU_HOST *Host, RDCU_U32 Offset, RDCU_U32 Length);
 
@@ -390,6 +391,7 @@ void FhReset(void)
     memset(DmaBlocks, 0, sizeof(DmaBlocks));
     FhDmaLive = 0;
     FhDmaFailAt = 0;
+    FhDmaForceNext = 0;
     FhDmaNext = 0x00100000UL;
     FhPciWriteHook = NULL;
     FhBeforeIrqSync = NULL;
@@ -603,6 +605,10 @@ void *RdcuSvcDmaAlloc(RDCU_HOST *host, RDCU_SIZE size, RDCU_SIZE align,
         FhDmaLive++;
         *devaddr = b->DevAddr;
         return b->Cpu;
+    }
+    if (FhDmaForceNext != 0) {
+        dev = FhDmaForceNext;
+        FhDmaForceNext = 0;
     }
     raw = (RDCU_UPTR)b->Raw;
     at = (raw + align - 1) & ~(RDCU_UPTR)(align - 1);

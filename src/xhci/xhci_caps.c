@@ -13,9 +13,8 @@
  * BAR, a protocol claiming ports the controller does not have) are tests.
  *
  * What this file decides is which ports the driver manages: every port a
- * Supported Protocol capability names, USB 2.0 and USB 3.x alike; the class
- * of each - and a USB 3.x port's USB
- * 2.0 companion, where it has one - is what the pairing below records.
+ * retained Supported Protocol capability names, USB 2.0 and USB 3.x alike.
+ * The map records each port's class and any companion.
  *
  * C89 only. IRQL: every function is callable at any IRQL - the reader the
  * driver passes is a register read.
@@ -29,6 +28,8 @@
  * belt-and-braces bound on a pathological chain in a very large BAR.
  */
 #define XHCI_MAX_XECP_CAPS 256
+
+#define XHCI_PORT_CLAIM_BYTES ((XHCI_MAX_ROOT_PORTS + 7) / 8)
 
 /*
  * Read one capability header and compute where the next one starts.
@@ -64,6 +65,9 @@ static ULONG xhciCapStep(XHCI_READ32 read,
         *nextOffset = 0;
     } else {
         *nextOffset = offset + next * 4;
+        if (*nextOffset <= offset) {
+            return XHCI_CAPS_LOOP;
+        }
     }
     return XHCI_CAPS_OK;
 }
@@ -116,6 +120,10 @@ ULONG XhciFindExtendedCap(XHCI_READ32 read,
             if ((mappedBytes - offset) < requiredBytes) {
                 return XHCI_CAPS_OUT_OF_RANGE;
             }
+            /* The next capability's registers are not this one's to write. */
+            if (next != 0 && next - offset < requiredBytes) {
+                return XHCI_CAPS_OUT_OF_RANGE;
+            }
             *byteOffset = offset;
             return XHCI_CAPS_OK;
         }
@@ -134,6 +142,13 @@ static VOID xhciResetPortMap(PXHCI_PORT_MAP map, ULONG maxPorts)
 
     map->PortCount = maxPorts;
     map->ProtocolCount = 0;
+    map->SkippedProtocolCount = 0;
+    map->TrimmedProtocolCount = 0;
+    map->UsbCapabilityCount = 0;
+    for (i = 0; i < XHCI_MAP_EVIDENCE_MAX; i++) {
+        map->UsbCapabilityEvidence[i] = 0;
+        map->UsbCapabilityDetail[i] = 0;
+    }
     map->ManagedPortCount = 0;
     map->LegacySupportOffset = 0;
     map->DebugCapabilityOffset = 0;
@@ -165,150 +180,316 @@ static VOID xhciResetPortMap(PXHCI_PORT_MAP map, ULONG maxPorts)
 }
 
 /*
- * Record one Supported Protocol capability and stake its port range. Returns
- * XHCI_CAPS_OK having consumed a Protocols[] slot, or a refusal. A capability
- * this driver has no use for (an unknown major revision, a group claiming no
- * ports) is skipped without consuming a slot and without touching any port -
- * those ports simply stay unmanaged.
+ * Record the raw fields before examining the group. A known revision with
+ * ports stakes its range even when the protocol table has no room for it.
+ * Context: the parser owns the map and the bitmap of ranges read so far.
  */
 static ULONG xhciRecordProtocol(XHCI_READ32 read,
                                 PVOID context,
-                                ULONG mappedBytes,
+                                ULONG limit,
                                 ULONG offset,
                                 ULONG dw0,
-                                PXHCI_PORT_MAP map)
+                                PXHCI_PORT_MAP map,
+                                UCHAR *claimed,
+                                ULONG *overlap,
+                                ULONG refused)
 {
     XHCI_PROTOCOL *proto;
     ULONG dw2;
-    ULONG dw3;
     ULONG major;
+    ULONG minor;
     ULONG portOffset;
     ULONG portCount;
     ULONG psic;
-    ULONG last;
+    ULONG end;
+    ULONG first;
+    ULONG runEnd;
+    ULONG port;
     ULONG i;
+    ULONG name;
+    ULONG bytes;
+    ULONG psiAvailable;
+    ULONG word;
+    ULONG slotType;
+    ULONG entry;
+    ULONG outcome;
+    ULONG trimmed;
+    ULONG clipped;
+    ULONG truncated;
 
-    /* The header plus three DWORDs must be inside the mapping before any of
-     * them is read; a truncated capability is a refusal, not a skip. */
-    if (offset > mappedBytes || (mappedBytes - offset) < 16) {
+    /* The name and range DWORD must fit before the next capability and
+     * inside the mapping. The checked header offset precedes both limits. */
+    bytes = limit - offset;
+    if (bytes < 12) {
         return XHCI_CAPS_OUT_OF_RANGE;
     }
-    if (read(context, offset + 4) != XHCI_PROTOCOL_NAME_USB) {
-        return XHCI_CAPS_OK;
-    }
-
-    major = XHCI_PROTOCOL_MAJOR(dw0);
-    if (major != 2 && major != 3) {
-        return XHCI_CAPS_OK;
-    }
-
+    name = read(context, offset + 4);
     dw2 = read(context, offset + 8);
-    dw3 = read(context, offset + 12);
+    if (name == 0xFFFFFFFFUL || dw2 == 0xFFFFFFFFUL) {
+        return XHCI_CAPS_OUT_OF_RANGE;
+    }
+    major = XHCI_PROTOCOL_MAJOR(dw0);
+    minor = XHCI_PROTOCOL_MINOR(dw0);
     portOffset = XHCI_PROTOCOL_PORT_OFFSET(dw2);
     portCount = XHCI_PROTOCOL_PORT_COUNT(dw2);
-    psic = XHCI_PROTOCOL_PSIC(dw2);
-
-    if (portCount == 0) {
+    if (name != XHCI_PROTOCOL_NAME_USB) {
         return XHCI_CAPS_OK;
     }
-    /* Ports are 1-based, and a group must lie inside HCSPARAMS1.MaxPorts.
-     * A group that does not is an inconsistent controller, and every later
-     * decision - which ports to power, which PORTSC to read - is built on
-     * this table. */
-    if (portOffset == 0) {
-        return XHCI_CAPS_BAD_PORT_RANGE;
+
+    entry = map->UsbCapabilityCount++;
+    if (entry < XHCI_MAP_EVIDENCE_MAX) {
+        map->UsbCapabilityEvidence[entry] =
+            XHCI_MAP_EVIDENCE_PACK(major, minor, portOffset, portCount);
     }
-    last = portOffset + portCount - 1;
-    if (last > map->PortCount || last < portOffset) {
-        return XHCI_CAPS_BAD_PORT_RANGE;
+    psic = XHCI_PROTOCOL_PSIC(dw2);
+    slotType = 0;
+    outcome = XHCI_MAP_DETAIL_SKIPPED;
+    clipped = 0;
+    truncated = 0;
+    if (major != 2 && major != 3) {
+        goto record;
     }
-    for (i = portOffset; i <= last; i++) {
-        if (map->Protocol[i - 1] != XHCI_PORT_NO_PROTOCOL) {
-            return XHCI_CAPS_OVERLAPPING_PORT;
+
+    /* Clip the original interval so port zero does not shift its end. */
+    end = portOffset + portCount;
+    if (end > map->PortCount + 1) {
+        end = map->PortCount + 1;
+    }
+    first = 0;
+    runEnd = 0;
+    trimmed = 0;
+    for (port = portOffset ? portOffset : 1; port < end; port++) {
+        UCHAR bit;
+
+        i = port - 1;
+        bit = (UCHAR)(1U << (i % 8));
+        if (claimed[i / 8] & bit) {
+            trimmed = 1;
+            continue;
+        }
+        if (first == 0) {
+            first = port;
+            runEnd = port;
+        }
+        /* Only the first consecutive run has a protocol record. */
+        if (port == runEnd) {
+            claimed[i / 8] |= bit;
+            runEnd++;
         }
     }
 
-    if (map->ProtocolCount >= XHCI_MAX_PROTOCOLS) {
-        return XHCI_CAPS_TOO_MANY_PROTOCOLS;
+    psiAvailable = bytes >= 16 ? (bytes - 16) / 4 : 0;
+    clipped = first == 0 || first != portOffset || runEnd - first != portCount;
+    truncated = bytes < 16 || psic > psiAvailable;
+    if (first == 0) {
+        if (portCount != 0) {
+            outcome = XHCI_MAP_DETAIL_NO_RANGE;
+        }
+        goto record;
     }
-    /* PSIC is four bits, so it cannot exceed the array - but the DWORDs it
-     * promises still have to be inside the mapping. */
-    if ((mappedBytes - offset) < (16 + psic * 4)) {
-        return XHCI_CAPS_OUT_OF_RANGE;
+    if (map->ProtocolCount >= XHCI_MAX_PROTOCOLS) {
+        map->SkippedProtocolCount++;
+        outcome = XHCI_MAP_DETAIL_PAST_LIMIT;
+        goto record;
+    }
+
+    if (trimmed) {
+        *overlap = 1;
+    }
+
+    /* Reserved bits rule out all ones in the slot word and in PSI. */
+    if (bytes >= 16) {
+        word = read(context, offset + 12);
+        if (word == 0xFFFFFFFFUL) {
+            truncated = 1;
+        } else {
+            slotType = XHCI_PROTOCOL_SLOT_TYPE(word);
+        }
     }
 
     proto = &map->Protocols[map->ProtocolCount];
     proto->Major = major;
-    proto->Minor = XHCI_PROTOCOL_MINOR(dw0);
-    proto->PortOffset = portOffset;
-    proto->PortCount = portCount;
-    proto->SlotType = XHCI_PROTOCOL_SLOT_TYPE(dw3);
-    proto->PsiCount = psic;
-    for (i = 0; i < psic; i++) {
-        proto->Psi[i] = read(context, offset + 16 + i * 4);
+    proto->Minor = minor;
+    proto->PortOffset = first;
+    proto->PortCount = runEnd - first;
+    proto->SlotType = slotType;
+    for (i = 0; i < psic && i < psiAvailable; i++) {
+        word = read(context, offset + 16 + i * 4);
+        if (word == 0xFFFFFFFFUL) {
+            truncated = 1;
+            break;
+        }
+        proto->Psi[i] = word;
+    }
+    proto->PsiCount = i;
+
+    if (truncated) {
+        outcome = XHCI_MAP_DETAIL_PSI_TRUNCATED;
+    } else if (trimmed) {
+        outcome = XHCI_MAP_DETAIL_TRIMMED;
+    } else if (clipped) {
+        outcome = XHCI_MAP_DETAIL_CLAMPED;
+    } else {
+        outcome = XHCI_MAP_DETAIL_KEPT;
     }
 
-    for (i = portOffset; i <= last; i++) {
-        map->Protocol[i - 1] = (UCHAR)map->ProtocolCount;
-        map->Class[i - 1] = (major == 2) ? XHCI_PORT_CLASS_USB2_ONLY
-                                         : XHCI_PORT_CLASS_USB3_ORPHAN;
+    for (port = first; port < runEnd; port++) {
+        map->Protocol[port - 1] = (UCHAR)map->ProtocolCount;
+        map->Class[port - 1] = (major == 2) ? XHCI_PORT_CLASS_USB2_ONLY
+                                            : XHCI_PORT_CLASS_USB3_ORPHAN;
     }
 
     map->ProtocolCount++;
+
+record:
+    if (clipped || truncated) {
+        map->TrimmedProtocolCount++;
+    }
+    if (entry < XHCI_MAP_EVIDENCE_MAX) {
+        map->UsbCapabilityDetail[entry] = XHCI_MAP_DETAIL_PACK(
+            psic, slotType, refused ? XHCI_MAP_DETAIL_REFUSED : outcome);
+    }
     return XHCI_CAPS_OK;
 }
 
 /*
- * Pair USB 3.x ports with their USB 2.0 companions.
- *
- * The convention: within a USB 2.0 group of P ports starting at A and a USB
- * 3.x group of Q ports starting at B, USB 3.x port B + k is the same
- * physical connector as USB 2.0 port A + P - Q + k. It is a convention, not
- * a spec guarantee. Both halves are managed, and getting the pairing wrong
- * costs nothing at enumeration: each half is served on its own. What rests
- * on it is the fallback hold, which releases only on the held device's own
- * identity read on the companion, never on a connect alone, precisely
- * because the pairing is a convention. An orphan is a USB 3.x port with no USB 2.0 path: served at
- * SuperSpeed, with nowhere to fall back to.
+ * Take the tail of the smallest free USB 2.0 span that fits. A partial
+ * request can use the span with the most room if none fits. Keep the first
+ * span on ties. Taking the tail keeps the free ports consecutive.
+ * Context: the parser owns the map and the span arrays.
+ */
+static ULONG xhciPairRange(PXHCI_PORT_MAP map, const UCHAR *spanStart,
+                           UCHAR *spanFree, ULONG start, ULONG count,
+                           ULONG allowPartial)
+{
+    ULONG best;
+    ULONG partial;
+    ULONG i;
+    ULONG hs;
+    ULONG ss;
+
+    best = map->ProtocolCount;
+    partial = map->ProtocolCount;
+    for (i = 0; i < map->ProtocolCount; i++) {
+        if (map->Protocols[i].Major != 2 || spanFree[i] == 0) {
+            continue;
+        }
+        if (spanFree[i] >= count) {
+            if (best == map->ProtocolCount || spanFree[i] < spanFree[best]) {
+                best = i;
+            }
+        } else if (allowPartial &&
+                   (partial == map->ProtocolCount || spanFree[i] > spanFree[partial])) {
+            partial = i;
+        }
+    }
+    if (best == map->ProtocolCount) {
+        if (partial == map->ProtocolCount) {
+            return 0;
+        }
+        best = partial;
+    }
+    if (count > spanFree[best]) {
+        count = spanFree[best];
+    }
+    spanFree[best] = (UCHAR)(spanFree[best] - count);
+    hs = spanStart[best] + spanFree[best];
+    for (ss = start; ss < start + count; ss++, hs++) {
+        map->Companion[ss - 1] = (UCHAR)hs;
+        map->Companion[hs - 1] = (UCHAR)ss;
+        map->Class[ss - 1] = XHCI_PORT_CLASS_USB3_COMPANION;
+        map->Class[hs - 1] = XHCI_PORT_CLASS_USB2_COMPANION;
+    }
+    return count;
+}
+
+/*
+ * Adjacent port ranges of the same major revision form one span for pairing,
+ * regardless of minor revision and list order. Each port keeps its own
+ * protocol index for PSI and slot type. Pairing is a convention: enumeration
+ * serves both halves independently, and fallback releases the hold only
+ * after reading the held device's identity on the companion. An unmatched
+ * USB 3.x port is served at SuperSpeed and has nowhere to fall back to.
+ * Context: the parser owns the map and has recorded every group.
  */
 static VOID xhciPairCompanions(PXHCI_PORT_MAP map)
 {
+    UCHAR spanStart[XHCI_MAX_PROTOCOLS];
+    UCHAR spanFree[XHCI_MAX_PROTOCOLS];
+    ULONG port;
+    ULONG first;
+    ULONG end;
+    ULONG group;
     ULONG i;
     ULONG j;
-    ULONG k;
+    ULONG usb2Spans;
+    ULONG usb3Groups;
 
+    usb2Spans = 0;
+    usb3Groups = 0;
     for (i = 0; i < map->ProtocolCount; i++) {
-        if (map->Protocols[i].Major != 3) {
+        spanFree[i] = 0;
+        if (map->Protocols[i].Major == 3) {
+            usb3Groups++;
+        }
+    }
+
+    /* Before pairing, the port class distinguishes the two revisions.
+     * Store each span at its earliest capability's index in the list. */
+    for (port = 0; port < map->PortCount;) {
+        group = map->Protocol[port];
+        if (group == XHCI_PORT_NO_PROTOCOL) {
+            port++;
             continue;
         }
-        for (j = 0; j < map->ProtocolCount; j++) {
-            if (map->Protocols[j].Major != 2) {
-                continue;
+        first = port;
+        do {
+            if (map->Protocol[port] < group) {
+                group = map->Protocol[port];
             }
-            if (map->Protocols[j].PortCount < map->Protocols[i].PortCount) {
-                continue;
-            }
-            for (k = 0; k < map->Protocols[i].PortCount; k++) {
-                ULONG ss;
-                ULONG hs;
+            port++;
+        } while (port < map->PortCount && map->Class[port] == map->Class[first]);
+        spanStart[group] = (UCHAR)(first + 1);
+        spanFree[group] = (UCHAR)(port - first);
+        if (map->Protocols[group].Major == 2) {
+            usb2Spans++;
+        }
+    }
 
-                ss = map->Protocols[i].PortOffset + k;
-                hs = map->Protocols[j].PortOffset +
-                     map->Protocols[j].PortCount -
-                     map->Protocols[i].PortCount + k;
+    for (i = 0; i < map->ProtocolCount; i++) {
+        if (map->Protocols[i].Major != 3 || spanFree[i] == 0) {
+            continue;
+        }
+        if (xhciPairRange(map, spanStart, spanFree, spanStart[i],
+                          spanFree[i], 0)) {
+            continue;
+        }
+        /* An oversized lone USB 3 group stays orphaned with one USB 2
+         * span, even when several capabilities describe that span. */
+        if (usb2Spans == 1 && usb3Groups == 1) {
+            continue;
+        }
+        first = spanStart[i];
+        end = first + spanFree[i];
+        for (j = i; j < map->ProtocolCount; j++) {
+            const XHCI_PROTOCOL *proto;
+            ULONG paired;
+            ULONG taken;
 
-                /* A second USB 3.x group aimed at the same tail must not
-                 * steal an already-paired USB 2.0 port; its ports stay
-                 * orphans instead. */
-                if (map->Companion[hs - 1] != XHCI_PORT_NO_COMPANION) {
-                    continue;
+            proto = &map->Protocols[j];
+            if (proto->Major == 3 && proto->PortOffset >= first &&
+                proto->PortOffset < end) {
+                paired = 0;
+                while (paired < proto->PortCount) {
+                    taken = xhciPairRange(map, spanStart, spanFree,
+                                              proto->PortOffset + paired,
+                                              proto->PortCount - paired, 1);
+                    if (taken == 0) {
+                        break;
+                    }
+                    paired += taken;
                 }
-                map->Companion[ss - 1] = (UCHAR)hs;
-                map->Companion[hs - 1] = (UCHAR)ss;
-                map->Class[ss - 1] = XHCI_PORT_CLASS_USB3_COMPANION;
-                map->Class[hs - 1] = XHCI_PORT_CLASS_USB2_COMPANION;
             }
-            break;
         }
     }
 }
@@ -326,6 +507,8 @@ ULONG XhciParseExtendedCaps(XHCI_READ32 read,
     ULONG status;
     ULONG seen;
     ULONG i;
+    ULONG overlap;
+    UCHAR claimed[XHCI_PORT_CLAIM_BYTES];
 
     if (read == NULL || map == NULL) {
         return XHCI_CAPS_BAD_PARAM;
@@ -335,6 +518,10 @@ ULONG XhciParseExtendedCaps(XHCI_READ32 read,
     }
 
     xhciResetPortMap(map, maxPorts);
+    overlap = 0;
+    for (i = 0; i < XHCI_PORT_CLAIM_BYTES; i++) {
+        claimed[i] = 0;
+    }
 
     if (xecpDwords == 0) {
         return XHCI_CAPS_NO_LIST;
@@ -354,8 +541,10 @@ ULONG XhciParseExtendedCaps(XHCI_READ32 read,
             }
             break;
         case XHCI_XECP_ID_PROTOCOL:
-            status = xhciRecordProtocol(read, context, mappedBytes, offset,
-                                        dw0, map);
+            status = xhciRecordProtocol(read, context,
+                                        next != 0 && next < mappedBytes ? next : mappedBytes,
+                                        offset, dw0, map, claimed, &overlap,
+                                        seen + 1 == XHCI_MAX_XECP_CAPS && next != 0);
             if (status != XHCI_CAPS_OK) {
                 return status;
             }
@@ -378,7 +567,10 @@ ULONG XhciParseExtendedCaps(XHCI_READ32 read,
         return XHCI_CAPS_LOOP;
     }
 
-    xhciPairCompanions(map);
+    /* An overlap that changes a retained group's range makes pairing ambiguous. */
+    if (!overlap) {
+        xhciPairCompanions(map);
+    }
 
     for (i = 0; i < map->PortCount; i++) {
         if (map->Class[i] != XHCI_PORT_CLASS_NONE) {
@@ -403,9 +595,12 @@ ULONG XhciParseExtendedCaps(XHCI_READ32 read,
  */
 XHCI_C_ASSERT(port_map_is_fully_compared,
               sizeof(XHCI_PORT_MAP) ==
-                  5 * sizeof(ULONG) +
+                  (8 + 2 * XHCI_MAP_EVIDENCE_MAX) * sizeof(ULONG) +
                   XHCI_MAX_PROTOCOLS * sizeof(XHCI_PROTOCOL) +
                   3 * XHCI_MAX_ROOT_PORTS + XHCI_PORT_MAP_RESERVED);
+
+XHCI_C_ASSERT(protocol_index_fits,
+              XHCI_MAX_PROTOCOLS <= XHCI_PORT_NO_PROTOCOL);
 
 XHCI_C_ASSERT(protocol_is_fully_compared,
               sizeof(XHCI_PROTOCOL) == (6 + XHCI_MAX_PSI) * sizeof(ULONG));
@@ -417,7 +612,7 @@ XHCI_C_ASSERT(protocol_is_fully_compared,
  * reset - and the second must agree with the first, for the same reason the
  * capability registers must (xhci_init.c). This function is the *evidence*
  * for that agreement, which is why it compares every field rather than a
- * summary of them. A 32-bit digest of roughly a kilobyte of parsed data can
+ * summary of them. A 32-bit digest of the parsed data can
  * only ever say the two maps might be equal, and accepting on it is a bet
  * against a collision. The word-at-a-time FNV fold this replaced lost that bet
  * to construction, not to chance: each step is invertible, so changing one PSI
@@ -455,10 +650,20 @@ ULONG XhciPortMapEqual(const XHCI_PORT_MAP *a, const XHCI_PORT_MAP *b)
 
     if (a->PortCount != b->PortCount ||
         a->ProtocolCount != b->ProtocolCount ||
+        a->SkippedProtocolCount != b->SkippedProtocolCount ||
+        a->TrimmedProtocolCount != b->TrimmedProtocolCount ||
+        a->UsbCapabilityCount != b->UsbCapabilityCount ||
         a->ManagedPortCount != b->ManagedPortCount ||
         a->LegacySupportOffset != b->LegacySupportOffset ||
         a->DebugCapabilityOffset != b->DebugCapabilityOffset) {
         return 0;
+    }
+
+    for (i = 0; i < XHCI_MAP_EVIDENCE_MAX; i++) {
+        if (a->UsbCapabilityEvidence[i] != b->UsbCapabilityEvidence[i] ||
+            a->UsbCapabilityDetail[i] != b->UsbCapabilityDetail[i]) {
+            return 0;
+        }
     }
 
     for (i = 0; i < XHCI_MAX_PROTOCOLS; i++) {

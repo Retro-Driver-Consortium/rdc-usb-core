@@ -123,3 +123,7 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0107](0107-public-port-switch-binding.md) | Public xHCI port-switch binding | Contract 0.39, maintainer option (a) |
 | [0108](0108-xhci-host-granted-bus-master.md) | xHCI Bus Master Enable granted by the host, set before the event ring | Contract 0.40; agreed under the maintainers' standing decision |
 | [0109](0109-irq-source-quiesce-at-stop.md) | Quiesce the UHCI, OHCI and EHCI interrupt sources before halt, verify the UHCI PCI mask, and decline with delivery NONE | Contract 0.41, slice 1 |
+| [0110](0110-uhci-ohci-suspend-resume.md) | UHCI and OHCI suspend and resume with devices kept | Contract 0.42 |
+| [0111](0111-xhci-split-protocol-ranges.md) | Accept split xHCI Supported Protocol ranges and pair adjacent ranges as spans | Directed for AMD Matisse 1022:149C |
+| [0112](0112-xhci-init-evidence.md) | Capture register evidence at every xHCI initialization refusal | Directed by the maintainers |
+| [0113](0113-xhci-start-refusals-scratchpad-bus-master.md) | xHCI start refusals: scratchpad buffers sized from the count up to 1023, Bus Master Enable clear at start set at the restore step on a granting host, and the grant carried into resume | Maintainers' choice from the start-refusal audit; agreed under the maintainers' standing decision once reviewed |

@@ -228,6 +228,10 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
     irql = HsLock(Hc);
     Hc->Failed = 0;
     Hc->Sleeping = 0;
+    Hc->IrqWindowClosed = 0;  /* start runs before interrupt connection */
+    Hc->SleepStopMaskOwed = 0;
+    Hc->HaltMaskDeferred = 0;
+    (void)RdcuSvcAtomicXchg(&Hc->HaltAdmission, 0);
     for (port = 0; port <= USB_MAX_PORTS; port++) {
         Hc->PortRetry[port] = 0;
         Hc->PortGbps[port] = 0;
@@ -271,6 +275,115 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
 
 /* ---- The deferred run and the work entry (sections 5.3 and 6.1) ---- */
 
+/* Controller lock held. The frame and port watches exclude sleep time. */
+void UsbCtlSleepMarks(USB_HC *Hc, UCHAR Mark)
+{
+    int i;
+
+    for (i = 0; i < USB_MAX_DEVICES; i++) {
+        USB_DEV *dev = HsDev(Hc, i);
+        if (dev->InUse || Mark == 0) {
+            dev->Sleeping = (UCHAR)(Mark == USB_SLEEP_KEPT);
+        }
+    }
+    if (Mark == USB_SLEEP_KEPT) {
+        /* The next running sample must exclude the sleep interval. */
+        Hc->IsoAxis.Running = 0;
+    }
+    Hc->Sleeping = Mark;
+    Hc->Irq.Looked = 0;
+    Hc->FrameWatch.Synced = 0;
+    for (i = 0; i <= USB_MAX_PORTS; i++) {
+        Hc->PortStand[i] = 0;
+    }
+}
+
+/* Serialized work, no lock held. Port 1 is the low bit of Keep. */
+void UsbCtlResumeDevices(USB_HC *Hc, ULONG Keep)
+{
+    int port;
+    int i;
+
+    for (port = 1; port <= Hc->NumPorts && port <= USB_MAX_PORTS; port++) {
+        if (!(Keep & (1UL << (port - 1))) && Hc->RootDev[port] != NULL) {
+            UsbDevDetach(Hc->RootDev[port]);
+            Hc->RootDev[port] = NULL;
+        }
+    }
+    for (i = 0; i < USB_MAX_DEVICES; i++) {
+        USB_DEV *dev = HsDev(Hc, i);
+        if (dev->InUse && !dev->Gone && dev->IsHub) {
+            HubResumed(dev);
+        }
+    }
+}
+
+/* Serialized work, no lock held, the schedule restored. */
+void UsbCtlWakeDevices(USB_HC *Hc)
+{
+    OS_IRQL irql = HsLock(Hc);
+
+    UsbCtlSleepMarks(Hc, 0);
+    HsUnlock(Hc, irql);
+    HsKick(Hc);
+    HsWake(Hc);
+}
+
+/* Any thread allowed to halt, no lock held. Only one host halt can run.
+   A closed gate is biased by -1, so a late increment cannot enter. */
+BOOLEAN UsbCtlHaltEnter(USB_HC *Hc)
+{
+    if (RdcuSvcAtomicAdd(&Hc->HaltAdmission, 1) == 1) {
+        return TRUE;
+    }
+    UsbCtlHaltLeave(Hc);
+    return FALSE;
+}
+
+/* Halt thread, no lock held. Leave after register access or undo a
+   rejected increment. */
+void UsbCtlHaltLeave(USB_HC *Hc)
+{
+    (void)RdcuSvcAtomicAdd(&Hc->HaltAdmission, -1);
+}
+
+static BOOLEAN Stop(USB_HC *Hc, BOOLEAN Gone, BOOLEAN Power, BOOLEAN SkipWindow);
+
+/* Serialized work, no lock held. The stop clears the marks and proves DMA. */
+RDCU_STATUS UsbCtlSleepFailed(USB_HC *Hc, int Error)
+{
+    BOOLEAN gone = (BOOLEAN)(Error == USB_ERR_NODEV || Hc->Removed);
+    BOOLEAN proven;
+    OS_IRQL irql;
+    ULONG i;
+    ULONG started;
+
+    /* A host sleep can run deferred work before the halt drains. */
+    irql = HsLock(Hc);
+    if (!Hc->Sleeping) {
+        UsbCtlSleepMarks(Hc, USB_SLEEP_KEPT);
+    }
+    HsUnlock(Hc, irql);
+    /* Close admission and drain the caller that incremented first,
+       even if the host has already cancelled ordinary waits. */
+    (void)RdcuSvcAtomicAdd(&Hc->HaltAdmission, -1);
+    started = RdcuSvcClockMs();
+    for (i = 0; Hc->HaltAdmission != (RDCU_U32)-1 && i < 100; i++) {
+        HsSleepWhole(Hc, 1);
+        /* A host sleep can return after its requested millisecond. */
+        if (RdcuSvcClockMs() - started >= 100) {
+            break;
+        }
+    }
+    proven = Stop(Hc, gone, TRUE, (BOOLEAN)(Hc->HaltAdmission != (RDCU_U32)-1));
+
+    if (gone) {
+        return RDCU_E_GONE;
+    }
+    return (Error == USB_ERR_LOST && proven) ? RDCU_E_LOST : RDCU_E_FAILED;
+}
+
+/* Deferred context, no lock held. */
 void UsbCtlDeferred(USB_HC *Hc)
 {
     /* after the close nothing: no register, no callback, no kick */
@@ -387,27 +500,41 @@ void UsbCtlRetire(USB_HC *Hc, BOOLEAN Proven)
 /* Work context, serialized, no lock held on entry. */
 BOOLEAN UsbCtlStop(USB_HC *Hc, BOOLEAN Gone)
 {
+    return Stop(Hc, Gone, FALSE, FALSE);
+}
+
+/* Serialized work, no lock held. A skipped window owes a mask retry. */
+static BOOLEAN Stop(USB_HC *Hc, BOOLEAN Gone, BOOLEAN Power, BOOLEAN SkipWindow)
+{
     OS_IRQL irql;
     BOOLEAN proven;
     BOOLEAN fenced = FALSE;
+    BOOLEAN asleep;
     UCHAR armed;
     UCHAR maskReported;
     int port;
     int i;
 
-    /* 1: admission closed; a controller gone marked removed and kept
-       before anything else (record 0041, section 3.3); a sleeping
-       controller's marks cleared, as the seam's stop clears them */
+    /* Close admission before masking, but keep deferred polling out
+       until the controller has halted or stopped running (record 0110). */
     irql = HsLock(Hc);
+    asleep = (BOOLEAN)(!Power && !Gone && Hc->IrqWindowClosed);
     Hc->Shut = 1;
     USB_COUNT(Hc, RDCU_CTLC_STOPS);
     /* a stop ran in this start: RdcuSvcKeptDone owed at the release (a
        failed start, which no stop follows, makes neither call) */
     Hc->KeptStart = 1;
-    for (i = 0; i < USB_MAX_DEVICES; i++) {
-        HsDev(Hc, i)->Sleeping = 0;
+    if (SkipWindow || asleep) {
+        Hc->DmaKept = 1;
+        Hc->Running = 0;
     }
-    Hc->Sleeping = 0;
+    if (asleep) {
+        Hc->SleepStopMaskOwed = 1;
+    }
+    if (SkipWindow) {
+        Hc->HaltMaskDeferred = 1;
+        Hc->Irq.Armed = 1;
+    }
     if (Gone) {
         Hc->Removed = 1;
     }
@@ -418,8 +545,12 @@ BOOLEAN UsbCtlStop(USB_HC *Hc, BOOLEAN Gone)
 
     /* 2: mask before halt, while the host still supplies interrupt
        exclusion. Only the halt proves that DMA has stopped. */
-    if (!Hc->Removed) {
-        (void)UsbIrqQuiesce(Hc);
+    if (!Hc->Removed && !SkipWindow && !asleep) {
+        if (Power) {
+            (void)UsbIrqQuiescePowerStop(Hc);
+        } else {
+            (void)UsbIrqQuiesce(Hc);
+        }
     }
     /* The core keeps memory when it cannot prove the halt. The host
        fences a removed controller (record 0018), so the client pages
@@ -428,6 +559,10 @@ BOOLEAN UsbCtlStop(USB_HC *Hc, BOOLEAN Gone)
         Hc->Ops->Stop(Hc);
     }
     irql = HsLock(Hc);
+    for (i = 0; i < USB_MAX_DEVICES; i++) {
+        HsDev(Hc, i)->Sleeping = 0;
+    }
+    Hc->Sleeping = 0;
     proven = (BOOLEAN)(Hc->DmaKept == 0);
     armed = Hc->Irq.Armed;
     maskReported = Hc->Irq.MaskReported;
@@ -435,7 +570,7 @@ BOOLEAN UsbCtlStop(USB_HC *Hc, BOOLEAN Gone)
     Hc->Irq.Armed = armed;
     Hc->Irq.MaskReported = maskReported;
     HsUnlock(Hc, irql);
-    if (!proven && Hc->Removed) {
+    if (!proven && Hc->Removed && !SkipWindow) {
         fenced = (BOOLEAN)HsBusMasterOff(Hc);
     }
     (void)RdcuSvcCtlStep(Hc->Host, RDCU_STEP_HALTED);

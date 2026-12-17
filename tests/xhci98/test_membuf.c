@@ -46,7 +46,7 @@ static int spans(unsigned long offset, unsigned long size,
 static void test_declared_size(void)
 {
     CHECK_EQ(XHCI_MAX_SLOTS, 32, "declared slot cap");
-    CHECK_EQ(XHCI_MAX_SCRATCHPAD, 64, "declared scratchpad cap");
+    CHECK_EQ(XHCI_MAX_SCRATCHPAD, 1023, "10-bit scratchpad count");
     CHECK_EQ(XHCI_MAX_POOL_RINGS, 32, "declared pooled-ring cap");
     CHECK_EQ(XHCI_POOL_DEVICE_RINGS, 16, "declared per-device ring cap");
     CHECK_EQ(XHCI_MAX_DEVICE_ENDPOINTS, 4, "miniport-era endpoint records");
@@ -91,8 +91,8 @@ static void test_declared_size(void)
     CHECK_EQ(XHCI_REGION_POOL_RINGS, 0x1C000UL, "pooled ring region");
     CHECK_EQ(XHCI_REGION_SCRATCHPAD_PAGES, 0x24000UL, "scratchpad page region");
 
-    CHECK_EQ(XHCI_HC_RESOURCES_SIZE, 0x64000UL, "MiniPortResourcesSize");
-    CHECK_EQ(XHCI_HC_RESOURCES_SIZE, 409600UL, "MiniPortResourcesSize decimal");
+    CHECK_EQ(XHCI_HC_RESOURCES_SIZE, 0x425000UL, "maximum controller block");
+    CHECK_EQ(XHCI_HC_RESOURCES_SIZE, 4345856UL, "maximum controller block decimal");
 
     /* Every region boundary is an xHC page boundary. */
     CHECK(XHCI_REGION_DEVICE_CONTEXTS % XHCI_PAGE_SIZE == 0, "dc page aligned");
@@ -125,9 +125,9 @@ static void test_allocation_cost(void)
     CHECK_EQ(XHCI_USBPORT_CB_HEADER_BYTES, 48,
              "usbport header size, as measured on x86 and assumed on amd64");
 
-    CHECK_EQ(XhciCommonBufferAllocationBytes(XHCI_HC_RESOURCES_SIZE),
+    CHECK_EQ(XhciCommonBufferAllocationBytes(0x64000UL),
              413696UL, "bytes usbport asks the DMA adapter for");
-    CHECK_EQ(XhciCommonBufferAllocationBytes(XHCI_HC_RESOURCES_SIZE) /
+    CHECK_EQ(XhciCommonBufferAllocationBytes(0x64000UL) /
              XHCI_PAGE_SIZE, 101UL, "pages usbport asks for");
 
     /* usbport's own second allocation is 0xFD0 - exactly one page once its
@@ -206,7 +206,7 @@ static void test_fleet_controller(void)
     CHECK_EQ(off, 0x24000UL, "scratchpad page 0 offset");
     CHECK_EQ(XhciScratchpadPageOffset(&l, 33, &off), XHCI_LAYOUT_OK, "sp 33");
     CHECK_EQ(off, 0x24000UL + 33UL * 4096UL, "scratchpad page 33 offset");
-    CHECK(off + 4096UL <= XHCI_HC_RESOURCES_SIZE, "last fleet page fits");
+    CHECK(off + 4096UL <= l.TotalBytes, "last fleet page fits");
 }
 
 /* ------------------------------------------------------------------ */
@@ -222,7 +222,8 @@ static void test_fleet_controller(void)
  *   Event Ring segment    64 B align, must not cross 64 KB
  *   ERST                  64 B align, no boundary rule
  *   Transfer Ring segment 16 B align, must not cross 64 KB
- *   Scratchpad array      64 B align, must not cross PAGESIZE
+ *   Scratchpad array      64 B align, within one page if it fits
+ *                         (larger arrays necessarily span pages)
  *   Scratchpad pages      PAGESIZE align
  */
 /*
@@ -241,10 +242,10 @@ static void test_fleet_controller(void)
  * the same on every shape `test_layouts` builds, which is why this is a
  * separate function called from the same three places.
  */
+/* Context: host test thread, no locks. */
 static void check_layout_singletons(const XHCI_HC_LAYOUT *l, const char *tag)
 {
     check_eq_impl(l->DcbaaOffset, 0x00000UL, tag, __FILE__, __LINE__);
-    check_eq_impl(l->ScratchpadArrayOffset, 0x00800UL, tag, __FILE__, __LINE__);
     check_eq_impl(l->CommandRingOffset, 0x01000UL, tag, __FILE__, __LINE__);
     check_eq_impl(l->ErstOffset, 0x01400UL, tag, __FILE__, __LINE__);
     check_eq_impl(l->EventRingOffset, 0x02000UL, tag, __FILE__, __LINE__);
@@ -259,6 +260,7 @@ static void check_layout_singletons(const XHCI_HC_LAYOUT *l, const char *tag)
     check_eq_impl(l->ErstEntries, 1UL, tag, __FILE__, __LINE__);
 }
 
+/* Context: host test thread, no locks. */
 static void check_layout_rules(const XHCI_HC_LAYOUT *l, const char *tag)
 {
     ULONG i;
@@ -271,8 +273,20 @@ static void check_layout_rules(const XHCI_HC_LAYOUT *l, const char *tag)
     CHECK(l->DcbaaBytes <= 2048, tag);
 
     CHECK(l->ScratchpadArrayOffset % 64 == 0, tag);
-    CHECK(!spans(l->ScratchpadArrayOffset, l->ScratchpadArrayBytes,
-                 XHCI_PAGE_SIZE), tag);
+    if (l->ScratchpadArrayBytes <= 2048UL) {
+        CHECK(l->DcbaaOffset + l->DcbaaBytes <= l->ScratchpadArrayOffset, tag);
+        CHECK(l->ScratchpadArrayOffset + l->ScratchpadArrayBytes <=
+              l->CommandRingOffset, tag);
+    } else {
+        CHECK(l->ScratchpadArrayOffset % 4096UL == 0, tag);
+        CHECK(l->ScratchpadArrayOffset >= 0x24000UL, tag);
+    }
+    if (l->ScratchpadArrayBytes <= 4096UL) {
+        CHECK(!spans(l->ScratchpadArrayOffset, l->ScratchpadArrayBytes,
+                     4096UL), tag);
+    }
+    CHECK(l->ScratchpadArrayOffset + l->ScratchpadArrayBytes <=
+          l->ScratchpadPageOffset, tag);
 
     CHECK(l->CommandRingOffset % 64 == 0, tag);
     CHECK(!spans(l->CommandRingOffset, l->CommandRingTrbs * 16, 65536UL), tag);
@@ -292,9 +306,6 @@ static void check_layout_rules(const XHCI_HC_LAYOUT *l, const char *tag)
                  XHCI_PAGE_SIZE), tag);
     CHECK(l->InputContextOffset + XHCI_INPUT_CONTEXT_RESERVED <=
           l->DeviceContextOffset, tag);
-
-    /* DCBAA and the scratchpad array share a page; likewise. */
-    CHECK(l->ScratchpadArrayOffset >= l->DcbaaOffset + l->DcbaaBytes, tag);
 
     for (i = 1; i <= l->MaxSlotsEn; i++) {
         CHECK(XhciDeviceContextOffset(l, i, &off) == XHCI_LAYOUT_OK, tag);
@@ -326,22 +337,25 @@ static void check_layout_rules(const XHCI_HC_LAYOUT *l, const char *tag)
 
     for (i = 0; i < l->ScratchpadCount; i++) {
         CHECK(XhciScratchpadPageOffset(l, i, &off) == XHCI_LAYOUT_OK, tag);
-        CHECK(off % XHCI_PAGE_SIZE == 0, tag);
-        CHECK(off + XHCI_PAGE_SIZE <= l->TotalBytes, tag);
+        CHECK(off % 4096UL == 0, tag);
+        CHECK(off == l->ScratchpadPageOffset + i * 4096UL, tag);
+        CHECK(off + 4096UL <= l->TotalBytes, tag);
     }
+    CHECK(XhciScratchpadPageOffset(l, l->ScratchpadCount, &off) ==
+          XHCI_LAYOUT_BAD_INDEX, tag);
 }
 
 static void test_boundary_rules(void)
 {
     XHCI_HC_LAYOUT l;
 
-    /* Worst case: 64-byte contexts, every declared slot, every declared page. */
+    /* The old maximum grant held 64-byte contexts and 64 scratchpads. */
     CHECK_EQ(XhciComputeLayout(64, 255, 64, 0x00000001UL, &l), XHCI_LAYOUT_OK,
              "worst-case controller accepted");
     CHECK_EQ(l.MaxSlotsEn, 32, "255 hardware slots clamped");
     CHECK_EQ(l.DeviceContextBytes, 2048, "device context at CSZ=1 is 2048 B");
     CHECK_EQ(l.InputContextBytes, 2112, "input context at CSZ=1 is 2112 B");
-    CHECK_EQ(l.TotalBytes, 100UL * XHCI_PAGE_SIZE, "100 pages at the supported maximum");
+    CHECK_EQ(l.TotalBytes, 100UL * XHCI_PAGE_SIZE, "100 pages with 64 scratchpads");
     check_layout_rules(&l, "worst-case layout obeys Table 6-1");
 
     /* Smallest useful controller. */
@@ -358,8 +372,60 @@ static void test_boundary_rules(void)
     check_layout_rules(&l, "QEMU-shaped layout obeys Table 6-1");
 }
 
+/* Context: host test thread, no locks. */
+static void test_scratchpad_layouts(void)
+{
+    /* 36 fixed pages, plus 0, 1 or 2 array pages and the requested buffers. */
+    static const struct {
+        ULONG Count;
+        ULONG ArrayOffset;
+        ULONG PageOffset;
+        ULONG Bytes;
+        const char *Tag;
+    } cases[] = {
+        {65,   0x00800UL, 0x24000UL, 0x065000UL, "65 scratchpads"},
+        {256,  0x00800UL, 0x24000UL, 0x124000UL, "256 scratchpads"},
+        {257,  0x24000UL, 0x25000UL, 0x126000UL, "257 scratchpads"},
+        {512,  0x24000UL, 0x25000UL, 0x225000UL, "512 scratchpads"},
+        {513,  0x24000UL, 0x26000UL, 0x227000UL, "513 scratchpads"},
+        {1023, 0x24000UL, 0x26000UL, 0x425000UL, "1023 scratchpads"}
+    };
+    XHCI_HC_LAYOUT l;
+    ULONG i;
+    ULONG total;
+    ULONG status;
+
+    for (i = 0, total = 0x24000UL; i <= 64; i++, total += 0x1000UL) {
+        status = XhciComputeLayout(64, 255, i, 1, &l);
+        CHECK_EQ(status, XHCI_LAYOUT_OK, "legacy scratchpad count accepted");
+        if (status != XHCI_LAYOUT_OK) {
+            continue;
+        }
+        CHECK_EQ(l.ScratchpadCount, i, "legacy scratchpad count");
+        CHECK_EQ(l.ScratchpadArrayBytes, i * 8UL, "legacy array bytes");
+        CHECK_EQ(l.ScratchpadArrayOffset, 0x00800UL, "legacy array offset");
+        CHECK_EQ(l.ScratchpadPageOffset, 0x24000UL, "legacy page offset");
+        CHECK_EQ(l.TotalBytes, total, "legacy grant size");
+        check_layout_rules(&l, "legacy layout");
+    }
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        status = XhciComputeLayout(64, 255, cases[i].Count, 1, &l);
+        CHECK_EQ(status, XHCI_LAYOUT_OK, cases[i].Tag);
+        if (status != XHCI_LAYOUT_OK) {
+            continue;
+        }
+        CHECK_EQ(l.ScratchpadCount, cases[i].Count, cases[i].Tag);
+        CHECK_EQ(l.ScratchpadArrayBytes, cases[i].Count * 8UL, cases[i].Tag);
+        CHECK_EQ(l.ScratchpadArrayOffset, cases[i].ArrayOffset, cases[i].Tag);
+        CHECK_EQ(l.ScratchpadPageOffset, cases[i].PageOffset, cases[i].Tag);
+        CHECK_EQ(l.TotalBytes, cases[i].Bytes, cases[i].Tag);
+        check_layout_rules(&l, cases[i].Tag);
+    }
+}
+
 /* ------------------------------------------------------------------ */
-/* 5. Refusal paths                                                    */
+/* 6. Refusal paths                                                    */
 /* ------------------------------------------------------------------ */
 
 static void test_refusals(void)
@@ -381,16 +447,8 @@ static void test_refusals(void)
     CHECK_EQ(XhciComputeLayout(32, 0, 0, 0x00000001UL, &l),
              XHCI_LAYOUT_NO_SLOTS, "controller with no slots refused");
 
-    /* One past the declared cap is the whole point of the cap. */
-    CHECK_EQ(XhciComputeLayout(32, 64, XHCI_MAX_SCRATCHPAD + 1,
-                              0x00000001UL, &l),
-             XHCI_LAYOUT_TOO_MANY_SCRATCHPAD, "65 scratchpad buffers refused");
-    CHECK_EQ(XhciComputeLayout(32, 64, XHCI_MAX_SCRATCHPAD,
-                              0x00000001UL, &l),
-             XHCI_LAYOUT_OK, "64 scratchpad buffers accepted");
-    CHECK_EQ(XhciComputeLayout(32, 64, 1023, 0x00000001UL, &l),
-             XHCI_LAYOUT_TOO_MANY_SCRATCHPAD,
-             "spec-maximum 1023 scratchpad buffers refused");
+    CHECK_EQ(XhciComputeLayout(32, 64, 1024, 0x00000001UL, &l),
+             XHCI_LAYOUT_TOO_MANY_SCRATCHPAD, "1024 scratchpad buffers refused");
 
     /* Slots clamp, they do not refuse - MaxSlotsEn is ours to choose. */
     CHECK_EQ(XhciComputeLayout(32, 255, 0, 0x00000001UL, &l), XHCI_LAYOUT_OK,
@@ -825,9 +883,7 @@ static void test_resource_base(void)
     /* No 64-bit DMA: the whole block must sit below 4 GB. */
     CHECK_EQ(XhciCheckResourceBase(0x81000000UL, 0xFFFF0000UL),
              XHCI_LAYOUT_OVERFLOW, "block running past 4 GB refused");
-    /* 0x100000000 - 0x64000. Transcribed by hand rather than computed from
-     * XHCI_HC_RESOURCES_SIZE, so that a change to the declared size has to be
-     * re-derived here instead of silently agreeing with itself. */
+    /* The historical fixed-buffer check still covers the 0x64000 grant. */
     CHECK_EQ(XhciCheckResourceBase(0x81000000UL, 0xFFF9C000UL),
              XHCI_LAYOUT_OK, "block ending at 4 GB boundary accepted");
     CHECK_EQ(XhciCheckResourceBase(0x81000000UL, 0xFFF9D000UL),
@@ -1045,6 +1101,7 @@ int main(void)
     test_allocation_cost();
     test_fleet_controller();
     test_boundary_rules();
+    test_scratchpad_layouts();
     test_refusals();
     test_index_bounds();
     test_pool_first_ring_guarantee();

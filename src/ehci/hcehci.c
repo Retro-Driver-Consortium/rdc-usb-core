@@ -4207,6 +4207,8 @@ static void EhciSleepMarks(USB_HC *Hc, UCHAR Mark)
         }
     }
     if (Mark == USB_SLEEP_KEPT) {
+        /* The next running sample must exclude the sleep interval. */
+        Hc->IsoAxis.Running = 0;
         EHCP(Hc)->IrqResumed = FALSE;
     }
     Hc->Sleeping = Mark;

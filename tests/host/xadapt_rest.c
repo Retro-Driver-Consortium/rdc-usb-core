@@ -72,6 +72,9 @@ unsigned long XaUndecodedNotes;
 unsigned long XaStrandedValue;
 unsigned long XaCommonPaNotes;
 unsigned long XaCommonPaValue;
+const char *XaBmeNote;
+unsigned long XaBmeValue;
+unsigned long XaBmeNotes;
 
 static int XaSame(const char *a, const char *b)
 {
@@ -82,6 +85,7 @@ static int XaSame(const char *a, const char *b)
     return *a == *b;
 }
 
+/* Context: work or deferred, no controller lock held. */
 unsigned long XhciLogNote(void *ext, const char *label, unsigned long value)
 {
     (void)ext;
@@ -91,6 +95,13 @@ unsigned long XhciLogNote(void *ext, const char *label, unsigned long value)
     if (label != 0 && XaSame(label, "cfg.stranded")) {
         XaStrandedNotes++;
         XaStrandedValue = value;
+    }
+    if (label != 0 && (XaSame(label, "bme.clear.granted") ||
+                       XaSame(label, "bme.set.granted") ||
+                       XaSame(label, "bme.resume.granted"))) {
+        XaBmeNote = label;
+        XaBmeValue = value;
+        XaBmeNotes++;
     }
     return 0;
 }

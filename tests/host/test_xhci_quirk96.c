@@ -298,6 +298,14 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
     return (v & mask) == want;
 }
 
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                           ULONG want, ULONG timeoutMs, ULONG *lastValue,
+                           ULONG *waitedUs)
+{
+    *waitedUs = 0;
+    return XhciWaitForBits(ext, barOffset, mask, want, timeoutMs, lastValue);
+}
+
 VOID XhciDelayMs(PXHCI_EXTENSION ext, ULONG milliseconds)
 {
     (void)ext;
@@ -505,7 +513,7 @@ static ULONG runReset(ULONG vendorDevice, ULONG usbsts, ULONG belowPassive)
     noteCount = 0;
     noteNameHits = 0;
     noteLastValue = 0;
-    return xhciReset(&gExt);
+    return xhciReset(&gExt, NULL);
 }
 
 static void test_renesas_line(void)

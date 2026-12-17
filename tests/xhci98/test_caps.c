@@ -32,9 +32,10 @@
 /* A synthetic BAR0 window                                             */
 /* ------------------------------------------------------------------ */
 
-#define BAR_DWORDS 512                      /* 2 KB of register space */
+#define BAR_DWORDS 1024                     /* 4 KB of register space */
 
 static ULONG bar[BAR_DWORDS];
+static ULONG barReads[BAR_DWORDS];
 static ULONG barLimit;                      /* what the parser was told  */
 static int barOutOfWindow;                  /* reads past that limit     */
 static int barMisaligned;
@@ -54,6 +55,7 @@ static ULONG bar_read(PVOID context, ULONG byteOffset)
     if (index >= BAR_DWORDS) {
         return 0xFFFFFFFFUL;
     }
+    barReads[index]++;
     return bar[index];
 }
 
@@ -63,6 +65,7 @@ static void bar_reset(ULONG mappedBytes)
 
     for (i = 0; i < BAR_DWORDS; i++) {
         bar[i] = 0;
+        barReads[i] = 0;
     }
     barLimit = mappedBytes;
     barOutOfWindow = 0;
@@ -168,7 +171,7 @@ static void test_intel_shape(void)
 {
     static const ULONG psi2[3] = { PSI_FS, PSI_LS, PSI_HS };
     static const ULONG psi3[1] = { PSI_SS };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG i;
     ULONG value;
 
@@ -233,7 +236,7 @@ static void test_intel_shape(void)
  */
 static void test_qemu_shape(void)
 {
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG i;
 
     bar_reset(0x800);
@@ -263,7 +266,7 @@ static void test_qemu_shape(void)
 /* A USB 2.0-only controller: nothing to pair, everything managed. */
 static void test_usb2_only_shape(void)
 {
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG i;
 
     bar_reset(0x800);
@@ -286,7 +289,7 @@ static void test_usb2_only_shape(void)
  */
 static void test_orphan_usb3(void)
 {
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG i;
 
     bar_reset(0x800);
@@ -314,7 +317,7 @@ static void test_orphan_usb3(void)
  */
 static void test_no_managed_ports(void)
 {
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG i;
 
     bar_reset(0x800);
@@ -336,7 +339,7 @@ static void test_no_managed_ports(void)
 
 static void test_chain_shapes(void)
 {
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG offset;
 
     /* No capability list at all. */
@@ -395,7 +398,7 @@ static void test_chain_shapes(void)
     CHECK_EQ(XhciFindExtendedCap(bar_read, NULL, 0x100, 0x800,
                                  XHCI_XECP_ID_LEGACY, XHCI_USBLEGSUP_BYTES,
                                  &offset),
-             XHCI_CAPS_OK, "USBLEGSUP found");
+             XHCI_CAPS_OK, "NEXT at two DWORDs leaves room for USBLEGSUP");
     CHECK_EQ(offset, 0x400UL, "at its byte offset");
     CHECK_EQ(bar[offset / 4] & XHCI_USBLEGSUP_BIOS_OWNED,
              XHCI_USBLEGSUP_BIOS_OWNED, "BIOS-owned semaphore is bit 16");
@@ -410,6 +413,20 @@ static void test_chain_shapes(void)
                                  XHCI_XECP_ID_LEGACY, 3UL, &offset),
              XHCI_CAPS_BAD_PARAM,
              "a span smaller than the header is a caller mistake");
+
+    bar_reset(0x800);
+    put_legacy(0x100, 1);
+    put_debug(0x101, 0);
+    offset = 0xDEADBEEFUL;
+    CHECK_EQ(XhciFindExtendedCap(bar_read, NULL, 0x100, 0x800,
+                                 XHCI_XECP_ID_LEGACY, XHCI_USBLEGSUP_BYTES,
+                                 &offset),
+             XHCI_CAPS_OUT_OF_RANGE, "NEXT at one DWORD leaves no control word");
+    CHECK_EQ(offset, 0xDEADBEEFUL, "overlap does not publish an offset");
+    CHECK_EQ(XhciFindExtendedCap(bar_read, NULL, 0x100, 0x800,
+                                 XHCI_XECP_ID_LEGACY, 4UL, &offset),
+             XHCI_CAPS_OK, "the four-byte header still fits before NEXT");
+    CHECK_EQ(offset, 0x400UL, "header found at its byte offset");
 
     /*
      * The span check, and why the finder has one at all. A capability *header*
@@ -458,31 +475,13 @@ static void test_chain_shapes(void)
 
 static void test_protocol_refusals(void)
 {
-    static const ULONG psi[3] = { PSI_FS, PSI_LS, PSI_HS };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
+    ULONG i;
 
-    /* Ports are 1-based: an offset of 0 names no port. */
-    bar_reset(0x800);
-    put_protocol(0x100, 0, 2, 0, 0, 4, 9, NULL, 0);
-    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 4, &map),
-             XHCI_CAPS_BAD_PORT_RANGE, "port offset 0 refused");
-
-    /* A group running past HCSPARAMS1.MaxPorts. */
-    bar_reset(0x800);
-    put_protocol(0x100, 0, 2, 0, 3, 4, 9, NULL, 0);
-    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 4, &map),
-             XHCI_CAPS_BAD_PORT_RANGE, "group past MaxPorts refused");
     bar_reset(0x800);
     put_protocol(0x100, 0, 2, 0, 1, 4, 9, NULL, 0);
     CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 4, &map),
              XHCI_CAPS_OK, "a group ending exactly at MaxPorts is fine");
-
-    /* Two groups claiming the same port. */
-    bar_reset(0x800);
-    put_protocol(0x100, 4, 2, 0, 1, 4, 9, NULL, 0);
-    put_protocol(0x104, 0, 3, 0, 4, 2, 10, NULL, 0);
-    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 5, &map),
-             XHCI_CAPS_OVERLAPPING_PORT, "overlapping port ranges refused");
 
     /* A zero-length group claims nothing and is skipped. */
     bar_reset(0x800);
@@ -491,6 +490,7 @@ static void test_protocol_refusals(void)
     CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
              XHCI_CAPS_OK, "zero-port group skipped");
     CHECK_EQ(map.ProtocolCount, 1, "and did not consume a protocol slot");
+    CHECK_EQ(map.TrimmedProtocolCount, 1, "empty group counted as trimmed");
 
     /* A capability whose name string is not "USB " is not one of ours. */
     bar_reset(0x800);
@@ -511,7 +511,7 @@ static void test_protocol_refusals(void)
     CHECK_EQ(map.ProtocolCount, 0, "no group recorded");
     CHECK_EQ(map.ManagedPortCount, 0, "and nothing managed");
 
-    /* More protocol groups than the fixed array holds. */
+    /* The fifth group still fits. */
     bar_reset(0x800);
     put_protocol(0x100, 4, 2, 0, 1, 1, 9, NULL, 0);
     put_protocol(0x104, 4, 2, 0, 2, 1, 9, NULL, 0);
@@ -519,14 +519,20 @@ static void test_protocol_refusals(void)
     put_protocol(0x10C, 4, 2, 0, 4, 1, 9, NULL, 0);
     put_protocol(0x110, 0, 2, 0, 5, 1, 9, NULL, 0);
     CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 5, &map),
-             XHCI_CAPS_TOO_MANY_PROTOCOLS, "a fifth protocol group is refused");
+             XHCI_CAPS_OK, "a fifth protocol group is accepted");
 
-    /* A PSI count promising DWORDs the mapping does not contain. */
-    bar_reset(0x410);
-    put_protocol(0x100, 0, 2, 0, 1, 2, 9, psi, 3);
-    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x410, 2, &map),
-             XHCI_CAPS_OUT_OF_RANGE, "PSI entries past the mapping refused");
-    CHECK_EQ(barOutOfWindow, 0, "and none of them was read");
+    bar_reset(0x800);
+    for (i = 0; i < 16; i++) {
+        put_protocol(0x100 + 4 * i, 4, 2, 0, i + 1, 1, 9, NULL, 0);
+    }
+    put_protocol(0x13C, 0, 2, 0, 16, 1, 9, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 16, &map),
+             XHCI_CAPS_OK, "sixteen protocol groups are accepted");
+    CHECK_EQ(map.Protocol[15], 15, "port 16 keeps the last protocol index");
+    bar[0x13C] |= 4UL << 8;
+    put_protocol(0x140, 0, 2, 0, 17, 1, 9, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 17, &map),
+             XHCI_CAPS_OK, "L1: a seventeenth group is skipped");
 
     /* A protocol header the mapping cannot even hold. */
     bar_reset(0x408);
@@ -546,6 +552,509 @@ static void test_protocol_refusals(void)
              XHCI_CAPS_BAD_PARAM, "more ports than eight bits can name");
 }
 
+static void test_protocol_trimming(void)
+{
+    static const struct {
+        const char *name;
+        UCHAR ranges[3][4];
+        UCHAR retained[3][2];
+        UCHAR portCount;
+        UCHAR groups;
+        UCHAR firstClaimPort;
+        ULONG mappedBytes;
+        UCHAR pairsAfterTrimming;
+    } cases[] = {
+        { "offset zero", {{2,0,0,4}}, {{1,3}}, 4, 1, 0, 0x800, 0 },
+        { "past MaxPorts", {{2,0,3,4}}, {{3,2}}, 4, 1, 0, 0x800, 0 },
+        { "wholly outside", {{2,0,1,2}, {3,0,5,2}},
+          {{1,2}}, 4, 1, 0, 0x800, 0 },
+        { "I: duplicate", {{2,0,1,4}, {3,0,5,4}, {3,0,5,4}},
+          {{1,4}, {5,4}}, 8, 2, 0, 0x800, 1 },
+        { "I2: partial overlap", {{2,0,1,4}, {3,0,5,4}, {3,1,8,3}},
+          {{1,4}, {5,4}, {9,2}}, 10, 3, 0, 0x800, 0 },
+        { "middle overlap with a later claim on the tail",
+          {{2,0,3,1}, {3,0,1,5}, {3,0,4,2}},
+          {{3,1}, {1,2}, {4,2}}, 5, 3, 3, 0x800, 0 },
+        { "truncated PSI and clipped range count once", {{2,0,1,3}}, {{1,2}}, 2, 1, 0, 0x415, 0 }
+    };
+    static const ULONG psi[] = { PSI_FS, PSI_LS, PSI_HS };
+    static XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP again;
+    UCHAR usbwin[10];
+    ULONG c;
+    ULONG g;
+    ULONG port;
+
+    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        bar_reset(cases[c].mappedBytes);
+        for (port = 0; port < sizeof(usbwin); port++) {
+            usbwin[port] = 0;
+        }
+        for (g = 0; g < 3 && cases[c].ranges[g][0] != 0; g++) {
+            const UCHAR *range;
+            ULONG next;
+
+            range = cases[c].ranges[g];
+            next = g + 1 < 3 && cases[c].ranges[g + 1][0] != 0 ? 4 : 0;
+            put_protocol(0x100 + 4 * g, next, range[0], range[1],
+                         range[2], range[3], 9, psi,
+                         cases[c].mappedBytes == 0x415 ? 3 : 0);
+            /* XhciHandoff clips to its port array and overwrites each tag. */
+            for (port = range[2]; port < range[2] + (ULONG)range[3] &&
+                 port <= cases[c].portCount; port++) {
+                if (port >= 1) {
+                    usbwin[port - 1] = range[0];
+                }
+            }
+        }
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100,
+                                      cases[c].mappedBytes, cases[c].portCount, &map),
+                 XHCI_CAPS_OK, cases[c].name);
+        CHECK_EQ(map.ProtocolCount, cases[c].groups, cases[c].name);
+        CHECK_EQ(map.TrimmedProtocolCount, 1, cases[c].name);
+        for (g = 0; g < cases[c].groups; g++) {
+            CHECK_EQ(map.Protocols[g].PortOffset, cases[c].retained[g][0], cases[c].name);
+            CHECK_EQ(map.Protocols[g].PortCount, cases[c].retained[g][1], cases[c].name);
+        }
+        for (port = 0; port < cases[c].portCount; port++) {
+            ULONG major;
+
+            major = map.Protocol[port] == XHCI_PORT_NO_PROTOCOL ? 0 :
+                    map.Protocols[map.Protocol[port]].Major;
+            if (port + 1 == cases[c].firstClaimPort) {
+                CHECK_EQ(usbwin[port], 3, "middle overlap: USBWIN last claim is USB 3");
+                CHECK_EQ(major, 2, "middle overlap: first claim stays USB 2");
+            } else {
+                CHECK_EQ(major, usbwin[port], cases[c].name);
+            }
+            CHECK_EQ(XhciPortClass(&map, port + 1) != XHCI_PORT_CLASS_NONE,
+                     usbwin[port] != 0, cases[c].name);
+            if (!cases[c].pairsAfterTrimming) {
+                CHECK_EQ(map.Companion[port], 0, cases[c].name);
+            }
+        }
+        if (cases[c].mappedBytes == 0x415) {
+            CHECK_EQ(map.Protocols[0].PsiCount, 1, "retain one complete PSI DWORD");
+            CHECK_EQ(map.Protocols[0].Psi[0], PSI_FS, "retain the first PSI value");
+            CHECK_EQ(map.Protocols[0].Psi[1], 0, "never read a partial PSI DWORD");
+        }
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100,
+                                      cases[c].mappedBytes, cases[c].portCount, &again),
+                 XHCI_CAPS_OK, cases[c].name);
+        CHECK_EQ(XhciPortMapEqual(&map, &again), 1, cases[c].name);
+        CHECK_EQ(barOutOfWindow, 0, cases[c].name);
+    }
+}
+
+/* The Matisse controller's actual capability list has yet to be read. */
+static void test_split_protocols(void)
+{
+    static const ULONG usb2Psi[] = { PSI_FS, PSI_LS, PSI_HS };
+    static const ULONG usb3Psi[] = { PSI_SS };
+    static const ULONG usb2Ports[] = { 3, 1, 4, 2 };
+    static const ULONG usb3Ports[] = { 7, 5, 8, 6 };
+    static XHCI_PORT_MAP whole;
+    static XHCI_PORT_MAP split;
+    static XHCI_PORT_MAP again;
+    ULONG status;
+    ULONG dw;
+    ULONG i;
+    ULONG splitUsb2;
+
+    bar_reset(0x800);
+    put_protocol(0x100, 7, 2, 0, 1, 4, 0, usb2Psi, 3);
+    put_protocol(0x107, 0, 3, 1, 5, 4, 0, usb3Psi, 1);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 8, &whole),
+             XHCI_CAPS_OK, "one group per revision parses");
+    for (i = 0; i < 4; i++) {
+        CHECK_EQ(whole.Companion[i], i + 5, "ports 1-4 pair with 5-8");
+        CHECK_EQ(whole.Companion[i + 4], i + 1, "ports 5-8 pair back");
+    }
+
+    for (splitUsb2 = 0; splitUsb2 <= 1; splitUsb2++) {
+        bar_reset(0x800);
+        dw = 0x100;
+        if (splitUsb2) {
+            for (i = 0; i < 4; i++, dw += 7) {
+                put_protocol(dw, 7, 2, 0, usb2Ports[i], 1, 0, usb2Psi, 3);
+            }
+        } else {
+            put_protocol(dw, 7, 2, 0, 1, 4, 0, usb2Psi, 3);
+            dw += 7;
+        }
+        for (i = 0; i < 4; i++, dw += 5) {
+            put_protocol(dw, i == 3 ? 0 : 5, 3, 1, usb3Ports[i], 1, 0,
+                         usb3Psi, 1);
+        }
+
+        status = XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 8, &split);
+        CHECK_EQ(status, XHCI_CAPS_OK,
+                 splitUsb2 ? "eight one-port groups parse" :
+                             "five-group AMD-like map parses");
+        if (status != XHCI_CAPS_OK) {
+            continue;
+        }
+        CHECK_EQ(split.ProtocolCount, splitUsb2 ? 8 : 5, "all groups kept");
+        CHECK_EQ(split.ManagedPortCount, 8, "all eight ports managed");
+        for (i = 0; i < 8; i++) {
+            CHECK_EQ(split.Class[i], whole.Class[i], "same class as unsplit");
+            CHECK_EQ(split.Companion[i], whole.Companion[i],
+                     "same companion as unsplit");
+        }
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 8, &again),
+                 XHCI_CAPS_OK, "split layout parses again");
+        CHECK_EQ(XhciPortMapEqual(&split, &again), 1, "split map equals its replay");
+        CHECK_EQ(XhciPortMapEqual(&split, &whole), 0, "capability records differ");
+    }
+}
+
+
+/* Each range is major, minor, first port and count, in capability order. */
+static void test_pairing_cases(void)
+{
+    static const struct {
+        const char *name;
+        UCHAR ranges[8][4];
+        UCHAR portCount;
+        UCHAR companions[15];
+    } cases[] = {
+        { "M1: oversized span, different minors",
+          {{2,0,1,4}, {3,0,5,4}, {3,1,9,2}}, 10,
+          {5,6,7,8,1,2,3,4,0,0} },
+        { "B: oversized span, same minor",
+          {{2,0,1,4}, {3,0,5,4}, {3,0,9,2}}, 10,
+          {5,6,7,8,1,2,3,4,0,0} },
+        { "C: interleaved ranges",
+          {{2,0,1,2}, {3,0,3,2}, {2,0,5,2}, {3,0,7,2}}, 8,
+          {3,4,1,2,7,8,5,6} },
+        { "D: tail of the merged USB 2 span",
+          {{2,0,1,4}, {2,0,5,4}, {3,0,9,4}}, 12,
+          {0,0,0,0,9,10,11,12,5,6,7,8} },
+        { "E: one capability uses two USB 2 spans",
+          {{2,0,1,2}, {3,0,3,4}, {2,0,7,2}}, 8,
+          {3,4,1,2,7,8,5,6} },
+        { "H: use the rest of the USB 2 span after a gap",
+          {{2,0,1,4}, {3,0,5,2}, {3,0,8,2}}, 9,
+          {8,9,5,6,3,4,0,1,2} },
+        { "N: interleaved one-port capabilities",
+          {{2,0,1,1}, {3,0,2,1}, {2,0,3,1}, {3,0,4,1},
+           {2,0,5,1}, {3,0,6,1}, {2,0,7,1}, {3,0,8,1}}, 8,
+          {2,1,4,3,6,5,8,7} },
+        { "partial fit uses the largest free span",
+          {{2,0,1,1}, {3,0,2,4}, {2,0,6,2}}, 7,
+          {4,6,7,1,0,2,3} },
+        { "partial fit breaks a tie in capability order",
+          {{2,0,7,2}, {3,0,3,4}, {2,0,1,2}}, 8,
+          {5,6,7,8,1,2,3,4} },
+        { "fallback tries capabilities in list order",
+          {{2,0,1,4}, {3,1,9,2}, {3,0,5,4}}, 10,
+          {5,6,9,10,1,2,0,0,3,4} },
+        { "W: oversized USB 3 group", {{2,0,1,2}, {3,0,3,6}}, 8,
+          {0,0,0,0,0,0,0,0} },
+        { "W/W2: splitting the USB 2 span preserves pairing",
+          {{2,0,1,1}, {2,1,2,1}, {3,0,3,6}}, 8,
+          {0,0,0,0,0,0,0,0} },
+        { "P4: smallest USB 2 span that fits",
+          {{2,0,1,4}, {2,0,6,2}, {3,0,9,2}, {3,0,12,4}}, 15,
+          {12,13,14,15,0,9,10,0,6,7,0,1,2,3,4} },
+        { "I: duplicate leaves pairing enabled",
+          {{2,0,1,4}, {3,0,5,4}, {3,0,5,4}}, 8,
+          {5,6,7,8,1,2,3,4} },
+        { "R1: wholly overlapped USB 2 group leaves pairing enabled",
+          {{2,0,1,4}, {3,0,5,4}, {2,0,3,4}}, 10,
+          {5,6,7,8,1,2,3,4,0,0} }
+    };
+    static XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP again;
+    ULONG c;
+    ULONG g;
+    ULONG port;
+    UCHAR major[15];
+
+    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        bar_reset(0x800);
+        for (port = 0; port < cases[c].portCount; port++) {
+            major[port] = 0;
+        }
+        for (g = 0; g < 8 && cases[c].ranges[g][0] != 0; g++) {
+            const UCHAR *range;
+            ULONG next;
+
+            range = cases[c].ranges[g];
+            next = g + 1 < 8 && cases[c].ranges[g + 1][0] != 0 ? 4 : 0;
+            put_protocol(0x100 + 4 * g, next, range[0], range[1],
+                         range[2], range[3], 0, NULL, 0);
+            for (port = range[2] - 1; port < range[2] + (ULONG)range[3] - 1;
+                 port++) {
+                if (major[port] == 0) {
+                    major[port] = range[0];
+                }
+            }
+        }
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800,
+                                      cases[c].portCount, &map),
+                 XHCI_CAPS_OK, cases[c].name);
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800,
+                                      cases[c].portCount, &again),
+                 XHCI_CAPS_OK, cases[c].name);
+        CHECK_EQ(XhciPortMapEqual(&map, &again), 1, cases[c].name);
+        for (port = 0; port < cases[c].portCount; port++) {
+            ULONG want;
+            ULONG paired;
+
+            paired = cases[c].companions[port];
+            want = XHCI_PORT_CLASS_NONE;
+            if (major[port] == 2) {
+                want = paired ? XHCI_PORT_CLASS_USB2_COMPANION :
+                                XHCI_PORT_CLASS_USB2_ONLY;
+            } else if (major[port] == 3) {
+                want = paired ? XHCI_PORT_CLASS_USB3_COMPANION :
+                                XHCI_PORT_CLASS_USB3_ORPHAN;
+            }
+            CHECK_EQ(map.Companion[port], paired, cases[c].name);
+            CHECK_EQ(XhciPortClass(&map, port + 1), want, cases[c].name);
+        }
+    }
+}
+
+static void test_split_protocol_attributes(void)
+{
+    static const ULONG usb2Psi[] = { PSI_FS, PSI_LS, PSI_HS };
+    static const ULONG usb3Psi[] = { PSI_SS };
+    static const ULONG usb31Psi[] = { 0x000A0134UL }; /* PSIV 4, 10 Gb/s */
+    static XHCI_PORT_MAP map;
+    ULONG port;
+    ULONG slot;
+
+    bar_reset(0x800);
+    put_protocol(0x100, 7, 2, 0, 1, 4, 1, usb2Psi, 3);
+    put_protocol(0x107, 5, 3, 0, 5, 2, 2, usb3Psi, 1);
+    put_protocol(0x10C, 0, 3, 1, 7, 2, 3, usb31Psi, 1);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 8, &map),
+             XHCI_CAPS_OK, "mixed minor revisions parse");
+    for (port = 1; port <= 8; port++) {
+        ULONG speed;
+        ULONG top;
+        ULONG wantSpeed;
+        ULONG psiv;
+        ULONG wantSlot;
+
+        if (port <= 4) {
+            top = XHCI_PORT_TOP_USB2;
+            wantSpeed = XHCI_SPEED_HIGH;
+            psiv = 3;
+            wantSlot = 1;
+        } else {
+            top = port <= 6 ? XHCI_PORT_TOP_SS : XHCI_PORT_TOP_SSP;
+            wantSpeed = XHCI_SPEED_SUPER;
+            psiv = 4;
+            wantSlot = port <= 6 ? 2 : 3;
+            CHECK_EQ(map.Companion[port - 1], port - 4, "mixed minors pair as one span");
+        }
+        CHECK_EQ(XhciPortTop(&map, port), top, "top speed from the port's PSI");
+        CHECK_EQ(XhciPortSpeedClass(&map, port, psiv, &speed),
+                 XHCI_CAPS_OK, "decode the port's PSI");
+        CHECK_EQ(speed, wantSpeed, "speed class from the port's PSI");
+        CHECK_EQ(XhciPortSlotType(&map, port, &slot), XHCI_CAPS_OK, "port slot type read");
+        CHECK_EQ(slot, wantSlot, "slot type from the port's own capability");
+    }
+}
+
+static void put_one_port_protocols(ULONG count)
+{
+    ULONG i;
+
+    bar_reset(0x800);
+    for (i = 0; i < count; i++) {
+        put_protocol(0x100 + 4 * i, i + 1 == count ? 0 : 4,
+                     2, i, i + 1, 1, 0, NULL, 0);
+    }
+}
+
+static void test_protocol_overflow(void)
+{
+    static XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP again;
+    ULONG count;
+    ULONG port;
+
+    for (count = 17; count <= 20; count += 3) {
+        put_one_port_protocols(count);
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, count, &map),
+                 XHCI_CAPS_OK, "L1: overflow groups are skipped");
+        CHECK_EQ(map.ProtocolCount, 16, "L1: retained group count");
+        CHECK_EQ(map.ManagedPortCount, 16, "L1: retained ports are managed");
+        for (port = 17; port <= count; port++) {
+            CHECK_EQ(XhciPortClass(&map, port), XHCI_PORT_CLASS_NONE,
+                     "L1: overflow port unmanaged");
+            CHECK_EQ(map.Protocol[port - 1], XHCI_PORT_NO_PROTOCOL,
+                     "L1: overflow port has no protocol index");
+        }
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, count, &again),
+                 XHCI_CAPS_OK, "L1: overflow chain parses again");
+        CHECK_EQ(XhciPortMapEqual(&map, &again), 1, "L1: overflow replay equals first parse");
+    }
+
+    put_one_port_protocols(17);
+    put_protocol(0x140, 0, 2, 0, 17, 2, 0, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 17, &map),
+             XHCI_CAPS_OK, "L1: overflow range is clipped");
+    put_protocol(0x140, 0, 3, 0, 16, 1, 0, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 17, &map),
+             XHCI_CAPS_OK, "L1: overflow overlap with a retained group is skipped");
+    put_one_port_protocols(18);
+    put_protocol(0x144, 0, 3, 0, 17, 1, 0, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 18, &map),
+             XHCI_CAPS_OK, "L1: overflow overlap with a skipped group is skipped");
+}
+
+static void test_protocol_detail(void)
+{
+    static const ULONG psi[] = { PSI_FS, PSI_LS };
+    static XHCI_PORT_MAP map;
+    ULONG i;
+    ULONG word;
+
+    bar_reset(0x800);
+    put_protocol(0x100, 6, 2, 0, 2, 1, 31, psi, 2);
+    put_protocol(0x106, 4, 3, 0, 2, 2, 5, NULL, 0);
+    put_protocol(0x10A, 4, 3, 0, 4, 3, 4, NULL, 0);
+    put_protocol(0x10E, 4, 3, 0, 2, 1, 6, NULL, 0);
+    put_protocol(0x112, 0, 3, 0, 9, 1, 7, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 4, &map),
+             XHCI_CAPS_OK, "mixed detail outcomes");
+    word = map.UsbCapabilityDetail[0];
+    CHECK_EQ(word, 0x3F2UL, "detail word bit positions");
+    CHECK_EQ(XHCI_MAP_DETAIL_PSIC(word), 2, "advertised PSIC");
+    CHECK_EQ(XHCI_MAP_DETAIL_SLOT_TYPE(word), 31, "read the five slot type bits");
+    CHECK_EQ(XHCI_MAP_DETAIL_OUTCOME(word), XHCI_MAP_DETAIL_KEPT, "kept");
+    CHECK_EQ(map.UsbCapabilityDetail[1],
+             XHCI_MAP_DETAIL_PACK(0, 5, XHCI_MAP_DETAIL_TRIMMED), "overlap trimmed");
+    CHECK_EQ(map.UsbCapabilityDetail[2],
+             XHCI_MAP_DETAIL_PACK(0, 4, XHCI_MAP_DETAIL_CLAMPED), "range clamped");
+    for (i = 3; i < 5; i++) {
+        CHECK_EQ(map.UsbCapabilityDetail[i],
+                 XHCI_MAP_DETAIL_PACK(0, 0, XHCI_MAP_DETAIL_NO_RANGE),
+                 "no retained ports and slot type unread");
+    }
+
+    bar_reset(0x414);
+    put_protocol(0x100, 0, 2, 0, 1, 1, 8, psi, 2);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x414, 1, &map),
+             XHCI_CAPS_OK, "one advertised PSI word lies outside the window");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(2, 8, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "PSI detail retains advertised count and observed slot");
+    CHECK_EQ(map.UsbCapabilityDetail[1], 0, "unused detail cleared");
+    CHECK_EQ(barOutOfWindow, 0, "no extra PSI read");
+
+    bar_reset(0x800);
+    for (i = 1; i < 256; i++) {
+        put_debug(i, 1);
+    }
+    put_protocol(256, 4, 3, 0, 1, 1, 9, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 1, 0x800, 1, &map),
+             XHCI_CAPS_LOOP, "USB capability requiring step past walk limit");
+    CHECK_EQ(map.UsbCapabilityCount, 1, "the last capability was identified");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(0, 9, XHCI_MAP_DETAIL_REFUSED), "refused chain");
+}
+
+static void test_protocol_evidence(void)
+{
+    static XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP again;
+    ULONG count;
+    ULONG i;
+    ULONG word;
+
+    bar_reset(0x800);
+    put_protocol(0x100, 4, 4, 0x21, 0x25, 0x30, 0, NULL, 0);
+    put_protocol(0x104, 4, 2, 0, 1, 0, 0, NULL, 0);
+    put_protocol(0x108, 4, 2, 0, 1, 2, 0, NULL, 0);
+    bar[0x109] = 0x20425541UL;      /* "AUB " */
+    put_protocol(0x10C, 0, 3, 0x10, 1, 2, 0, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+             XHCI_CAPS_OK, "evidence on an accepted chain");
+    CHECK_EQ(map.UsbCapabilityCount, 3, "evidence includes unknown and empty USB groups");
+    CHECK_EQ(map.SkippedProtocolCount, 0, "unknown and empty groups do not overflow");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(0, 0, XHCI_MAP_DETAIL_SKIPPED), "unknown revision");
+    CHECK_EQ(map.UsbCapabilityDetail[1],
+             XHCI_MAP_DETAIL_PACK(0, 0, XHCI_MAP_DETAIL_SKIPPED), "empty range");
+    word = map.UsbCapabilityEvidence[0];
+    CHECK_EQ(word, 0x04212530UL, "raw evidence byte order");
+    CHECK_EQ(XHCI_MAP_EVIDENCE_MAJOR(word), 4, "raw major");
+    CHECK_EQ(XHCI_MAP_EVIDENCE_MINOR(word), 0x21, "raw minor");
+    CHECK_EQ(XHCI_MAP_EVIDENCE_OFFSET(word), 0x25, "raw port offset");
+    CHECK_EQ(XHCI_MAP_EVIDENCE_COUNT(word), 0x30, "raw port count");
+    CHECK_EQ(map.UsbCapabilityEvidence[1], XHCI_MAP_EVIDENCE_PACK(2, 0, 1, 0),
+             "empty capability retained as evidence");
+    CHECK_EQ(map.UsbCapabilityEvidence[2], XHCI_MAP_EVIDENCE_PACK(3, 0x10, 1, 2),
+             "non-USB name omitted from evidence");
+
+    bar_reset(0x800);
+    put_protocol(0x100, 4, 2, 0, 1, 2, 0, NULL, 0);
+    put_protocol(0x104, 4, 3, 0x10, 2, 2, 0, NULL, 0);
+    put_protocol(0x108, 0, 2, 0, 4, 1, 0, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 4, &map),
+             XHCI_CAPS_OK, "evidence on a trimmed overlap");
+    CHECK_EQ(map.UsbCapabilityCount, 3, "evidence includes subsequent capabilities");
+    CHECK_EQ(map.UsbCapabilityEvidence[0], XHCI_MAP_EVIDENCE_PACK(2, 0, 1, 2),
+             "first group retained");
+    CHECK_EQ(map.UsbCapabilityEvidence[1], XHCI_MAP_EVIDENCE_PACK(3, 0x10, 2, 2),
+             "overlapping group retained");
+    for (i = 3; i < XHCI_MAP_EVIDENCE_MAX; i++) {
+        CHECK_EQ(map.UsbCapabilityEvidence[i], 0, "unused evidence cleared on reparse");
+    }
+
+    bar_reset(0x40C);
+    put_protocol(0x100, 0, 3, 0x10, 1, 2, 9, NULL, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x40C, 2, &map),
+             XHCI_CAPS_OK, "evidence with a missing slot DWORD");
+    CHECK_EQ(map.UsbCapabilityCount, 1, "truncated group counted");
+    CHECK_EQ(map.TrimmedProtocolCount, 1, "missing slot word counted");
+    CHECK_EQ(map.Protocols[0].SlotType, 0, "missing slot word defaults to zero");
+    CHECK_EQ(map.UsbCapabilityEvidence[0], XHCI_MAP_EVIDENCE_PACK(3, 0x10, 1, 2),
+             "readable raw fields retained");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(0, 0, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "missing slot word leaves zero slot type");
+    CHECK_EQ(barOutOfWindow, 0, "no read of the missing DWORD");
+
+    for (count = 17; count <= 20; count += 3) {
+        put_one_port_protocols(count);
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, count, &map),
+                 XHCI_CAPS_OK, "evidence on overflow");
+        CHECK_EQ(map.SkippedProtocolCount, count - 16, "overflow groups counted");
+        CHECK_EQ(map.UsbCapabilityCount, count, "full count beyond evidence array");
+        for (i = 0; i < XHCI_MAP_EVIDENCE_MAX; i++) {
+            CHECK_EQ(map.UsbCapabilityEvidence[i],
+                     XHCI_MAP_EVIDENCE_PACK(2, i, i + 1, 1),
+                     "first sixteen raw groups in list order");
+            /* A table-full outcome can only be after the saved prefix. */
+            CHECK_EQ(XHCI_MAP_DETAIL_OUTCOME(map.UsbCapabilityDetail[i]),
+                     XHCI_MAP_DETAIL_KEPT, "overflow leaves first sixteen details intact");
+        }
+    }
+    again = map;
+    again.SkippedProtocolCount++;
+    CHECK_EQ(XhciPortMapEqual(&map, &again), 0, "compare the overflow count");
+    again = map;
+    again.TrimmedProtocolCount++;
+    CHECK_EQ(XhciPortMapEqual(&map, &again), 0, "compare the trimmed count");
+    again = map;
+    again.UsbCapabilityCount++;
+    CHECK_EQ(XhciPortMapEqual(&map, &again), 0, "compare the raw count");
+    again = map;
+    again.UsbCapabilityEvidence[XHCI_MAP_EVIDENCE_MAX - 1] ^= 1;
+    CHECK_EQ(XhciPortMapEqual(&map, &again), 0, "compare the last raw evidence word");
+    again = map;
+    again.UsbCapabilityDetail[XHCI_MAP_EVIDENCE_MAX - 1] ^= 1;
+    CHECK_EQ(XhciPortMapEqual(&map, &again), 0, "compare the last detail word");
+}
+
+
 /* ------------------------------------------------------------------ */
 /* 5. Speed decoding through the advertised table                      */
 /* ------------------------------------------------------------------ */
@@ -558,7 +1067,7 @@ static void test_speed_decode(void)
      * default table would call it Full Speed - which is exactly the silent
      * failure to avoid. */
     static const ULONG reordered[2] = { 0x01E00021UL, 0x000C0023UL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG speed;
 
     bar_reset(0x800);
@@ -650,7 +1159,7 @@ static void test_speed_encode(void)
     static const ULONG psi2[3] = { PSI_FS, PSI_LS, PSI_HS };
     /* The reordered controller again: PSIV 1 is High Speed, PSIV 3 Full. */
     static const ULONG reordered[2] = { 0x01E00021UL, 0x000C0023UL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG psiv;
 
     bar_reset(0x800);
@@ -744,7 +1253,7 @@ static void test_rate(void)
     static const ULONG psi2[3] = { PSI_FS, PSI_LS, PSI_HS };
     static const ULONG ssp[4] = { PSI_SS_FD, PSI_G2X1, PSI_G1X2, PSI_G2X2 };
     static const ULONG ssOnly[1] = { PSI_SS_FD };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG kbps;
     ULONG plus;
     ULONG speed;
@@ -846,7 +1355,7 @@ static void test_unlisted_fallback(void)
                                    0x000A0135UL, 0x00140135UL };
     /* USB 3: one entry whose rate cannot be represented, at ID 6. */
     static ULONG absurd3[1];
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG speed;
     ULONG kbps;
     ULONG plus;
@@ -1558,8 +2067,8 @@ static void test_port_map_equal(void)
 {
     static const ULONG psi2[3] = { PSI_FS, PSI_LS, PSI_HS };
     static const ULONG psi2b[3] = { PSI_FS, PSI_HS, PSI_HS };
-    XHCI_PORT_MAP a;
-    XHCI_PORT_MAP b;
+    static XHCI_PORT_MAP a;
+    static XHCI_PORT_MAP b;
     ULONG i;
     ULONG j;
 
@@ -1701,8 +2210,8 @@ static void test_digest_collision(void)
 {
     ULONG psiA[3];
     ULONG psiB[3];
-    XHCI_PORT_MAP a;
-    XHCI_PORT_MAP b;
+    static XHCI_PORT_MAP a;
+    static XHCI_PORT_MAP b;
     ULONG prefix;
 
     psiA[0] = PSI_FS;
@@ -1865,7 +2374,7 @@ static void test_replay_e460(void)
      * rates 1248, 2496 and 4992 Mb/s at IDs 1 to 3. */
     static const ULONG psi2[3] = { 0x000C0021UL, 0x05DC0012UL, 0x01E00023UL };
     static const ULONG psi3[3] = { 0x04E00121UL, 0x09C00122UL, 0x13800123UL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG speed;
     ULONG kbps;
     ULONG plus;
@@ -1938,8 +2447,8 @@ static void test_replay_e460(void)
 static void test_qemu_e460_override(void)
 {
     static const ULONG e460[3] = { 0x04E00121UL, 0x09C00122UL, 0x13800123UL };
-    XHCI_PORT_MAP map;
-    XHCI_PORT_MAP again;
+    static XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP again;
     ULONG speed;
     ULONG i;
 
@@ -2053,7 +2562,7 @@ static void test_capability_loop_refused(void)
      * exits on its iteration bound rather than on the data.
      */
     bar_reset(0x800);
-    for (i = 0x100; i < BAR_DWORDS; i++) {
+    for (i = 0x100; i < barLimit / 4; i++) {
         bar[i] = 10UL | (1UL << 8);
     }
     CHECK_EQ(XhciFindExtendedCap(bar_read, NULL, 0x100, 0x800,
@@ -2067,7 +2576,7 @@ static void test_capability_loop_refused(void)
     /* One capability shorter, and the walk runs out of window instead - which
      * is the other refusal, and says the bound above really was what fired. */
     bar_reset(0x800);
-    for (i = 0x100; i < BAR_DWORDS - 1; i++) {
+    for (i = 0x100; i < barLimit / 4 - 1; i++) {
         bar[i] = 10UL | (1UL << 8);
     }
     CHECK_EQ(XhciFindExtendedCap(bar_read, NULL, 0x100, 0x800,
@@ -2084,7 +2593,7 @@ static void test_replay_p14s(void)
     static const ULONG psi3[8] = { 0x00050134UL, 0x000A0135UL, 0x04E00126UL,
                                    0x09C00127UL, 0x13800128UL, 0x05B10129UL,
                                    0x0B63012AUL, 0x16C6012BUL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG speed;
     ULONG kbps;
     ULONG plus;
@@ -2140,7 +2649,7 @@ static void test_replay_b490(void)
 {
     static const ULONG psi2[3] = { 0x000C0021UL, 0x05DC0012UL, 0x01E00023UL };
     static const ULONG psi3[1] = { 0x00050134UL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG speed;
     ULONG psiv;
     ULONG i;
@@ -2178,7 +2687,7 @@ static void test_replay_vl805(void)
 {
     static const ULONG psi2[1] = { 0x01E00023UL };
     static const ULONG psi3[1] = { 0x00050134UL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG speed;
     ULONG psiv;
     ULONG outcome;
@@ -2282,6 +2791,159 @@ static void test_replay_vl805(void)
 }
 
 /*
+ * AMD Matisse 1022:149C on the ASRock X570M Pro4, read from Linux debugfs.
+ * The protocol chain starts here in the replay. The capture does not show
+ * what follows the fifth protocol, so its NEXT leads to a synthetic
+ * non-protocol capability (ID 0xFF, NEXT 0).
+ */
+#define AMD149C_XECP 0x278UL
+#define AMD149C_BAR_BYTES 0x1000UL
+
+static const struct {
+    const char *name;
+    ULONG maxPorts;
+    ULONG usb3Psic;
+    ULONG cap[5][8];
+    UCHAR companion[10];
+} amd149c[] = {
+    { "amd149c_0701", 10, 2, {
+        { 0x02000402UL, 0x20425355UL, 0x00180601UL, 0 },
+        { 0x03100802UL, 0x20425355UL, 0x20000107UL, 0, 0x00050134UL, 0x000A4135UL },
+        { 0x03100802UL, 0x20425355UL, 0x20000108UL, 0, 0x00050134UL, 0x000A4135UL },
+        { 0x03100802UL, 0x20425355UL, 0x20000109UL, 0, 0x00050134UL, 0x000A4135UL },
+        { 0x03100802UL, 0x20425355UL, 0x2000010AUL, 0, 0x00050134UL, 0x000A4135UL }
+    }, { 0, 0, 7, 8, 9, 10, 3, 4, 5, 6 } },
+    { "amd149c_0703", 10, 1, {
+        { 0x02000402UL, 0x20425355UL, 0x00180601UL, 0 },
+        { 0x03100802UL, 0x20425355UL, 0x10000107UL, 0, 0x00050134UL },
+        { 0x03100802UL, 0x20425355UL, 0x10000108UL, 0, 0x00050134UL },
+        { 0x03100802UL, 0x20425355UL, 0x10000109UL, 0, 0x00050134UL },
+        { 0x03100802UL, 0x20425355UL, 0x1000010AUL, 0, 0x00050134UL }
+    }, { 0, 0, 7, 8, 9, 10, 3, 4, 5, 6 } },
+    { "amd149c_0f03", 8, 1, {
+        { 0x02000402UL, 0x20425355UL, 0x00180401UL, 0 },
+        { 0x03100802UL, 0x20425355UL, 0x10000105UL, 0, 0x00050134UL },
+        { 0x03100802UL, 0x20425355UL, 0x10000106UL, 0, 0x00050134UL },
+        { 0x03100802UL, 0x20425355UL, 0x10000107UL, 0, 0x00050134UL },
+        { 0x03100802UL, 0x20425355UL, 0x10000108UL, 0, 0x00050134UL }
+    }, { 5, 6, 7, 8, 1, 2, 3, 4 } }
+};
+
+static void put_amd149c(ULONG c)
+{
+    ULONG dw;
+    ULONG g;
+    ULONG i;
+    ULONG spacing;
+
+    bar_reset(AMD149C_BAR_BYTES);
+    dw = AMD149C_XECP;
+    for (g = 0; g < 5; g++) {
+        spacing = (g == 0) ? 4 : 8;
+        for (i = 0; i < spacing; i++) {
+            bar[dw + i] = amd149c[c].cap[g][i];
+        }
+        dw += spacing;
+    }
+    bar[dw] = 0x000000FFUL;
+}
+
+static void check_amd149c_speed(const XHCI_PORT_MAP *map, ULONG port, ULONG psiv,
+                                ULONG wantClass, ULONG wantKbps, ULONG wantPlus)
+{
+    ULONG speed;
+    ULONG kbps;
+    ULONG plus;
+
+    CHECK_EQ(XhciPortSpeedClass(map, port, psiv, &speed), XHCI_CAPS_OK,
+             "AMD speed ID decodes");
+    CHECK_EQ(speed, wantClass, "AMD speed class");
+    CHECK_EQ(XhciPortRate(map, port, psiv, &kbps, &plus), XHCI_CAPS_OK,
+             "AMD speed ID has a rate");
+    CHECK_EQ(kbps, wantKbps, "AMD rate in kbit/s");
+    CHECK_EQ(plus, wantPlus, "AMD SuperSpeedPlus flag");
+}
+
+static void test_replay_amd149c(void)
+{
+    static XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP again;
+    ULONG c;
+    ULONG i;
+    ULONG port;
+    ULONG usb2Ports;
+    ULONG psic;
+    ULONG status;
+
+    for (c = 0; c < sizeof(amd149c) / sizeof(amd149c[0]); c++) {
+        put_amd149c(c);
+        usb2Ports = amd149c[c].maxPorts - 4;
+        psic = amd149c[c].usb3Psic;
+        status = XhciParseExtendedCaps(bar_read, NULL, AMD149C_XECP,
+                                       AMD149C_BAR_BYTES, amd149c[c].maxPorts, &map);
+        CHECK_EQ(status, XHCI_CAPS_OK, amd149c[c].name);
+        if (status != XHCI_CAPS_OK) {
+            continue;
+        }
+        CHECK_EQ(map.ProtocolCount, 5, "AMD retains five protocols");
+        CHECK_EQ(map.SkippedProtocolCount, 0, "AMD skips no protocols");
+        CHECK_EQ(map.TrimmedProtocolCount, 0, "AMD trims no protocols");
+        CHECK_EQ(map.UsbCapabilityCount, 5, "AMD records five USB capabilities");
+        CHECK_EQ(map.ManagedPortCount, amd149c[c].maxPorts, "AMD manages every port");
+        CHECK_EQ(map.UsbCapabilityEvidence[0], XHCI_MAP_EVIDENCE_PACK(2, 0, 1, usb2Ports),
+                 "AMD USB 2.0 range evidence");
+        CHECK_EQ(map.UsbCapabilityDetail[0], XHCI_MAP_DETAIL_PACK(0, 0, XHCI_MAP_DETAIL_KEPT),
+                 "AMD USB 2.0 kept, PSIC 0, slot type 0");
+        for (i = 1; i < 5; i++) {
+            CHECK_EQ(map.UsbCapabilityEvidence[i],
+                     XHCI_MAP_EVIDENCE_PACK(3, 0x10, usb2Ports + i, 1),
+                     "AMD USB 3.1 one-port range evidence");
+            CHECK_EQ(map.UsbCapabilityDetail[i],
+                     XHCI_MAP_DETAIL_PACK(psic, 0, XHCI_MAP_DETAIL_KEPT),
+                     "AMD USB 3.1 kept with advertised PSIC and slot type 0");
+            CHECK_EQ(map.Protocols[i].PsiCount, psic, "AMD USB 3.1 retained PSI count");
+            CHECK_EQ(map.Protocols[i].Psi[0], 0x00050134UL, "AMD retained PSIV 4 DWORD");
+            if (psic == 2) {
+                CHECK_EQ(map.Protocols[i].Psi[1], 0x000A4135UL, "AMD retained PSIV 5 DWORD");
+            }
+        }
+        for (port = 1; port <= amd149c[c].maxPorts; port++) {
+            CHECK_EQ(map.Companion[port - 1], amd149c[c].companion[port - 1],
+                     "AMD companion in each direction, zero for USB 2-only ports");
+            if (port <= usb2Ports) {
+                check_amd149c_speed(&map, port, 1, XHCI_SPEED_FULL, 12000UL, 0);
+                check_amd149c_speed(&map, port, 2, XHCI_SPEED_LOW, 1500UL, 0);
+                check_amd149c_speed(&map, port, 3, XHCI_SPEED_HIGH, 480000UL, 0);
+                CHECK_EQ(XhciPortTop(&map, port), XHCI_PORT_TOP_USB2, "AMD USB 2 port");
+                continue;
+            }
+            check_amd149c_speed(&map, port, 4, XHCI_SPEED_SUPER, 5000000UL, 0);
+            if (psic == 2) {
+                check_amd149c_speed(&map, port, 5, XHCI_SPEED_SUPER, 10000000UL, 1);
+                CHECK_EQ(XhciPortTop(&map, port), XHCI_PORT_TOP_SSP, "AMD SSP port");
+            } else {
+                CHECK_EQ(XhciPortTop(&map, port), XHCI_PORT_TOP_SS, "AMD SS port");
+            }
+            CHECK_EQ(XhciPortSpeedSource(&map, port, 4), XHCI_PSI_SOURCE_LISTED,
+                     "AMD PSIV 4 comes from PSI");
+            if (psic == 1) {
+                CHECK_EQ(XhciPortSpeedSource(&map, port, 5), XHCI_PSI_SOURCE_FALLBACK,
+                         "AMD with PSIC 1 decodes PSIV 5 only by fallback");
+            } else {
+                CHECK_EQ(XhciPortSpeedSource(&map, port, 5), XHCI_PSI_SOURCE_LISTED,
+                         "AMD with PSIC 2 lists PSIV 5");
+            }
+        }
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, AMD149C_XECP,
+                                       AMD149C_BAR_BYTES, amd149c[c].maxPorts, &again),
+                 XHCI_CAPS_OK, "AMD replay parsed again");
+        CHECK(XhciPortMapEqual(&map, &again), "AMD maps compare equal");
+        CHECK_EQ(barOutOfWindow, 0, "AMD reads stay within the window");
+        CHECK_EQ(barMisaligned, 0, "AMD reads are DWORD aligned");
+    }
+}
+
+/*
  * The hub-child fallback's eligibility on tables other than the VL805's: an explicit
  * entry always wins, a default ID the table lists as something else is a
  * refusal (CONFLICT), PSIC 0 keeps its defaults, and the decode never
@@ -2295,7 +2957,7 @@ static void test_hub_child_fallback(void)
     static const ULONG moved[2] = { 0x000C0025UL, 0x01E00023UL };
     /* An undecodable entry at ID 2 (PSIM 0): listed, so it wins. */
     static const ULONG odd[2] = { 0x00000012UL, 0x01E00023UL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG speed;
     ULONG psiv;
     ULONG outcome;
@@ -2395,7 +3057,7 @@ static void test_port_top(void)
     /* PSIV 5, Gb/s, 10, LP 0: a rate above Gen 1x1's without the bit. */
     static const ULONG tenNoLp[2] = { PSI_SS_FD, 0x000A0135UL };
     static const ULONG vl805u3[1] = { 0x00050134UL };
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG i;
 
     /* qemu-xhci: no tables; USB 2.0 then USB 3.0. */
@@ -2547,6 +3209,145 @@ static void test_event_ring_pick(void)
           "the picks are told from the earlier rule's 0 and the interim 1 to 3");
 }
 
+static void test_protocol_payload_bounds(void)
+{
+    static const ULONG psi[] = { PSI_FS, PSI_LS };
+    XHCI_PORT_MAP map;
+    ULONG next;
+    ULONG field;
+
+    for (next = 1; next <= 2; next++) {
+        bar_reset(0x800);
+        put_protocol(0x100, next, 2, 0, 1, 2, 9, NULL, 0);
+        put_debug(0x100 + next, 0);
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+                 XHCI_CAPS_OUT_OF_RANGE, "NEXT overlaps the mandatory name or range");
+    }
+
+    for (field = 1; field <= 2; field++) {
+        bar_reset(0x800);
+        put_protocol(0x100, 0, 2, 0, 1, 2, 9, NULL, 0);
+        bar[0x100 + field] = 0xFFFFFFFFUL;
+        CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+                 XHCI_CAPS_OUT_OF_RANGE, "all-ones mandatory name or range");
+    }
+
+    bar_reset(0x800);
+    put_protocol(0x100, 3, 2, 0, 1, 2, 9, NULL, 0);
+    put_debug(0x103, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+             XHCI_CAPS_OK, "NEXT at the optional slot word");
+    CHECK_EQ(map.Protocols[0].SlotType, 0, "next header is not the slot type");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(0, 0, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "NEXT truncates the slot word");
+
+    bar_reset(0x800);
+    put_protocol(0x100, 5, 2, 0, 1, 2, 9, psi, 2);
+    put_debug(0x105, 0);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+             XHCI_CAPS_OK, "NEXT inside the advertised PSI table");
+    CHECK_EQ(map.Protocols[0].PsiCount, 1, "only PSI before NEXT retained");
+    CHECK_EQ(map.Protocols[0].Psi[0], PSI_FS, "first PSI word retained");
+    CHECK_EQ(map.Protocols[0].Psi[1], 0, "next header is not PSI");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(2, 9, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "NEXT truncates PSI");
+    CHECK_EQ(map.DebugCapabilityOffset, 0x414, "next capability still walked");
+}
+
+static void test_protocol_unreadable_optional(void)
+{
+    static const ULONG first_bad[] = { 0xFFFFFFFFUL };
+    static const ULONG second_bad[] = { PSI_FS, 0xFFFFFFFFUL, PSI_HS };
+    static const ULONG classes[] = { XHCI_SPEED_FULL, XHCI_SPEED_LOW, XHCI_SPEED_HIGH };
+    static const ULONG rates[] = { 12000UL, 1500UL, 480000UL };
+    XHCI_PORT_MAP map;
+    XHCI_PORT_MAP again;
+    ULONG psiv;
+    ULONG speed;
+    ULONG kbps;
+    ULONG plus;
+
+    bar_reset(0x800);
+    put_protocol(0x100, 0, 2, 0, 1, 2, 9, first_bad, 1);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+             XHCI_CAPS_OK, "unreadable first PSI");
+    CHECK_EQ(map.Protocols[0].PsiCount, 0, "no PSI retained");
+    CHECK_EQ(map.Protocols[0].Psi[0], 0, "unreadable first PSI stays zero");
+    CHECK_EQ(map.TrimmedProtocolCount, 1, "unreadable PSI counts as truncation");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(1, 9, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "truncation preserves advertised PSIC and readable slot type");
+    for (psiv = 1; psiv <= 3; psiv++) {
+        CHECK_EQ(XhciPortSpeedSource(&map, 1, psiv), XHCI_PSI_SOURCE_DEFAULT,
+                 "empty PSI uses the USB 2 defaults");
+        CHECK_EQ(XhciPortSpeedClass(&map, 1, psiv, &speed), XHCI_CAPS_OK,
+                 "USB 2 default speed ID decodes");
+        CHECK_EQ(speed, classes[psiv - 1], "USB 2 default speed class");
+        CHECK_EQ(XhciPortRate(&map, 1, psiv, &kbps, &plus), XHCI_CAPS_OK,
+                 "USB 2 default speed ID has a rate");
+        CHECK_EQ(kbps, rates[psiv - 1], "USB 2 default rate in kbit/s");
+        CHECK_EQ(plus, 0, "USB 2 default speed has no SuperSpeedPlus flag");
+    }
+
+    bar_reset(0x800);
+    put_protocol(0x100, 0, 2, 0, 1, 2, 9, second_bad, 3);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+             XHCI_CAPS_OK, "unreadable second PSI");
+    CHECK_EQ(map.Protocols[0].PsiCount, 1, "only the readable prefix survives");
+    CHECK_EQ(map.Protocols[0].Psi[0], PSI_FS, "first PSI retained");
+    CHECK_EQ(map.Protocols[0].Psi[1], 0, "unreadable PSI stays zero");
+    CHECK_EQ(map.Protocols[0].Psi[2], 0, "PSI beyond the gap stays zero");
+    CHECK_EQ(map.TrimmedProtocolCount, 1, "truncated group counts once");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(3, 9, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "partial PSI reports truncation");
+    CHECK_EQ(barReads[0x103], 1, "slot word read once");
+    CHECK_EQ(barReads[0x104], 1, "first PSI read once");
+    CHECK_EQ(barReads[0x105], 1, "second PSI read once");
+    CHECK_EQ(barReads[0x106], 0, "reads stop at the unreadable PSI");
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &again),
+             XHCI_CAPS_OK, "parse the same unreadable PSI again");
+    CHECK(XhciPortMapEqual(&map, &again), "maps with the same readable prefix compare equal");
+
+    bar_reset(0x800);
+    put_protocol(0x100, 0, 2, 0, 1, 2, 0xFFFFFFFFUL, second_bad, 1);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+             XHCI_CAPS_OK, "unreadable slot word with readable PSI");
+    CHECK_EQ(map.Protocols[0].SlotType, 0, "unreadable slot type defaults to zero");
+    CHECK_EQ(map.Protocols[0].PsiCount, 1, "unreadable slot does not discard PSI");
+    CHECK_EQ(map.Protocols[0].Psi[0], PSI_FS, "PSI after unreadable slot retained");
+    CHECK_EQ(map.TrimmedProtocolCount, 1, "unreadable slot counts as truncation");
+    CHECK_EQ(map.UsbCapabilityDetail[0],
+             XHCI_MAP_DETAIL_PACK(1, 0, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "slot truncation reports zero slot type");
+
+    bar_reset(0x800);
+    put_protocol(0x100, 4, 2, 0, 1, 2, 0, NULL, 0);
+    put_protocol(0x104, 0, 2, 0, 2, 2, 0xFFFFFFFFUL, first_bad, 1);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 3, &map),
+             XHCI_CAPS_OK, "overlap with unreadable slot and PSI");
+    CHECK_EQ(map.Protocols[1].PortOffset, 3, "overlap leaves the unclaimed port");
+    CHECK_EQ(map.TrimmedProtocolCount, 1, "overlap and truncation count the group once");
+    CHECK_EQ(map.UsbCapabilityDetail[1],
+             XHCI_MAP_DETAIL_PACK(1, 0, XHCI_MAP_DETAIL_PSI_TRUNCATED),
+             "truncation takes precedence over overlap");
+
+    bar_reset(0x800);
+    put_protocol(0x100, 4, 2, 0, 1, 2, 0, NULL, 0);
+    put_protocol(0x104, 0, 2, 0, 1, 2, 0xFFFFFFFFUL, first_bad, 1);
+    CHECK_EQ(XhciParseExtendedCaps(bar_read, NULL, 0x100, 0x800, 2, &map),
+             XHCI_CAPS_OK, "wholly overlapped group");
+    CHECK_EQ(map.ProtocolCount, 1, "wholly overlapped group skipped");
+    CHECK_EQ(map.TrimmedProtocolCount, 1, "empty range counts once");
+    CHECK_EQ(map.UsbCapabilityDetail[1],
+             XHCI_MAP_DETAIL_PACK(1, 0, XHCI_MAP_DETAIL_NO_RANGE),
+             "skipped group reports the empty range");
+    CHECK_EQ(barReads[0x107], 0, "skipped group never reads slot word");
+    CHECK_EQ(barReads[0x108], 0, "skipped group never reads PSI");
+}
+
 int main(void)
 {
     test_field_macros();
@@ -2558,6 +3359,13 @@ int main(void)
     test_no_managed_ports();
     test_chain_shapes();
     test_protocol_refusals();
+    test_protocol_trimming();
+    test_split_protocols();
+    test_pairing_cases();
+    test_split_protocol_attributes();
+    test_protocol_overflow();
+    test_protocol_evidence();
+    test_protocol_detail();
     test_speed_decode();
     test_speed_encode();
     test_rate();
@@ -2572,6 +3380,9 @@ int main(void)
     test_replay_b490();
     test_capability_loop_refused();
     test_replay_vl805();
+    test_protocol_payload_bounds();
+    test_protocol_unreadable_optional();
+    test_replay_amd149c();
     test_hub_child_fallback();
     test_port_top();
 

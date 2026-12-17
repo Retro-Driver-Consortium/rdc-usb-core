@@ -28,7 +28,7 @@
  * - the host's grant of the set (design record 0108; the adapter's mark of
  *   RDCU_CAP_XHCI_RESTORE_BME): a start that finds Bus Master Enable clear
  *   sets it once, after the reset, before ERSTBA is written and before
- *   the run step, and reads it back; one already set is not written; without the
+ *   Run/Stop write, and reads it back; one already set is not written; without the
  *   grant the start refuses at the gate with nothing written; a Command
  *   register that answers all ones refuses there too; a write that does not
  *   take refuses at the restore step with no ERSTBA written after the
@@ -91,8 +91,12 @@ RDCU_U32 RdcuSvcWaitCancelled(RDCU_HOST *host)
     return RDCU_CANCEL_NONE;
 }
 
+static ULONG capturePortMapEqual(const XHCI_PORT_MAP *a, const XHCI_PORT_MAP *b);
+
 #include "xhci_cmd.c"
+#define XhciPortMapEqual capturePortMapEqual
 #include "xhci_init.c"
+#undef XhciPortMapEqual
 
 /* ------------------------------------------------------------------ */
 /* The modelled BAR and configuration space                            */
@@ -120,6 +124,13 @@ static ULONG barAllOnesAt;      /* an offset that reads all ones, or 0 */
 static ULONG wlogOff[WLOG_MAX];
 static ULONG wlogVal[WLOG_MAX];
 static ULONG wlogCount;
+static ULONG writeSequence;
+static ULONG wlogSeq[WLOG_MAX];
+static ULONG hcrstClearAt;
+static ULONG cnrClearAt;
+static ULONG pciReadbackAt;
+static ULONG haltedAt;
+static ULONG pciLogSeq[WLOG_MAX];
 
 static USHORT pciCommand;
 static ULONG pciStuck;          /* a write of Command does not take */
@@ -142,21 +153,40 @@ static ULONG wholeNoStale;      /* the whole start: no high half left */
 static USHORT wholeCommand;     /* the whole start: Command, when not 0 */
 static ULONG wholeGrant;        /* the whole start: the host's grant */
 static ULONG wholeStuck;        /* the whole start: pciStuck */
+static ULONG wholeRuns;         /* model HCH and USBSTS write-one-to-clear */
+static ULONG wholeAmd149c;      /* the whole start: replay PCI 0f:00.3 */
+static XHCI_INIT_EVIDENCE amdMapEvidence;
+
+/* The recheck compares the maps before the next step clears these words. */
+static ULONG capturePortMapEqual(const XHCI_PORT_MAP *a, const XHCI_PORT_MAP *b)
+{
+    if (wholeAmd149c) {
+        amdMapEvidence = gExt.InitEvidence;
+    }
+    return XhciPortMapEqual(a, b);
+}
+
+static ULONG capDbOff = 0x00000800UL;
+static ULONG readyRunning;
+static ULONG resetRunning;
 
 static ULONG capRead(ULONG off)
 {
     switch (off) {
-    case 0x00: return 0x01000020UL;     /* HCIVERSION 1.0, CAPLENGTH 20h */
-    case 0x04: return 0x04000120UL;     /* 4 ports, 1 interrupter, 32 slots */
-    case 0x10: return 0x03000000UL;     /* HCCPARAMS1: xECP at 0xC00 */
-    case 0x14: return 0x00000800UL;     /* DBOFF */
+    case 0x00: return wholeAmd149c ? 0x01100020UL : 0x01000020UL; /* HCIVERSION, CAPLENGTH 20h */
+    case 0x04: return wholeAmd149c ? 0x08000120UL : 0x04000120UL; /* MaxPorts, 1 interrupter, 32 slots */
+    case 0x10: return wholeAmd149c ? 0x0278FFE5UL : 0x03000000UL; /* HCCPARAMS1 */
+    case 0x14: return capDbOff;         /* DBOFF */
     case 0x18: return RTS;              /* RTSOFF */
     default:   return 0;
     }
 }
 
+/* Context: model work, no lock. Reset completion must be read after HCRST. */
 ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
 {
+    ULONG value;
+
     (void)ext;
     barReads++;
     if (barAllOnesAt != 0 && barOffset == barAllOnesAt) {
@@ -169,19 +199,51 @@ ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
         CHECK(0, "a read inside the modelled BAR");
         return 0;
     }
-    return bar[barOffset / 4UL];
+    value = bar[barOffset / 4UL];
+    if (readyRunning && barOffset == OPS + 0x04UL && (value & 0x800UL) != 0) {
+        /* the next read: ready, not halted, Port Change Detect set */
+        bar[barOffset / 4UL] = (value & ~0x801UL) | 0x10UL;
+    }
+    if (resetRunning && barOffset == R_USBCMD && (value & 0x2UL) != 0) {
+        /* the next read: the reset has ended */
+        bar[barOffset / 4UL] = value & ~0x2UL;
+    }
+    if (resets != 0 && barOffset == R_USBCMD &&
+        (value & 0x2UL) == 0 && hcrstClearAt == 0) {
+        hcrstClearAt = ++writeSequence;
+    }
+    if (resets != 0 && barOffset == OPS + 0x04UL &&
+        (value & 0x800UL) == 0 && cnrClearAt == 0) {
+        cnrClearAt = ++writeSequence;
+    }
+    if (barOffset == OPS + 0x04UL && (value & 0x1UL) != 0 && haltedAt == 0) {
+        haltedAt = ++writeSequence;
+    }
+    return value;
 }
 
+/* Context: model work, no lock. xHCI 1.2, sections 5.4.1 and 5.4.2. */
 VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
 {
     (void)ext;
+    writeSequence++;
     if (wlogCount < WLOG_MAX) {
         wlogOff[wlogCount] = barOffset;
         wlogVal[wlogCount] = value;
+        wlogSeq[wlogCount] = writeSequence;
     }
     wlogCount++;
-    if (barOffset / 4UL < BAR_WORDS) {
+    if (wholeRuns && barOffset == OPS + 0x04UL) {
+        bar[barOffset / 4UL] &= ~(value & 0x41CUL);
+    } else if (barOffset / 4UL < BAR_WORDS) {
         bar[barOffset / 4UL] = value;
+    }
+    if (wholeRuns && barOffset == R_USBCMD) {
+        if ((value & 0x1UL) != 0) {
+            bar[(OPS + 0x04UL) / 4] &= ~0x1UL;
+        } else {
+            bar[(OPS + 0x04UL) / 4] |= 0x1UL;
+        }
     }
     /* A reset the model completes at once; the stale halves go with it
      * only where the zeroing took them (they are kept through it, as the
@@ -189,6 +251,7 @@ VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
     if (barOffset == R_USBCMD && (value & 0x2UL) != 0) {
         bar[R_USBCMD / 4] = value & ~0x2UL;
         resets++;
+        hcrstClearAt = cnrClearAt = 0;
         resetHadHigh = bar[(R_DCBAAP + 4UL) / 4];
     }
 }
@@ -226,24 +289,26 @@ VOID XhciWriteIr0(PXHCI_EXTENSION ext, ULONG irOffset, ULONG value)
 
 ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
 {
-    (void)ext;
-    (void)port;
+    if (wholeRuns) {
+        return XhciRead32(ext, OPS + 0x400UL + 0x10UL * (port - 1));
+    }
     return 0;
 }
 
 VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
 {
-    (void)ext;
-    (void)port;
-    (void)value;
+    if (wholeRuns) {
+        XhciWrite32(ext, OPS + 0x400UL + 0x10UL * (port - 1), value);
+    }
 }
 
 VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
 {
-    (void)ext;
-    (void)slot;
-    (void)value;
-    CHECK(0, "no doorbell is rung");
+    if (wholeRuns) {
+        XhciWrite32(ext, 0x800UL + 4UL * slot, value);
+    } else {
+        CHECK(0, "no doorbell is rung");
+    }
 }
 
 ULONG XhciBarReader(PVOID context, ULONG byteOffset)
@@ -264,10 +329,15 @@ MPSTATUS XhciReadPciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
             v = 0xFFFFU;
         }
         memcpy(buffer, &v, 2);
+        if (pciSetSeen && v != 0xFFFFU && (v & BME) != 0 &&
+            pciReadbackAt == 0) {
+            pciReadbackAt = ++writeSequence;
+        }
     }
     return MP_STATUS_SUCCESS;
 }
 
+/* Context: model work, no lock. PCI and BAR writes share sequence numbers. */
 MPSTATUS XhciWritePciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
                             ULONG length)
 {
@@ -276,6 +346,7 @@ MPSTATUS XhciWritePciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
     (void)ext;
     CHECK(offset == 0x04UL && length == 2, "only Command is written");
     pciWrites++;
+    writeSequence++;
     pciWriteAt = wlogCount;
     memcpy(&v, buffer, 2);
     if ((v & BME) != 0) {
@@ -284,6 +355,7 @@ MPSTATUS XhciWritePciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
     if (pciLogCount < WLOG_MAX) {
         pciLogVal[pciLogCount] = v;
         pciLogAt[pciLogCount] = wlogCount;
+        pciLogSeq[pciLogCount] = writeSequence;
     }
     pciLogCount++;
     if (!pciStuck) {
@@ -306,6 +378,14 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
         *lastValue = v;
     }
     return (v & mask) == want;
+}
+
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                           ULONG want, ULONG timeoutMs, ULONG *lastValue,
+                           ULONG *waitedUs)
+{
+    *waitedUs = 0;
+    return XhciWaitForBits(ext, barOffset, mask, want, timeoutMs, lastValue);
 }
 
 VOID XhciDelayMs(PXHCI_EXTENSION ext, ULONG milliseconds)
@@ -334,7 +414,8 @@ ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
     (void)fire;
     (void)older;
     (void)armed;
-    CHECK(0, "no timer is armed");
+    CHECK(wholeRuns && index == XHCI_TIMER_WATCHDOG,
+          "only the No Op watchdog can be armed");
     return XHCI_TIMER_ARM_REFUSED;
 }
 
@@ -511,6 +592,7 @@ static void reset(void)
     barReads = 0;
     barAllOnesAt = 0;
     wlogCount = 0;
+    writeSequence = hcrstClearAt = cnrClearAt = pciReadbackAt = haltedAt = 0;
     pciCommand = 0x0006U;               /* MSE and BME, as the gate passed */
     pciStuck = 0;
     pciAllOnes = 0;
@@ -774,6 +856,30 @@ static void test_cleared_elsewhere(void)
  * lets it; what is read is the order of its writes up to there. */
 static UCHAR commonBuf[XHCI_HC_RESOURCES_SIZE + 0x1000UL];
 
+/* The eight-port capture uses xECP 0x278 (xHCI 1.2, sections 5.3.6
+ * and 7.2). A synthetic non-protocol capability ends the captured chain. */
+static void putAmd149cCaps(void)
+{
+    ULONG dw;
+    ULONG port;
+
+    dw = 0x278UL;
+    bar[dw] = 0x02000402UL;
+    bar[dw + 1] = 0x20425355UL;
+    bar[dw + 2] = 0x00180401UL;
+    bar[dw + 3] = 0;
+    dw += 4;
+    for (port = 5; port <= 8; port++) {
+        bar[dw] = 0x03100802UL;
+        bar[dw + 1] = 0x20425355UL;
+        bar[dw + 2] = 0x10000100UL | port;
+        bar[dw + 3] = 0;
+        bar[dw + 4] = 0x00050134UL;
+        dw += 8;
+    }
+    bar[dw] = 0x000000FFUL;
+}
+
 static ULONG startWholeLayout(ULONG withBuffer)
 {
     reset();
@@ -781,6 +887,9 @@ static ULONG startWholeLayout(ULONG withBuffer)
     if (withBuffer) {
         gExt.StartVA = ((ULONG_PTR)commonBuf + 0xFFFUL) & ~(ULONG_PTR)0xFFFUL;
         gExt.StartPA = 0x10000000UL;
+    }
+    if (wholeRuns) {
+        gExt.Signature = XHCI_EXTENSION_SIGNATURE;
     }
     gExt.ResourceBase = 0x1000UL;
     gExt.EventDelivery = XHCI_POLL_DELIVERY_POLL;
@@ -797,16 +906,20 @@ static ULONG startWholeLayout(ULONG withBuffer)
     }
     /* What RdcuCtlStart leaves for a host stating the grant. */
     gExt.BusMasterCleared = wholeGrant;
-    /* Supported Protocol capabilities at 0xC00 (xECP 0x300 dwords):
-     * USB 3.0 on ports 1-2, USB 2.0 on ports 3-4 (xHCI 1.2, 7.2). */
-    bar[0xC00 / 4] = 0x03000402UL;              /* 3.0, next 4 dwords on */
-    bar[0xC04 / 4] = 0x20425355UL;              /* "USB " */
-    bar[0xC08 / 4] = 0x00000201UL;              /* ports 1-2 */
-    bar[0xC0C / 4] = 0;
-    bar[0xC10 / 4] = 0x02000002UL;              /* 2.0, last */
-    bar[0xC14 / 4] = 0x20425355UL;
-    bar[0xC18 / 4] = 0x00000203UL;              /* ports 3-4 */
-    bar[0xC1C / 4] = 0;
+    if (wholeAmd149c) {
+        putAmd149cCaps();
+    } else {
+        /* Supported Protocol capabilities at 0xC00 (xECP 0x300 dwords):
+         * USB 3.0 on ports 1-2, USB 2.0 on ports 3-4 (xHCI 1.2, 7.2). */
+        bar[0xC00 / 4] = 0x03000402UL;              /* 3.0, next 4 dwords on */
+        bar[0xC04 / 4] = 0x20425355UL;              /* "USB " */
+        bar[0xC08 / 4] = 0x00000201UL;              /* ports 1-2 */
+        bar[0xC0C / 4] = 0;
+        bar[0xC10 / 4] = 0x02000002UL;              /* 2.0, last */
+        bar[0xC14 / 4] = 0x20425355UL;
+        bar[0xC18 / 4] = 0x00000203UL;              /* ports 3-4 */
+        bar[0xC1C / 4] = 0;
+    }
     return (ULONG)XhciInitController(&gExt, NULL);
 }
 
@@ -874,6 +987,13 @@ static void test_whole_start(void)
     CHECK_EQ(gExt.InitStep, XHCI_INIT_STEP_BUS_MASTER_RESTORE,
              "refused at the restore");
     CHECK_EQ(gExt.BusMasterCleared, 1, "the restore still owed");
+    CHECK_EQ(gExt.InitEvidence.Step, XHCI_INIT_STEP_BUS_MASTER_RESTORE,
+             "restore evidence step");
+    CHECK_EQ(gExt.InitEvidence.Valid, 0x03F7, "restore evidence valid mask");
+    CHECK_EQ(gExt.InitEvidence.StepWord[XHCI_INIT_PCI_COMMAND], 0xFFFFU,
+             "restore evidence keeps the Command read-back");
+    CHECK_EQ(gExt.InitEvidence.StepWord[XHCI_INIT_PCI_INTERRUPT_PIN], 0,
+             "restore evidence keeps the start's Interrupt Pin");
     for (i = 0; i < wlogCount && i < WLOG_MAX; i++) {
         CHECK(!(wlogOff[i] == R_USBCMD && (wlogVal[i] & 0x1UL) != 0),
               "no Run/Stop written");
@@ -920,19 +1040,20 @@ static ULONG runWrite(void)
     return WLOG_MAX;
 }
 
+/* Context: host test, no lock. */
 static void test_bme_grant(void)
 {
     ULONG resetAt;
     ULONG erstAt;
+    ULONG runAt;
 
     /* Granted, found clear: set once after the reset and before ERSTBA, and
-     * read back. The run step comes after (the step reached); the model
-     * never shows HCHalted at it, so Run/Stop itself is not written. */
+     * read back before the event ring can fetch or the controller runs. */
     wholeNoStale = 1;
+    wholeRuns = 1;
     wholeCommand = 0x0002U;
     wholeGrant = 1;
-    startWhole();
-    CHECK(gExt.InitStep >= XHCI_INIT_STEP_RUN, "granted: the start reached Run/Stop");
+    CHECK_EQ(startWhole(), MP_STATUS_SUCCESS, "granted: the start succeeded");
     CHECK(wlogCount <= WLOG_MAX, "granted: every write logged");
     resetAt = resetWrite();
     erstAt = resetAt == WLOG_MAX ? WLOG_MAX : writeAfter(R_ERSTBA, resetAt);
@@ -940,8 +1061,18 @@ static void test_bme_grant(void)
     CHECK(erstAt != WLOG_MAX, "granted: ERSTBA programmed after the reset");
     CHECK_EQ(pciLogCount, 1, "granted: Command written once");
     CHECK_EQ(pciLogVal[0], 0x0006U, "granted: Bus Master Enable set, Memory Space kept");
-    CHECK(pciLogAt[0] > resetAt, "granted: bus mastering set after the reset");
-    CHECK(pciLogAt[0] <= erstAt, "granted: bus mastering set before ERSTBA");
+    runAt = runWrite();
+    CHECK(runAt != WLOG_MAX, "granted: Run/Stop written");
+    CHECK(resetAt != WLOG_MAX && wlogSeq[resetAt] < hcrstClearAt &&
+          wlogSeq[resetAt] < cnrClearAt &&
+          hcrstClearAt < pciLogSeq[0] && cnrClearAt < pciLogSeq[0],
+          "granted: no Command write before HCRST and CNR read clear");
+    CHECK(erstAt != WLOG_MAX && pciLogSeq[0] < wlogSeq[erstAt],
+          "granted: bus mastering set before ERSTBA");
+    CHECK(runAt != WLOG_MAX && pciLogSeq[0] < wlogSeq[runAt],
+          "granted: bus mastering set before Run/Stop");
+    CHECK(pciLogSeq[0] < pciReadbackAt && erstAt != WLOG_MAX &&
+          pciReadbackAt < wlogSeq[erstAt], "granted: BME read back before ERSTBA");
     CHECK((pciCommand & BME) != 0, "granted: bus mastering on");
     CHECK_EQ(gExt.BusMasterCleared, 0, "granted: nothing owed after the read-back");
 
@@ -984,9 +1115,137 @@ static void test_bme_grant(void)
           "stuck: no ERSTBA written after the reset");
     CHECK(runWrite() == WLOG_MAX, "stuck: no Run/Stop written");
 
-    wholeNoStale = 0;
+    wholeNoStale = wholeRuns = 0;
     wholeCommand = 0;
     wholeGrant = 0;
+}
+
+/* Context: host work, no lock. The mark at resume represents the adapter's
+ * grant. Exercise the real core on both sides of the saved-state decision. */
+static void test_bme_core_resume(void)
+{
+    ULONG saved;
+    ULONG erstAt;
+    ULONG runAt;
+    ULONG resetAt;
+
+    wholeNoStale = wholeRuns = wholeGrant = 1;
+    wholeCommand = 0x0002U;
+    for (saved = 0; saved < 2; saved++) {
+        CHECK_EQ(startWhole(), MP_STATUS_SUCCESS, "core resume: started");
+        XhciSuspendController(&gExt);
+        CHECK_EQ(bar[(OPS + 0x04UL) / 4] & 1UL, 1, "core resume: halted");
+        /* The model has no FSC. Supply a saved image for the CRS path. */
+        gExt.SavedStateValid = saved;
+        gExt.BusMasterCleared = 1;
+        pciCommand &= ~BME;
+        pciLogCount = pciSetSeen = pciReadbackAt = wlogCount = haltedAt = 0;
+        CHECK_EQ(XhciResumeController(&gExt), MP_STATUS_SUCCESS, "core resume: restarted");
+        CHECK_EQ(gExt.Quirk.Restores, saved, "core resume: restore path matched saved state");
+        CHECK_EQ(gExt.ResumeReinits, 1UL - saved, "core resume: reinit path matched saved state");
+        CHECK_EQ(pciLogCount, 1, "core resume: one Command write");
+        CHECK(haltedAt != 0 && haltedAt < pciLogSeq[0],
+              "core resume: halted before the Command write");
+        CHECK_EQ(pciCommand, 0x0006U, "core resume: BME restored");
+        erstAt = firstWrite(R_ERSTBA);
+        runAt = runWrite();
+        CHECK(pciLogSeq[0] < pciReadbackAt && erstAt != WLOG_MAX &&
+              pciReadbackAt < wlogSeq[erstAt], "core resume: BME read back before ERSTBA");
+        CHECK(runAt != WLOG_MAX && pciReadbackAt < wlogSeq[runAt],
+              "core resume: BME read back before Run/Stop");
+    }
+    /* A saved state whose controller never gets ready (0), is another one
+     * (1), gets ready running (2), is ready and halted but still in a
+     * reset (3) or runs from the start (4): the restore is refused with
+     * Command untouched. In 0 the reinitialisation refuses too, at its
+     * reset. In the others it goes on and sets the bit once HCRST and CNR
+     * read clear. */
+    for (saved = 0; saved < 5; saved++) {
+        ULONG status;
+
+        CHECK_EQ(startWhole(), MP_STATUS_SUCCESS, "refused restore: started");
+        XhciSuspendController(&gExt);
+        gExt.SavedStateValid = 1;
+        gExt.BusMasterCleared = 1;
+        pciCommand &= ~BME;
+        pciWrites = pciLogCount = wlogCount = 0;
+        if (saved == 1) {
+            capDbOff = 0x00000C00UL;
+        } else if (saved == 3) {
+            bar[R_USBCMD / 4] |= 0x2UL;
+            resetRunning = 1;
+            bar[(OPS + 0x04UL) / 4] |= 0x11UL;
+        } else if (saved == 4) {
+            bar[(OPS + 0x04UL) / 4] = 0x10UL;
+            bar[R_USBCMD / 4] |= 0x1UL;
+        } else {
+            bar[(OPS + 0x04UL) / 4] |= 0x801UL;
+            readyRunning = saved == 2;
+            bar[R_USBCMD / 4] |= saved == 2 ? 0x1UL : 0;
+        }
+        gExt.LastSaveRestoreStatus = 0xA5UL;
+        haltedAt = 0;
+        status = XhciResumeController(&gExt);
+        readyRunning = resetRunning = 0;
+        capDbOff = 0x00000800UL;
+        CHECK_EQ(gExt.Quirk.Restores, 0, "refused restore: no restore");
+        if (saved == 0) {
+            CHECK(status != MP_STATUS_SUCCESS && gExt.InitStep == XHCI_INIT_STEP_RESET,
+                  "never ready: the reinitialisation refuses at the reset");
+            CHECK_EQ(pciWrites, 0, "never ready: Command never written");
+            CHECK_EQ(gExt.BusMasterCleared, 1, "never ready: the set still owed");
+            CHECK((gExt.LastSaveRestoreStatus & 0x801UL) == 0x801UL,
+                  "never ready: the status that refused is the one reported");
+        } else {
+            resetAt = resetWrite();
+            CHECK_EQ(status, MP_STATUS_SUCCESS, "refused restore: reinitialised");
+            CHECK_EQ(pciWrites, 1, "refused restore: Command written once");
+            CHECK(resetAt != WLOG_MAX && hcrstClearAt != 0 && cnrClearAt != 0 &&
+                  wlogSeq[resetAt] < pciLogSeq[0] && hcrstClearAt < pciLogSeq[0] &&
+                  cnrClearAt < pciLogSeq[0],
+                  "refused restore: the bit set once HCRST and CNR read clear");
+            CHECK_EQ(pciCommand, 0x0006U, "refused restore: bus mastering on");
+            if (saved == 2 || saved == 4) {
+                ULONG haltWrite = firstWrite(R_USBCMD);
+
+                CHECK(haltWrite != WLOG_MAX && haltWrite < resetAt && (wlogVal[haltWrite] & 0x3UL) == 0,
+                      "running: Run/Stop cleared before the reset");
+                CHECK(saved == 2 || (haltedAt > wlogSeq[haltWrite] && haltedAt < wlogSeq[resetAt]),
+                      "running: HCHalted read before the reset");
+            }
+            if (saved != 1) {
+                CHECK_EQ(gExt.LastSaveRestoreStatus, saved == 3 ? 0x11UL : 0x10UL,
+                         "refused restore: the status that refused is the one reported");
+            }
+        }
+    }
+    wholeNoStale = wholeRuns = wholeGrant = 0;
+    wholeCommand = 0;
+}
+
+static void test_amd149c_start(void)
+{
+    ULONG wordMask;
+
+    memset(&amdMapEvidence, 0, sizeof(amdMapEvidence));
+    wholeAmd149c = 1;
+    startWhole();
+    wholeAmd149c = 0;
+    CHECK_EQ(gExt.InitStep, XHCI_INIT_STEP_RUN,
+             "AMD start reaches Run/Stop, where the model stays halted");
+    CHECK_EQ(gExt.PortMapStatus, XHCI_CAPS_OK, "AMD post-reset port map accepted");
+    CHECK_EQ(gExt.PortMap.ManagedPortCount, 8, "AMD start manages all eight ports");
+    CHECK_EQ(amdMapEvidence.Step, XHCI_INIT_STEP_PORT_MAP_RECHECK,
+             "AMD evidence captured during post-reset map comparison");
+    wordMask = XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_MAP_STATUS) |
+               XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_MAP_PROTOCOLS) |
+               XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_MAP_SKIPPED) |
+               XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_MAP_TRIMMED);
+    CHECK_EQ(amdMapEvidence.Valid & wordMask, wordMask, "AMD map words all valid");
+    CHECK_EQ(amdMapEvidence.StepWord[XHCI_INIT_MAP_STATUS], XHCI_CAPS_OK, "AMD map status");
+    CHECK_EQ(amdMapEvidence.StepWord[XHCI_INIT_MAP_PROTOCOLS], 5, "AMD map protocols");
+    CHECK_EQ(amdMapEvidence.StepWord[XHCI_INIT_MAP_SKIPPED], 0, "AMD map skipped");
+    CHECK_EQ(amdMapEvidence.StepWord[XHCI_INIT_MAP_TRIMMED], 0, "AMD map trimmed");
 }
 
 int main(void)
@@ -1007,6 +1266,8 @@ int main(void)
     test_cleared_elsewhere();
     test_whole_start();
     test_bme_grant();
+    test_bme_core_resume();
+    test_amd149c_start();
 
     printf("test_xhci_zero64: %d checks, %d failures\n", checks, failures);
     return failures;

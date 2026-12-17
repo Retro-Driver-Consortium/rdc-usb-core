@@ -386,6 +386,11 @@ controller block on each of three start attempts. Two other xHCI
 controllers obtained blocks of that size. The HAL's internal rejection
 reason is unknown.
 
+The following paragraph is historical for more than 64 scratchpads.
+Record 0113, section 2, replaces the count limit and, above 256, the
+placement (array pages between the fixed pages and the scratchpad pages)
+and, above 512, the alignment (8 KiB).
+
 Before allocation, refuse a short capability window, an all-ones
 HCSPARAMS2 read or a decoded count above 64 scratchpads. Each refusal
 records its cause in the text ring and returns `RDCU_E_FAILED`. Use the

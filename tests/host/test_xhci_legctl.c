@@ -54,11 +54,29 @@ RDCU_U32 RdcuSvcWaitCancelled(RDCU_HOST *host)
 /* xHCI 1.2, section 7.1.2: literal bit masks keep the oracle independent
  * of the implementation's masks. The ownership SMI may change bit 13. */
 static ULONG leg[2], beforeWrite, written, writes, ownershipWrites;
-static int changeEnable;
+static int changeEnable, loseControlDecode;
+static ULONG supportReads, controlReads;
+
+#ifdef XHCI_DBG_TRACE
+VOID XhciDbgHostSink(const char *line, ULONG len) { (void)line; (void)len; }
+#endif
+
 ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG off)
 {
     (void)ext;
-    return off == 0x100 ? leg[0] : off == 0x104 ? leg[1] : 0;
+    if (off == 0x100) {
+        supportReads++;
+        /* A later trace read can see a different semaphore value. */
+        return supportReads == 4 ? leg[0] ^ 0x00010000UL : leg[0];
+    }
+    if (off == 0x104) {
+        controlReads++;
+        if (loseControlDecode && controlReads == 2) {
+            return 0xFFFFFFFFUL;
+        }
+        return controlReads == 4 ? leg[1] ^ 0x20000000UL : leg[1];
+    }
+    return 0;
 }
 VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG off, ULONG value)
 {
@@ -96,6 +114,14 @@ MPSTATUS XhciWritePciConfig(PXHCI_EXTENSION ext, ULONG off, PVOID buf, ULONG len
 { (void)ext; (void)off; (void)buf; (void)len; return MP_STATUS_SUCCESS; }
 ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG off, ULONG mask, ULONG want, ULONG ms, ULONG *last)
 { (void)ms; *last = XhciRead32(ext, off); return (*last & mask) == want; }
+
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                           ULONG want, ULONG timeoutMs, ULONG *lastValue,
+                           ULONG *waitedUs)
+{
+    *waitedUs = 0;
+    return XhciWaitForBits(ext, barOffset, mask, want, timeoutMs, lastValue);
+}
 ULONG XhciResourcesRequired = 0;
 
 ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
@@ -270,7 +296,12 @@ ULONG XhciEventDiscardStale(PXHCI_EXTENSION ext, PULONG fatalEvent)
 int main(void)
 {
     static XHCI_CORE core;
-    ULONG enable, change, expected;
+    const XHCI_INIT_EVIDENCE *evidence;
+    ULONG enable, change, expected, validControlWords;
+    ULONG traceReads = 0;
+#ifdef XHCI_DBG_TRACE
+    traceReads = 1;
+#endif
     for (enable = 0; enable < 2; enable++) {
         for (change = 0; change < 2; change++) {
             memset(&core, 0, sizeof(core));
@@ -280,7 +311,7 @@ int main(void)
             leg[1] = 0x3FDFFFFFUL & ~0x00002000UL;
             leg[1] |= enable ? 0x00002000UL : 0;
             changeEnable = (int)change;
-            writes = ownershipWrites = 0;
+            writes = ownershipWrites = supportReads = controlReads = 0;
             CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_OK, "take-over succeeds");
             CHECK(ownershipWrites == 1 && writes == 1, "ownership then one control write");
             CHECK((beforeWrite & 0x2000UL) == ((enable ^ change) ? 0x2000UL : 0),
@@ -291,8 +322,59 @@ int main(void)
             CHECK((written & 0x0000DFFFUL) == (beforeWrite & 0x00001FEEUL),
                   "every other low enable cleared, low RsvdP preserved");
             CHECK((written & 0x1FF10000UL) == 0, "read-only and RsvdZ not asserted");
+            evidence = &core.Hc.InitEvidence;
+            CHECK(supportReads == 3 + traceReads, "ownership register read count");
+            CHECK(controlReads == 3 + traceReads, "control register read count");
+            CHECK(evidence->StepWord[XHCI_INIT_HANDOFF_LEGSUP_AFTER] == leg[0],
+                     "USBLEGSUP from the ownership poll");
+            CHECK(evidence->StepWord[XHCI_INIT_HANDOFF_LEGCTL_AFTER] == leg[1],
+                     "USBLEGCTLSTS from the first post-mask read");
         }
     }
+    memset(&core, 0, sizeof(core));
+    core.Hc.HcInfo.XecpDwords = 0x40;
+    core.Hc.IoSpaceLength = 0x1000;
+    leg[0] = 0x01000001UL;
+    leg[1] = 0;
+    writes = ownershipWrites = supportReads = controlReads = 0;
+    CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_OK, "already owned");
+    CHECK(ownershipWrites == 0, "no ownership write");
+    CHECK(supportReads == 2 + traceReads, "already-owned support read count");
+    CHECK(controlReads == 3 + traceReads, "already-owned control read count");
+    CHECK(!(core.Hc.InitEvidence.Valid &
+            XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_HANDOFF_LEGSUP_AFTER)),
+             "USBLEGSUP after ownership requires a poll");
+
+    leg[0] = 0x01000101UL;
+    leg[1] = 0x00000002UL; /* NEXT names a Supported Protocol header. */
+    writes = ownershipWrites = supportReads = controlReads = 0;
+    CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_OUT_OF_RANGE,
+          "handoff refuses legacy control overlapping the next header");
+    CHECK(writes == 0 && leg[1] == 0x00000002UL,
+          "the neighbouring header is never written");
+    CHECK(ownershipWrites == 0 && controlReads == 0,
+          "handoff refuses before ownership or a control read");
+
+    leg[0] = 0x01000001UL;
+    leg[1] = 0x00002001UL;
+    writes = ownershipWrites = supportReads = controlReads = 0;
+    loseControlDecode = 1;
+    xhciInitBeginStep(&core.Hc, XHCI_INIT_STEP_HANDOFF);
+    CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_NOT_DECODING,
+          "the second control read stops decoding");
+    CHECK(writes == 0 && ownershipWrites == 0 && controlReads == 2,
+          "handoff stops on the failed read without a write");
+    evidence = &core.Hc.InitEvidence;
+    validControlWords = XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_HANDOFF_LEGCTL_BEFORE) |
+                        XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_HANDOFF_LEGCTL_AFTER);
+    CHECK(evidence->Step == XHCI_INIT_STEP_HANDOFF,
+          "failure evidence belongs to handoff");
+    CHECK((evidence->Valid & validControlWords) == validControlWords,
+          "both control reads are valid evidence");
+    CHECK(evidence->StepWord[XHCI_INIT_HANDOFF_LEGCTL_BEFORE] == leg[1],
+          "first control read remains in word 2");
+    CHECK(evidence->StepWord[XHCI_INIT_HANDOFF_LEGCTL_AFTER] == 0xFFFFFFFFUL,
+          "failed control read is recorded in word 3");
     printf("test_xhci_legctl: %d checks, %d failures\n", checks, failures);
     return failures;
 }

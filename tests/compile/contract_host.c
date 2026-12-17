@@ -72,7 +72,7 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 41UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 42UL);
 RDCU_C_ASSERT(PswApply, RDCU_XHCI_PSW_APPLY == 0UL);
 RDCU_C_ASSERT(PswReapply, RDCU_XHCI_PSW_REAPPLY == 1UL);
 RDCU_C_ASSERT(PswRestore, RDCU_XHCI_PSW_RESTORE == 2UL);

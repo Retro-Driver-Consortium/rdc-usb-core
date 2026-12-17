@@ -674,7 +674,7 @@ static void enum_to_reset(PXHCI_ENUM_PORT e)
 
 static void test_e460_port13(void)
 {
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     XHCI_ENUM_PORT e;
     XHCI_ENUM_EVENT ev;
     XHCI_ENUM_ACTION a;

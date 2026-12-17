@@ -505,6 +505,9 @@ $XhciTests += "test_xhci_zero64"
 $Tests["test_xhci_legctl"] = @("tests\host\test_xhci_legctl.c") + @($xcoreSuites["test_cmd"])
 $Defines["test_xhci_legctl"] = @("XHCI_HOST_TEST")
 $XhciTests += "test_xhci_legctl"
+$Tests["test_xhci_legctl_trace"] = $Tests["test_xhci_legctl"] + "src\xhci\xhci_dbg.c"
+$Defines["test_xhci_legctl_trace"] = @("XHCI_HOST_TEST", "DBG=1", "XHCI_DBG_LIVE")
+$XhciTests += "test_xhci_legctl_trace"
 $Tests["test_xhci_fwhalt"] = @("tests\host\test_xhci_fwhalt.c") + @($xcoreSuites["test_cmd"])
 $Defines["test_xhci_fwhalt"] = @("XHCI_HOST_TEST")
 $XhciTests += "test_xhci_fwhalt"
@@ -730,7 +733,7 @@ if ($vxdTests -contains "test_vxd_exec") {
 }
 
 # The small suites with a modeled reset sink.
-foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl",
+foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl", "test_xhci_legctl_trace",
                  "test_xhci_fwhalt", "test_xhci_quirk96", "test_xhci_ep0ctl",
                  "test_x98_enumport", "test_x98_speedroot", "test_x98_cmdage")) {
     $Tests[$t] += "tests\host\xhci_cmdreset_fake.c"

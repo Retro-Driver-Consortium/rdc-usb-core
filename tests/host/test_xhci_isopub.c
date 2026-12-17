@@ -352,6 +352,14 @@ ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
     (VOID)ext; (VOID)barOffset; (VOID)mask; (VOID)want; (VOID)timeoutMs;
     (VOID)lastValue; Stray++; return 0;
 }
+
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                           ULONG want, ULONG timeoutMs, ULONG *lastValue,
+                           ULONG *waitedUs)
+{
+    *waitedUs = 0;
+    return XhciWaitForBits(ext, barOffset, mask, want, timeoutMs, lastValue);
+}
 VOID XhciSlotInvalidateAll(PXHCI_EXTENSION ext, ULONG controllerStopped) { (VOID)ext; (VOID)controllerStopped; Stray++; }
 VOID XhciRootHubDeferredWork(PXHCI_EXTENSION ext, ULONG armMode) { (VOID)ext; (VOID)armMode; Stray++; }
 VOID XhciSlotResumeSweep(PXHCI_EXTENSION ext) { (VOID)ext; Stray++; }

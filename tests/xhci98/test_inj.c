@@ -129,7 +129,7 @@ static void qemu_map(XHCI_PORT_MAP *map)
 
 static void test_port_fits(void)
 {
-    XHCI_PORT_MAP map;
+    static XHCI_PORT_MAP map;
     ULONG live;
 
     qemu_map(&map);

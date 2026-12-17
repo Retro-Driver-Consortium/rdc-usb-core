@@ -108,6 +108,10 @@ static RDCU_U32 SnapW(const unsigned char *b, RDCU_U32 off)
 #undef RdcuSvcSleep
 #undef RdcuSvcCtlLock
 
+#include "../../src/common/rdcufront.c"
+
+const RDCU_CORE *const RdcuCoreList[] = { &RdcuCoreEhci, RDCU_NULL };
+
 static int Fails;
 static int Checks;
 static const char *Case = "";
@@ -1952,6 +1956,26 @@ static void CaseDoorbellHalt(void)
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "the stop proven");
     EndIt();
     CHECK(FhMemLive == 0 && FhDmaLive == 0, "all freed");
+    NoViolation();
+}
+
+static void CaseSleepFrame(void)
+{
+    RDCU_FRAME fr;
+
+    Fresh("EHCI frame axis across sleep", 0x8086, 0x293A);
+    CHECK(StartIt() == RDCU_OK, "started");
+    FrameFreeze = 1;
+    Frx = (100 << 3) | 2;
+    CHECK(RdcuCtlFrame(Ctl, &fr) == RDCU_OK && fr.Frame == 100 && fr.Microframe == 2, "first frame");
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    RdcuSvcStall(1500000UL);
+    CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+    Frx = (117 << 3) | 5;
+    CHECK(RdcuCtlFrame(Ctl, &fr) == RDCU_OK && fr.Frame == 117 && fr.Microframe == 5,
+          "wake advances only to the next matching frame");
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stopped");
+    EndIt();
     NoViolation();
 }
 
@@ -4715,6 +4739,7 @@ int main(void)
     CaseMtt();
     CaseHalt();
     CaseDoorbellHalt();
+    CaseSleepFrame();
     CaseSleep();
     CasePortReset();
     CasePortSleeps(RDCU_CANCEL_STOPPING);

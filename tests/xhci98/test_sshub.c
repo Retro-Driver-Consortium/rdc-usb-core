@@ -683,7 +683,7 @@ static void linkOf(PXHCI_SSHUB_LINK l, ULONG laneGbps, ULONG lanes)
 
 static void test_psiv(void)
 {
-    XHCI_PORT_MAP m;
+    static XHCI_PORT_MAP m;
     XHCI_SSHUB_LINK l;
     ULONG psiv;
     ULONG matched;
@@ -812,7 +812,7 @@ static void mapReal(PXHCI_PORT_MAP m)
 
 static void test_psiv_tables(void)
 {
-    XHCI_PORT_MAP m;
+    static XHCI_PORT_MAP m;
     XHCI_SSHUB_LINK l;
     ULONG psiv;
     ULONG matched;

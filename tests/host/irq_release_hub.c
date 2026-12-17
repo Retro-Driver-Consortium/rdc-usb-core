@@ -50,6 +50,12 @@ USB_XFER *FhArmHub(USB_DEV *Dev, struct _HUB **Hub)
     return &h->Xfer;
 }
 
+/* Work context on a retained hub, before its worker service. */
+int FhHubNeedsPoll(const struct _HUB *Hub)
+{
+    return Hub->PollAll != 0;
+}
+
 /* Work context after the deferred drain, for a still-kept hub. */
 int FhHubStatusEnded(const struct _HUB *Hub)
 {

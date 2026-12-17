@@ -85,6 +85,92 @@ static ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs);
 #define XHCI_HANDOFF_TIMEOUT_MS     1000UL
 #define XHCI_RUN_TIMEOUT_MS         XHCI_HALT_TIMEOUT_MS
 
+/* Start is serialized by its caller. These stores need no controller lock. */
+static VOID xhciInitBeginStep(PXHCI_EXTENSION ext, ULONG step)
+{
+    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
+    ULONG i;
+
+    ext->InitStep = step;
+    evidence->Step = step;
+    evidence->Valid &= XHCI_INIT_VALID_IDENTITY;
+    evidence->WaitedUs = 0;
+    for (i = 0; i < 4; i++) {
+        evidence->StepWord[i] = 0;
+    }
+}
+
+/* Same context as the enclosing step. */
+static VOID xhciInitWord(XHCI_INIT_EVIDENCE *evidence, ULONG index, ULONG value)
+{
+    if (evidence != NULL) {
+        evidence->StepWord[index] = value;
+        evidence->Valid |= XHCI_INIT_VALID_STEP_WORD(index);
+    }
+}
+
+/* Same context as XhciWaitForBits. */
+static VOID xhciInitDelayEvidence(XHCI_INIT_EVIDENCE *evidence, ULONG us)
+{
+    if (evidence != NULL) {
+        evidence->WaitedUs += us;
+        evidence->Valid |= XHCI_INIT_VALID_WAITED_US;
+    }
+}
+
+/* Same context as XhciWaitForBits. Use the wait's accounting, including
+ * the immediate-read case and the stall-only recovery path. */
+static ULONG xhciInitWait(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
+                          ULONG offset, ULONG mask, ULONG want,
+                          ULONG timeoutMs, ULONG *lastValue, ULONG index)
+{
+    ULONG result;
+    ULONG waitedUs;
+
+    if (evidence == NULL) {
+        return XhciWaitForBits(ext, offset, mask, want, timeoutMs, lastValue);
+    }
+    result = XhciWaitForBitsTimed(ext, offset, mask, want, timeoutMs,
+                                  lastValue, &waitedUs);
+    xhciInitDelayEvidence(evidence, waitedUs);
+    xhciInitWord(evidence, index, *lastValue);
+    return result;
+}
+
+/* Same context as XhciWaitForBits. */
+static ULONG xhciInitWaitOp(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
+                            ULONG reg, ULONG mask, ULONG want,
+                            ULONG timeoutMs, ULONG *lastValue, ULONG condition)
+{
+    xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, condition);
+    return xhciInitWait(ext, evidence, ext->HcInfo.OperationalOffset + reg,
+                        mask, want, timeoutMs, lastValue,
+                        reg == XHCI_OP_USBCMD ? XHCI_INIT_WAIT_USBCMD
+                                             : XHCI_INIT_WAIT_USBSTS);
+}
+
+/*
+ * The USBSTS value a refused halt or reset reports as its status. It is read
+ * after the refusal, so it replaces the sample in the evidence only where that
+ * sample did not decide: none was taken, or the step ended on USBCMD. A
+ * register that changes between the two reads would otherwise hide the reason.
+ * Context: as XhciReadOp.
+ */
+static ULONG xhciInitStatusAfter(PXHCI_EXTENSION ext,
+                                 XHCI_INIT_EVIDENCE *evidence)
+{
+    ULONG value = XhciReadOp(ext, XHCI_OP_USBSTS);
+
+    if ((evidence->Valid &
+         XHCI_INIT_VALID_STEP_WORD(XHCI_INIT_WAIT_USBSTS)) == 0 ||
+        evidence->StepWord[XHCI_INIT_WAIT_CONDITION] ==
+            XHCI_INIT_WAIT_HCRST_CLEAR ||
+        evidence->StepWord[XHCI_INIT_WAIT_USBCMD] == 0xFFFFFFFFUL) {
+        xhciInitWord(evidence, XHCI_INIT_WAIT_USBSTS, value);
+    }
+    return value;
+}
+
 /*
  * Attempts either interrupt-enable transition makes before giving up. Each one
  * is a full read, write and read back, because operands that looked healthy are
@@ -247,13 +333,15 @@ static VOID xhciWriteUsbCmdFrom(PXHCI_EXTENSION ext,
  *
  * IRQL: any.
  */
-static ULONG xhciWriteUsbCmd(PXHCI_EXTENSION ext, ULONG definedBits)
+static ULONG xhciWriteUsbCmd(PXHCI_EXTENSION ext, ULONG definedBits,
+                             XHCI_INIT_EVIDENCE *evidence)
 {
     ULONG usbcmd;
     ULONG attempt;
 
     for (attempt = 0; attempt < XHCI_INTERRUPT_WRITE_ATTEMPTS; attempt++) {
         usbcmd = XhciReadOp(ext, XHCI_OP_USBCMD);
+        xhciInitWord(evidence, XHCI_INIT_WAIT_USBCMD, usbcmd);
         if (usbcmd != 0xFFFFFFFFUL) {
             xhciWriteUsbCmdFrom(ext, usbcmd, definedBits);
             return 1;
@@ -549,11 +637,11 @@ static ULONG xhciEffectiveCapDword0(PXHCI_EXTENSION ext, ULONG raw)
  * question "is this still the same controller". Re-deriving everything instead
  * of just the version costs six register reads and answers it completely.
  *
- * Exported (rather than static, as it began) because ResumeController asks the
- * same question of the same registers, and asking it a second way would mean
- * two places that could disagree about what "the same controller" means.
+ * ResumeController asks the same question through the public wrapper.
+ * Context: any, with a mapped BAR whose capability window was checked.
  */
-ULONG XhciDeriveControllerInfo(PXHCI_EXTENSION ext, PXHCI_HC_INFO info)
+static ULONG xhciDeriveControllerInfo(PXHCI_EXTENSION ext, PXHCI_HC_INFO info,
+                                      XHCI_INIT_EVIDENCE *evidence)
 {
     ULONG capDword0;
     ULONG hcsparams1;
@@ -563,8 +651,7 @@ ULONG XhciDeriveControllerInfo(PXHCI_EXTENSION ext, PXHCI_HC_INFO info)
     ULONG dboff;
     ULONG rtsoff;
 
-    capDword0 = xhciEffectiveCapDword0(ext,
-                                       XhciRead32(ext, XHCI_CAP_CAPLENGTH));
+    capDword0 = XhciRead32(ext, XHCI_CAP_CAPLENGTH);
     hcsparams1 = XhciRead32(ext, XHCI_CAP_HCSPARAMS1);
     hcsparams2 = XhciRead32(ext, XHCI_CAP_HCSPARAMS2);
     hccparams1 = XhciRead32(ext, XHCI_CAP_HCCPARAMS1);
@@ -583,11 +670,34 @@ ULONG XhciDeriveControllerInfo(PXHCI_EXTENSION ext, PXHCI_HC_INFO info)
     hccparams2 = 0;
     if (ext->IoSpaceLength >= XHCI_CAP_HCCPARAMS2_BYTES) {
         hccparams2 = XhciRead32(ext, XHCI_CAP_HCCPARAMS2);
+        if (evidence != NULL) {
+            evidence->HccParams2 = hccparams2;
+            evidence->Valid |= XHCI_INIT_VALID_HCCPARAMS2;
+        }
+    }
+    if (evidence != NULL) {
+        evidence->CapDword0 = capDword0;
+        evidence->HcsParams1 = hcsparams1;
+        evidence->HcsParams2 = hcsparams2;
+        evidence->HccParams1 = hccparams1;
+        evidence->DbOff = dboff;
+        evidence->RtsOff = rtsoff;
+        evidence->Valid |= XHCI_INIT_VALID_CAP_DWORD0 |
+                           XHCI_INIT_VALID_HCSPARAMS1 |
+                           XHCI_INIT_VALID_HCSPARAMS2 |
+                           XHCI_INIT_VALID_HCCPARAMS1 |
+                           XHCI_INIT_VALID_DBOFF | XHCI_INIT_VALID_RTSOFF;
     }
 
-    return XhciDeriveHcInfo(capDword0, hcsparams1, hcsparams2, hccparams1,
+    return XhciDeriveHcInfo(xhciEffectiveCapDword0(ext, capDword0), hcsparams1, hcsparams2, hccparams1,
                             hccparams2, dboff, rtsoff, ext->IoSpaceLength,
                             ext->HciFloor, info);
+}
+
+/* Context as above. */
+ULONG XhciDeriveControllerInfo(PXHCI_EXTENSION ext, PXHCI_HC_INFO info)
+{
+    return xhciDeriveControllerInfo(ext, info, NULL);
 }
 
 /*
@@ -620,6 +730,7 @@ static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)
     ULONG offset;
     ULONG dw0;
     ULONG dw1;
+    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
 
     ext->LegacyCapOffset = 0;
 
@@ -640,6 +751,7 @@ static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)
     XHCI_DBG_VALUE("handoff: USBLEGSUP at BAR0 offset", offset);
 
     dw0 = XhciRead32(ext, offset);
+    xhciInitWord(evidence, XHCI_INIT_HANDOFF_LEGSUP_BEFORE, dw0);
     XHCI_DBG_VALUE("handoff: USBLEGSUP before", dw0);
 
     /*
@@ -660,8 +772,9 @@ static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)
      * reading at the MS-DOS prompt cannot stand for. Recorded only; the
      * masking write below takes its own fresh read.
      */
-    XhciLogNote(ext, "handoff.legctl.before",
-                XhciRead32(ext, offset + XHCI_USBLEGCTLSTS_OFFSET));
+    dw1 = XhciRead32(ext, offset + XHCI_USBLEGCTLSTS_OFFSET);
+    xhciInitWord(evidence, XHCI_INIT_HANDOFF_LEGCTL_BEFORE, dw1);
+    XhciLogNote(ext, "handoff.legctl.before", dw1);
 
     if ((dw0 & XHCI_USBLEGSUP_BIOS_OWNED) != 0 ||
         (dw0 & XHCI_USBLEGSUP_OS_OWNED) == 0) {
@@ -672,8 +785,9 @@ static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)
          * driver never clears it. Only bit 24 is ours. */
         XhciWrite32(ext, offset, dw0 | XHCI_USBLEGSUP_OS_OWNED);
 
-        if (!XhciWaitForBits(ext, offset, XHCI_USBLEGSUP_BIOS_OWNED, 0,
-                             XHCI_HANDOFF_TIMEOUT_MS, &dw0)) {
+        if (!xhciInitWait(ext, evidence, offset, XHCI_USBLEGSUP_BIOS_OWNED,
+                           0, XHCI_HANDOFF_TIMEOUT_MS, &dw0,
+                           XHCI_INIT_HANDOFF_LEGSUP_AFTER)) {
             XHCI_DBG_VALUE("handoff: BIOS never released, USBLEGSUP", dw0);
             /*
              * **This is the one handoff outcome worth
@@ -717,15 +831,19 @@ static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)
      */
     dw1 = XhciRead32(ext, offset + XHCI_USBLEGCTLSTS_OFFSET);
     if (dw1 == 0xFFFFFFFFUL) {
+        /* The read that stops the step is its last word on the register. */
+        xhciInitWord(evidence, XHCI_INIT_HANDOFF_LEGCTL_AFTER, dw1);
         XHCI_DBG_TEXT("handoff: USBLEGCTLSTS is not decoding");
         return XHCI_CAPS_NOT_DECODING;
     }
     XhciWrite32(ext, offset + XHCI_USBLEGCTLSTS_OFFSET,
                 (dw1 & (XHCI_USBLEGCTLSTS_RSVDP | 0x00002000UL)) |
                     XHCI_USBLEGCTLSTS_SMI_STATUS);
-    XhciLogNote(ext, "handoff.legctl.after",
-                XhciRead32(ext, offset + XHCI_USBLEGCTLSTS_OFFSET));
+    dw1 = XhciRead32(ext, offset + XHCI_USBLEGCTLSTS_OFFSET);
+    xhciInitWord(evidence, XHCI_INIT_HANDOFF_LEGCTL_AFTER, dw1);
+    XhciLogNote(ext, "handoff.legctl.after", dw1);
 
+    /* Live trace reads can observe later values than the evidence reads. */
     XHCI_DBG_VALUE("handoff: USBLEGSUP after", XhciRead32(ext, offset));
     XHCI_DBG_VALUE("handoff: USBLEGCTLSTS after",
                    XhciRead32(ext, offset + XHCI_USBLEGCTLSTS_OFFSET));
@@ -800,11 +918,21 @@ static ULONG xhciBuildPortMap(PXHCI_EXTENSION ext, ULONG afterReset)
     ULONG i;
     ULONG counts[XHCI_PORT_CLASS_COUNT];
 
+    /* Parse into the pass's own map so a refusal leaves its evidence there. */
     map = afterReset ? &ext->PortMap : &ext->PreflightPortMap;
 
     status = XhciParseExtendedCaps(XhciBarReader, ext, ext->HcInfo.XecpDwords,
                                    ext->IoSpaceLength, ext->HcInfo.MaxPorts,
                                    map);
+    xhciInitWord(&ext->InitEvidence, XHCI_INIT_MAP_STATUS, status);
+    if (status != XHCI_CAPS_BAD_PARAM) {
+        xhciInitWord(&ext->InitEvidence, XHCI_INIT_MAP_PROTOCOLS,
+                     map->ProtocolCount);
+        xhciInitWord(&ext->InitEvidence, XHCI_INIT_MAP_SKIPPED,
+                     map->SkippedProtocolCount);
+        xhciInitWord(&ext->InitEvidence, XHCI_INIT_MAP_TRIMMED,
+                     map->TrimmedProtocolCount);
+    }
     if (status != XHCI_CAPS_OK) {
         return xhciPortMapRefused(ext, afterReset, status);
     }
@@ -851,7 +979,7 @@ static ULONG xhciBuildPortMap(PXHCI_EXTENSION ext, ULONG afterReset)
         /*
          * Every field, not a digest of them: this comparison is what says the
          * topology is the one the preflight validated, and a 32-bit summary of
-         * a kilobyte can only say it might be (XhciPortMapEqual). The trace
+         * the map can only say it might be (XhciPortMapEqual). The trace
          * gives the preflight totals rather than the field that differed -
          * naming that would mean a second walk, and a traced build (`qemu`) has
          * already printed the preflight parse group by group at the earlier pass.
@@ -888,6 +1016,8 @@ static ULONG xhciBuildPortMap(PXHCI_EXTENSION ext, ULONG afterReset)
     XHCI_DBG_VALUE("port map: pass (0 = preflight, 1 = post-reset)",
                    afterReset);
     XHCI_DBG_VALUE("port map: protocol groups", map->ProtocolCount);
+    XHCI_DBG_VALUE("port map: skipped protocol groups", map->SkippedProtocolCount);
+    XHCI_DBG_VALUE("port map: trimmed protocol groups", map->TrimmedProtocolCount);
     for (i = 0; i < map->ProtocolCount; i++) {
         const XHCI_PROTOCOL *proto;
 
@@ -926,6 +1056,8 @@ static ULONG xhciBuildPortMap(PXHCI_EXTENSION ext, ULONG afterReset)
      */
     if (afterReset) {
         XhciLogNote(ext, "map.groups", map->ProtocolCount);
+        XhciLogNote(ext, "map.groups.skipped", map->SkippedProtocolCount);
+        XhciLogNote(ext, "map.groups.trimmed", map->TrimmedProtocolCount);
         XhciLogNote(ext, "map.ports", map->PortCount);
         XhciLogNote(ext, "map.managed", map->ManagedPortCount);
         XhciLogNote(ext, "map.usb2only", counts[XHCI_PORT_CLASS_USB2_ONLY]);
@@ -956,8 +1088,10 @@ static ULONG xhciHalt(PXHCI_EXTENSION ext)
 {
     ULONG usbsts;
     ULONG halted;
+    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
 
     usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);
+    xhciInitWord(evidence, XHCI_INIT_WAIT_USBSTS, usbsts);
     /*
      * All ones is a window that is not decoding, and it carries HCH set. Read
      * as a status report it says "already halted" and retires XHCI_EXT_FLAG_-
@@ -984,14 +1118,14 @@ static ULONG xhciHalt(PXHCI_EXTENSION ext)
      * useful outcome.
      */
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
-    if (!xhciWriteUsbCmd(ext, 0)) {
+    if (!xhciWriteUsbCmd(ext, 0, evidence)) {
         return 0;
     }
 
-    halted = XhciWaitForBits(ext,
-                             ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,
-                             XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,
-                             XHCI_HALT_TIMEOUT_MS, &usbsts);
+    halted = xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS,
+                            XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,
+                            XHCI_HALT_TIMEOUT_MS, &usbsts,
+                            XHCI_INIT_WAIT_HCH_SET);
     if (halted) {
         /*
          * Retired only on proof, not on the write. Together the two bits mean
@@ -1026,7 +1160,7 @@ static ULONG xhciRenesasNoRomId(ULONG vendorDevice)
                ? 1UL : 0UL;
 }
 
-static ULONG xhciReset(PXHCI_EXTENSION ext)
+static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence)
 {
     ULONG value;
     ULONG usbsts;
@@ -1049,6 +1183,8 @@ static ULONG xhciReset(PXHCI_EXTENSION ext)
         ext->RecoverResetOwed = 0;
         value = XhciReadOp(ext, XHCI_OP_USBCMD);
         usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);
+        xhciInitWord(evidence, XHCI_INIT_WAIT_USBCMD, value);
+        xhciInitWord(evidence, XHCI_INIT_WAIT_USBSTS, usbsts);
 #if defined(XHCI_FLAVOUR_QEMU)
         value = XhciTestResetAnswer(ext, XHCI_OP_USBCMD, value);
         usbsts = XhciTestResetAnswer(ext, XHCI_OP_USBSTS, usbsts);
@@ -1086,10 +1222,9 @@ static ULONG xhciReset(PXHCI_EXTENSION ext)
      * meet a reset firmware or a power transition left running. Settled on
      * the first read in the ordinary case.
      */
-    if (!XhciWaitForBits(ext,
-                         ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,
-                         XHCI_USBSTS_CNR, 0,
-                         XHCI_RESET_TIMEOUT_MS, &value)) {
+    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,
+                       XHCI_RESET_TIMEOUT_MS, &value,
+                       XHCI_INIT_WAIT_CNR_CLEAR)) {
         XHCI_DBG_VALUE("reset: CNR still set before HCRST, USBSTS", value);
         /*
          * A Renesas uPD720201 or uPD720202 whose Controller Not Ready never
@@ -1113,10 +1248,9 @@ static ULONG xhciReset(PXHCI_EXTENSION ext)
      * reset for that reason, and the read-modify-write below would carry a
      * read 1 straight back as a second reset.
      */
-    if (!XhciWaitForBits(ext,
-                         ext->HcInfo.OperationalOffset + XHCI_OP_USBCMD,
-                         XHCI_USBCMD_HCRST, 0,
-                         XHCI_RESET_TIMEOUT_MS, &value)) {
+    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,
+                       XHCI_RESET_TIMEOUT_MS, &value,
+                       XHCI_INIT_WAIT_HCRST_CLEAR)) {
         XHCI_DBG_VALUE("reset: a previous HCRST has not cleared, USBCMD", value);
         return 0;
     }
@@ -1126,7 +1260,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext)
      * xhciWriteUsbCmd, because RsvdP is a rule about the write rather than
      * about what the register ends up holding. */
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
-    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_HCRST)) {
+    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_HCRST, evidence)) {
         return 0;
     }
     /* From here until this reset is seen complete, a refusal on
@@ -1146,11 +1280,11 @@ static ULONG xhciReset(PXHCI_EXTENSION ext)
      * the bound is a hard floor and this runs from the recovery DPC too.
      */
     RdcuSvcStall(1000);
+    xhciInitDelayEvidence(evidence, 1000);
 
-    if (!XhciWaitForBits(ext,
-                         ext->HcInfo.OperationalOffset + XHCI_OP_USBCMD,
-                         XHCI_USBCMD_HCRST, 0,
-                         XHCI_RESET_TIMEOUT_MS, &value)) {
+    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,
+                       XHCI_RESET_TIMEOUT_MS, &value,
+                       XHCI_INIT_WAIT_HCRST_CLEAR)) {
         XHCI_DBG_VALUE("reset: HCRST never cleared, USBCMD", value);
         return 0;
     }
@@ -1162,10 +1296,9 @@ static ULONG xhciReset(PXHCI_EXTENSION ext)
      * CNR = 0" (spec 5.4.2). CONFIG, DCBAAP and CRCR are all operational, so
      * every remaining write in the sequence depends on this wait.
      */
-    if (!XhciWaitForBits(ext,
-                         ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,
-                         XHCI_USBSTS_CNR, 0,
-                         XHCI_RESET_TIMEOUT_MS, &value)) {
+    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,
+                       XHCI_RESET_TIMEOUT_MS, &value,
+                       XHCI_INIT_WAIT_CNR_CLEAR)) {
         XHCI_DBG_VALUE("reset: CNR never cleared, USBSTS", value);
         return 0;
     }
@@ -1455,13 +1588,15 @@ ULONG XhciImodIntervalChoose(ULONG status, ULONG requested)
  * IRQL: PASSIVE_LEVEL, or DISPATCH_LEVEL with `ext->InitBelowPassive` set,
  * where the wait takes its stall-only path.
  */
-static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut)
+static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,
+                               XHCI_INIT_EVIDENCE *evidence)
 {
     ULONG usbsts;
     ULONG previous;
 
     usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);
     *usbstsOut = usbsts;
+    xhciInitWord(evidence, XHCI_INIT_WAIT_USBSTS, usbsts);
     /*
      * All ones carries HCH set, so the halted precondition below would be
      * satisfied by a window that is not decoding at all - and this driver would
@@ -1519,7 +1654,7 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut)
      */
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
     previous = XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RUNNING);
-    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_RS)) {
+    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_RS, evidence)) {
         /*
          * **The one refusal that may retire the flag again, and only because
          * nothing was written.** `xhciWriteUsbCmd` answers 0 exactly when it
@@ -1549,8 +1684,8 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut)
         return 0;
     }
 
-    if (!XhciWaitForBits(ext, ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,
-                         XHCI_USBSTS_HCH, 0, XHCI_RUN_TIMEOUT_MS, &usbsts)) {
+    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_HCH, 0,
+                       XHCI_RUN_TIMEOUT_MS, &usbsts, XHCI_INIT_WAIT_HCH_CLEAR)) {
         XHCI_DBG_VALUE("run: HCHalted never cleared, USBSTS", usbsts);
         *usbstsOut = usbsts;
         return 0;
@@ -1614,7 +1749,8 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut)
  *
  * Reads only, so it runs in the preflight. IRQL: PASSIVE_LEVEL.
  */
-static ULONG xhciCheckBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
+static ULONG xhciCheckBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut,
+                                XHCI_INIT_EVIDENCE *evidence)
 {
     USHORT command;
 
@@ -1633,6 +1769,7 @@ static ULONG xhciCheckBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
         return 0;
     }
     *commandOut = (ULONG)command;
+    xhciInitWord(evidence, XHCI_INIT_PCI_COMMAND, *commandOut);
 
     if (command == 0xFFFFU) {
         XHCI_DBG_TEXT("bus master: device is not answering config space");
@@ -1675,7 +1812,8 @@ static ULONG xhciCheckBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
  *
  * IRQL: PASSIVE_LEVEL.
  */
-static ULONG xhciRestoreBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
+static ULONG xhciRestoreBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut,
+                                  XHCI_INIT_EVIDENCE *evidence)
 {
     USHORT command;
 
@@ -1706,6 +1844,7 @@ static ULONG xhciRestoreBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
         return 0;
     }
     *commandOut = (ULONG)command;
+    xhciInitWord(evidence, XHCI_INIT_PCI_COMMAND, *commandOut);
     if (command == 0xFFFFU) {
         XHCI_DBG_TEXT("bus master: device is not answering config space");
         return 0;
@@ -1725,6 +1864,7 @@ static ULONG xhciRestoreBusMaster(PXHCI_EXTENSION ext, ULONG *commandOut)
             return 0;
         }
         *commandOut = (ULONG)command;
+        xhciInitWord(evidence, XHCI_INIT_PCI_COMMAND, *commandOut);
     }
 
     /* All ones at the read-back is a function that stopped answering, not
@@ -2710,7 +2850,10 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
     ULONG slept;
     ULONG usbcmd;
     ULONG usbsts;
+    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
 
+    xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, XHCI_INIT_WAIT_FW_SETTLE);
+    xhciInitDelayEvidence(evidence, 0);
     host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
     for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS;
          slept += XHCI_FW_HALT_STEP_MS) {
@@ -2720,6 +2863,7 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
             return 0;
         }
         XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);
+        xhciInitDelayEvidence(evidence, XHCI_FW_HALT_STEP_MS * 1000UL);
     }
     if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
         (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);
@@ -2728,6 +2872,8 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
     }
     usbcmd = XhciReadOp(ext, XHCI_OP_USBCMD);
     usbsts = XhciReadOp(ext, XHCI_OP_USBSTS);
+    xhciInitWord(evidence, XHCI_INIT_WAIT_USBCMD, usbcmd);
+    xhciInitWord(evidence, XHCI_INIT_WAIT_USBSTS, usbsts);
     if (usbcmd == 0xFFFFFFFFUL || usbsts == 0xFFFFFFFFUL) {
         XhciLogNote(ext, "fwwait.gone", slept);
         return 0;
@@ -2880,7 +3026,7 @@ static ULONG xhciZeroStaleBases(PXHCI_EXTENSION ext)
         XhciLogNote(ext, "start.zero64", found | XHCI_ZERO64_NO_FENCE);
         return found | XHCI_ZERO64_NO_FENCE;
     }
-    if (!xhciWriteUsbCmd(ext, 0)) {
+    if (!xhciWriteUsbCmd(ext, 0, NULL)) {
         XhciLogNote(ext, "start.zero64", found | XHCI_ZERO64_UNREAD);
         return found | XHCI_ZERO64_UNREAD;
     }
@@ -3668,6 +3814,7 @@ static ULONG xhciRestoreState(PXHCI_EXTENSION ext)
     if (usbsts == 0xFFFFFFFFUL || (usbsts & XHCI_USBSTS_HCH) == 0) {
         /* "When set to '1' and Run/Stop (R/S) = '1' or HCHalted (HCH) = '0'
          * ... no Restore State operation shall be performed" (Table 5-20). */
+        ext->LastSaveRestoreStatus = usbsts;
         return 0;
     }
 
@@ -3676,23 +3823,7 @@ static ULONG xhciRestoreState(PXHCI_EXTENSION ext)
      * and without any one of them a resume could report every device preserved
      * on a controller that could not possibly serve one.
      *
-     * Bus mastering first, because it is the one with no symptom. The suspend's
-     * quiesce clears PCI Bus Master Enable as its fallback when the controller
-     * will not halt (`XhciQuiesceController`), and the reinitialisation puts it
-     * back at XHCI_INIT_STEP_BUS_MASTER_RESTORE - a step a restore never
-     * reaches. A restored controller without it runs, accepts doorbells, and
-     * delivers nothing at all: no command completion, no transfer event, no
-     * port change. Every device would be *claimed* preserved and none would
-     * work.
-     */
-    if (!xhciRestoreBusMaster(ext, &command)) {
-        XHCI_DBG_VALUE("restore: bus mastering could not be restored, PCI "
-                       "command", command);
-        return 0;
-    }
-
-    /*
-     * Then CNR. "Software shall not write any Doorbell or Operational register
+     * CNR first. "Software shall not write any Doorbell or Operational register
      * of the xHC, other than the USBSTS register, until CNR = '0'" (5.4.2), and
      * every register this function writes below is one of those. Coming back
      * from a power transition is precisely when the bit is set, so a restore is
@@ -3701,12 +3832,24 @@ static ULONG xhciRestoreState(PXHCI_EXTENSION ext)
      */
     if (!XhciWaitForBits(ext, ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,
                          XHCI_USBSTS_CNR, 0, XHCI_RESET_TIMEOUT_MS, &usbsts)) {
+        ext->LastSaveRestoreStatus = usbsts;
         XHCI_DBG_VALUE("restore: CNR never cleared, USBSTS", usbsts);
+        return 0;
+    }
+    /* The halt seen above was read while CNR could still be set. The sample
+     * that found the controller ready has to show it too, before bus
+     * mastering is given back. A reset still running, which CNR does not
+     * show, would drop what is written below. An unreadable USBCMD has
+     * that bit set. */
+    usbcmd = XhciReadOp(ext, XHCI_OP_USBCMD);
+    if ((usbsts & XHCI_USBSTS_HCH) == 0 || (usbcmd & XHCI_USBCMD_HCRST) != 0) {
+        ext->LastSaveRestoreStatus = usbsts;
+        XHCI_DBG_VALUE("restore: running or in reset once ready, USBSTS", usbsts);
         return 0;
     }
 
     /*
-     * And "is this still the same controller", which the reinitialisation asks
+     * Then "is this still the same controller", which the reinitialisation asks
      * twice and a restore asked never. The pointer registers below are written
      * from a layout carved for the controller that went down; if the far end of
      * the mapping came back as something else, they describe somebody else's
@@ -3716,6 +3859,25 @@ static ULONG xhciRestoreState(PXHCI_EXTENSION ext)
     if (XhciDeriveControllerInfo(ext, &recheck) != XHCI_HC_OK ||
         !XhciHcInfoEqual(&ext->HcInfo, &recheck)) {
         XHCI_DBG_TEXT("restore: the controller is not the one that was saved");
+        return 0;
+    }
+
+    /*
+     * Bus mastering last, once the controller is ready and known to be the one
+     * that was saved, so a refused restore leaves the Command register to the
+     * reinitialisation, which sets it after HCRST. It is the one with no
+     * symptom. A return to D0 can reset the bit, and the suspend's quiesce
+     * clears PCI Bus Master Enable as its fallback when the controller will not
+     * halt (`XhciQuiesceController`). The reinitialisation puts it back at
+     * XHCI_INIT_STEP_BUS_MASTER_RESTORE - a step a restore never
+     * reaches. A restored controller without it runs, accepts doorbells, and
+     * delivers nothing at all: no command completion, no transfer event, no
+     * port change. Every device would be *claimed* preserved and none would
+     * work.
+     */
+    if (!xhciRestoreBusMaster(ext, &command, NULL)) {
+        XHCI_DBG_VALUE("restore: bus mastering could not be restored, PCI "
+                       "command", command);
         return 0;
     }
 
@@ -4137,7 +4299,7 @@ MPSTATUS XhciResumeController(PXHCI_EXTENSION ext)
              * refuseRun controller is what checks it.
              */
             usbsts = 0;
-            if (!xhciRunController(ext, &usbsts)) {
+            if (!xhciRunController(ext, &usbsts, NULL)) {
                 XHCI_DBG_VALUE("ResumeController: restored but would not run, "
                                "USBSTS", usbsts);
                 restored = 0;
@@ -4669,7 +4831,7 @@ ULONG XhciShutdownReset(PXHCI_EXTENSION ext)
     if (!XhciTolHaltProven(usbsts)) {
         return XHCI_QK_WHY_NOT_HALTED;
     }
-    if (!xhciReset(ext)) {
+    if (!xhciReset(ext, NULL)) {
         return XHCI_QK_WHY_RESET_REFUSED;
     }
     ext->SavedStateValid = 0;
@@ -4991,8 +5153,10 @@ static ULONG xhciInitDecode(PXHCI_EXTENSION ext, PULONG failStatus)
 
     *failStatus = 0;
     /* Step 0c: MMIO sanity, before any register that has a side effect. */
-    ext->InitStep = XHCI_INIT_STEP_CAP_SANITY;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_CAP_SANITY);
     value = XhciRead32(ext, XHCI_CAP_CAPLENGTH);
+    ext->InitEvidence.CapDword0 = value;
+    ext->InitEvidence.Valid |= XHCI_INIT_VALID_CAP_DWORD0;
 #if defined(XHCI_FLAVOUR_QEMU)
     /* An injected fault: a window that stopped decoding for one attempt, as
      * a recovery meets it. */
@@ -5031,8 +5195,8 @@ static ULONG xhciInitDecode(PXHCI_EXTENSION ext, PULONG failStatus)
 
     /* Step 5, early: the handoff needs HCCPARAMS1.xECP, so the whole
      * capability set is decoded now and re-decoded after the reset. */
-    ext->InitStep = XHCI_INIT_STEP_CAP_DECODE;
-    status = XhciDeriveControllerInfo(ext, &ext->HcInfo);
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_CAP_DECODE);
+    status = xhciDeriveControllerInfo(ext, &ext->HcInfo, &ext->InitEvidence);
     if (status != XHCI_HC_OK) {
         *failStatus = status;
         return XHCI_INIT_STEP_CAP_DECODE;
@@ -5059,7 +5223,11 @@ ULONG XhciQuietController(PXHCI_EXTENSION ext, PULONG failStatus)
     ULONG usbcmd;
     ULONG iman;
 
+    static const XHCI_INIT_EVIDENCE emptyEvidence = {0};
+
     *failStatus = 0;
+    ext->InitEvidence = emptyEvidence;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_RESOURCES);
     ext->QuietDecoded = 0;
     ext->HcInfoStatus = XHCI_HC_BAD_PARAM;
     if (ext->ResourceBase == 0 ||
@@ -5073,11 +5241,13 @@ ULONG XhciQuietController(PXHCI_EXTENSION ext, PULONG failStatus)
         return step;
     }
     ext->QuietDecoded = 1;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);
     status = xhciBiosHandoff(ext);
     if (status != XHCI_CAPS_OK) {
         *failStatus = status;
         return XHCI_INIT_STEP_HANDOFF;
     }
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_INTERRUPT);
     XhciMaskInterrupts(ext);
     usbcmd = XhciReadOp(ext, XHCI_OP_USBCMD);
     iman = XhciReadIr0(ext, XHCI_IR_IMAN);
@@ -5096,6 +5266,9 @@ static MPSTATUS xhciInitFailed(PXHCI_EXTENSION ext,
                                ULONG status,
                                MPSTATUS mpStatus)
 {
+    if (ext->InitEvidence.Step != step) {
+        xhciInitBeginStep(ext, step);
+    }
     ext->InitStep = step;
     ext->InitStatus = status;
     XHCI_DBG_VALUE("init REFUSED at step", step);
@@ -5113,18 +5286,75 @@ static MPSTATUS xhciInitFailed(PXHCI_EXTENSION ext,
     return mpStatus;
 }
 
+/* Context: the serialized init sequence. PCI Pin is sampled at its gate;
+ * the later BME steps reuse it only within that same attempt. */
+static VOID xhciInitPciStep(PXHCI_EXTENSION ext, ULONG step)
+{
+    xhciInitBeginStep(ext, step);
+    if (!ext->InitBelowPassive && ext->InterruptPin != 0xFFFFFFFFUL) {
+        xhciInitWord(&ext->InitEvidence, XHCI_INIT_PCI_INTERRUPT_PIN,
+                     ext->InterruptPin);
+    }
+}
+
+/* Context: the serialized init sequence with validated HcInfo. The 32-bit
+ * DMA base cannot itself exceed 4 GB, but the requested range can cross it. */
+static VOID xhciInitDmaEvidence(PXHCI_EXTENSION ext, ULONG commonBytes,
+                                 ULONG layoutKnown, ULONG sizeRefused)
+{
+    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
+    ULONG flags;
+    ULONG spanBytes;
+
+    flags = ext->HcInfo.Ac64 ? XHCI_INIT_DMA_AC64 : 0;
+    if (sizeRefused) {
+        flags |= XHCI_INIT_DMA_SIZE_REFUSED;
+    }
+
+    spanBytes = commonBytes;
+    if (layoutKnown) {
+        if (spanBytes < ext->Layout.TotalBytes) {
+            spanBytes = ext->Layout.TotalBytes;
+        }
+        /* Scratchpad pages, when present, are the last region of the carve. */
+        if (ext->Layout.ScratchpadCount != 0 &&
+            ext->StartPA > 0xFFFFFFFFUL - (ext->Layout.TotalBytes - 1)) {
+            flags |= XHCI_INIT_DMA_SCRATCH_HIGH;
+        }
+    }
+    if (spanBytes != 0 && ext->StartPA > 0xFFFFFFFFUL - (spanBytes - 1)) {
+        flags |= XHCI_INIT_DMA_COMMON_HIGH;
+    }
+
+    xhciInitWord(evidence, XHCI_INIT_DMA_SCRATCHPADS, ext->HcInfo.ScratchpadCount);
+    xhciInitWord(evidence, XHCI_INIT_DMA_FLAGS, flags);
+    if (commonBytes != 0) {
+        xhciInitWord(evidence, XHCI_INIT_DMA_COMMON_BYTES, commonBytes);
+    }
+}
+
 MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 {
     XHCI_HC_INFO recheck;
     ULONG status;
     ULONG value;
     ULONG pageSizeMask;
+    ULONG commonBytes;
     UCHAR interruptPin;
+    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
+    static const XHCI_INIT_EVIDENCE emptyEvidence = {0};
+
+    /* Mode 4 has already decoded the BAR when it quieted the controller.
+     * Retain just that identity, even on an exit before the decode step. */
+    if (!ext->QuietDecoded) {
+        *evidence = emptyEvidence;
+    }
+    commonBytes = ext->Layout.TotalBytes;
 
     /* Logged at the bus-master gate on a path where the config-space read can
      * refuse before writing it. */
     value = 0;
-    ext->InitStep = XHCI_INIT_STEP_RESOURCES;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_RESOURCES);
     ext->InitStatus = 0;
     ext->HcInfoStatus = XHCI_HC_BAD_PARAM;
     ext->PortMapStatus = XHCI_CAPS_BAD_PARAM;
@@ -5207,7 +5437,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * that was working for somebody else. Doing it seven steps later would
      * leave a machine whose xHCI is claimed, reset and dead.
      */
-    ext->InitStep = XHCI_INIT_STEP_INTERRUPT;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_INTERRUPT);
     /*
      * **The three configuration-space steps are skipped when this sequence is
      * the in-place recovery**, because `UsbPortReadWriteConfigSpace`
@@ -5252,6 +5482,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
                       "usbport's interrupt resource bit");
     } else {
         ext->InterruptPin = (ULONG)interruptPin;
+        xhciInitWord(evidence, XHCI_INIT_PCI_INTERRUPT_PIN, ext->InterruptPin);
         XHCI_DBG_VALUE("PCI interrupt pin", ext->InterruptPin);
         /* Once per start: the INTx gate's own reading. A pin of 0 refuses
          * below and `init.refused.*` records that; this is what says the gate
@@ -5276,8 +5507,8 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * machine nothing. Reading it on every start rather than only when this
      * driver's own quiesce cleared the bit is the point - see xhciCheckBusMaster.
      */
-    ext->InitStep = XHCI_INIT_STEP_BUS_MASTER;
-    if (!ext->InitBelowPassive && !xhciCheckBusMaster(ext, &value)) {
+    xhciInitPciStep(ext, XHCI_INIT_STEP_BUS_MASTER);
+    if (!ext->InitBelowPassive && !xhciCheckBusMaster(ext, &value, evidence)) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_BUS_MASTER, value,
                               MP_STATUS_HW_ERROR);
     }
@@ -5313,6 +5544,8 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
         (ext->HcInfo.ScratchpadCount > XHCI_MAX_SCRATCHPAD ||
          ext->Layout.TotalBytes !=
              XHCI_HC_BYTES_FOR_SCRATCHPADS(ext->HcInfo.ScratchpadCount))) {
+        xhciInitBeginStep(ext, XHCI_INIT_STEP_LAYOUT);
+        xhciInitDmaEvidence(ext, commonBytes, 0, 1);
         return xhciInitFailed(ext, XHCI_INIT_STEP_LAYOUT,
                               XHCI_LAYOUT_OVERFLOW, MP_STATUS_NO_RESOURCES);
     }
@@ -5332,10 +5565,8 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     /*
      * Once per start: what this controller *is*. Every one of these
      * happens once per start and every one of them changes what the rest of the
-     * log means - a slot count that refuses a device, a context size that
-     * decides every stride, a scratchpad demand this driver's fixed carve may
-     * not be able to meet. A log without them describes a controller the reader
-     * has to guess at.
+     * log means - the slot count limits devices, the context size decides
+     * every stride, and the scratchpad count determines the DMA grant size.
      */
     XhciLogNote(ext, "hc.maxslots", ext->HcInfo.MaxSlots);
     XhciLogNote(ext, "hc.maxports", ext->HcInfo.MaxPorts);
@@ -5356,7 +5587,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      *
      * This is the last step that only reads. Everything below writes.
      */
-    ext->InitStep = XHCI_INIT_STEP_PORT_MAP;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_PORT_MAP);
     status = xhciBuildPortMap(ext, 0);
     if (status != XHCI_CAPS_OK) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_PORT_MAP, status,
@@ -5364,7 +5595,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     }
 
     /* Step 1. Only a malformed chain refuses here - see xhciBiosHandoff. */
-    ext->InitStep = XHCI_INIT_STEP_HANDOFF;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);
     status = xhciBiosHandoff(ext);
     if (status != XHCI_CAPS_OK) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_HANDOFF, status,
@@ -5385,18 +5616,18 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     XhciLogNote(ext, "handoff.cap", ext->LegacyCapOffset);
 
     /* Step 2. */
-    ext->InitStep = XHCI_INIT_STEP_HALT;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_HALT);
     if (!xhciHalt(ext)) {
-        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT,
-                              XhciReadOp(ext, XHCI_OP_USBSTS),
+        value = xhciInitStatusAfter(ext, evidence);
+        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,
                               MP_STATUS_HW_ERROR);
     }
 
     /* The firmware's time after the halt, on a start alone (design record
      * 0071, section 5): a resume or a recovery passes no resources. */
     if (resources != NULL && !xhciFirmwareWait(ext)) {
-        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT,
-                              XhciReadOp(ext, XHCI_OP_USBSTS),
+        value = xhciInitStatusAfter(ext, evidence);
+        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,
                               MP_STATUS_HW_ERROR);
     }
 
@@ -5409,6 +5640,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
             if ((value & (XHCI_USBLEGSUP_OS_OWNED |
                           XHCI_USBLEGSUP_BIOS_OWNED)) ==
                 XHCI_USBLEGSUP_OS_OWNED) {
+                xhciInitBeginStep(ext, XHCI_INIT_STEP_PSW);
                 core->PswOwed = 1;
                 core->PswSafe = 1;
                 core->PswStartStatus =
@@ -5436,10 +5668,10 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     (VOID)xhciZeroStaleBases(ext);
 
     /* Step 3. */
-    ext->InitStep = XHCI_INIT_STEP_RESET;
-    if (!xhciReset(ext)) {
-        return xhciInitFailed(ext, XHCI_INIT_STEP_RESET,
-                              XhciReadOp(ext, XHCI_OP_USBSTS),
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_RESET);
+    if (!xhciReset(ext, evidence)) {
+        value = xhciInitStatusAfter(ext, evidence);
+        return xhciInitFailed(ext, XHCI_INIT_STEP_RESET, value,
                               MP_STATUS_HW_ERROR);
     }
     /*
@@ -5465,8 +5697,8 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * A full re-derivation answers it for every field the rest of the sequence
      * uses, and costs six reads.
      */
-    ext->InitStep = XHCI_INIT_STEP_RECHECK;
-    status = XhciDeriveControllerInfo(ext, &recheck);
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_RECHECK);
+    status = xhciDeriveControllerInfo(ext, &recheck, evidence);
     if (status != XHCI_HC_OK) {
         ext->HcInfoStatus = status;
         return xhciInitFailed(ext, XHCI_INIT_STEP_RECHECK, status,
@@ -5576,7 +5808,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * field (XhciPortMapEqual), against the map the preflight left in
      * ext->PreflightPortMap.
      */
-    ext->InitStep = XHCI_INIT_STEP_PORT_MAP_RECHECK;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_PORT_MAP_RECHECK);
     status = xhciBuildPortMap(ext, 1);
     if (status != XHCI_CAPS_OK) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_PORT_MAP_RECHECK, status,
@@ -5585,8 +5817,10 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 
     /* Step 8's precondition: PAGESIZE is a capability bitmap, and the carve
      * assumes 4 KB pages throughout. */
-    ext->InitStep = XHCI_INIT_STEP_PAGESIZE;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_PAGESIZE);
     pageSizeMask = XhciReadOp(ext, XHCI_OP_PAGESIZE);
+    xhciInitWord(evidence, XHCI_INIT_DMA_PAGESIZE, pageSizeMask);
+    xhciInitDmaEvidence(ext, commonBytes, 0, 0);
     XHCI_DBG_VALUE("PAGESIZE", pageSizeMask);
     XhciLogNote(ext, "hc.pagesize", pageSizeMask);
     if (pageSizeMask == 0xFFFFFFFFUL) {
@@ -5596,22 +5830,28 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 
     /* Steps 6-8: what this controller needs, against what DriverEntry already
      * committed to. Everything past here is arithmetic that has host tests. */
-    ext->InitStep = XHCI_INIT_STEP_LAYOUT;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_LAYOUT);
+    xhciInitWord(evidence, XHCI_INIT_DMA_PAGESIZE, pageSizeMask);
     ext->LayoutStatus = XhciComputeLayout(ext->HcInfo.ContextSize,
                                           ext->HcInfo.MaxSlots,
                                           ext->HcInfo.ScratchpadCount,
                                           pageSizeMask,
                                           &ext->Layout);
     if (ext->LayoutStatus != XHCI_LAYOUT_OK) {
-        /* XHCI_LAYOUT_TOO_MANY_SCRATCHPAD is the one a real controller can
-         * plausibly produce, and it is the declared limit refusing rather than
-         * silently under-serving it. The count is in the trace above. */
+        xhciInitDmaEvidence(ext, commonBytes, 0,
+            ext->LayoutStatus == XHCI_LAYOUT_TOO_MANY_SCRATCHPAD ||
+            ext->LayoutStatus == XHCI_LAYOUT_TOO_MANY_SLOTS ||
+            ext->LayoutStatus == XHCI_LAYOUT_OVERFLOW);
+        /* The scratchpad guard is defensive. The HCSPARAMS2 field yields
+         * at most 1023 (xHCI 1.2, section 5.3.4). */
         return xhciInitFailed(ext, XHCI_INIT_STEP_LAYOUT, ext->LayoutStatus,
                               MP_STATUS_NO_RESOURCES);
     }
     status = XhciCheckResourceRange(ext->StartVA, ext->StartPA,
                                    ext->Layout.TotalBytes);
     if (status != XHCI_LAYOUT_OK) {
+        xhciInitDmaEvidence(ext, commonBytes, 1,
+                            status == XHCI_LAYOUT_OVERFLOW);
         return xhciInitFailed(ext, XHCI_INIT_STEP_LAYOUT, status,
                               MP_STATUS_NO_RESOURCES);
     }
@@ -5621,9 +5861,11 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     xhciZeroCommonBuffer(ext, ext->Layout.TotalBytes);
 
     /* Steps 6-8, the writes. */
-    ext->InitStep = XHCI_INIT_STEP_DCBAA;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_DCBAA);
     status = xhciProgramDcbaa(ext);
     if (status != XHCI_LAYOUT_OK) {
+        xhciInitWord(evidence, XHCI_INIT_DMA_PAGESIZE, pageSizeMask);
+        xhciInitDmaEvidence(ext, commonBytes, 1, 0);
         return xhciInitFailed(ext, XHCI_INIT_STEP_DCBAA, status,
                               MP_STATUS_NO_RESOURCES);
     }
@@ -5643,7 +5885,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     }
 
     /* Step 9. */
-    ext->InitStep = XHCI_INIT_STEP_COMMAND_RING;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_COMMAND_RING);
     status = xhciProgramCommandRing(ext);
     if (status != XHCI_RING_OK) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_COMMAND_RING, status,
@@ -5669,14 +5911,14 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * nothing published: a controller that never ran must not be admitted to
      * the ISR gate or to the callbacks keyed on that flag.
      */
-    ext->InitStep = XHCI_INIT_STEP_BUS_MASTER_RESTORE;
-    if (!xhciRestoreBusMaster(ext, &value)) {
+    xhciInitPciStep(ext, XHCI_INIT_STEP_BUS_MASTER_RESTORE);
+    if (!xhciRestoreBusMaster(ext, &value, evidence)) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_BUS_MASTER_RESTORE, value,
                               MP_STATUS_HW_ERROR);
     }
 
     /* Step 10. */
-    ext->InitStep = XHCI_INIT_STEP_EVENT_RING;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_EVENT_RING);
     status = xhciProgramEventRing(ext);
     if (status != XHCI_RING_OK) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_EVENT_RING, status,
@@ -5706,8 +5948,8 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
                                     XHCI_EXT_FLAG_INITIALIZED);
 
     /* Step 15. */
-    ext->InitStep = XHCI_INIT_STEP_RUN;
-    if (!xhciRunController(ext, &value)) {
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_RUN);
+    if (!xhciRunController(ext, &value, evidence)) {
         /*
          * Undo the half-start rather than leaving it: R/S may be set on a
          * controller whose start is about to be reported as failed, and usbport
@@ -5759,7 +6001,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * Event" (4.19.4, p.296), and a halted controller cannot generate one at
      * all.
      */
-    ext->InitStep = XHCI_INIT_STEP_PORT_POWER;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_PORT_POWER);
     xhciPowerPorts(ext);
 
     /*
@@ -5781,7 +6023,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * pool. The port-map step already refuses that controller, so this is the
      * second gate rather than the first.
      */
-    ext->InitStep = XHCI_INIT_STEP_ROOT_HUB;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_ROOT_HUB);
     /* 0: this path has just been through HCRST, so no port survives in U3 and
      * the U3 -> U0 pass runs on its own premise. */
     status = XhciRootHubInit(ext, 0);
@@ -5821,9 +6063,21 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * than a statement about the hardware, and starting anyway would leave a
      * controller whose command path has never worked and nothing to say so.
      */
-    ext->InitStep = XHCI_INIT_STEP_NOOP;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_NOOP);
     status = XhciCommandNoOpSelfTest(ext, XHCI_INIT_ARM_MODE(ext));
     if (status != XHCI_CMD_OK) {
+        XHCI_LOCK_WORD oldIrql;
+
+        XhciControllerLockAcquire(ext, &oldIrql);
+        xhciInitWord(evidence, XHCI_INIT_NOOP_STATUS, ext->NoOpStatus);
+        xhciInitWord(evidence, XHCI_INIT_NOOP_COMMAND_RING,
+                     ext->CommandRing.Enqueue |
+                     (ext->CommandRing.Cycle << XHCI_INIT_RING_CYCLE_SHIFT));
+        xhciInitWord(evidence, XHCI_INIT_NOOP_EVENT_RING,
+                     ext->EventRing.Dequeue |
+                     (ext->EventRing.Ccs << XHCI_INIT_RING_CYCLE_SHIFT));
+        XhciControllerLockRelease(ext, oldIrql);
+
         /* Same reclamation rule as the failed run above - and this is the exit
          * where the port pass has real work: step 16 powered the managed ports
          * a moment ago, and this refusal is the driver walking away from them. */
@@ -5878,6 +6132,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * artifact only under -FailStartArtifact, and only for an image carrying
      * the artifact's own second marker.
      */
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_FAIL_INJECT);
     if (!XhciStopController(ext)) {
         XhciFailClosedDma(ext);
     }
@@ -5886,7 +6141,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
                           MP_STATUS_HW_ERROR);
 #endif
 
-    ext->InitStep = XHCI_INIT_STEP_DONE;
+    xhciInitBeginStep(ext, XHCI_INIT_STEP_DONE);
     ext->InitStatus = 0;
 
     XHCI_DBG_VALUE("init complete, USBSTS", XhciReadOp(ext, XHCI_OP_USBSTS));

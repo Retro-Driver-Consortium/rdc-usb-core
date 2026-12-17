@@ -70,3 +70,48 @@ Nothing.
 
 1. **(a).** 2. **(a).** 3. **(a).**
 4. **(a).** Dropping the rest of a queue loses TDs for good (their pipes answer `USB_ERR_BUSY` from then on, their EDs never freed); holding it for a bounded number of walks costs at most that delay in completions, and recovers any address that was only between lists. Built on branch `wt/core-revfix` (`docs/testing/review-fixes-core.md`).
+
+## 6. Amendment: a slot of the isochronous ring is reused only when it is free
+
+Question 2 left the reuse of isochronous TDs to the ring rule, the frame in which they were scheduled. That rule says when a request is complete. It does not say when the controller has let go of the descriptor. A retired ITD stays linked in the controller's done queue, through the NextTD the controller wrote into it, until the queue is handed over. A new request that wraps onto the slot overwrites that link.
+
+**The rule.** A slot is free when its `OISO.Own` is clear. A poll completes requests and never takes a slot back. The states of a slot:
+
+| State | `Own` | ITD's condition code | Held by | Leaves the state by |
+|---|---|---|---|---|
+| Free | 0 | any | software | `IsoSubmit`, which sets `Own` for every ITD of the request in the locked step that moves the ED's tail over them: Queued |
+| Queued | 1 | not accessed | the ED's list | the controller retires it, on time or late: Retired. A quiesce takes it back: Free |
+| Retired | 1 | written | the controller's done queue | `DoneWalk` passes it in a queue the controller wrote back: Free. The suspend's proven drain ends in such a walk. An ITD the done queue never returns keeps its slot until the pipe is closed, or until a suspend has stopped the lists and found the done queues empty |
+
+The quiesces that take a Queued ITD back are these three, each of which existed before:
+
+| Quiesce | Why the controller is not inside the ITD |
+|---|---|
+| A cancel, or a pipe reset, which is one | SKIP set in the ED, then two milliseconds slept before HeadP is moved. In a cancel while the controller sleeps, the lists are already stopped and drained by the suspend |
+| A close | SKIP set, two milliseconds, the ED unlinked, two milliseconds more (`EdUnlink`) |
+| A suspend | the lists stopped for a frame and the done queues drained |
+
+A cancel, a reset and a close leave a Retired ITD's slot owned. A suspend gives every slot of an open pipe back once the queues have proven empty. A pipe closed with one keeps its ring on `IsoZombie` until `DoneWalk` has passed it, and the next close of any pipe, or cancel of one that is not isochronous, frees it (section 2; until 0.1.6.0 an isochronous pipe's close did not). The release of a controller that is halted and reset frees every ring. On one whose halt was not seen (`DmaKept`, record 0018) a close takes nothing back and frees nothing.
+
+**Requests.** `IsoSubmit` checks every slot of a request before it writes the first, and answers `USB_ERR_BUSY` with nothing written when one is not free. A request completes in a poll when its frames have passed and the ED's HeadP is past its last ITD, as before (question 2), whether or not its slots are free yet. Only a ring filled to within the descriptors still in the queue meets the refusal, the answer a full ring already had. On a controller started with interrupts a request's last ITD asks for the hand-over at once (DelayInterrupt 0), also while delivery is moved to polling. Every other ITD, and every ITD of a controller started polled, asks for it within six frames (DelayInterrupt 6; record 0110, section 3), so the wait is short where the controller returns the ITD.
+
+**An ITD that never comes back.** `DoneWalk` drops the rest of a queue whose address stays unknown for 16 walks, and some controllers are known not to put every completed TD on their done queue. Such a slot stays owned. Once the ring wraps to it, every submission that needs it answers `USB_ERR_BUSY`, and a cancel does not clear it. Closing the pipe and opening it again gives a new ring. This is question 3's answer, now for the isochronous ring too. 0.1.6.0 reused the slot and went on.
+
+**A done queue of more than 4,096 links.** One walk follows at most 4,096 links, which ends it on a malformed queue that runs in a ring. The ordinary walk then acknowledges the queue, and whatever a longer one still held is lost, as in 0.1.6.0. The suspend's drain acknowledges nothing and fails. A general TD lost this way leaves its transfer unfinished. An ITD lost this way keeps its slot, with the effects above, where 0.1.6.0 reused it. No normal load reaches the limit. At most 63 ITDs of a pipe are scheduled at once, so isochronous traffic alone needs more than 65 pipes on one controller, with nearly full rings of one-frame ITDs that all retire before one walk. General TDs count toward it as well. An audio or video device uses a few pipes. The limit stays because leaving the rest for a later walk would let a malformed queue give back a descriptor that is in use again.
+
+**An ED that is not served.** Until 0.1.6.0 a poll that found a request's ITDs unretired eight frames after their last frame moved HeadP past them with SKIP set for that moment only, and completed the request with each packet failed. With the ownership rule that is unsafe in either form. Freeing the slots needs a proof that the controller is not inside an ITD, which a poll cannot have without a wait. Leaving them owned takes them out of the ED's list with nobody to return them, and the ring shrinks for good. So the poll leaves such a request alone:
+
+- An ITD whose frame has passed is retired by the controller at its next visit, with the condition code DataOverrun and the ED not halted, and the next ITD is taken in the same visit (OHCI 1.0a, section 4.3.2.3.5.3). An ED served late therefore completes its requests by itself, with failed packets. Some controllers retire one late ITD a frame. With the eight pieces `rdcuehci.sys` keeps on a pipe the ED still catches up. A caller that queues more one-frame ITDs than that could stay behind until it cancels.
+- This holds for 32,767 frames. An ITD later than that looks like one still to come (section 5.2.10.1), and a request left so long waits for a cancel or for the counter to come round.
+- A controller that stopped is found by other means: HcInterruptStatus reading all ones marks it removed, UnrecoverableError and a frame counter that stands still for 250 ms fail it, and each ends every request. A controller that something else resets or suspends, its registers still readable, is found by none of them. 0.1.6.0 did not complete its requests either, since its frame axis stands still.
+- What is left is a controller that counts frames and does not serve its periodic list. No such controller is known. Its requests stay queued, and a submission past the ring's 63 answers `USB_ERR_BUSY`, until the pipe is cancelled, reset or closed.
+
+**How the callers recover.** No WDM caller has a timeout of its own for an isochronous request. `rdcuehci.sys` (`usbdi.c`) keeps up to eight pieces on a pipe, holds the rest of its requests while the core answers busy, and takes the pieces back with `RdcuXferCancel` on an abort or a reset of the pipe and `RdcuXferCancelRequest` on a cancelled IRP. The audio and video drivers of rdc-usb-function-drivers cancel or close the pipe when the stream is stopped, and do not wait for an earlier request first. The systems' own drivers were not examined. Until the stop the user hears or sees nothing more from the device. The program may wait on its buffers. After the stop the device can be started again. With 0.1.6.0 the program went on with every packet failed, so there was no sound or picture either.
+
+**A request that ends during its cancel.** When the controller finishes a request in the two milliseconds of the cancel, a poll completes it with its own status, as the general transfers' cancel does. A host that can run a poll between the take-back and the cancel's end can also see a request whose frames have passed end there with its packets failed. `rdcuehci.sys` runs the two one after the other. Every other request ends as cancelled, and each ends once. This is as in 0.1.6.0 ([issue 04](../issues/04-isochronous-cancel-can-report-success.md)).
+
+**UHCI and EHCI.** Neither has a done queue, and the controller writes no link into a descriptor. A slot is reached through the frame list of its own frame alone. UHCI reuses one after its frame has passed and the poll has unlinked it, EHCI two frames after, and both wait two milliseconds after a cancel's unlink. They do not have this fault.
+
+**Earlier releases.** The OHCI core of 0.1.1.0 to 0.1.6.0 has the fault, 0.1.5.0 and 0.1.6.0 included: see [docs/issues/03-ohci-isochronous-slot-reuse.md](../issues/03-ohci-isochronous-slot-reuse.md).
+
+Tests: `TestIsoRing`, `TestIsoUnserved` and `TestIsoSecondSlot` in `tests/host/test_ohci_ct.c` ([test record](../testing/uhci-ohci-suspend-resume.md)).

@@ -80,6 +80,15 @@ static BOOLEAN Gated(USB_DEV *D, UCHAR Pass)
     return (BOOLEAN)(step != 0 && step != Pass);
 }
 
+/* A retained UHCI or OHCI controller stays Running after the host can
+   remove register power. Work context, serialized with power entries,
+   or with the controller lock held. */
+static BOOLEAN RetainedUsb11Sleep(USB_HC *Hc)
+{
+    return (BOOLEAN)(Hc->Sleeping == USB_SLEEP_KEPT &&
+                     (Hc->Type == HC_UHCI || Hc->Type == HC_OHCI));
+}
+
 /* ---- The outstanding list and the marks (section 5.2) -------------- */
 
 /* Whether number Seq is at or below Bound, modulo 2^32 */
@@ -314,7 +323,8 @@ static BOOLEAN Feed(USB_PIPE *P, BOOLEAN *Left)
     BOOLEAN ended = FALSE;
     int r;
 
-    if (P->Gate == 0 && !(P->TtHold & USB_TT_HELD) && !hc->Shut) {
+    if (P->Gate == 0 && !(P->TtHold & USB_TT_HELD) && !hc->Shut &&
+        !(hc->Sleeping && (hc->Type == HC_UHCI || hc->Type == HC_OHCI))) {
         for (x = P->HeldHead; x != NULL; x = next) {
             next = x->QNext;
             /* one given at a time on a pipe of one transfer */
@@ -1465,7 +1475,7 @@ RDCU_U32 UsbDlDevControl(RDCU_DEV *Dev, const RDCU_U8 *Setup, RDCU_U32 Length, R
     if (Bytes != RDCU_NULL) {
         *Bytes = 0;
     }
-    if (d == NULL || Setup == RDCU_NULL) {
+    if (d == NULL || Setup == RDCU_NULL || RetainedUsb11Sleep(d->Hc)) {
         return RDCU_CTL_NOT_SENT;
     }
     if (d->Hc->Type == HC_UHCI && GET16(Setup + 6) == Length && Length > MaxControl(d)) {
@@ -1555,6 +1565,9 @@ RDCU_STATUS UsbDlPipeOpen(RDCU_DEV *Dev, const RDCU_U8 *Endpoint, RDCU_PIPE **Pi
     }
     if (hc->Shut || !hc->Running) {
         return RDCU_E_REFUSED;
+    }
+    if (RetainedUsb11Sleep(hc)) {
+        return RDCU_E_BUSY;
     }
     /* a selection that failed after a change (record 0071, section 10) */
     if (d->Unsettled) {
@@ -1742,7 +1755,7 @@ RDCU_STATUS UsbDlPipeReset(RDCU_PIPE *Pipe)
         return RDCU_E_PARAM;
     }
     /* the port reset's gate, never passed (question 1236) */
-    if (p->Dev->ResetStep != 0) {
+    if (p->Dev->ResetStep != 0 || RetainedUsb11Sleep(p->Dev->Hc)) {
         return RDCU_E_BUSY;
     }
     /* closed to submits through the cancel, CLEAR_FEATURE and the core's
@@ -1924,6 +1937,9 @@ RDCU_STATUS UsbDlDevSelectAlt(RDCU_DEV *Dev, RDCU_U32 Interface, RDCU_U32 Altern
     }
     if (hc->Shut || !hc->Running) {
         return RDCU_E_REFUSED;
+    }
+    if (RetainedUsb11Sleep(hc)) {
+        return RDCU_E_BUSY;
     }
     /* a selection that failed after a change (record 0071, section 10) */
     if (d->Unsettled) {
@@ -2112,7 +2128,7 @@ RDCU_STATUS UsbDlDevReset(RDCU_DEV *Dev, RDCU_U32 Kind)
     /* admitted: the gate closed before Begin, in one hold with the tests
        of a reset already running, which a reset asked from inside an
        upcall of it meets first, its absence's among them (rdcuhost.h,
-       RdcuDevReset), of the device gone and of admission closed */
+       RdcuDevReset), of the device gone, admission closed and sleep */
     irql = HsLock(hc);
     if (d->Resetting) {
         s = RDCU_E_BUSY;
@@ -2120,6 +2136,8 @@ RDCU_STATUS UsbDlDevReset(RDCU_DEV *Dev, RDCU_U32 Kind)
         s = RDCU_E_GONE;
     } else if (hc->Shut || !hc->Running) {
         s = RDCU_E_REFUSED;
+    } else if (RetainedUsb11Sleep(hc)) {
+        s = RDCU_E_BUSY;
     } else {
         s = RDCU_OK;
         USB_COUNT(hc, RDCU_CTLC_DEV_RESETS);
@@ -2359,6 +2377,9 @@ RDCU_STATUS UsbDlDevSelectConfig(RDCU_DEV *Dev, const RDCU_U8 *Config, RDCU_U32 
     }
     if (hc->Shut || !hc->Running) {
         return RDCU_E_REFUSED;
+    }
+    if (RetainedUsb11Sleep(hc)) {
+        return RDCU_E_BUSY;
     }
     if (d->IsHub) {
         return RDCU_E_PARAM;

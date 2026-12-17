@@ -52,7 +52,21 @@ static void TStall(RDCU_U32 Us);
 #undef OsStallUs
 #define OsStallUs(us)          TStall((RDCU_U32)(us))
 
+static void (*BeforeWakeDevices)(void);
+static void WakeDevices(USB_HC *Hc);
+
+#define UsbCtlWakeDevices WakeDevices
 #include "../../src/uhci/hcuhci.c"
+#undef UsbCtlWakeDevices
+
+/* Run the competing halt before the shared layer clears the sleep marks. */
+static void WakeDevices(USB_HC *Hc)
+{
+    if (BeforeWakeDevices != NULL) {
+        BeforeWakeDevices();
+    }
+    UsbCtlWakeDevices(Hc);
+}
 
 /* A word of a snapshot image (design record 0072) */
 static RDCU_U32 SnapW(const unsigned char *b, RDCU_U32 off)
@@ -262,6 +276,13 @@ static struct Model {
     int         IoOps;          /* every access */
     int         StsReads;
     int         IntrMaskStuck, IntrReadSync, IntrReadMiss;
+    USHORT      IntrMaskKeep;
+    int         PowerTest, MaskWritten, MaskProven, MaskAfterMarks;
+    UCHAR       Sof;
+    USHORT      RestartFrame;
+    ULONG       RestartBase;
+    int         FrameBaseWrites, RestartBaseWrites;
+    ULONG       ResumeStarted, ResumeEnded, GlobalResumeMs, FirstScheduleMs;
     int         FailIrqOn, FailUnwind, UnwindOff;
     unsigned    PciAtOn;
     int         CmdWrites;
@@ -270,6 +291,8 @@ static struct Model {
     int         CancelInReset;  /* the cancel word set while port 1 signals reset */
     int         CancelInEnable; /* ... once port 1 is enabled */
     int         EnableOnReset;  /* the port enabled as its reset ends */
+    void      (*OnCommandRead)(void);
+    int         ResumeStatusMiss;
     int         StsDeadOnce;    /* the first read of USBSTS after the step before the enable reads all ones */
     int         CancelAtWaitMs; /* the cancel word set at this virtual millisecond of the waits from now */
     RDCU_U32    CancelReason;
@@ -312,6 +335,11 @@ static RDCU_U32 MIn(RDCU_U32 port, int width)
     }
     switch (off) {
     case UR_USBCMD:
+        if (U.OnCommandRead != NULL) {
+            void (*f)(void) = U.OnCommandRead;
+            U.OnCommandRead = NULL;
+            f();
+        }
         return U.Cmd;
     case UR_USBSTS:
         if (PollHseInterrupt && FhContext() == FH_CTX_DEFERRED && !FhIrqSyncDepth) {
@@ -324,6 +352,10 @@ static RDCU_U32 MIn(RDCU_U32 port, int width)
             return snapshot;
         }
         U.StsReads++;
+        if (FhIrqSyncDepth && U.ResumeStatusMiss) {
+            U.ResumeStatusMiss = 0;
+            return 0xFFFFUL;
+        }
         if (U.StsDeadOnce && Host.StepCount >= 2) {
             U.StsDeadOnce = 0;
             if (U.FailIrqOn) {
@@ -349,6 +381,14 @@ static RDCU_U32 MIn(RDCU_U32 port, int width)
         }
         return (USHORT)(U.Sts | (U.Halted ? STS_HALTED : 0));
     case UR_USBINTR:
+        if (U.PowerTest && U.MaskWritten && U.Intr == 0 && FhIrqSyncDepth && FhCtlHeld()) {
+            U.MaskWritten = 0;
+            if (Hc->Sleeping) {
+                U.MaskAfterMarks++;
+            } else {
+                U.MaskProven++;
+            }
+        }
         U.IntrReadSync += FhIrqSyncDepth && FhCtlHeld();
         if (U.IntrReadMiss && FhIrqSyncDepth && FhCtlHeld()) {
             U.IntrReadMiss--;
@@ -362,6 +402,8 @@ static RDCU_U32 MIn(RDCU_U32 port, int width)
         return (USHORT)(U.Port[(off - UR_PORTSC(1)) / 2] | 0x0080);
     case UR_FRBASE:
         return U.Frbase;
+    case UR_SOFMOD:
+        return U.Sof;
     default:
         return 0;
     }
@@ -403,6 +445,18 @@ static void MOut(RDCU_U32 port, int width, RDCU_U32 value)
             U.Sticky--;
             break;
         }
+        if (U.PowerTest && (v & CMD_FGR) && !(U.Cmd & CMD_FGR)) {
+            U.ResumeStarted = RdcuSvcClockMs();
+        }
+        if (U.PowerTest && !(v & CMD_FGR) && (U.Cmd & CMD_FGR)) {
+            U.ResumeEnded = RdcuSvcClockMs();
+            U.GlobalResumeMs = U.ResumeEnded - U.ResumeStarted;
+        }
+        if (U.PowerTest && (v & CMD_RS) && !(U.Cmd & CMD_RS)) {
+            U.RestartFrame = U.Frnum;
+            U.RestartBase = U.Frbase;
+            U.RestartBaseWrites = U.FrameBaseWrites;
+        }
         U.Cmd = v;
         if (v & CMD_RS) {
             U.Halted = 0;
@@ -415,22 +469,27 @@ static void MOut(RDCU_U32 port, int width, RDCU_U32 value)
         U.Sts = (USHORT)(U.Sts & ~(v & 0x1F));
         break;
     case UR_USBINTR:
+        if (U.PowerTest && v == 0) U.MaskWritten = 1;
         if (v != 0 || !U.IntrMaskStuck) {
-            U.Intr = v;
+            U.Intr = (USHORT)(v == 0 ? U.Intr & U.IntrMaskKeep : v);
         }
         break;
     case UR_FRNUM:
         U.Frnum = v;
         break;
     case UR_FRBASE:
+        U.FrameBaseWrites++;
         U.Frbase = value;
+        break;
+    case UR_SOFMOD:
+        U.Sof = (UCHAR)v;
         break;
     case UR_PORTSC(1):
     case UR_PORTSC(2):
         {
             USHORT *p = &U.Port[(off - UR_PORTSC(1)) / 2];
             U.PortWrites++;
-            *p = (USHORT)(*p & ~(v & PORT_RWC));
+            *p = (USHORT)((*p & ~((v & PORT_RWC) | PORT_SUSP | PORT_RD)) | (v & (PORT_SUSP | PORT_RD)));
             if (v & PORT_PR) {
                 *p = (USHORT)((*p | PORT_PR) & ~PORT_PED);
             } else if ((*p & PORT_PR) && U.EnableOnReset && (*p & PORT_CCS)) {
@@ -597,7 +656,12 @@ static void Serve(void)
     UHC *u = UHCP(Hc);
     UQH *q;
 
-    if (u == NULL || U.Hold || !(U.Cmd & CMD_RS) || U.Halted) {
+    if (U.PowerTest && U.ResumeEnded && (U.Cmd & CMD_RS) && !U.FirstScheduleMs &&
+        u != NULL && U.Frbase == u->FramesPhys && u->Frames[U.Frnum & 1023] != LINK_T) {
+        U.FirstScheduleMs = RdcuSvcClockMs();
+    }
+    if (u == NULL || U.Hold || !(U.Cmd & CMD_RS) || U.Halted ||
+        (U.PowerTest && (U.Frbase != u->FramesPhys || u->Frames[U.Frnum & 1023] == LINK_T))) {
         return;
     }
     for (q = u->Skel[1].Next; q != NULL; q = q->Next) {
@@ -1873,8 +1937,6 @@ static void TestStubs(void)
     d = Attach();
     CHECK(d != NULL, "attached");
     FhSetContext(FH_CTX_WORK);
-    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_NOT_SUPPLIED && RdcuCtlResume(Ctl) == RDCU_E_NOT_SUPPLIED,
-          "no suspend with its devices kept");
     CHECK(RdcuCtlShutdown(Ctl) == RDCU_FALSE, "no shutdown entry");
     /* the snapshot (design record 0072, section 2): the registers and the
        ports as the core reads them, the schedule's heads its start built */
@@ -3110,6 +3172,36 @@ static void TestIrqPollFail(void)
     NoViolation();
 }
 
+/* The deferred path has to service causes the line can no longer signal. */
+static void TestIrqPartialMaskPoll(void)
+{
+    Fresh("UHCI poll with a partial USBINTR mask");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK, "started on the line");
+    U.IntrMaskKeep = 1;
+    Host.PciFail = RDCU_E_IO;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED && U.Intr == 1 &&
+          (PciWord(0xC0) & 0x2000), "partial mask leaves the line open");
+    U.Sts = STS_ERR | STS_RD | STS_USBINT;
+    FhSetContext(FH_CTX_DEFERRED);
+    RdcuCtlDeferred(Ctl);
+    CHECK(U.Sts == STS_ERR, "poll acknowledges only ineligible transactions");
+    FhSetContext(FH_CTX_WORK);
+    U.IntrReadMiss = 1;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED && U.IntrReadMiss == 0,
+          "a later mask read-back is unreadable");
+    U.Sts = STS_ERR | STS_RD | STS_HSE;
+    FhSetContext(FH_CTX_DEFERRED);
+    RdcuCtlDeferred(Ctl);
+    CHECK(Hc->Failed && U.Sts == STS_ERR && !Hc->DmaKept,
+          "fatal poll preserves the last valid transaction eligibility");
+    U.IntrMaskKeep = 0;
+    Host.PciFail = RDCU_OK;
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE && !Hc->Irq.Armed, "stop proves mask and halt");
+    Finish();
+    NoViolation();
+}
+
 /* Work context. */
 static void TestIrqReadbackAndBios(void)
 {
@@ -3624,6 +3716,7 @@ static unsigned WatchMaskWrites(void)
 
 USB_XFER *FhArmHub(USB_DEV *Dev, struct _HUB **Hub);
 int FhHubStatusEnded(const struct _HUB *Hub);
+int FhHubNeedsPoll(const struct _HUB *Hub);
 
 /* Work context, except for the ordinary deferred drain between stop and close. */
 static void TestReleaseHubLifecycle(void)
@@ -3867,6 +3960,1213 @@ static void TestFatalPollRace(void)
     }
 }
 
+static USB_XFER PowerFromCallback;
+static UCHAR PowerData[64];
+static int PowerCallbacks;
+static LONG PowerCallbackStatus;
+
+/* Deferred completion during the final suspend wait. */
+static void PowerSubmitFromDone(USB_XFER *x)
+{
+    int accesses = U.IoOps;
+
+    PowerCallbacks++;
+    PowerCallbackStatus = x->Status;
+    CHECK(Hc->Sleeping && UsbSubmit(&PowerFromCallback) == USB_OK &&
+          PowerFromCallback.Gated && U.IoOps == accesses,
+          "completion callback submit stays in software during sleep");
+}
+
+/* Public requests use the completion order and counts from the owner. */
+static void PowerPublicDone(RDCU_XFER *req)
+{
+    int i = (int)(req - CoReq);
+
+    CoDone[i]++;
+    CoOrder[i] = ++CoOrderN;
+}
+
+static RDCU_STATUS PowerPublicSubmit(USB_PIPE *pipe, int i, const RDCU_DEVADDR *page)
+{
+    RDCU_XFER *req = &CoReq[i];
+    RDCU_STATUS r;
+
+    memset(req, 0, sizeof(*req));
+    CoDone[i] = CoOrder[i] = 0;
+    req->Pipe = (RDCU_PIPE *)(void *)pipe;
+    req->Buffer = CoBuf[i];
+    if (page != NULL) {
+        /* Exercise shared page ownership with one contiguous DMA page.
+           The backend still programs its TD from DevAddr. */
+        req->DevAddr = *page;
+        req->Pages = page;
+        req->PageCount = 1;
+    } else {
+        req->DevAddr = 0x183000 + i * 0x1000;
+    }
+    req->Length = sizeof(CoBuf[i]);
+    req->Direction = RDCU_DIR_IN;
+    req->Complete = PowerPublicDone;
+    FhSetContext(FH_CTX_DEFERRED);
+    r = RdcuXferSubmit(req->Pipe, req);
+    FhSetContext(FH_CTX_WORK);
+    return r;
+}
+
+static void PowerCancelHeld(USB_PIPE *pipe)
+{
+    FhSetContext(FH_CTX_DEFERRED);
+    CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)pipe, &CoReq[1]) == RDCU_TRUE,
+          "cancel the middle public request while asleep");
+    FhSetContext(FH_CTX_WORK);
+    CoDeferred();
+    CHECK(CoDone[1] == 1 && CoReq[1].Status == RDCU_E_CANCELLED && !CoDone[0] && !CoDone[2],
+          "only the cancelled request completes in sleep");
+}
+
+static void PowerQueuePublic(USB_PIPE *pipe)
+{
+    CoOrderN = 0;
+    /* Model a cancel gate during admission. These backends normally
+       accept one ordinary request per pipe outside that gate. */
+    pipe->Gate++;
+    CHECK(PowerPublicSubmit(pipe, 0, NULL) == RDCU_OK &&
+          PowerPublicSubmit(pipe, 1, NULL) == RDCU_OK &&
+          PowerPublicSubmit(pipe, 2, NULL) == RDCU_OK, "three public requests accepted in sleep");
+    pipe->Gate--;
+    PowerCancelHeld(pipe);
+}
+
+static void TestPowerFrame(void)
+{
+    RDCU_FRAME fr;
+
+    Fresh("UHCI frame axis across sleep");
+    CHECK(DoStart() == RDCU_OK, "started");
+    U.FrameFreeze = 1;
+    U.Frnum = 100;
+    CHECK(RdcuCtlFrame(Ctl, &fr) == RDCU_OK && fr.Frame == 100, "first frame");
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    RdcuSvcStall(1500000UL);
+    CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+    U.Frnum = 117;
+    CHECK(RdcuCtlFrame(Ctl, &fr) == RDCU_OK && fr.Frame == 117 &&
+          fr.Microframe == RDCU_NO_MICROFRAME, "wake advances only to the next matching frame");
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+    Finish();
+    NoViolation();
+}
+
+static void TestPowerIsoPackets(int allRetired)
+{
+    RDCU_XFER *req = &CoReq[0];
+    RDCU_ISO_PACKET packets[5];
+    UCHAR data[5 * 64];
+    USB_DEV *dev;
+    USB_PIPE *pipe;
+    USB_XFER *x;
+    UISO *iso;
+    ULONG i, retired;
+
+    Fresh(allRetired ? "UHCI retired iso at suspend" : "UHCI partial iso at suspend");
+    CHECK(DoStart() == RDCU_OK, "started");
+    dev = Attach();
+    CHECK(dev != NULL, "attached");
+    if (dev == NULL) {
+        CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+        Finish();
+        return;
+    }
+    pipe = (USB_PIPE *)OsAlloc(sizeof(*pipe));
+    CHECK(pipe != NULL, "allocated pipe");
+    if (pipe == NULL) {
+        CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+        Finish();
+        return;
+    }
+    if (UsbOpenPipe(dev, pipe, EpIso) != USB_OK) {
+        CHECK(0, "opened isochronous pipe");
+        OsFree(pipe);
+        CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+        Finish();
+        return;
+    }
+    pipe->Client = 1;
+    iso = (UISO *)pipe->HcPriv;
+
+    U.FrameFreeze = 1;
+    U.Frnum = 100;
+    memset(req, 0, sizeof(*req));
+    memset(packets, 0, sizeof(packets));
+    CoDone[0] = 0;
+    for (i = 0; i < 5; i++) {
+        packets[i].Offset = i * 64;
+        packets[i].Length = 64;
+    }
+    req->Pipe = (RDCU_PIPE *)(void *)pipe;
+    req->Buffer = data;
+    req->DevAddr = 0x180000;
+    req->Length = sizeof(data);
+    req->Direction = RDCU_DIR_IN;
+    req->Packets = packets;
+    req->PacketCount = 5;
+    req->StartPolicy = RDCU_ISO_AT_FRAME;
+    req->StartFrame = 101;
+    req->Complete = PowerPublicDone;
+    CHECK(RdcuXferSubmit(req->Pipe, req) == RDCU_OK && pipe->Cur != NULL, "request on the ring");
+    x = pipe->Cur;
+    if (x != NULL) {
+        CHECK(x->Hc[3] == 1, "first packet was late");
+        retired = allRetired ? 5 : 3;
+        for (i = 1; i < retired; i++) {
+            ULONG *td = iso->Td[(x->Hc[1] + i) % UISO_TDS];
+            ULONG result = i == 1 ? ActLen(19) : i == 2 ? TD_CRCTO | ActLen(3) : ActLen(64);
+
+            td[1] = (td[1] & ~(TD_ACTIVE | 0x7FFUL)) | result;
+        }
+        U.Frnum = (USHORT)(x->IsoFrame + retired);
+        CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended before the iso poll");
+        CoDeferred();
+        CHECK(req->Status == (allRetired ? RDCU_OK : RDCU_E_CANCELLED) &&
+              req->Actual == (allRetired ? 150UL : 22UL), "request reports retired bytes and the right status");
+        CHECK(packets[0].Status == RDCU_E_FRAME && packets[0].Actual == 0, "late packet keeps its result");
+        CHECK(packets[1].Status == RDCU_OK && packets[1].Actual == 19, "short IN keeps the bytes received");
+        CHECK(packets[2].Status == RDCU_E_IO && packets[2].Actual == 3, "retired error keeps its status and length");
+        for (i = 3; i < 5; i++) {
+            CHECK(packets[i].Status == (allRetired ? RDCU_OK : RDCU_E_CANCELLED) &&
+                  packets[i].Actual == (allRetired ? 64UL : 0UL), "remaining packet follows its TD");
+        }
+        CoDeferred();
+        CHECK(CoDone[0] == 1, "exactly one completion callback");
+        CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+    }
+    CHECK(RdcuPipeClose((RDCU_PIPE *)(void *)pipe) == RDCU_OK, "closed the pipe");
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+    Finish();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "every block returned");
+    NoViolation();
+}
+
+static void TestPowerQueues(void)
+{
+    USB_DEV *d;
+    USB_PIPE isoPipe, bulk, nextBulk;
+    USB_ISO_PACKET packet;
+    USB_XFER x, isoXfer;
+    UISO *iso;
+    UQH *q;
+    ULONG slot;
+    OS_IRQL irql;
+    int accesses, kicks;
+
+    Fresh("0110 UHCI sleep queues and isochronous retirement");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK, "started");
+    d = Attach();
+    CHECK(d != NULL, "attached");
+    if (d == NULL) {
+        DoStop(RDCU_FALSE);
+        Finish();
+        return;
+    }
+    CHECK(UsbOpenPipe(d, &isoPipe, EpIso) == USB_OK &&
+          UsbOpenPipe(d, &bulk, EpBulk) == USB_OK &&
+          UsbOpenPipe(d, &nextBulk, EpBulkIn) == USB_OK, "opened ordinary and isochronous pipes");
+    memset(&isoXfer, 0, sizeof(isoXfer));
+    isoXfer.Pipe = &isoPipe;
+    isoXfer.Phys = 0x180000;
+    isoXfer.Iso = &packet;
+    isoXfer.IsoCount = 1;
+    packet.Offset = 0;
+    packet.Length = 64;
+    CHECK(UsbSubmit(&isoXfer) == USB_OK, "isochronous reservation given to hardware");
+    iso = (UISO *)isoPipe.HcPriv;
+    slot = isoXfer.IsoFrame & 1023;
+    CHECK(UHCP(Hc)->IsoFirst[slot] != NULL, "isochronous TD linked in its frame");
+    memset(&PowerFromCallback, 0, sizeof(PowerFromCallback));
+    PowerFromCallback.Pipe = &nextBulk;
+    PowerFromCallback.Buf = PowerData;
+    PowerFromCallback.Phys = 0x181000;
+    PowerFromCallback.Length = sizeof(PowerData);
+    PowerFromCallback.DirIn = 1;
+    PowerCallbacks = 0;
+    memset(&x, 0, sizeof(x));
+    x.Pipe = &bulk;
+    x.Buf = PowerData;
+    x.Phys = 0x182000;
+    x.Length = sizeof(PowerData);
+    x.DirIn = bulk.DirIn;
+    x.Complete = PowerSubmitFromDone;
+    CHECK(UsbSubmit(&x) == USB_OK, "bulk TD given to hardware");
+    q = (UQH *)bulk.HcPriv;
+    q->Td[0][1] = (q->Td[0][1] & ~(TD_ACTIVE | 0x7FF)) | ActLen(sizeof(PowerData));
+    q->Qh[1] = LINK_T;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended at completion");
+    CHECK(PowerCallbacks == 1 && PowerCallbackStatus == USB_OK && !x.Busy,
+          "completed bulk TD returned at suspend");
+    CHECK(!isoXfer.Busy && isoXfer.Status == USB_ERR_ABORTED && !iso->Used && !iso->Started &&
+          UHCP(Hc)->IsoFirst[slot] == NULL, "suspend unlinks and completes the live isochronous reservation");
+    accesses = U.IoOps;
+    PowerQueuePublic(&bulk);
+    CHECK(bulk.HeldHead != NULL && bulk.HeldHead->Req == &CoReq[0] && bulk.Cur == NULL,
+          "first public request stays in software during sleep");
+    irql = HsLock(Hc);
+    (void)UsbDlFeed(&bulk);
+    (void)UsbDlFeed(&nextBulk);
+    HsUnlock(Hc, irql);
+    CHECK(bulk.Cur == NULL && PowerFromCallback.Gated && U.IoOps == accesses,
+          "held feed during sleep makes no register accesses");
+    kicks = Host.Kicks;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+    CHECK(Host.Kicks > kicks, "resume requests a deferred pass");
+    if (Host.Kicks > kicks) {
+        CoDeferred();
+    }
+    CHECK(bulk.Cur != NULL && bulk.Cur->Req == &CoReq[0] && !PowerFromCallback.Gated &&
+          nextBulk.Cur == &PowerFromCallback, "request and callback transfers fed after resume");
+    CoRetire(q);
+    CHECK(CoDone[0] == 1 && bulk.Cur != NULL && bulk.Cur->Req == &CoReq[2] && !CoDone[2],
+          "first public request completes before the last is given to hardware");
+    CoRetire(q);
+    CHECK(CoDone[0] == 1 && CoDone[1] == 1 && CoDone[2] == 1 &&
+          CoReq[0].Status == RDCU_OK && CoReq[2].Status == RDCU_OK && CoOrder[0] < CoOrder[2],
+          "public requests finish once and in same-pipe order after wake");
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+    Finish();
+    NoViolation();
+}
+
+
+/* Parked work, with SOFs running and frame entries still terminated. */
+static void PowerRecoveryFault(RDCU_HOST *host, void *ctx)
+{
+    int mode = *(int *)ctx;
+
+    if (!(U.Cmd & CMD_RS)) {
+        return;
+    }
+    host->WaitHook = NULL;
+    CHECK(UHCP(Hc)->Frames[U.Frnum & 1023] == LINK_T, "fault occurs during SOF-only recovery");
+    switch (mode) {
+    case 3: U.Sts |= STS_HSE; break;
+    case 4: U.Sts |= STS_HCPE; break;
+    case 5: (void)RdcuSvcAtomicXchg(&UHCP(Hc)->FatalHse, 1); break;
+    case 6: U.Cmd &= (USHORT)~CMD_RS; break;
+    case 7: U.Cmd &= (USHORT)~CMD_CF; break;
+    case 8: U.Halted = 1; break;
+    }
+}
+
+/* Work context. Exercise client-page retention at register-free stop. */
+static void TestPowerPublicRetire(int mode)
+{
+    static const RDCU_DEVADDR page = 0x186000;
+    USB_DEV *dev;
+    USB_PIPE *bulk;
+    int dma, accesses;
+    unsigned pciReads, pciWrites;
+
+    Fresh("0110 public request retirement across power loss and stop");
+    Start.IrqMode = RDCU_IRQ_LINE;
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = RDCU_FALSE;
+    CHECK(DoStart() == RDCU_OK, "started");
+    dev = HsDev(Hc, 0);
+    dev->Hc = Hc;
+    dev->InUse = 1;
+    dev->Ep0.Dev = dev;
+    dev->Speed = USB_SPEED_FULL;
+    Hc->RootDev[1] = dev;
+    U.Plugged = 1;
+    U.Port[0] = PORT_CCS | PORT_PED;
+    bulk = (USB_PIPE *)OsAlloc(sizeof(*bulk));
+    CHECK(bulk != NULL, "client pipe allocated");
+    CHECK(UsbOpenPipe(dev, bulk, EpBulk) == USB_OK, "bulk pipe opened");
+    bulk->Client = 1;
+    if (mode == 0) {
+        Hc->SgMax = RDCU_PAGE_SIZE;   /* fixture-only page-list admission */
+    }
+    CHECK(PowerPublicSubmit(bulk, 3, mode == 0 ? &page : NULL) == RDCU_OK && bulk->Cur != NULL && bulk->Cur->Req == &CoReq[3],
+          "public request given to hardware before sleep");
+    {
+        RDCU_STATUS suspended = RdcuCtlSuspend(Ctl);
+
+        CHECK(suspended == RDCU_OK, "suspended with active DMA");
+        if (suspended != RDCU_OK) {
+            Finish();
+            NoViolation();
+            return;
+        }
+    }
+    PowerQueuePublic(bulk);
+    dma = FhDmaLive;
+    accesses = U.IoOps;
+    pciReads = Host.PciReads;
+    pciWrites = Host.PciWrites;
+    if (mode == 0) {
+        CHECK(!(PciWord(0xC0) & 0x2000), "suspend masked PIRQ");
+        PciSet(0xC0, 0x2000);   /* D0 restored before core resume */
+        PciSet(4, (USHORT)(PciWord(4) & ~0x0400));
+        CHECK(DoStop(RDCU_FALSE) == RDCU_FALSE && !Hc->Running &&
+              Hc->DmaKept && Host.DmaKept, "asleep stop keeps DMA and retires software");
+        CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED &&
+              RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED &&
+              U.IoOps == accesses && (PciWord(0xC0) & 0x2000) &&
+              Host.PciReads == pciReads && Host.PciWrites == pciWrites,
+              "NONE rejects the stale sleep proof without touching PCI or registers");
+    } else if (mode == 1) {
+        U.Dead = 1;
+        CHECK(RdcuCtlResume(Ctl) == RDCU_E_GONE && !Hc->Running && Hc->DmaKept,
+              "failed resume retires requests while keeping DMA");
+        accesses = U.IoOps;
+        pciReads = Host.PciReads;
+        pciWrites = Host.PciWrites;
+        CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_GONE && U.IoOps == accesses &&
+              Host.PciReads == pciReads && Host.PciWrites == pciWrites,
+              "final NONE reports removal without accessing the controller");
+    } else if (mode == 2) {
+        CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+        CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE && !Hc->DmaKept,
+              "powered stop proves halt");
+        CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK,
+              "powered stop provides a current mask proof");
+    } else {
+        Host.WaitHook = PowerRecoveryFault;
+        Host.WaitHookContext = &mode;
+        CHECK(RdcuCtlResume(Ctl) == RDCU_E_FAILED && !Hc->Running && !Hc->DmaKept &&
+              Host.WaitHook == NULL && UHCP(Hc)->Frames[U.Frnum & 1023] == LINK_T,
+              "recovery fault fails before restoring frame entries");
+    }
+    CoDeferred();
+    CoDeferred();
+    CHECK(CoDone[0] == 1 && CoDone[1] == 1 && CoDone[2] == 1 &&
+          CoReq[0].Status == RDCU_E_CANCELLED && CoReq[1].Status == RDCU_E_CANCELLED &&
+          CoReq[2].Status == RDCU_E_CANCELLED,
+          "stop cancels the software-held requests exactly once");
+    if (mode == 0) {
+        CHECK(Host.KeptCount == 1 && Host.KeptXfer[0] == &CoReq[3] &&
+              CoDone[3] == 0 && Host.KeptDoneCount == 0,
+              "active client pages are told kept in place of a completion");
+    } else {
+        CHECK(Host.KeptCount == 0 && CoDone[3] == 1 && CoReq[3].Status == RDCU_E_CANCELLED,
+              "the contiguous request completes exactly once");
+    }
+    Finish();
+    CHECK(FhDmaLive == (mode <= 1 ? dma : 0), "release preserves DMA only when kept");
+    CHECK(CoDone[0] == 1 && CoDone[1] == 1 && CoDone[2] == 1 && CoDone[3] == (mode != 0),
+          "release makes no further callbacks");
+    CHECK(Host.KeptDoneCount == 1 && Host.KeptDoneAt == (mode == 0) &&
+          Host.KeptCount == (mode == 0), "release ends the kept start once");
+    NoViolation();
+}
+
+/* Work context. The host's register window is unavailable after suspend. */
+static void PowerResetUpcall(RDCU_HOST *host, RDCU_DEV *dev, int step)
+{
+    (void)host;
+    (void)dev;
+    (void)step;
+    CHECK(0, "refused sleeping reset made a device upcall");
+}
+
+static void TestPowerDevReset(RDCU_U32 kind)
+{
+    USB_DEV *dev;
+    void *ep0;
+    int accesses;
+
+    Fresh(kind == RDCU_RESET_PORT ? "0110 UHCI port reset during sleep" :
+                                   "0110 UHCI cycle during sleep");
+    FillStart(RDCU_IRQ_NONE);
+    CHECK(DoStart() == RDCU_OK, "started");
+    dev = Attach();
+    CHECK(dev != NULL, "attached root device");
+    if (dev == NULL) {
+        DoStop(RDCU_FALSE);
+        Finish();
+        return;
+    }
+    ep0 = dev->Ep0.HcPriv;
+    CHECK(ep0 != NULL && dev->Ep0.Opened, "default pipe is intact before sleep");
+    U.PowerTest = 1;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK && Hc->Sleeping == USB_SLEEP_KEPT,
+          "retained sleep");
+    accesses = U.IoOps;
+    U.Dead = 1;
+    Host.DevHook = PowerResetUpcall;
+    CHECK(RdcuDevReset((RDCU_DEV *)(void *)dev, kind) == RDCU_E_BUSY,
+          "sleeping device reset returns busy");
+    Host.DevHook = NULL;
+    CHECK(Hc->RootDev[1] == dev && dev->Sleeping && !dev->Gone && !dev->Absent &&
+          !dev->Resetting && !dev->ResetStep && dev->Ep0.Opened && dev->Ep0.HcPriv == ep0,
+          "sleeping reset leaves device and default pipe intact");
+    CHECK(U.IoOps == accesses, "sleeping reset touches no registers");
+    U.Dead = 0;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+    Finish();
+    NoViolation();
+}
+
+/* Deferred context, if the synchronous entry reaches a wait. */
+static void PowerControlDeferred(RDCU_HOST *host, void *ctx)
+{
+    (void)host;
+    (void)ctx;
+    RdcuCtlDeferred(Ctl);
+}
+
+/* Work context, on a device with a default pipe and scratch page. */
+static void CheckPowerControl(USB_DEV *dev)
+{
+    static const RDCU_U8 setup[8] = { USB_RT_IN, USB_REQ_GET_STATUS, 0, 0, 0, 0, 2, 0 };
+    RDCU_U32 actual = 1;
+    RDCU_U32 now = RdcuSvcClockMs();
+    int accesses = U.IoOps;
+    UCHAR saved[8];
+
+    memcpy(saved, dev->Page, sizeof(saved));
+    Host.WaitHook = PowerControlDeferred;
+    CHECK(RdcuDevControl((RDCU_DEV *)(void *)dev, setup, 2, 0, &actual) == RDCU_CTL_NOT_SENT &&
+          actual == 0, "sleeping synchronous control is not sent");
+    Host.WaitHook = NULL;
+    CHECK(RdcuSvcClockMs() == now, "sleeping synchronous control does not wait");
+    CHECK(memcmp(saved, dev->Page, sizeof(saved)) == 0 &&
+          U.IoOps == accesses,
+          "sleeping synchronous control leaves setup and registers untouched");
+}
+
+/* Work context, on an attached device with a client bulk pipe. */
+static void TestPowerDeviceEntries(void)
+{
+    USB_DEV *dev;
+    RDCU_DEV *handle;
+    RDCU_PIPE *pipe = NULL;
+    const UCHAR *config;
+    const UCHAR *endpoint;
+    RDCU_U32 now;
+    int accesses;
+
+    Fresh("0110 UHCI device and pipe admission during sleep");
+    FillStart(RDCU_IRQ_NONE);
+    CHECK(DoStart() == RDCU_OK, "started");
+    dev = Attach();
+    CHECK(dev != NULL && dev->Config != NULL, "attached configured root device");
+    if (dev != NULL && dev->Config != NULL) {
+        handle = (RDCU_DEV *)(void *)dev;
+        config = dev->Config;
+        endpoint = config + 18;
+        CHECK(RdcuPipeOpen(handle, endpoint, &pipe) == RDCU_OK, "opened bulk pipe before sleep");
+        U.PowerTest = 1;
+        CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "retained sleep");
+        U.Dead = 1;
+        accesses = U.IoOps;
+        CheckPowerControl(dev);
+        if (pipe != NULL) {
+            now = RdcuSvcClockMs();
+            CHECK(RdcuPipeReset(pipe) == RDCU_E_BUSY && ((USB_PIPE *)(void *)pipe)->Client &&
+                  RdcuSvcClockMs() == now, "sleeping pipe reset returns busy without waiting");
+            CHECK(RdcuPipeClose(pipe) == RDCU_OK, "pipe close allowed during sleep");
+        }
+        CHECK(RdcuPipeOpen(handle, endpoint, &pipe) == RDCU_E_BUSY && pipe == NULL,
+              "sleeping pipe open returns busy without a pipe");
+        if (pipe != NULL) {
+            CHECK(RdcuPipeClose(pipe) == RDCU_OK, "close unexpected pipe");
+        }
+        now = RdcuSvcClockMs();
+        CHECK(RdcuDevSelectAlt(handle, 0, 0) == RDCU_E_BUSY && !dev->Unsettled &&
+              RdcuSvcClockMs() == now, "sleeping alternate selection returns busy without waiting");
+        CHECK(RdcuDevSelectConfig(handle, config, dev->ConfigLen, NULL, 0) == RDCU_E_BUSY &&
+              dev->Config == config && !dev->Unsettled,
+              "sleeping configuration selection returns busy and keeps configuration");
+        CHECK(U.IoOps == accesses && Hc->RootDev[1] == dev,
+              "sleeping entries leave registers and root device intact");
+        U.Dead = 0;
+        CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+    }
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+    Finish();
+    NoViolation();
+}
+
+/* Work context, with explicit ISR and deferred calls during sleep. */
+static void TestPowerRetained(int legacy, int unplug, int polled)
+{
+    USB_DEV *dev;
+    UHC *u;
+    struct _HUB *hub = NULL;
+    ULONG saved;
+    int accesses;
+    int kicks, wakes;
+    int marks;
+    int baseWrites, portWrites;
+    USHORT frame;
+    OS_IRQL irql;
+
+    Fresh("0110 UHCI retained power");
+    FillStart(polled ? RDCU_IRQ_NONE : RDCU_IRQ_LINE);
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = (RDCU_BOOL)legacy;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_BUSY && RdcuCtlResume(Ctl) == RDCU_E_BUSY, "idle power entries busy");
+    CHECK(DoStart() == RDCU_OK, "started");
+    dev = Attach();
+    CHECK(dev != NULL, "attached device");
+    if (dev == NULL) {
+        DoStop(RDCU_FALSE);
+        Finish();
+        return;
+    }
+    u = UHCP(Hc);
+    if (!unplug) {
+        CHECK(FhArmHub(dev, &hub) != NULL && hub != NULL && !FhHubNeedsPoll(hub),
+              "hub fixture starts with no full poll pending");
+    }
+    if (!polled) {
+        U.Intr = 5;
+    }
+    saved = U.Frbase;
+    baseWrites = U.FrameBaseWrites;
+    U.Frnum = 0x401;
+    frame = U.Frnum;
+    U.PowerTest = 1;
+    portWrites = U.PortWrites;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    CHECK(U.PortWrites == portWrites && !(U.Port[0] & PORT_SUSP),
+          "global suspend requires no PORTSC writes");
+    CHECK(Hc->Sleeping == USB_SLEEP_KEPT && dev->Sleeping && Hc->Running &&
+          U.Halted && (U.Cmd & (CMD_RS | CMD_EGSM)) == CMD_EGSM &&
+          Hc->RootDev[1] == dev, "sleep keeps the device and halts the schedule");
+    CHECK(U.MaskProven > 0 && !U.MaskAfterMarks && U.Intr == 0 &&
+          !(PciWord(0xC0) & 0x2000) &&
+          ((PciWord(4) & USB_PCI_INTX_DISABLE) != 0) == (!legacy && !polled),
+          "applicable masks proven before the marks");
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_BUSY, "second suspend busy");
+    accesses = U.IoOps;
+    FhSetContext(FH_CTX_INTERRUPT);
+    U.Sts |= STS_USBINT;
+    /* An unexpected gate opening would reach the handler's registers. */
+    u->LineOpen = TRUE;
+    u->UseIrq = TRUE;
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_FALSE && U.IoOps == accesses && (U.Sts & STS_USBINT),
+          "sleeping ISR claims nothing and reads nothing");
+    u->LineOpen = FALSE;
+    u->UseIrq = FALSE;
+    FhSetContext(FH_CTX_DEFERRED);
+    irql = HsLock(Hc);
+    UhciPoll(Hc);
+    HsUnlock(Hc, irql);
+    CHECK(U.IoOps == accesses, "sleeping poll reads nothing");
+    FhSetContext(FH_CTX_WORK);
+    if (unplug) {
+        U.Port[0] = PORT_CSC | PORT_PEDC;
+        U.Plugged = 0;
+    }
+    U.Sof = 63;
+    U.Frnum = 0x123;
+    marks = U.MaskAfterMarks;
+    kicks = Host.Kicks;
+    wakes = Host.Wakes;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed");
+    CHECK(U.PortWrites == portWrites, "global resume requires no PORTSC writes");
+    CHECK(U.RestartFrame == frame && U.RestartBase == saved && U.RestartBaseWrites == baseWrites + 1,
+          "FRNUM and FRBASE restored before Run/Stop");
+    Serve();
+    CHECK(U.GlobalResumeMs >= 20 && U.FirstScheduleMs >= U.ResumeEnded + 10 &&
+          U.FirstScheduleMs != 0 && U.Sof == 64 && U.Frbase == saved,
+          "resume held, framing restored and schedule delayed for recovery");
+    CHECK(!Hc->Sleeping && !dev->Sleeping && (U.Cmd & CMD_RS) && !(U.Port[0] & PORT_SUSP) &&
+          Host.Kicks > kicks && Host.Wakes > wakes, "marks cleared, port resumed, work signaled");
+    CHECK(unplug ? Hc->RootDev[1] == NULL && dev->Gone : Hc->RootDev[1] == dev && !dev->Gone,
+          "only an unchanged port keeps its device");
+    if (!unplug) {
+        CHECK(hub != NULL && FhHubNeedsPoll(hub), "kept hub will poll all ports");
+    }
+    CHECK(U.Intr == 0 && !Hc->Irq.Live && !(PciWord(0xC0) & 0x2000) && marks == 0,
+          "resume leaves delivery masked");
+    accesses = U.IoOps;
+    FhSetContext(FH_CTX_INTERRUPT);
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_FALSE && U.IoOps == accesses,
+          "shared line after wake declines before delivery ON");
+    FhSetContext(FH_CTX_WORK);
+    if (!polled) {
+        CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_LINE) == RDCU_OK && U.Intr == 5 &&
+              (PciWord(0xC0) & 0x2000) && !(PciWord(4) & USB_PCI_INTX_DISABLE),
+              "host delivery restores the saved IRQ mask and PCI routing");
+        FhSetContext(FH_CTX_INTERRUPT);
+        U.Sts = (USHORT)((U.Sts & ~(STS_USBINT | STS_ERR)) | STS_RD);
+        CHECK(RdcuCtlInterrupt(Ctl) == RDCU_FALSE && (U.Sts & STS_RD),
+              "a cause the restored mask leaves off is not claimed");
+        U.Sts |= STS_ERR;
+        CHECK(RdcuCtlInterrupt(Ctl) == RDCU_TRUE && !(U.Sts & STS_ERR) && (U.Sts & STS_RD),
+              "a cause it enables is claimed alone");
+        U.Sts &= (USHORT)~STS_RD;
+        FhSetContext(FH_CTX_WORK);
+    }
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped");
+    Finish();
+    NoViolation();
+}
+
+/* Inside the fake's synchronization return, after the fresh sample. */
+static void PowerRestorePciReads(RDCU_HOST *host)
+{
+    FhAfterIrqSync = NULL;
+    host->PciReadFail = RDCU_OK;
+}
+
+/* Work context. D0 configuration repair can reopen a polled route. */
+static void TestPowerPolledPirq(int mode)
+{
+    unsigned writes;
+
+    Fresh("0110 polled UHCI D0 legacy route proof");
+    FillStart(RDCU_IRQ_NONE);
+    CHECK(DoStart() == RDCU_OK && RdcuCtlSuspend(Ctl) == RDCU_OK, "polled controller suspended");
+    if (mode < 2) {
+        Host.Pci[0xC1] |= 0x20;
+    }
+    if (mode == 1) {
+        Host.PciFail = RDCU_E_IO;
+    } else if (mode >= 2) {
+        Host.PciReadFail = RDCU_E_IO;
+        if (mode == 3) {
+            FhAfterIrqSync = PowerRestorePciReads;
+            Host.PciWriteNext = RDCU_E_IO;
+        }
+    }
+    writes = Host.PciWrites;
+    CHECK(RdcuCtlResume(Ctl) == (mode ? RDCU_E_FAILED : RDCU_OK) && Host.PciWrites > writes,
+          "open or unreadable LEGSUP requires a resume mask write and read-back");
+    if (mode == 1 || mode == 2) {
+        CHECK(Hc->Irq.Armed && RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED,
+              "an unproven PIRQ mask remains owed to delivery NONE");
+        Host.PciFail = Host.PciReadFail = RDCU_OK;
+        CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !Hc->Irq.Armed,
+              "accepted write and read-back clear the outstanding PIRQ proof");
+    } else if (mode == 0) {
+        CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "resumed controller stopped");
+    } else {
+        CHECK(!Hc->Running && !Hc->Irq.Armed,
+              "a refused resume write fails despite closed read-back and a successful stop retry");
+    }
+    CHECK(!(PciWord(0xC0) & 0x2000), "PIRQ masked after successful proof");
+    Finish();
+    NoViolation();
+}
+
+/* Run the competing halt before delivering the retained-state sample. */
+static void PowerHaltAtResumeRead(void)
+{
+    int writes = U.CmdWrites;
+
+    CHECK(!UHCP(Hc)->Asleep && !UHCP(Hc)->HostHalt && !FhCtlHeld(),
+          "halt runs at the unlocked retained-state read");
+    /* Present a running command at wake so the halt must clear Run/Stop. */
+    U.Cmd = CMD_CF | CMD_RS;
+    U.Halted = 0;
+    CHECK(RdcuCtlHalt(Ctl) == RDCU_TRUE && U.CmdWrites == writes + 1 &&
+          U.Cmd == CMD_CF && U.Halted, "host halt proves stopped before resume samples USBCMD");
+}
+
+static void TestPowerResumeHalt(void)
+{
+    Fresh("0110 UHCI halt at resume command read");
+    FillStart(RDCU_IRQ_NONE);
+    CHECK(DoStart() == RDCU_OK && RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    U.OnCommandRead = PowerHaltAtResumeRead;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_E_FAILED, "host halt reports resume failure");
+    CHECK(U.OnCommandRead == NULL && !Hc->Running && !Hc->DmaKept && !Host.DmaKept,
+          "proven halt lets the failure stop release DMA");
+    Finish();
+    NoViolation();
+}
+
+/* Work context. Faults independently hit the mask, state and halt. */
+static void PowerHaltBeforeWake(void)
+{
+    BeforeWakeDevices = NULL;
+    CHECK(Hc->Sleeping == USB_SLEEP_KEPT && !FhCtlHeld(), "sleep marks still published");
+    CHECK(RdcuCtlHalt(Ctl) == RDCU_TRUE && !(U.Cmd & CMD_RS) && U.Halted,
+          "host halt proven before clearing the marks");
+}
+
+static void TestPowerLateResumeHalt(void)
+{
+    int steps;
+
+    Fresh("UHCI halt after the last resume wait");
+    FillStart(RDCU_IRQ_NONE);
+    CHECK(DoStart() == RDCU_OK && RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    steps = Host.StepCount;
+    BeforeWakeDevices = PowerHaltBeforeWake;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_E_FAILED, "late host halt fails resume");
+    CHECK(BeforeWakeDevices == NULL && !Hc->Running && !Hc->DmaKept && !Host.DmaKept &&
+          Host.StepCount == steps + 1 && Host.StepSeen[steps] == RDCU_STEP_HALTED,
+          "the proven halt takes one failure stop without keeping DMA");
+    BeforeWakeDevices = NULL;
+    if (Hc->Running) {
+        (void)DoStop(RDCU_FALSE);
+    }
+    Finish();
+    CHECK(FhDmaLive == 0, "release returns every DMA block");
+    NoViolation();
+}
+
+static void TestPowerFailure(int kind)
+{
+    RDCU_STATUS r;
+    static const char *const names[] = {
+        "0110 UHCI USBINTR mask owed", "0110 UHCI PIRQ mask owed",
+        "0110 UHCI lost", "0110 UHCI gone at suspend", "0110 UHCI gone at resume",
+        "0110 UHCI halt stalled", "0110 UHCI Command mask refused",
+        "0110 UHCI lost without a proven halt", "0110 UHCI halt during powered sleep"
+    };
+
+    Fresh(names[kind]);
+    FillStart(RDCU_IRQ_LINE);
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = RDCU_FALSE;
+    CHECK(DoStart() == RDCU_OK, "started");
+    if (kind == 0) U.IntrMaskStuck = 1;
+    if (kind == 1) Host.PciFail = RDCU_E_IO;
+    if (kind == 3) U.Dead = 1;
+    if (kind == 5) U.HaltNever = 1;
+    if (kind == 6) Host.PciIntxWriteFail = RDCU_E_IO;
+    r = RdcuCtlSuspend(Ctl);
+    if (kind == 2 || kind == 4 || kind == 7 || kind == 8) {
+        CHECK(r == RDCU_OK, "suspended before wake fault");
+        if (kind == 2) {
+            U.Cmd = 0;
+            U.Frbase = 0;
+        } else if (kind == 7) {
+            U.Cmd = CMD_RS;
+            U.Halted = 0;
+            U.HaltNever = 1;
+        } else if (kind == 8) {
+            int accesses = U.IoOps;
+
+            U.Dead = 1;
+            CHECK(RdcuCtlHalt(Ctl) == RDCU_FALSE && U.IoOps == accesses,
+                  "halt cannot prove DMA without a powered register window");
+            U.Dead = 0;
+        } else {
+            U.Dead = 1;
+        }
+        r = RdcuCtlResume(Ctl);
+    }
+    CHECK(r == (kind == 2 ? RDCU_E_LOST : (kind == 3 || kind == 4) ? RDCU_E_GONE : RDCU_E_FAILED),
+          "power status reports injected fault");
+    CHECK(!Hc->Sleeping && !Hc->Running && Host.StepCount > 2, "internal stop finished");
+    CHECK((Hc->DmaKept != 0) == (kind == 3 || kind == 4 || kind == 5 || kind == 7 || kind == 8), "halt proof controls DMA lifetime");
+    CHECK((Hc->Removed != 0) == (kind == 3 || kind == 4), "gone latched");
+    if (kind == 0 || kind == 1) {
+        CHECK(Hc->Irq.Armed, "source mask still owed after stop");
+    }
+    if (kind == 6) {
+        CHECK(Hc->IrqCommand.PowerMaskOwed && RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED,
+              "PCI-only proof survives stop and a refused NONE retry");
+    }
+    U.IntrMaskStuck = 0;
+    Host.PciFail = Host.PciIntxWriteFail = RDCU_OK;
+    if (kind == 6) {
+        CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !Hc->IrqCommand.PowerMaskOwed,
+              "NONE clears the PCI proof once read back");
+    }
+    Finish();
+    NoViolation();
+}
+
+/* Observe gate publication before the synchronized service returns. */
+static void PowerClosedWindow(RDCU_HOST *host)
+{
+    (void)host;
+    FhAfterIrqSync = NULL;
+    CHECK(Hc->IrqWindowClosed && Hc->Sleeping, "sleep ISR gate published inside interrupt exclusion");
+}
+
+/* The wait hook runs at deferred level while work is parked. */
+static void PowerFinalEvent(RDCU_HOST *host, void *ctx)
+{
+    int *fault = (int *)ctx;
+
+    if (!(U.Cmd & CMD_EGSM)) {
+        return;
+    }
+    host->WaitHook = NULL;
+    switch (*fault) {
+    case 0: U.Dead = 1; break;
+    case 1: U.Cmd &= (USHORT)~CMD_EGSM; break;
+    case 2: U.Sts |= STS_HSE; break;
+    case 3:
+        U.Cmd |= CMD_FGR;
+        FhAfterIrqSync = PowerClosedWindow;
+        break;
+    }
+}
+
+static void TestPowerFinalProof(int fault)
+{
+    Fresh("0110 UHCI final powered read-back");
+    CHECK(DoStart() == RDCU_OK, "started");
+    Host.WaitHook = PowerFinalEvent;
+    Host.WaitHookContext = &fault;
+    CHECK(RdcuCtlSuspend(Ctl) == (fault == 0 ? RDCU_E_GONE : fault == 3 ? RDCU_OK : RDCU_E_FAILED),
+          "final powered proof sees disappearance, state loss and fatal status, and accepts wake");
+    CHECK(Hc->Running == (fault == 3), "only a valid wake state retains the running controller");
+    CHECK(FhAfterIrqSync == NULL, "valid final proof uses interrupt exclusion");
+    if (fault == 3) {
+        CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "hardware-initiated wake can complete");
+        DoStop(RDCU_FALSE);
+    }
+    Finish();
+    NoViolation();
+}
+
+static int PowerCommandWrites;
+
+static void PowerCountCommand(RDCU_HOST *host, RDCU_U32 offset, RDCU_U32 width)
+{
+    (void)host;
+    if (offset == 5 && width == 1) {
+        PowerCommandWrites++;
+    }
+}
+
+static void TestPowerMessage(int fail)
+{
+    Fresh("0110 UHCI MESSAGE resume");
+    FillStart(RDCU_IRQ_MESSAGE);
+    Start.Caps |= RDCU_CAP_INTX_OWNED;
+    Host.PciIntxReserved = RDCU_FALSE;
+    CHECK(DoStart() == RDCU_OK && RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    Host.Pci[5] &= (UCHAR)~4;
+    U.IntrMaskStuck = fail;
+    if (fail) {
+        U.Intr = 0xF;
+        U.Sts = STS_HSE;
+        PciSet(0xC0, 0x2000);
+        Host.PciFail = RDCU_E_IO;
+    }
+    PowerCommandWrites = 0;
+    FhPciWriteHook = PowerCountCommand;
+    CHECK(RdcuCtlResume(Ctl) == (fail ? RDCU_E_FAILED : RDCU_OK) &&
+          PowerCommandWrites == 0 && !(Host.Pci[5] & 4),
+          "MESSAGE resume leaves PCI Command bit 10 untouched through failure stop");
+    FhPciWriteHook = NULL;
+    U.IntrMaskStuck = 0;
+    Host.PciFail = RDCU_OK;
+    if (!fail) {
+        DoStop(RDCU_FALSE);
+    }
+    Finish();
+    NoViolation();
+}
+
+static int PowerStopPolls;
+
+static void PowerStopPoll(RDCU_U32 us, void *ctx)
+{
+    int accesses = U.IoOps;
+
+    (void)us;
+    (void)ctx;
+    PowerStopPolls++;
+    FhSetContext(FH_CTX_DEFERRED);
+    RdcuCtlDeferred(Ctl);
+    FhSetContext(FH_CTX_WORK);
+    CHECK(Hc->Sleeping && U.IoOps == accesses,
+          "deferred poll stays out of the failed-powered stop window");
+}
+
+/* A shared-line entry immediately after a D0 mask attempt with causes owed. */
+static void PowerFailedWakeIrq(RDCU_HOST *host)
+{
+    (void)host;
+    FhAfterIrqSync = NULL;
+    CHECK(Hc->Sleeping && !Hc->IrqWindowClosed && RdcuCtlInterrupt(Ctl) == RDCU_TRUE,
+          "failed D0 mask publishes powered eligibility before stop");
+    U.Halted = 0;
+    U.HaltAfter = 12;
+}
+
+static void TestPowerFailedWakeIrq(void)
+{
+    Fresh("0110 UHCI ISR and failed resume mask");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK && RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    U.Intr = 0xF;
+    U.Sts = STS_HSE;
+    PciSet(0xC0, 0x2000);
+    Host.PciFail = RDCU_E_IO;
+    U.IntrMaskStuck = 1;
+    PowerStopPolls = 0;
+    FhAfterIrqSync = PowerFailedWakeIrq;
+    FhStallHook = PowerStopPoll;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_E_FAILED && PowerStopPolls > 0,
+          "failed resume mask stops with the deferred gate in place");
+    FhStallHook = NULL;
+    U.IntrMaskStuck = 0;
+    Host.PciFail = RDCU_OK;
+    Finish();
+    NoViolation();
+}
+
+/* Inspect the remaining causes after the D0 PIRQ mask was refused. */
+static void PowerPartialMaskIrq(RDCU_HOST *host)
+{
+    if (!Hc->Shut) {
+        return;
+    }
+    FhAfterIrqSync = NULL;
+    CHECK(Hc->Sleeping && !Hc->IrqWindowClosed && U.Intr == 1 &&
+          (PciWord(0xC0) & 0x2000) && host->PciFail == RDCU_E_IO,
+          "powered window owes the PIRQ mask and USBINTR bit zero");
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_FALSE && U.Sts == STS_RD,
+          "disabled Resume Detect alone does not claim the line");
+    U.Sts = STS_RD | STS_ERR;
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_TRUE && U.Sts == STS_RD,
+          "the handler acknowledges only USB Error Interrupt");
+    U.Sts = STS_RD | STS_HSE;
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_TRUE && U.Sts == STS_RD,
+          "Host System Error can still assert the line");
+}
+
+static void TestPowerPartialMaskIrq(void)
+{
+    Fresh("UHCI partial USBINTR mask at D0");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK && RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    U.Intr = 0xF;
+    U.IntrMaskKeep = 1;
+    U.Sts = STS_RD;
+    PciSet(0xC0, 0x2000);
+    Host.PciFail = RDCU_E_IO;
+    FhAfterIrqSync = PowerPartialMaskIrq;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_E_FAILED && FhAfterIrqSync == NULL,
+          "D0 refuses resume with the partial mask");
+    FhAfterIrqSync = NULL;
+    U.IntrMaskKeep = 0;
+    Host.PciFail = RDCU_OK;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK, "retry proves both masks");
+    Finish();
+    NoViolation();
+}
+
+/* Interrupt context immediately after the resume mask step. */
+static void PowerUnreadableStatusIrq(RDCU_HOST *host)
+{
+    (void)host;
+    FhAfterIrqSync = NULL;
+    CHECK(!U.ResumeStatusMiss && !Hc->IrqWindowClosed &&
+          RdcuCtlInterrupt(Ctl) == RDCU_TRUE && !(U.Sts & STS_HSE),
+          "open PIRQ lets the ISR claim and acknowledge HSE");
+}
+
+static void TestPowerUnreadableStatus(void)
+{
+    Fresh("0110 UHCI unreadable resume status");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK && RdcuCtlSuspend(Ctl) == RDCU_OK, "suspended");
+    U.Sts = STS_HSE;
+    U.ResumeStatusMiss = 1;
+    PciSet(0xC0, 0x2000);
+    Host.PciFail = RDCU_E_IO;
+    FhAfterIrqSync = PowerUnreadableStatusIrq;
+    CHECK(RdcuCtlResume(Ctl) == RDCU_E_FAILED && FhAfterIrqSync == NULL &&
+          Hc->Irq.Armed && (PciWord(0xC0) & 0x2000),
+          "powered stop leaves the refused PIRQ mask owed");
+    Host.PciFail = RDCU_OK;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK, "NONE masks PIRQ");
+    Finish();
+    NoViolation();
+}
+
+/* The modeled halt leaves during the stop's first drain sleep. */
+static void PowerWindowHaltLeave(RDCU_HOST *host, void *ctx)
+{
+    (void)ctx;
+    host->WaitHook = NULL;
+    CHECK(Hc->IrqWindowClosed && Hc->HaltAdmission == 0,
+          "window still closed while the stop drains the halt");
+    UsbCtlHaltLeave(Hc);
+}
+
+/* After the excluded stop mask attempt, before the backend stop. */
+static void PowerStopWindowOpened(RDCU_HOST *host)
+{
+    (void)host;
+    FhAfterIrqSync = NULL;
+    CHECK(Hc->HaltAdmission == (RDCU_U32)-1, "stop mask runs after halt drain");
+    CHECK(!Hc->IrqWindowClosed, "powered stop reopens the ISR window under exclusion");
+    CHECK(RdcuCtlInterrupt(Ctl) == RDCU_TRUE && !(U.Sts & STS_HSE),
+          "ISR claims and acknowledges the source whose mask is owed");
+}
+
+/* Admit the halt just after the suspend closes the ISR window. */
+static void PowerWindowHalt(RDCU_HOST *host)
+{
+    if (!Hc->IrqWindowClosed) {
+        return;
+    }
+    CHECK(UsbCtlHaltEnter(Hc), "halt admitted at final suspend proof");
+    (void)RdcuSvcAtomicXchg(&UHCP(Hc)->HostHalt, 1);
+    host->WaitHook = PowerWindowHaltLeave;
+    PciSet(0xC0, (USHORT)(PciWord(0xC0) | 0x2000));
+    host->PciFail = RDCU_E_IO;
+    U.Sts |= STS_HSE;
+    FhAfterIrqSync = PowerStopWindowOpened;
+}
+
+/* Serialized work, with interrupt and halt interleavings driven by hooks. */
+static void TestPowerFailedSuspendIrq(void)
+{
+    Fresh("0110 UHCI halt after suspend closes the ISR window");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK, "started");
+    FhAfterIrqSync = PowerWindowHalt;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_FAILED && !Hc->Running && Hc->Irq.Armed &&
+          Host.WaitHook == NULL && FhAfterIrqSync == NULL,
+          "failed suspend drains the halt and stops with the mask owed");
+    Host.PciFail = RDCU_OK;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK && !Hc->Irq.Armed,
+          "NONE retries and proves the owed source mask");
+    Finish();
+    NoViolation();
+}
+
+static int PowerWaitAccesses;
+
+static void PowerHaltStalled(RDCU_U32 us, void *ctx)
+{
+    (void)us;
+    (void)ctx;
+    if (PowerWaitAccesses < 0) {
+        PowerWaitAccesses = U.IoOps;
+    }
+}
+
+/* Stop runs while the admitted halt is paused before its cancellation mark. */
+static void PowerHaltInterrupted(volatile RDCU_U32 *word, RDCU_U32 value, void *ctx)
+{
+    unsigned pci;
+
+    (void)ctx;
+    if (word != &UHCP(Hc)->HostHalt || !value) {
+        return;
+    }
+    FhXchgHook = NULL;
+    CHECK(Hc->HaltAdmission == 1, "halt admits its window use before publishing cancellation");
+    PowerWaitAccesses = -1;
+    FhStallHook = PowerHaltStalled;
+    Host.Cancel = RDCU_CANCEL_STOPPING;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_FAILED && Hc->DmaKept && !Hc->Running &&
+          Hc->HaltMaskDeferred && PowerWaitAccesses == U.IoOps,
+          "timed-out halt exclusion retires with DMA kept and skips the register window");
+    FhStallHook = NULL;
+    pci = Host.PciReads + Host.PciWrites;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_E_FAILED,
+          "NONE reports the owed mask while the halt is still admitted");
+    CHECK(PowerWaitAccesses == U.IoOps && Host.PciReads + Host.PciWrites == pci,
+          "NONE touches neither registers nor PCI while the halt is still admitted");
+}
+
+/* The host sleep can run deferred work before the admitted halt leaves. */
+static void PowerHaltLeavesDuringSleep(RDCU_HOST *host, void *ctx)
+{
+    int accesses = U.IoOps;
+
+    (void)ctx;
+    host->WaitHook = NULL;
+    CHECK(Hc->HaltAdmission == 0 && Hc->Sleeping &&
+          FhContext() == FH_CTX_DEFERRED && !FhCtlHeld(),
+          "host sleep runs deferred work with the register gate closed");
+    RdcuCtlDeferred(Ctl);
+    CHECK(U.IoOps == accesses, "deferred run during the wait leaves registers alone");
+    FhSetContext(FH_CTX_WORK);
+    UsbCtlHaltLeave(Hc);
+}
+
+/* Work context, with an admitted halt paused before its register access. */
+static void TestPowerHaltDrainSleep(void)
+{
+    Fresh("0110 UHCI halt drain yields to the host");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK && UsbCtlHaltEnter(Hc), "started with a halt admitted");
+    Hc->Failed = 1;
+    Host.WaitHook = PowerHaltLeavesDuringSleep;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_FAILED && Host.WaitHook == NULL &&
+          !Hc->Running && !Hc->DmaKept && !Hc->HaltMaskDeferred,
+          "host sleep lets the halt leave before the proven stop");
+    Finish();
+    NoViolation();
+}
+
+/* A one-millisecond host sleep can return after a longer scheduling turn. */
+static void PowerHaltSlowSleep(RDCU_HOST *host, void *ctx)
+{
+    (void)host;
+    (void)ctx;
+    FhSetClock(RdcuSvcClockMs() + 15);
+}
+
+/* Work context, with a halt that stays admitted beyond the drain budget. */
+static void TestPowerHaltDrainDeadline(void)
+{
+    ULONG started;
+    ULONG elapsed;
+
+    Fresh("0110 UHCI halt drain with late host sleeps");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK && UsbCtlHaltEnter(Hc), "started with a halt admitted");
+    Hc->Failed = 1;
+    Host.WaitHook = PowerHaltSlowSleep;
+    started = RdcuSvcClockMs();
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_FAILED && Hc->DmaKept && Hc->HaltMaskDeferred,
+          "past the deadline the stop keeps DMA and defers masking");
+    elapsed = RdcuSvcClockMs() - started;
+    CHECK(elapsed > 100 && elapsed <= 116, "drain ends on the first late wake past its time budget");
+    UsbCtlHaltLeave(Hc);
+    Host.WaitHook = NULL;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK, "mask retried after the halt leaves");
+    Finish();
+    NoViolation();
+}
+
+/* Work context, after a failed power transition has proved the halt. */
+static void TestPowerHaltAfterStop(void)
+{
+    int accesses;
+
+    Fresh("0110 UHCI halt after a proven power stop");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK, "started");
+    Hc->Failed = 1;
+    CHECK(RdcuCtlSuspend(Ctl) == RDCU_E_FAILED && !Hc->Running && !Hc->DmaKept &&
+          Hc->HaltAdmission == (RDCU_U32)-1, "failure stop closed halt admission and proved the halt");
+    accesses = U.IoOps;
+    CHECK(RdcuCtlHalt(Ctl) == RDCU_TRUE, "late halt returns the existing proof");
+    CHECK(!Hc->DmaKept && !Host.DmaKept && U.IoOps == accesses,
+          "late halt needs neither DMA retention nor register access");
+    Finish();
+    NoViolation();
+}
+
+static void TestPowerHaltAdmission(void)
+{
+    Fresh("0110 UHCI halt admission and failure stop");
+    FillStart(RDCU_IRQ_LINE);
+    CHECK(DoStart() == RDCU_OK, "started");
+    U.IntrMaskStuck = 1;
+    FhXchgHook = PowerHaltInterrupted;
+    (void)RdcuCtlHalt(Ctl);
+    CHECK(FhXchgHook == NULL && Hc->HaltAdmission == (RDCU_U32)-1 && Host.DmaKept == 1,
+          "halt user drained after the stop's DMA-kept notice");
+    U.IntrMaskStuck = 0;
+    CHECK(RdcuCtlDelivery(Ctl, RDCU_IRQ_NONE) == RDCU_OK, "NONE retries the mask after the user leaves");
+    Finish();
+    NoViolation();
+}
+
 int main(void)
 {
     TestContractWatch();
@@ -3886,6 +5186,7 @@ int main(void)
     TestIrqTakeover();
     TestIrqReleased();
     TestIrqPollFail();
+    TestIrqPartialMaskPoll();
     TestFatalPollRace();
     TestIrqReadbackAndBios();
     TestIntxCommand();
@@ -3941,6 +5242,46 @@ int main(void)
     TestResetUnderLock();
     TestBiosReturn();
     TestStubs();
+    TestPowerFrame();
+    TestPowerIsoPackets(0);
+    TestPowerIsoPackets(1);
+    TestPowerQueues();
+    {
+        int mode;
+
+        for (mode = 0; mode < 9; mode++) TestPowerPublicRetire(mode);
+    }
+    {
+        int fault;
+
+        for (fault = 0; fault < 4; fault++) TestPowerFinalProof(fault);
+    }
+    TestPowerMessage(0);
+    TestPowerMessage(1);
+    TestPowerFailedWakeIrq();
+    TestPowerPartialMaskIrq();
+    TestPowerUnreadableStatus();
+    TestPowerHaltDrainSleep();
+    TestPowerHaltDrainDeadline();
+    TestPowerResumeHalt();
+    TestPowerLateResumeHalt();
+    TestPowerHaltAfterStop();
+    TestPowerHaltAdmission();
+    TestPowerFailedSuspendIrq();
+    TestPowerDevReset(RDCU_RESET_PORT);
+    TestPowerDevReset(RDCU_RESET_CYCLE);
+    TestPowerDeviceEntries();
+    TestPowerRetained(0, 0, 0);
+    TestPowerRetained(1, 1, 0);
+    TestPowerRetained(0, 0, 1);
+    TestPowerPolledPirq(0);
+    TestPowerPolledPirq(1);
+    TestPowerPolledPirq(2);
+    TestPowerPolledPirq(3);
+    {
+        int fault;
+        for (fault = 0; fault < 9; fault++) TestPowerFailure(fault);
+    }
     TestIsoSlice();
     TestCancelOne();
     if (Fails == 0) {

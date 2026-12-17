@@ -2,6 +2,11 @@
 
 The reading of design record 0028, section 10 (roadmap tasks 7.1 to 7.4): RDCUQUAL, xHCI98's XHCIQUAL as it arrived in `rdcuqual/`, built by its own `build.cmd` with Open Watcom 2, its host suites run, its arrival check run, and one active run of the program on an MS-DOS 6.22 guest in QEMU with `qemu-xhci`. **The run of the program is an emulator reading**, in QEMU with its emulated controller and devices, and it is **single**: the final build read once (an earlier run, of the build before the last commit changed the strings, read the same, below).
 
+The field guide's testing status for this reading was emulator-only.
+There were no real-hardware readings, no AMD xHCI controller readings,
+and no reading of the Intel 7- and 8-series port-routing classifier
+(check C7) on a real machine.
+
 ## Answer
 
 - **Build:** `scripts/build-rdcuqual.ps1` ran `rdcuqual/build.cmd` in a copy under `out/`: the batch-file guard (all 8 `.BAT` and `.CMD` CRLF), the seven host suites with 0 failures (`test_mmiodiag` 300 checks, `test_verdict` 101, `test_route` 175, `test_sysinfo` 266, `test_stamp` 45, `test_edd` 232, `test_quirks` 1,899; 3,018 in all), and the program, `rdcuqual.exe`, 178,494 bytes, with no warning (`wcc386 -wx`, warnings are errors).

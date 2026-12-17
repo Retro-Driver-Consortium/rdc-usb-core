@@ -901,13 +901,9 @@ XHCI_C_ASSERT(portsc_change_mask_is_within_rw1c_range,
 /* Declared limits - the driver's policy, fixed at DriverEntry         */
 /* ------------------------------------------------------------------ */
 
-/*
- * The adapter reads the scratchpad demand before allocating. The other
- * regions keep their worst-case reservations, and scratchpad demand beyond
- * the supported maximum is refused.
- */
 #define XHCI_MAX_SLOTS              32UL
-#define XHCI_MAX_SCRATCHPAD         64UL
+/* HCSPARAMS2 Max Scratchpad Buffers Hi:Lo (xHCI 1.2, section 5.3.4). */
+#define XHCI_MAX_SCRATCHPAD         1023UL
 
 /*
  * The pooled non-EP0 transfer rings.
@@ -975,7 +971,7 @@ XHCI_C_ASSERT(portsc_change_mask_is_within_rw1c_range,
  */
 
 #define XHCI_DCBAA_RESERVED         2048UL  /* spec max DCBAA size            */
-#define XHCI_SPA_RESERVED           2048UL  /* scratchpad buffer array        */
+#define XHCI_SPA_RESERVED           2048UL  /* inline scratchpad buffer array */
 #define XHCI_CMD_RING_BYTES         (XHCI_CMD_RING_TRBS * XHCI_TRB_BYTES)
 #define XHCI_ERST_RESERVED          64UL    /* one entry, 64-byte aligned     */
 #define XHCI_EVENT_RING_BYTES       (XHCI_EVENT_RING_TRBS * XHCI_TRB_BYTES)
@@ -1000,19 +996,17 @@ XHCI_C_ASSERT(portsc_change_mask_is_within_rw1c_range,
     (XHCI_MAX_POOL_RINGS * XHCI_POOL_RING_STRIDE)
 #define XHCI_REGION_SCRATCHPAD_PAGES \
     (XHCI_REGION_POOL_RINGS + XHCI_REGION_POOL_RINGS_BYTES)
-#define XHCI_REGION_SCRATCHPAD_PAGES_BYTES \
-    (XHCI_MAX_SCRATCHPAD * XHCI_PAGE_SIZE)
-
-/*
- * The controller common buffer's maximum size. The miniport passed this
- * fixed size as MiniPortResourcesSize.
- */
-#define XHCI_HC_RESOURCES_SIZE \
-    (XHCI_REGION_SCRATCHPAD_PAGES + XHCI_REGION_SCRATCHPAD_PAGES_BYTES)
+/* A larger array occupies whole pages after the pool, ahead of the buffers. */
+#define XHCI_SPA_BYTES(count) ((count) * XHCI_SCRATCHPAD_ENTRY_BYTES)
+#define XHCI_SPA_EXTRA_BYTES(count) \
+    (XHCI_SPA_BYTES(count) <= XHCI_SPA_RESERVED ? 0UL : \
+     ((XHCI_SPA_BYTES(count) + XHCI_PAGE_SIZE - 1UL) & ~(XHCI_PAGE_SIZE - 1UL)))
 
 /* Size of the adapter's grant, for a validated scratchpad count. */
 #define XHCI_HC_BYTES_FOR_SCRATCHPADS(count) \
-    (XHCI_REGION_SCRATCHPAD_PAGES + (count) * XHCI_PAGE_SIZE)
+    (XHCI_REGION_SCRATCHPAD_PAGES + XHCI_SPA_EXTRA_BYTES(count) + \
+     (count) * XHCI_PAGE_SIZE)
+#define XHCI_HC_RESOURCES_SIZE XHCI_HC_BYTES_FOR_SCRATCHPADS(XHCI_MAX_SCRATCHPAD)
 
 /* Offsets within the packed regions */
 #define XHCI_DCBAA_OFFSET   (XHCI_REGION_SMALL_OBJECTS)
@@ -1065,9 +1059,11 @@ XHCI_C_ASSERT(device_context_fits_its_stride,
 XHCI_C_ASSERT(dcbaa_fits_its_reservation,
               (XHCI_MAX_SLOTS + 1) * XHCI_DCBAA_ENTRY_BYTES <=
                   XHCI_DCBAA_RESERVED);
-XHCI_C_ASSERT(scratchpad_array_fits_its_reservation,
-              XHCI_MAX_SCRATCHPAD * XHCI_SCRATCHPAD_ENTRY_BYTES <=
-                  XHCI_SPA_RESERVED);
+/* Section 6's 64 KiB boundary rule also applies to a two-page array. */
+XHCI_C_ASSERT(scratchpad_array_fits_two_pages,
+              XHCI_SPA_BYTES(XHCI_MAX_SCRATCHPAD) <= 2UL * XHCI_PAGE_SIZE);
+XHCI_C_ASSERT(scratchpad_array_offset_aligned_to_two_pages,
+              XHCI_REGION_SCRATCHPAD_PAGES % (2UL * XHCI_PAGE_SIZE) == 0);
 /* Strides must divide the page/64 KB boundaries they are required not to
  * cross, or the per-slot arrays stop being uniformly safe. */
 XHCI_C_ASSERT(device_context_stride_divides_page,
@@ -2086,12 +2082,38 @@ ULONG XhciHcInfoEqual(const XHCI_HC_INFO *a, const XHCI_HC_INFO *b);
 
 /* HCSPARAMS1.MaxPorts is eight bits, so 255 is the whole address space. */
 #define XHCI_MAX_ROOT_PORTS     255
-/* Two protocols is the shipping shape (one USB2 + one USB3); the slack is for
- * controllers that split a revision across capabilities. */
-#define XHCI_MAX_PROTOCOLS      4
+/* Bound the size of XHCI_PORT_MAP, since each extension holds two maps.
+ * Sixteen covers one capability per port on a controller with up to 16 ports. */
+#define XHCI_MAX_PROTOCOLS      16
 /* PSIC is four bits: retain every entry a controller can advertise, since an
  * ID left out would decode as unknown. */
 #define XHCI_MAX_PSI            15
+
+/* Raw Supported Protocol fields (xHCI 1.2, section 7.2), in list order. */
+#define XHCI_MAP_EVIDENCE_MAX    16
+#define XHCI_MAP_EVIDENCE_PACK(major, minor, offset, count) \
+    ((((ULONG)(major) & 0xFFUL) << 24) | (((ULONG)(minor) & 0xFFUL) << 16) | \
+     (((ULONG)(offset) & 0xFFUL) << 8) | ((ULONG)(count) & 0xFFUL))
+#define XHCI_MAP_EVIDENCE_MAJOR(word)  (((word) >> 24) & 0xFFUL)
+#define XHCI_MAP_EVIDENCE_MINOR(word)  (((word) >> 16) & 0xFFUL)
+#define XHCI_MAP_EVIDENCE_OFFSET(word) (((word) >> 8) & 0xFFUL)
+#define XHCI_MAP_EVIDENCE_COUNT(word)  ((word) & 0xFFUL)
+
+/* PSIC is advertised, and slot type is zero if the slot DWORD was not read. */
+#define XHCI_MAP_DETAIL_PACK(psic, slot, outcome) \
+    (((psic) & 0xFUL) | (((slot) & 0x1FUL) << 4) | (((outcome) & 0xFUL) << 9))
+#define XHCI_MAP_DETAIL_PSIC(word)       ((word) & 0xFUL)
+#define XHCI_MAP_DETAIL_SLOT_TYPE(word)  (((word) >> 4) & 0x1FUL)
+#define XHCI_MAP_DETAIL_OUTCOME(word)    (((word) >> 9) & 0xFUL)
+
+#define XHCI_MAP_DETAIL_KEPT             1
+#define XHCI_MAP_DETAIL_CLAMPED          2
+#define XHCI_MAP_DETAIL_TRIMMED          3
+#define XHCI_MAP_DETAIL_PSI_TRUNCATED    4  /* missing or unreadable slot or PSI */
+#define XHCI_MAP_DETAIL_PAST_LIMIT       5
+#define XHCI_MAP_DETAIL_SKIPPED          6
+#define XHCI_MAP_DETAIL_NO_RANGE         7
+#define XHCI_MAP_DETAIL_REFUSED          8
 
 /*
  * Every class but NONE is managed - powered and enumerated - because the HCD
@@ -2100,7 +2122,7 @@ ULONG XhciHcInfoEqual(const XHCI_HC_INFO *a, const XHCI_HC_INFO *b);
  * USB3 companion has a USB 2.0 path for its connector (the USB 2.0 fallback),
  * an orphan has none.
  */
-#define XHCI_PORT_CLASS_NONE            0   /* named by no protocol capability */
+#define XHCI_PORT_CLASS_NONE            0   /* no retained protocol           */
 #define XHCI_PORT_CLASS_USB2_ONLY       1   /* USB 2.0, no SuperSpeed partner  */
 #define XHCI_PORT_CLASS_USB2_COMPANION  2   /* the USB2 half of a connector    */
 #define XHCI_PORT_CLASS_USB3_COMPANION  3   /* the USB3 half of a connector    */
@@ -2136,7 +2158,12 @@ typedef struct _XHCI_PROTOCOL {
 typedef struct _XHCI_PORT_MAP {
     ULONG PortCount;                /* HCSPARAMS1.MaxPorts */
     ULONG ProtocolCount;
-    ULONG ManagedPortCount;         /* every port a protocol names */
+    ULONG ManagedPortCount;         /* ports named by retained groups */
+    ULONG SkippedProtocolCount;     /* groups beyond the protocol table */
+    ULONG TrimmedProtocolCount;     /* clipped, empty or truncated groups */
+    ULONG UsbCapabilityCount;       /* all USB-named capabilities read */
+    ULONG UsbCapabilityEvidence[XHCI_MAP_EVIDENCE_MAX];
+    ULONG UsbCapabilityDetail[XHCI_MAP_EVIDENCE_MAX];
     ULONG LegacySupportOffset;      /* byte offset from BAR0; 0 = no such cap */
     ULONG DebugCapabilityOffset;    /* byte offset from BAR0; 0 = absent      */
     XHCI_PROTOCOL Protocols[XHCI_MAX_PROTOCOLS];
@@ -2153,9 +2180,10 @@ typedef struct _XHCI_PORT_MAP {
 #define XHCI_CAPS_NO_LIST               2   /* xECP = 0 */
 #define XHCI_CAPS_OUT_OF_RANGE          3   /* a capability lies outside BAR0 */
 #define XHCI_CAPS_LOOP                  4   /* NEXT does not advance */
+/* Kept for decoding old start-failure records. The parser no longer returns these. */
 #define XHCI_CAPS_TOO_MANY_PROTOCOLS    5
-#define XHCI_CAPS_BAD_PORT_RANGE        6   /* a group names a nonexistent port */
-#define XHCI_CAPS_OVERLAPPING_PORT      7   /* two groups claim the same port  */
+#define XHCI_CAPS_BAD_PORT_RANGE        6
+#define XHCI_CAPS_OVERLAPPING_PORT      7
 #define XHCI_CAPS_NOT_FOUND             8
 /*
  * The last three are not produced by the parser: src/xhci_init.c raises them
@@ -2193,6 +2221,7 @@ typedef ULONG (*XHCI_READ32)(PVOID context, ULONG byteOffset);
  * Walk the extended capability list and classify every logical port.
  * `xecpDwords` is HCCPARAMS1.xECP (a DWORD offset), `mappedBytes` the length
  * of the BAR0 mapping usbport handed over, `maxPorts` HCSPARAMS1.MaxPorts.
+ * The map retains raw USB capability evidence through a refusal.
  * IRQL: any (the reader decides; the driver's is DISPATCH-safe MMIO).
  */
 ULONG XhciParseExtendedCaps(XHCI_READ32 read,
@@ -2209,7 +2238,8 @@ ULONG XhciParseExtendedCaps(XHCI_READ32 read,
  *
  * `requiredBytes` is how much of the capability the caller will actually
  * touch, and a match is refused with XHCI_CAPS_OUT_OF_RANGE unless that whole
- * span is inside `mappedBytes`. It is not optional bookkeeping: the capability
+ * span is inside `mappedBytes` and ends before the next capability, if there
+ * is one. It is not optional bookkeeping: the capability
  * *header* is four bytes, so without it a capability found in the last DWORD
  * of the mapping hands the caller an offset it cannot safely read past - and
  * the handoff both reads and writes the DWORD after the header. Must be at
@@ -3686,6 +3716,86 @@ ULONG XhciEventRingErdpValue(const XHCI_EVENT_RING *ring, ULONG ehb);
  * controller.
  */
 #define XHCI_INIT_STEP_FAIL_INJECT  250
+
+/*
+ * Start refusal evidence (record 0112), 15 consecutive ULONGs.
+ * Bytes 0-31 are the raw capabilities, 32-47 are StepWord, 48-59
+ * are the accumulated delay in us, validity mask and init step.
+ * Valid marks each observation independently, including reads of all ones.
+ */
+typedef struct _XHCI_INIT_EVIDENCE {
+    ULONG CapDword0;
+    ULONG HcsParams1;
+    ULONG HcsParams2;
+    ULONG HcsParams3;
+    ULONG HccParams1;
+    ULONG HccParams2;
+    ULONG DbOff;
+    ULONG RtsOff;
+    ULONG StepWord[4];
+    ULONG WaitedUs;
+    ULONG Valid;
+    ULONG Step;
+} XHCI_INIT_EVIDENCE;
+
+XHCI_C_ASSERT(init_evidence_size, sizeof(XHCI_INIT_EVIDENCE) == 60);
+
+#define XHCI_INIT_VALID_CAP_DWORD0   0x0001UL
+#define XHCI_INIT_VALID_HCSPARAMS1   0x0002UL
+#define XHCI_INIT_VALID_HCSPARAMS2   0x0004UL
+#define XHCI_INIT_VALID_HCSPARAMS3   0x0008UL
+#define XHCI_INIT_VALID_HCCPARAMS1   0x0010UL
+#define XHCI_INIT_VALID_HCCPARAMS2   0x0020UL
+#define XHCI_INIT_VALID_DBOFF        0x0040UL
+#define XHCI_INIT_VALID_RTSOFF       0x0080UL
+#define XHCI_INIT_VALID_STEP_WORD(i) (0x0100UL << (i))
+#define XHCI_INIT_VALID_WAITED_US    0x1000UL
+#define XHCI_INIT_VALID_IDENTITY     0x00FFUL
+
+/* HANDOFF: ownership before/after and SMI control/status before/after. */
+#define XHCI_INIT_HANDOFF_LEGSUP_BEFORE  0
+#define XHCI_INIT_HANDOFF_LEGSUP_AFTER   1
+#define XHCI_INIT_HANDOFF_LEGCTL_BEFORE  2
+#define XHCI_INIT_HANDOFF_LEGCTL_AFTER   3
+
+/* HALT, RESET, RUN: last command/status reads and the last wait reached. */
+#define XHCI_INIT_WAIT_USBCMD       0
+#define XHCI_INIT_WAIT_USBSTS       1
+#define XHCI_INIT_WAIT_CONDITION    2
+#define XHCI_INIT_WAIT_HCH_SET      1
+#define XHCI_INIT_WAIT_HCH_CLEAR    2
+#define XHCI_INIT_WAIT_HCRST_CLEAR  3
+#define XHCI_INIT_WAIT_CNR_CLEAR    4
+#define XHCI_INIT_WAIT_FW_SETTLE    5
+
+/* PAGESIZE, LAYOUT, DCBAA: page mask, scratchpads, flags and DMA bytes. */
+#define XHCI_INIT_DMA_PAGESIZE      0
+#define XHCI_INIT_DMA_SCRATCHPADS   1
+#define XHCI_INIT_DMA_FLAGS         2
+#define XHCI_INIT_DMA_COMMON_BYTES  3
+#define XHCI_INIT_DMA_AC64          0x01UL
+#define XHCI_INIT_DMA_SCRATCH_HIGH  0x02UL
+#define XHCI_INIT_DMA_COMMON_HIGH   0x04UL
+#define XHCI_INIT_DMA_SIZE_REFUSED  0x08UL
+
+/* INTERRUPT, BUS_MASTER, BUS_MASTER_RESTORE: PCI config readings. */
+#define XHCI_INIT_PCI_COMMAND      0
+#define XHCI_INIT_PCI_INTERRUPT_PIN 1
+
+/* NOOP: submit status, reserved word, and ring index (bits 30:0), cycle (31). */
+#define XHCI_INIT_NOOP_STATUS       0
+#define XHCI_INIT_NOOP_USBSTS       1  /* Reserved wire index. */
+#define XHCI_INIT_NOOP_COMMAND_RING 2
+#define XHCI_INIT_NOOP_EVENT_RING   3
+#define XHCI_INIT_RING_CYCLE_SHIFT  31
+
+/* PORT_MAP, PORT_MAP_RECHECK: status of the parser and its group counts. */
+#define XHCI_INIT_MAP_STATUS       0
+#define XHCI_INIT_MAP_PROTOCOLS    1
+#define XHCI_INIT_MAP_SKIPPED      2
+#define XHCI_INIT_MAP_TRIMMED      3
+
+/* Unlisted steps and unused word slots have zero words with no valid bits. */
 
 /*
  * The one refusal reason an init step can record that belongs to neither the
@@ -5360,7 +5470,8 @@ typedef struct _XHCI_EXTENSION {
      * Which logical ports this driver manages, from the Supported Protocol
      * capabilities. Read-only once a start has succeeded: the port shadow, the
      * root-hub port count, and every Enable Slot's Slot Type are all derived
-     * from it. Valid only when PortMapStatus is XHCI_CAPS_OK.
+     * from it. The topology is valid only when PortMapStatus is XHCI_CAPS_OK.
+     * A refused parse still leaves the raw capability evidence for diagnosis.
      *
      * This is the **post-reset** parse and nothing else. PortMapStatus
      * describes this structure alone, so it stays a refusal until
@@ -5372,13 +5483,12 @@ typedef struct _XHCI_EXTENSION {
     ULONG PortMapStatus;
     /*
      * The preflight parse, which is what lets an unusable topology be refused
-     * before the controller has been claimed or reset. It is kept only until
-     * the post-reset parse has been compared against it field for field
-     * (XhciPortMapEqual); nothing downstream reads it.
+     * before the controller has been claimed or reset. The post-reset parse
+     * is compared against it field for field (XhciPortMapEqual). A preflight
+     * refusal leaves the raw capability evidence here for the host.
      *
-     * A second ~1 KB structure in the extension rather than a copy on the
-     * stack: usbport allocates the extension from nonpaged pool once per
-     * controller, and StartController's stack is not a place to put a kilobyte.
+     * Both maps live in the extension to keep them off StartController's
+     * stack.
      */
     XHCI_PORT_MAP PreflightPortMap;
 
@@ -5640,6 +5750,7 @@ typedef struct _XHCI_EXTENSION {
      */
     ULONG InitStep;
     ULONG InitStatus;
+    XHCI_INIT_EVIDENCE InitEvidence;
 
     /*
      * What the port-power step did. Three counters rather than one because they

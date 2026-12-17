@@ -7,3 +7,9 @@ Known issues and field reports, each with what was observed, on what, and its st
 - [01-ehci-late-iaa-after-timed-out-unlink.md](01-ehci-late-iaa-after-timed-out-unlink.md): EHCI can credit a timed-out doorbell's late reply to a later asynchronous unlink. Known issue, open (design record 0109).
 
 - [02-fatal-status-reads-in-polls.md](02-fatal-status-reads-in-polls.md): three narrow cases in how the UHCI, OHCI and EHCI polls read and acknowledge a fatal cause the handler may also claim. Known issue, open (design record 0109).
+
+- [03-ohci-isochronous-slot-reuse.md](03-ohci-isochronous-slot-reuse.md): the OHCI core of releases 0.1.1.0 to 0.1.6.0 reuses an isochronous descriptor that can still be on the controller's done queue. Fixed after 0.1.6.0 (design record 0024, section 6).
+
+- [04-isochronous-cancel-can-report-success.md](04-isochronous-cancel-can-report-success.md): an isochronous request marked for a cancel can end with success during the cancel's wait, on the UHCI, OHCI and EHCI cores. Known issue, open.
+
+- [05-ohci-refuses-zero-length-isochronous-packets.md](05-ohci-refuses-zero-length-isochronous-packets.md): the OHCI core refuses an isochronous request with a zero-length packet among those it can still schedule. Known issue, open.

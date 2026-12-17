@@ -671,6 +671,8 @@ MPSTATUS LifeResumeAnswer;
 ULONG LifeResumeReinit;
 ULONG LifeResumeCsc;
 ULONG LifeResumeRestore;
+ULONG LifeResumeBmeAtEntry;
+ULONG LifeResumeBmeReadback;
 ULONG LifeShutAttempted;
 ULONG LifeSeq;
 ULONG LifeCmdWrites;
@@ -720,6 +722,7 @@ static void LifeReset2(void)
     LifeResumeAnswer = MP_STATUS_SUCCESS;
     LifeResumeReinit = 0;
     LifeResumeRestore = LifeResumeCsc = 0;
+    LifeResumeBmeAtEntry = LifeResumeBmeReadback = 0;
     LifeShutAttempted = 0;
     LifeSeq = 0;
     LifeCmdWrites = 0;
@@ -902,12 +905,35 @@ VOID XhciSuspendController(PXHCI_EXTENSION ext)
 
 /* The resume: on success SUSPENDED cleared, and a reinitialization
  * (counted, the slots invalidated) or a restore (counted) as the suite
- * sets it; a failure leaves the flags. */
+ * sets it; a failure leaves the flags. Context: work, no lock held. */
 MPSTATUS XhciResumeController(PXHCI_EXTENSION ext)
 {
+    USHORT command;
+
     lifeIn(FH_CTX_WORK);
     LifeResumes++;
     LifeAtResume = ++LifeSeq;
+    LifeResumeBmeAtEntry = ext->BusMasterCleared;
+    /* The real restore/reinit uses the mark after proving HCH. Model its
+     * effect on PCI Command so the adapter test can observe the grant. */
+    if (ext->BusMasterCleared && (LifeUsbSts & XHCI_USBSTS_HCH) != 0) {
+        if (HcdSvcConfigSpace(ext, TRUE, &command, XHCI_PCI_COMMAND,
+                              sizeof(command)) != MP_STATUS_SUCCESS) {
+            return MP_STATUS_FAILURE;
+        }
+        if ((command & XHCI_PCI_COMMAND_BME) == 0) {
+            command |= XHCI_PCI_COMMAND_BME;
+            if (HcdSvcConfigSpace(ext, FALSE, &command, XHCI_PCI_COMMAND,
+                                  sizeof(command)) != MP_STATUS_SUCCESS ||
+                HcdSvcConfigSpace(ext, TRUE, &command, XHCI_PCI_COMMAND,
+                                  sizeof(command)) != MP_STATUS_SUCCESS ||
+                (command & XHCI_PCI_COMMAND_BME) == 0) {
+                return MP_STATUS_FAILURE;
+            }
+            LifeResumeBmeReadback = command;
+        }
+        ext->BusMasterCleared = 0;
+    }
     if (LifeResumeAnswer != MP_STATUS_SUCCESS) {
         return LifeResumeAnswer;
     }

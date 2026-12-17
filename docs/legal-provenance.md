@@ -212,6 +212,12 @@ were written here, using PCI Local Bus 2.3, section 6.2.2 for the
 Command bit. The
 destination fingerprints describe the working files after these changes.
 
+Record 0110 adds retained sleep and wake to the UHCI and OHCI copies.
+The power sequences, saved register state, device revalidation and
+shared sleep-mask logic were written here using the specification
+sections listed in the record. The destination fingerprints include
+these changes.
+
 The rules for a row:
 
 - **One row per file here.** A file made from several source files names each of them; a source file split across several files here gives each its own row. A file whose parts come from different projects (the adapters of record 0005) names the project of each part and its lines.

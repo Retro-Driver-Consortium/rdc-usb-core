@@ -450,15 +450,21 @@ MPSTATUS XhciWritePciConfig(PXHCI_EXTENSION ext, ULONG offset, PVOID buffer,
 ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
                       ULONG want, ULONG timeoutMs, ULONG *lastValue)
 {
-    (void)ext;
-    (void)barOffset;
     (void)mask;
     (void)want;
     (void)timeoutMs;
     if (lastValue != NULL) {
-        *lastValue = 0;
+        *lastValue = XhciRead32(ext, barOffset);
     }
     return 1;
+}
+
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG barOffset, ULONG mask,
+                           ULONG want, ULONG timeoutMs, ULONG *lastValue,
+                           ULONG *waitedUs)
+{
+    *waitedUs = 0;
+    return XhciWaitForBits(ext, barOffset, mask, want, timeoutMs, lastValue);
 }
 
 VOID XhciDelayMs(PXHCI_EXTENSION ext, ULONG milliseconds)
