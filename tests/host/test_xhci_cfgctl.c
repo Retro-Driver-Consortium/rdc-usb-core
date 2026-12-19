@@ -416,9 +416,7 @@ ULONG XhciBarReader(PVOID context, ULONG byteOffset)
 
 ULONG XhciQuirkOn(const XHCI_QUIRK_STATE *st, ULONG quirk)
 {
-    (void)st;
-    (void)quirk;
-    return 0;
+    return st->On[quirk] != 0;
 }
 
 ULONG XhciQuirkStreamsHcc1(ULONG streamsOff, ULONG hccparams1)
@@ -494,6 +492,7 @@ static ULONG CommonBad;
 static ULONG PoolHeld;          /* bit per pool index held                  */
 static ULONG PoolTakes, PoolGives, PoolBadGives, PoolFailAt;
 static ULONG Commands, CommandDc, CommandType, CommandCode, LastAdd, LastDrop;
+static LONG StageOpenStatus;
 static ULONG StageOpens, StageCloses, Drains, PipeWaits, HostInits, Resumes;
 
 /* Called by the opening cases after reset_fake. */
@@ -504,6 +503,7 @@ static void open_reset(void)
     PoolTakes = PoolGives = PoolBadGives = PoolFailAt = 0;
     Commands = CommandDc = CommandType = LastAdd = LastDrop = 0;
     CommandCode = XHCI_CC_SUCCESS;
+    StageOpenStatus = XHCI_USBD_STATUS_SUCCESS;
     StageOpens = StageCloses = Drains = PipeWaits = HostInits = Resumes = 0;
     Core.Hc.Layout.InputContextOffset = COMMON_INPUT;
     Core.Hc.Layout.InputContextBytes = 33UL * 32UL;
@@ -572,11 +572,10 @@ ULONG XhciPoolRingOffset(const XHCI_HC_LAYOUT *layout, ULONG poolIndex,
 ULONG XhciRingInit(PXHCI_RING ring, volatile XHCI_TRB *base, ULONG basePA,
                    ULONG trbs, ULONG kind)
 {
-    (void)ring;
-    (void)base;
-    (void)basePA;
-    (void)trbs;
-    (void)kind;
+    ring->Base = base;
+    ring->BasePA = basePA;
+    ring->Trbs = trbs;
+    ring->Kind = kind;
     return XHCI_RING_OK;
 }
 
@@ -619,8 +618,8 @@ ULONG HcdPipeHostBytes(ULONG records, ULONG iso)
 VOID HcdPipeHostInit(PHCD_PIPE pipe, PHCD_USB_DEVICE dev, ULONG records,
                      ULONG iso)
 {
-    (void)pipe;
-    (void)records;
+    pipe->Device = dev;
+    pipe->XferCount = records;
     (void)iso;
     if (dev != &Dev)
         WrongHost++;
@@ -633,7 +632,7 @@ LONG HcdStagePipeOpen(PXHCI_CORE hc, PHCD_PIPE pipe)
     if (hc != &Core)
         WrongHost++;
     StageOpens++;
-    return XHCI_USBD_STATUS_SUCCESS;
+    return StageOpenStatus;
 }
 
 VOID HcdStagePipeClose(PXHCI_CORE hc, PHCD_PIPE pipe)

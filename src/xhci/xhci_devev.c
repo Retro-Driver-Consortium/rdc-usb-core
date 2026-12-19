@@ -881,7 +881,8 @@ static ULONG hcdSettlePipe(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG dci,
     ULONG settled;
 
     settled = 0;
-    if (pipe == NULL || !XhciXferDeferralsArmed(pipe->Queue)) {
+    if (pipe == NULL || (pipe->IsoWideRing && !passed) ||
+        !XhciXferDeferralsArmed(pipe->Queue)) {
         return 0;
     }
     for (guard = 0; guard < 8; guard++) {
@@ -1018,6 +1019,12 @@ VOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext)
     ext->IsoDrainHead = NULL;
     ext->IsoDrainTail = NULL;
     if (!ext->IsoLossLatched) {
+        if (hc->IsoWideRings && !ext->RemovedLatch) {
+            hc->IsoCapOut -= hc->IsoCreditsPending;
+            hc->IsoWideCapOut -= hc->IsoWideCreditsPending;
+            hc->IsoCreditsPending = 0;
+            hc->IsoWideCreditsPending = 0;
+        }
         HcdIoRefillFlush(hc);
         return;
     }

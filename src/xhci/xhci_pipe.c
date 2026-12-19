@@ -301,7 +301,7 @@ ULONG XhciPipeIsoGrant(ULONG eventRingTrbs, ULONG counted, ULONG borrow,
     ULONG avail;
     ULONG room;
 
-    if (poolCapacity >= XHCI_XFER_MAX_ISO_PAGE_TRBS) {
+    if (poolCapacity >= (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL)) {
         return 0;
     }
     counted = (borrow >= counted) ? 0UL : counted - borrow;
@@ -314,7 +314,7 @@ ULONG XhciPipeIsoGrant(ULONG eventRingTrbs, ULONG counted, ULONG borrow,
         return 0;
     }
     avail = eventRingTrbs - kept - counted;
-    room = XHCI_XFER_MAX_ISO_PAGE_TRBS - poolCapacity;
+    room = (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL) - poolCapacity;
     if (avail > room) {
         avail = room;
     }
@@ -323,23 +323,37 @@ ULONG XhciPipeIsoGrant(ULONG eventRingTrbs, ULONG counted, ULONG borrow,
 
 ULONG XhciPipeIsoRingTrbs(ULONG grant, ULONG poolCapacity)
 {
-    if (grant == 0 || poolCapacity >= XHCI_XFER_MAX_ISO_PAGE_TRBS ||
-        grant > XHCI_XFER_MAX_ISO_PAGE_TRBS - poolCapacity) {
+    if (grant == 0 || poolCapacity >= (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL) ||
+        grant > (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL) - poolCapacity) {
         return 0;
     }
     return poolCapacity + grant + 2UL;
 }
 
-ULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize)
+/* Context: any, pure ring DMA extent arithmetic. */
+static ULONG xhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize,
+                                 ULONG maxRingTrbs)
 {
     ULONG bytes;
 
-    if (ringTrbs < 3UL || ringTrbs > XHCI_ISO_PAGE_MAX_RING_TRBS ||
+    if (ringTrbs < 3UL || ringTrbs > maxRingTrbs ||
         pageSize == 0 || (pageSize & (pageSize - 1UL)) != 0) {
         return 0;
     }
     bytes = ringTrbs * XHCI_TRB_BYTES * (pad ? 2UL : 1UL);
     return (bytes + pageSize - 1UL) & ~(pageSize - 1UL);
+}
+
+ULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize)
+{
+    return xhciPipeIsoPageBytes(ringTrbs, pad, pageSize,
+                               XHCI_ISO_LEGACY_PAGE_RING_TRBS);
+}
+
+ULONG XhciPipeIsoWidePageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize)
+{
+    return xhciPipeIsoPageBytes(ringTrbs, pad, pageSize,
+                               XHCI_ISO_PAGE_MAX_RING_TRBS);
 }
 
 /*

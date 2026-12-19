@@ -7198,6 +7198,398 @@
       "count": 1,
       "reason": "Take a drained pipe's held isochronous results off the provisional list, repair its tail and release them as lost.",
       "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG FirstTrbPA;\n    ULONG LastIndex;\n    ULONG TrbCount;\n} XHCI_TD_GROUP_PLACEMENT, *PXHCI_TD_GROUP_PLACEMENT;\n\n/*\n",
+      "arrived": "    ULONG FirstTrbPA;\n    ULONG LastIndex;\n    ULONG TrbCount;\n    ULONG PadIndex;\n    ULONG PadCount;\n    ULONG FirstCycle;\n} XHCI_TD_GROUP_PLACEMENT, *PXHCI_TD_GROUP_PLACEMENT;\n\n/*\n",
+      "count": 1,
+      "reason": "Represent wide ring capacity and physical transfer-group placement.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "                             const ULONG *tdLengths,\n                             ULONG tdCount,\n                             PXHCI_TD_GROUP_PLACEMENT placement);\n\n/*\n * The next producer index, with the Link TRB skipped rather than rested on.\n",
+      "arrived": "                             const ULONG *tdLengths,\n                             ULONG tdCount,\n                             PXHCI_TD_GROUP_PLACEMENT placement);\n\n/* Wide isochronous groups keep every TD within the segment. Controller lock. */\nULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,\n                              ULONG count, const ULONG *tdLengths,\n                              ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement);\n\n/*\n * The next producer index, with the Link TRB skipped rather than rested on.\n",
+      "count": 1,
+      "reason": "Represent wide ring capacity and physical transfer-group placement.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": " * comparing against a head.\n */\ntypedef struct _XHCI_TRANSFER {\n    ULONG Signature;\n    struct _XHCI_TRANSFER *Next;\n    PVOID TransferParameters;   /* the transfer's identity at completion */\n",
+      "arrived": " * comparing against a head.\n */\ntypedef struct _XHCI_TRANSFER {\n    ULONG IsoWideGroup;\n    ULONG IsoPadIndex;\n    ULONG IsoPadCount;\n    ULONG IsoFirstCycle;\n    ULONG Signature;\n    struct _XHCI_TRANSFER *Next;\n    PVOID TransferParameters;   /* the transfer's identity at completion */\n",
+      "count": 1,
+      "reason": "Represent wide ring capacity and physical transfer-group placement.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": " */\n#define XHCI_XFER_MAX_ISO_TRBS      (XHCI_POOL_RING_TRBS - 2UL)\n#define XHCI_XFER_MAX_ISO_PACKETS   XHCI_XFER_MAX_ISO_TRBS\n#define XHCI_ISO_PAGE_MAX_RING_TRBS 256UL\n#define XHCI_XFER_MAX_ISO_PAGE_TRBS (XHCI_ISO_PAGE_MAX_RING_TRBS - 2UL)\n#define XHCI_XFER_MAX_ISO_PAGE_PACKETS 128UL\n\n",
+      "arrived": " */\n#define XHCI_XFER_MAX_ISO_TRBS      (XHCI_POOL_RING_TRBS - 2UL)\n#define XHCI_XFER_MAX_ISO_PACKETS   XHCI_XFER_MAX_ISO_TRBS\n#define XHCI_ISO_LEGACY_PAGE_RING_TRBS 256UL\n#define XHCI_ISO_PAGE_MAX_RING_TRBS 512UL\n#define XHCI_XFER_MAX_ISO_PAGE_TRBS (XHCI_ISO_PAGE_MAX_RING_TRBS - 2UL)\n#define XHCI_XFER_MAX_ISO_PAGE_PACKETS 128UL\n\n",
+      "count": 1,
+      "reason": "Represent wide ring capacity and physical transfer-group placement.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "#include \"xhci_xferio.h\"\n#include \"xhci_devev.h\"\n#include \"xhci_staging.h\"\n#include \"hcd_svc.h\"\n#include \"xhci_hw.h\"\n#include \"xhci_xfer.h\"\n",
+      "arrived": "#include \"xhci_xferio.h\"\n#include \"xhci_devev.h\"\n#include \"xhci_staging.h\"\n#include \"xhci_stage.h\"\n#include \"hcd_svc.h\"\n#include \"xhci_hw.h\"\n#include \"xhci_xfer.h\"\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    if (count == 0) {\n        return;\n    }\n    pipe->IsoCount = 0;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    hc->IsoCapOut = (hc->IsoCapOut >= count) ? hc->IsoCapOut - count : 0UL;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    XhciLogNote(&hc->Hc, \"iso.page.free\",\n",
+      "arrived": "    if (count == 0) {\n        return;\n    }\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    pipe->IsoCount = 0;\n    if (pipe->IsoWideRing) {\n        hc->IsoWideCapOut -= count;\n    }\n    hc->IsoCapOut = (hc->IsoCapOut >= count) ? hc->IsoCapOut - count : 0UL;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    XhciLogNote(&hc->Hc, \"iso.page.free\",\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    PVOID va;\n    ULONG wanted;\n    ULONG grant;\n    ULONG trbs;\n    ULONG bytes;\n    ULONG i;\n",
+      "arrived": "    PVOID va;\n    ULONG wanted;\n    ULONG grant;\n    ULONG wide;\n    ULONG runs;\n    ULONG base;\n    ULONG budget;\n    ULONG available;\n    ULONG eventTrbs;\n    ULONG pad;\n    ULONG trbs;\n    ULONG bytes;\n    ULONG i;\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "#else\n    wanted = XhciPipeIsoPageWanted(ep, 0);\n#endif\n    /* Point 2: a controller that may answer one TRB twice breaks the\n     * bound the budget rests on. */\n    if (XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n        wanted = 0;\n    }\n    grant = 0;\n    trbs = 0;\n    bytes = 0;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    if (wanted) {\n        grant = XhciPipeIsoGrant(ext->EventRing.Trbs, hc->IsoCapOut,\n                                 borrow, XHCI_XFER_MAX_ISO_TRBS);\n        trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);\n        bytes = XhciPipeIsoPageBytes(\n            trbs, XhciQuirkOn(&ext->Quirk, XHCI_QK_RING_PAD), XHCI_HOST_PAGE_BYTES);\n        if (grant == 0 || trbs == 0 || bytes == 0) {\n            grant = 0;\n            hc->IsoPagesRefusedBudget++;\n        }\n    }\n    /* Counted now, at the allowance asked for, so a concurrent open sees\n     * it; the pool ring's count if no page comes of it. */\n    pipe->IsoCount = ((grant != 0) ? trbs - 2UL : XHCI_XFER_MAX_ISO_TRBS) +\n                     XHCI_ISO_EVENTS_OVER_TRBS;\n    hc->IsoCapOut += pipe->IsoCount;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (!wanted) {\n        return 0;\n",
+      "arrived": "#else\n    wanted = XhciPipeIsoPageWanted(ep, 0);\n#endif\n    wide = hc->IsoWideRings && ep->MaxEsitPayload > RDCU_PAGE_SIZE;\n    pipe->IsoWideRing = wide;\n    runs = wide ? HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging) : 1UL;\n    base = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;\n    if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {\n        wanted = 1;\n    }\n    /* Point 2: a controller that may answer one TRB twice breaks the\n     * bound the budget rests on. */\n    if (XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n        wanted = 0;\n        if (hc->IsoWideRings) {\n            base += XHCI_XFER_MAX_ISO_TRBS;\n        }\n    }\n    grant = 0;\n    trbs = 0;\n    bytes = 0;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    eventTrbs = ext->EventRing.Trbs;\n    if (wide) {\n        budget = eventTrbs > XHCI_ISO_EVENT_RESERVE\n                     ? eventTrbs - XHCI_ISO_EVENT_RESERVE : 0UL;\n        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;\n        if (wanted && available >= 2UL * base + XHCI_ISO_PAGE_MIN_GRANT) {\n            grant = available - 2UL * base;\n            if (grant > XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS) {\n                grant = XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS;\n            }\n            trbs = XHCI_XFER_MAX_ISO_TRBS + grant + 2UL;\n        }\n        if (base + grant > available ||\n            2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS + grant) {\n            hc->IsoPagesRefusedBudget++;\n            XhciControllerLockRelease(&hc->Hc, oldIrql);\n            return 0;\n        }\n    } else if (wanted) {\n        if (hc->IsoEventVa != NULL) {\n            eventTrbs = XHCI_EVENT_RING_TRBS;\n        }\n        grant = XhciPipeIsoGrant(eventTrbs, hc->IsoCapOut - hc->IsoWideCapOut,\n                                 borrow, XHCI_XFER_MAX_ISO_TRBS);\n        trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);\n    }\n    if (grant != 0) {\n        pad = XhciQuirkOn(&ext->Quirk, XHCI_QK_RING_PAD);\n        bytes = wide ? XhciPipeIsoWidePageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES)\n                     : XhciPipeIsoPageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES);\n    } else if (wanted) {\n        hc->IsoPagesRefusedBudget++;\n    }\n\n    /* Reserve before the allocator can release work to another open. */\n    if (!hc->IsoWideRings || !XhciPipeZeroBandwidth(ep)) {\n        pipe->IsoCount = base + grant;\n        hc->IsoCapOut += pipe->IsoCount;\n        if (wide) {\n            hc->IsoWideCapOut += pipe->IsoCount;\n        }\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (!wanted) {\n        return 0;\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                        0x8000UL);\n        return 0;\n    }\n    va = HcdDmaStreamAlloc(hc->Host, bytes, &pa);\n    if (va != NULL) {\n        for (i = 0; i < bytes / sizeof(ULONG); i++) {\n            ((volatile ULONG *)va)[i] = 0;\n",
+      "arrived": "                        0x8000UL);\n        return 0;\n    }\n    pa = 0;\n    if (wide) {\n        va = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes,\n                             XHCI_HOST_PAGE_BYTES, 0x10000UL, &pa);\n        /* Validate the full extent, including any quirk padding. */\n        if (va != NULL &&\n            ((pa & (XHCI_HOST_PAGE_BYTES - 1UL)) != 0 ||\n             bytes > 0x10000UL - (pa & 0xFFFFUL))) {\n            HcdDmaStreamFree(hc->Host, bytes, pa, va);\n            va = NULL;\n        }\n    } else {\n        va = HcdDmaStreamAlloc(hc->Host, bytes, &pa);\n    }\n    if (va != NULL) {\n        for (i = 0; i < bytes / sizeof(ULONG); i++) {\n            ((volatile ULONG *)va)[i] = 0;\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    }\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    if (va == NULL) {\n        hc->IsoCapOut -= pipe->IsoCount - (XHCI_XFER_MAX_ISO_TRBS +\n                                           XHCI_ISO_EVENTS_OVER_TRBS);\n        pipe->IsoCount = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;\n        hc->IsoPagesRefusedMemory++;\n    } else {\n        hc->IsoPagesBuilt++;\n",
+      "arrived": "    }\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    if (va == NULL) {\n        if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {\n            base = 0;\n        }\n        hc->IsoCapOut -= pipe->IsoCount - base;\n        if (wide) {\n            hc->IsoWideCapOut -= pipe->IsoCount - base;\n        }\n        pipe->IsoCount = base;\n        hc->IsoPagesRefusedMemory++;\n    } else {\n        hc->IsoPagesBuilt++;\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    ULONG index;\n    ULONG offset;\n    ULONG records;\n    ULONG bytes;\n    ULONG i;\n\n",
+      "arrived": "    ULONG index;\n    ULONG offset;\n    ULONG records;\n    ULONG runs;\n    ULONG capacity;\n    ULONG share;\n    ULONG bytes;\n    ULONG i;\n\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;\n            }\n        }\n        pipe->IsoBlockBytes = XhciXferIsoBlockBytes(pipe->IsoMaxPackets);\n        pipe->Iso = (PHCD_ISO_BLOCK)RdcuSvcMemAlloc(pipe->XferCount *\n                                                    pipe->IsoBlockBytes);\n        if (pipe->Iso == NULL) {\n",
+      "arrived": "                pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;\n            }\n        }\n        if (pipe->IsoWideRing) {\n            runs = HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging);\n            if (pipe->IsoCount == 0) {\n                capacity = XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)\n                             ? XHCI_XFER_MAX_ISO_TRBS : XHCI_XFER_MAX_ISO_PAGE_TRBS;\n                if (2UL * runs - 1UL > capacity) {\n                    hcdCfgCountEndpoint(hc, XHCI_PIPE_ESIT_REFUSED);\n                    *usbd = HCD_USBD_INVALID_PARAMETER;\n                } else {\n                    *usbd = HCD_USBD_NO_MEMORY;\n                }\n                goto refused;\n            }\n            capacity = pipe->IsoPageVa != NULL ? XhciRingCapacity(&pipe->OwnRing)\n                                               : XHCI_XFER_MAX_ISO_TRBS;\n            pipe->IsoMaxPackets = (capacity - (runs - 1UL)) / runs;\n            if (pipe->IsoMaxPackets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {\n                pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;\n            }\n            if (hc->Staging) {\n                share = XhciStageIsoSharePacked(pipe->IsoMaxPackets,\n                                               ep->MaxEsitPayload);\n                pipe->IsoMaxPackets = share / ep->MaxEsitPayload;\n            }\n            pipe->IsoBlockBytes = hcdIsoRunBlockBytes(pipe->IsoMaxPackets,\n                                                      ep->MaxEsitPayload,\n                                                      hc->Staging);\n        } else {\n            pipe->IsoBlockBytes = XhciXferIsoBlockBytes(pipe->IsoMaxPackets);\n        }\n        if (pipe->IsoWideRing && pipe->IsoBlockBytes == 0) {\n            *usbd = HCD_USBD_NO_MEMORY;\n            goto refused;\n        }\n        pipe->Iso = (PHCD_ISO_BLOCK)RdcuSvcMemAlloc(pipe->XferCount *\n                                                    pipe->IsoBlockBytes);\n        if (pipe->Iso == NULL) {\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": " * (xhci_own.c's FREE_NEW and FREE_OLD), or a held pipe's release - so its ring\n * page is freed at once; without one the page follows the stream block's rule.\n * hcdCfgPipeFree is the call without. */\nstatic VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                             PHCD_PIPE pipe, ULONG released)\n{\n",
+      "arrived": " * (xhci_own.c's FREE_NEW and FREE_OLD), or a held pipe's release - so its ring\n * page is freed at once; without one the page follows the stream block's rule.\n * hcdCfgPipeFree is the call without. */\n/* Retire the reservation after an empty drain publishes ERDP. The pipe can\n * be freed before that drain, so keep the credit count on the controller.\n * An uncertain producer keeps its charge until the controller stops. Work. */\nstatic VOID hcdCfgIsoCountFence(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG proven)\n{\n    XHCI_LOCK_WORD oldIrql;\n\n    if (!hc->IsoWideRings || !pipe->IsoPublished) {\n        hcdCfgIsoCountReturn(hc, pipe);\n        return;\n    }\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    if (proven) {\n        hc->IsoCreditsPending += pipe->IsoCount;\n        if (pipe->IsoWideRing) {\n            hc->IsoWideCreditsPending += pipe->IsoCount;\n        }\n    }\n    pipe->IsoCount = 0;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n}\n\nstatic VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                             PHCD_PIPE pipe, ULONG released)\n{\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "\n    /* A ring page follows the stream block's rule, since unlike a pool ring it\n     * does not stay in the controller's own block. */\n    hcdCfgIsoCountReturn(hc, pipe);\n    if (pipe->IsoPageVa != NULL) {\n        hcdCfgIsoPageRelease(\n            hc, dev, pipe,\n",
+      "arrived": "\n    /* A ring page follows the stream block's rule, since unlike a pool ring it\n     * does not stay in the controller's own block. */\n    hcdCfgIsoCountFence(hc, pipe, !hc->IsoWideRings || !pipe->IsoPublished ||\n                       released || dev->Gone ||\n                       hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_DISABLED);\n    if (pipe->IsoPageVa != NULL) {\n        hcdCfgIsoPageRelease(\n            hc, dev, pipe,\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    /* Closed and holding no TD: its event-budget count goes back now, its ring\n     * stays with it (point 3). */\n    hcdCfgIsoCountReturn(hc, pipe);\n    pipe->Pinned = pinned;\n    pipe->RetainNext = dev->Retained;\n    dev->Retained = pipe;\n",
+      "arrived": "    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    /* Closed and holding no TD: its event-budget count goes back now, its ring\n     * stays with it (point 3). */\n    if (!hc->IsoWideRings || !pipe->IsoPublished) {\n        hcdCfgIsoCountReturn(hc, pipe);\n    }\n    pipe->Pinned = pinned;\n    pipe->RetainNext = dev->Retained;\n    dev->Retained = pipe;\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "\n    n = 0;\n    for (dci = 2; dci < 32; dci++) {\n        if ((sw->OldMask & (1UL << dci)) != 0 && sw->Old[dci] != NULL) {\n            n += sw->Old[dci]->IsoCount;\n        }\n    }\n",
+      "arrived": "\n    n = 0;\n    for (dci = 2; dci < 32; dci++) {\n        if ((sw->OldMask & (1UL << dci)) != 0 && sw->Old[dci] != NULL &&\n            !sw->Old[dci]->IsoWideRing) {\n            n += sw->Old[dci]->IsoCount;\n        }\n    }\n",
+      "count": 1,
+      "reason": "Keep legacy grants and reserve, allocate or roll back the prepared wide pipe and its credits.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */\n    ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */\n\n    ULONG IsoCapOut;\n    ULONG IsoPagesBuilt;\n    ULONG IsoPagesRefusedBudget;\n    ULONG IsoPagesRefusedMemory;\n",
+      "arrived": "    ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */\n    ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */\n\n    ULONG IsoWideRings;             /* preparatory latch, clear in 0.43 */\n    ULONG IsoCapOut;\n    ULONG IsoWideCapOut;\n    ULONG IsoCreditsPending;\n    ULONG IsoWideCreditsPending;\n    ULONG IsoEventTried;\n    PVOID IsoEventVa;\n    RDCU_DEVADDR IsoEventPa;\n    ULONG IsoPagesBuilt;\n    ULONG IsoPagesRefusedBudget;\n    ULONG IsoPagesRefusedMemory;\n",
+      "count": 1,
+      "reason": "Keep the optional event segment and reservations with the controller.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_devev.c",
+      "source": "    ULONG settled;\n\n    settled = 0;\n    if (pipe == NULL || !XhciXferDeferralsArmed(pipe->Queue)) {\n        return 0;\n    }\n    for (guard = 0; guard < 8; guard++) {\n",
+      "arrived": "    ULONG settled;\n\n    settled = 0;\n    if (pipe == NULL || (pipe->IsoWideRing && !passed) ||\n        !XhciXferDeferralsArmed(pipe->Queue)) {\n        return 0;\n    }\n    for (guard = 0; guard < 8; guard++) {\n",
+      "count": 1,
+      "reason": "Fence wide reuse after ERDP and require passage proof before dry settlement.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_devev.c",
+      "source": "    ext->IsoDrainHead = NULL;\n    ext->IsoDrainTail = NULL;\n    if (!ext->IsoLossLatched) {\n        HcdIoRefillFlush(hc);\n        return;\n    }\n",
+      "arrived": "    ext->IsoDrainHead = NULL;\n    ext->IsoDrainTail = NULL;\n    if (!ext->IsoLossLatched) {\n        if (hc->IsoWideRings && !ext->RemovedLatch) {\n            hc->IsoCapOut -= hc->IsoCreditsPending;\n            hc->IsoWideCapOut -= hc->IsoWideCreditsPending;\n            hc->IsoCreditsPending = 0;\n            hc->IsoWideCreditsPending = 0;\n        }\n        HcdIoRefillFlush(hc);\n        return;\n    }\n",
+      "count": 1,
+      "reason": "Fence wide reuse after ERDP and require passage proof before dry settlement.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "    ULONG avail;\n    ULONG room;\n\n    if (poolCapacity >= XHCI_XFER_MAX_ISO_PAGE_TRBS) {\n        return 0;\n    }\n    counted = (borrow >= counted) ? 0UL : counted - borrow;\n",
+      "arrived": "    ULONG avail;\n    ULONG room;\n\n    if (poolCapacity >= (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL)) {\n        return 0;\n    }\n    counted = (borrow >= counted) ? 0UL : counted - borrow;\n",
+      "count": 1,
+      "reason": "Compute the legacy and wide page extents with their respective segment caps.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "        return 0;\n    }\n    avail = eventRingTrbs - kept - counted;\n    room = XHCI_XFER_MAX_ISO_PAGE_TRBS - poolCapacity;\n    if (avail > room) {\n        avail = room;\n    }\n",
+      "arrived": "        return 0;\n    }\n    avail = eventRingTrbs - kept - counted;\n    room = (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL) - poolCapacity;\n    if (avail > room) {\n        avail = room;\n    }\n",
+      "count": 1,
+      "reason": "Compute the legacy and wide page extents with their respective segment caps.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "\nULONG XhciPipeIsoRingTrbs(ULONG grant, ULONG poolCapacity)\n{\n    if (grant == 0 || poolCapacity >= XHCI_XFER_MAX_ISO_PAGE_TRBS ||\n        grant > XHCI_XFER_MAX_ISO_PAGE_TRBS - poolCapacity) {\n        return 0;\n    }\n    return poolCapacity + grant + 2UL;\n}\n\nULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize)\n{\n    ULONG bytes;\n\n    if (ringTrbs < 3UL || ringTrbs > XHCI_ISO_PAGE_MAX_RING_TRBS ||\n        pageSize == 0 || (pageSize & (pageSize - 1UL)) != 0) {\n        return 0;\n    }\n    bytes = ringTrbs * XHCI_TRB_BYTES * (pad ? 2UL : 1UL);\n    return (bytes + pageSize - 1UL) & ~(pageSize - 1UL);\n}\n\n/*\n",
+      "arrived": "\nULONG XhciPipeIsoRingTrbs(ULONG grant, ULONG poolCapacity)\n{\n    if (grant == 0 || poolCapacity >= (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL) ||\n        grant > (XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL) - poolCapacity) {\n        return 0;\n    }\n    return poolCapacity + grant + 2UL;\n}\n\n/* Context: any, pure ring DMA extent arithmetic. */\nstatic ULONG xhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize,\n                                 ULONG maxRingTrbs)\n{\n    ULONG bytes;\n\n    if (ringTrbs < 3UL || ringTrbs > maxRingTrbs ||\n        pageSize == 0 || (pageSize & (pageSize - 1UL)) != 0) {\n        return 0;\n    }\n    bytes = ringTrbs * XHCI_TRB_BYTES * (pad ? 2UL : 1UL);\n    return (bytes + pageSize - 1UL) & ~(pageSize - 1UL);\n}\n\nULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize)\n{\n    return xhciPipeIsoPageBytes(ringTrbs, pad, pageSize,\n                               XHCI_ISO_LEGACY_PAGE_RING_TRBS);\n}\n\nULONG XhciPipeIsoWidePageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize)\n{\n    return xhciPipeIsoPageBytes(ringTrbs, pad, pageSize,\n                               XHCI_ISO_PAGE_MAX_RING_TRBS);\n}\n\n/*\n",
+      "count": 1,
+      "reason": "Compute the legacy and wide page extents with their respective segment caps.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.h",
+      "source": "/* The ring's TRBs for a grant (capacity = poolCapacity + grant), and the\n * bytes the page allocation takes: the ring, doubled when `pad` (the\n * overfetch quirk), rounded up to whole `pageSize` pages. 0 when the ring\n * would be larger than XHCI_ISO_PAGE_MAX_RING_TRBS. */\nULONG XhciPipeIsoRingTrbs(ULONG grant, ULONG poolCapacity);\nULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize);\n\n/* ------------------------------------------------------------------ */\n/* Fast polling of Low- and Full-Speed interrupt endpoints             */\n",
+      "arrived": "/* The ring's TRBs for a grant (capacity = poolCapacity + grant), and the\n * bytes the page allocation takes: the ring, doubled when `pad` (the\n * overfetch quirk), rounded up to whole `pageSize` pages. 0 when the ring\n * would exceed the legacy or wide page cap. Context: any. */\nULONG XhciPipeIsoRingTrbs(ULONG grant, ULONG poolCapacity);\nULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize);\nULONG XhciPipeIsoWidePageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize);\n\n/* ------------------------------------------------------------------ */\n/* Fast polling of Low- and Full-Speed interrupt endpoints             */\n",
+      "count": 1,
+      "reason": "Declare the wide page extent calculation.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "    PVOID IsoPageVa;\n    RDCU_DEVADDR IsoPagePa;\n    ULONG IsoPageBytes;\n    ULONG IsoCount;\n    ULONG IsoNext;                  /* the frame after the last queued\n                                     * packet's; controller lock          */\n",
+      "arrived": "    PVOID IsoPageVa;\n    RDCU_DEVADDR IsoPagePa;\n    ULONG IsoPageBytes;\n    ULONG IsoWideRing;\n    ULONG IsoPublished;             /* producer needs an ERDP fence on close */\n    ULONG IsoCount;\n    ULONG IsoNext;                  /* the frame after the last queued\n                                     * packet's; controller lock          */\n",
+      "count": 1,
+      "reason": "Keep the wide pipe selection and credit lifetime with the pipe.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": " * On a Command Ring the xHC ignores the Link TRB's CH bit entirely, so the\n * same code is correct there without a special case.\n */\nULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,\n                             const XHCI_TRB *trbs,\n                             ULONG count,\n                             const ULONG *tdLengths,\n                             ULONG tdCount,\n                             PXHCI_TD_GROUP_PLACEMENT placement)\n{\n    volatile XHCI_TRB *slot;\n    volatile XHCI_TRB *link;\n",
+      "arrived": " * On a Command Ring the xHC ignores the Link TRB's CH bit entirely, so the\n * same code is correct there without a special case.\n */\nstatic ULONG xhciRingEnqueueGroup(PXHCI_RING ring,\n                             const XHCI_TRB *trbs,\n                             ULONG count,\n                             const ULONG *tdLengths,\n                             ULONG tdCount,\n                             PXHCI_TD_GROUP_PLACEMENT placement,\n                             ULONG padWrap)\n{\n    volatile XHCI_TRB *slot;\n    volatile XHCI_TRB *link;\n",
+      "count": 1,
+      "reason": "Plan padding and ring space before writing, and commit wide groups at their physical head.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "    ULONG td;\n    ULONG i;\n    ULONG n;\n\n    if (ring == NULL || ring->Base == NULL || trbs == NULL || count == 0) {\n        return XHCI_RING_BAD_PARAM;\n",
+      "arrived": "    ULONG td;\n    ULONG i;\n    ULONG n;\n    ULONG padBefore;\n    ULONG padCount;\n    ULONG padIndex;\n    ULONG distance;\n    ULONG firstCycle;\n    ULONG written;\n    XHCI_TRB noop;\n    const XHCI_TRB *source;\n\n    if (ring == NULL || ring->Base == NULL || trbs == NULL || count == 0) {\n        return XHCI_RING_BAD_PARAM;\n",
+      "count": 1,
+      "reason": "Plan padding and ring space before writing, and commit wide groups at their physical head.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "     * run into the next TD; a TD boundary the caller declared but did not mark\n     * would make one TD out of two.\n     */\n    i = 0;\n    for (td = 0; td < tdCount; td++) {\n        if (tdLengths[td] == 0 || tdLengths[td] > count - i) {\n            return XHCI_RING_BAD_CHAIN;\n        }\n        for (n = 0; n < tdLengths[td]; n++) {\n            ULONG chained;\n",
+      "arrived": "     * run into the next TD; a TD boundary the caller declared but did not mark\n     * would make one TD out of two.\n     */\n    padBefore = count;\n    padCount = 0;\n    padIndex = 0;\n    distance = ring->Trbs - 1 - ring->Enqueue;\n    i = 0;\n    for (td = 0; td < tdCount; td++) {\n        if (tdLengths[td] == 0 || tdLengths[td] > count - i) {\n            return XHCI_RING_BAD_CHAIN;\n        }\n        if (padWrap && tdLengths[td] > ring->Trbs - 1) {\n            return XHCI_RING_FULL;\n        }\n        if (padWrap && i < distance && tdLengths[td] > distance - i) {\n            padBefore = i;\n            padCount = distance - i;\n            padIndex = ring->Enqueue + i;\n        }\n        for (n = 0; n < tdLengths[td]; n++) {\n            ULONG chained;\n",
+      "count": 1,
+      "reason": "Plan padding and ring space before writing, and commit wide groups at their physical head.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "    }\n    /* The whole group or nothing: a partial TD on the ring is not something the\n     * hardware can be told to ignore later. */\n    if (!XhciRingHasRoom(ring, count)) {\n        return XHCI_RING_FULL;\n    }\n\n    firstIndex = ring->Enqueue;\n    lastIndex = firstIndex;\n    index = firstIndex;\n    cycle = ring->Cycle;\n\n    firstControl = (trbs[0].Control & ~XHCI_TRB_CYCLE);\n    if (cycle) {\n        firstControl |= XHCI_TRB_CYCLE;\n    }\n\n    for (i = 0; i < count; i++) {\n        slot = &ring->Base[index];\n\n        slot->Param0 = trbs[i].Param0;\n        slot->Param1 = trbs[i].Param1;\n        slot->Status = trbs[i].Status;\n\n        control = (trbs[i].Control & ~XHCI_TRB_CYCLE);\n        if (cycle) {\n            control |= XHCI_TRB_CYCLE;\n        }\n        if (i == 0) {\n            /* Hold the head of the group invalid until the tail exists. */\n            control = control ^ XHCI_TRB_CYCLE;\n        }\n",
+      "arrived": "    }\n    /* The whole group or nothing: a partial TD on the ring is not something the\n     * hardware can be told to ignore later. */\n    if (!XhciRingHasRoom(ring, count) ||\n        !XhciRingHasRoom(ring, count + padCount)) {\n        return XHCI_RING_FULL;\n    }\n\n    firstIndex = ring->Enqueue;\n    lastIndex = firstIndex;\n    index = firstIndex;\n    firstCycle = cycle = ring->Cycle;\n    noop.Param0 = 0;\n    noop.Param1 = 0;\n    noop.Status = 0;\n    noop.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_NOOP);\n\n    source = (padBefore == 0) ? &noop : trbs;\n    firstControl = source->Control & ~XHCI_TRB_CYCLE;\n    if (cycle) {\n        firstControl |= XHCI_TRB_CYCLE;\n    }\n\n    i = 0;\n    for (written = 0; written < count + padCount; written++) {\n        if (written >= padBefore && written - padBefore < padCount) {\n            source = &noop;\n        } else {\n            source = &trbs[i++];\n        }\n        slot = &ring->Base[index];\n\n        slot->Param0 = source->Param0;\n        slot->Param1 = source->Param1;\n        slot->Status = source->Status;\n\n        control = (source->Control & ~XHCI_TRB_CYCLE);\n        if (cycle) {\n            control |= XHCI_TRB_CYCLE;\n        }\n        if (written == 0) {\n            /* Hold the head of the group invalid until the tail exists. */\n            control = control ^ XHCI_TRB_CYCLE;\n        }\n",
+      "count": 1,
+      "reason": "Plan padding and ring space before writing, and commit wide groups at their physical head.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "            if (cycle) {\n                control |= XHCI_TRB_CYCLE;\n            }\n            if (trbs[i].Control & XHCI_TRB_CH) {\n                control |= XHCI_TRB_CH;\n            }\n            link->Control = control;\n",
+      "arrived": "            if (cycle) {\n                control |= XHCI_TRB_CYCLE;\n            }\n            if (source->Control & XHCI_TRB_CH) {\n                control |= XHCI_TRB_CH;\n            }\n            link->Control = control;\n",
+      "count": 1,
+      "reason": "Plan padding and ring space before writing, and commit wide groups at their physical head.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "        placement->FirstIndex = firstIndex;\n        placement->FirstTrbPA = ring->BasePA + firstIndex * XHCI_TRB_BYTES;\n        placement->LastIndex = lastIndex;\n        placement->TrbCount = count;\n    }\n\n    /* The publishing store. Nothing above this line is visible to the\n     * hardware as work; nothing below it may be added to this group. */\n    ring->Base[firstIndex].Control = firstControl;\n    return XHCI_RING_OK;\n}\n\n/*\n",
+      "arrived": "        placement->FirstIndex = firstIndex;\n        placement->FirstTrbPA = ring->BasePA + firstIndex * XHCI_TRB_BYTES;\n        placement->LastIndex = lastIndex;\n        placement->TrbCount = count + padCount;\n        placement->FirstCycle = firstCycle;\n        placement->PadIndex = padIndex;\n        placement->PadCount = padCount;\n    }\n\n    /* The publishing store. Nothing above this line is visible to the\n     * hardware as work; nothing below it may be added to this group. */\n    ring->Base[firstIndex].Control = firstControl;\n    return XHCI_RING_OK;\n}\n\nULONG XhciRingEnqueueTdGroup(PXHCI_RING ring, const XHCI_TRB *trbs,\n                             ULONG count, const ULONG *tdLengths,\n                             ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement)\n{\n    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,\n                                placement, 0);\n}\n\nULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,\n                              ULONG count, const ULONG *tdLengths,\n                              ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement)\n{\n    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,\n                                placement, 1);\n}\n\n/*\n",
+      "count": 1,
+      "reason": "Plan padding and ring space before writing, and commit wide groups at their physical head.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    return XHCI_XFER_STOP_POS_HOLDABLE;\n}\n\nULONG XhciXferStopPlace(const XHCI_TRANSFER_QUEUE *queue,\n                        const XHCI_RING *ring,\n                        ULONG deqLow,\n",
+      "arrived": "    return XHCI_XFER_STOP_POS_HOLDABLE;\n}\n\n/* A physical padding slot is a usable stop position but has no packet.\n * Controller lock, with a queued record. */\nstatic ULONG xhciXferIsoPadAt(const XHCI_TRANSFER *transfer, ULONG index)\n{\n    return (transfer->Flags & XHCI_XFER_FLAG_ISOCH) != 0 &&\n           transfer->IsoPadCount != 0 && index >= transfer->IsoPadIndex &&\n           index - transfer->IsoPadIndex < transfer->IsoPadCount;\n}\n\nULONG XhciXferStopPlace(const XHCI_TRANSFER_QUEUE *queue,\n                        const XHCI_RING *ring,\n                        ULONG deqLow,\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "            break;              /* the first TD past the position */\n        }\n        if ((walk->Flags & XHCI_XFER_FLAG_SHORT_DEFERRED) == 0) {\n            return XHCI_XFER_OK;    /* its event would have come: UNREAD */\n        }\n        passed++;\n    }\n",
+      "arrived": "            break;              /* the first TD past the position */\n        }\n        if ((walk->Flags & XHCI_XFER_FLAG_SHORT_DEFERRED) == 0) {\n            /* Unanswered earlier groups cannot be settled here, but a\n             * padding position still locates the stopped wide group. */\n            for (walk = walk->Next; walk != NULL; walk = walk->Next) {\n                if (xhciXferIsoPadAt(walk, index)) {\n                    place->Verdict = XHCI_XFER_STOP_IN_TD;\n                    place->Stopped = walk;\n                    break;\n                }\n            }\n            return XHCI_XFER_OK;\n        }\n        passed++;\n    }\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        return XHCI_XFER_ISO_TOO_LARGE;\n    }\n\n    status = XhciRingEnqueueTdGroup(ring, scratch, layout->TrbCount,\n                                    lengths, layout->TdCount, &placement);\n    if (status == XHCI_RING_FULL) {\n        return XHCI_XFER_BUSY;\n    }\n",
+      "arrived": "        return XHCI_XFER_ISO_TOO_LARGE;\n    }\n\n    if (request->WrapPadding) {\n        status = XhciRingEnqueueIsoGroup(ring, scratch, layout->TrbCount,\n                                         lengths, layout->TdCount, &placement);\n    } else {\n        status = XhciRingEnqueueTdGroup(ring, scratch, layout->TrbCount,\n                                        lengths, layout->TdCount, &placement);\n    }\n    if (status == XHCI_RING_FULL) {\n        return XHCI_XFER_BUSY;\n    }\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n    transfer->TrbCount = placement.TrbCount;\n    xhciXferForgetMidTdTails(queue, ring, placement.FirstIndex,\n                             placement.TrbCount);\n    /*\n     * Every TRB of this group carries data, exactly as a Normal TD's does - but\n     * the residual arithmetic is per *packet* here and never uses this range,\n     * because a sum taken across the whole group would fold eight audio frames\n     * into one length. It is filled because a transfer record with an unset data\n     * range is one every generic path has to special-case.\n     */\n    transfer->DataFirstIndex = placement.FirstIndex;\n    transfer->DataTrbCount = placement.TrbCount;\n\n    transfer->RequestedLength = requested;\n    transfer->BytesTransferred = 0;\n",
+      "arrived": "    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n    transfer->TrbCount = placement.TrbCount;\n    transfer->IsoWideGroup = request->WrapPadding;\n    transfer->IsoPadIndex = placement.PadIndex;\n    transfer->IsoPadCount = placement.PadCount;\n    transfer->IsoFirstCycle = placement.FirstCycle;\n    xhciXferForgetMidTdTails(queue, ring, placement.FirstIndex,\n                             placement.TrbCount);\n    /*\n     * Residuals use packet bounds. The group's physical range also covers\n     * padding and is the range used by stop, cancellation and retirement.\n     */\n    transfer->DataFirstIndex = (placement.PadCount != 0 &&\n                                placement.PadIndex == placement.FirstIndex)\n                                   ? 0 : placement.FirstIndex;\n    transfer->DataTrbCount = layout->TrbCount;\n\n    transfer->RequestedLength = requested;\n    transfer->BytesTransferred = 0;\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": " * of step with a rebuilt ring.\n *\n * Bounded by the transfer's own packet count, which is also its TD count.\n * Returns 1 and fills both outputs, or 0 - and a 0 means the ring's chain walk\n * and this record disagree, since the caller has already placed the index inside\n * this transfer's range.\n */\nstatic ULONG xhciXferIsoPacketAt(const XHCI_RING *ring,\n                                 const XHCI_TRANSFER *transfer,\n",
+      "arrived": " * of step with a rebuilt ring.\n *\n * Bounded by the transfer's own packet count, which is also its TD count.\n * Returns 1 with the packet ordinal and bounds, 2 for padding, or 0 if\n * the chain walk disagrees with the record.\n */\nstatic ULONG xhciXferIsoPacketAt(const XHCI_RING *ring,\n                                 const XHCI_TRANSFER *transfer,\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        return 0;\n    }\n\n    cursor = transfer->FirstIndex;\n    for (i = 0; i < transfer->IsoPacketCount; i++) {\n        if (XhciRingTdBounds(ring, cursor, &head, &tail) != XHCI_RING_OK) {\n            return 0;\n        }\n",
+      "arrived": "        return 0;\n    }\n\n    if (xhciXferIsoPadAt(transfer, index)) {\n        return 2;\n    }\n    cursor = transfer->FirstIndex;\n    for (i = 0; i < transfer->IsoPacketCount; i++) {\n        if (transfer->IsoPadCount != 0 && cursor == transfer->IsoPadIndex) {\n            cursor = 0;           /* padding ends at the Link */\n        }\n        if (XhciRingTdBounds(ring, cursor, &head, &tail) != XHCI_RING_OK) {\n            return 0;\n        }\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        queue->ForeignEvents++;\n        return XHCI_XFER_OK;\n    }\n    if (!xhciXferIsoPacketAt(ring, owner, reportedIndex, &packetIndex,\n                             &packetHead, &packetTail)) {\n        /*\n         * **A record/ring divergence, not a stray event.** The caller has already\n         * placed this index inside this transfer's range, so the walk failing\n",
+      "arrived": "        queue->ForeignEvents++;\n        return XHCI_XFER_OK;\n    }\n    if (xhciXferIsoPacketAt(ring, owner, reportedIndex, &packetIndex,\n                           &packetHead, &packetTail) != 1) {\n        /*\n         * **A record/ring divergence, not a stray event.** The caller has already\n         * placed this index inside this transfer's range, so the walk failing\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        return XHCI_XFER_OK;\n    }\n\n    iso = (PUSBPORT_ISO_TRANSFER)owner->IsoParams;\n\n    /*\n",
+      "arrived": "        return XHCI_XFER_OK;\n    }\n\n    if (owner->IsoWideGroup && reportedIndex == owner->LastIndex &&\n        (packetIndex + 1 != owner->IsoPacketCount || packetTail != owner->LastIndex)) {\n        result->RefusedRetire = 1;\n        result->NeedsRecovery = 1;\n        return XHCI_XFER_OK;\n    }\n    iso = (PUSBPORT_ISO_TRANSFER)owner->IsoParams;\n\n    /*\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        xhciXferRangeContains(ring, owner->FirstIndex, owner->TrbCount,\n                              index, NULL) &&\n        xhciXferIsoPacketAt(ring, owner, index, &packetIndex, &packetHead,\n                            &packetTail) &&\n        packetIndex + 1 == owner->IsoPacketCount &&\n        packetTail == owner->LastIndex && index != packetTail &&\n        XhciRingRetireIsoGroup(ring, owner->LastIndex) == XHCI_RING_OK) {\n",
+      "arrived": "        xhciXferRangeContains(ring, owner->FirstIndex, owner->TrbCount,\n                              index, NULL) &&\n        xhciXferIsoPacketAt(ring, owner, index, &packetIndex, &packetHead,\n                            &packetTail) == 1 &&\n        packetIndex + 1 == owner->IsoPacketCount &&\n        packetTail == owner->LastIndex && index != packetTail &&\n        XhciRingRetireIsoGroup(ring, owner->LastIndex) == XHCI_RING_OK) {\n",
+      "count": 1,
+      "reason": "Track physical ownership through padding, packet completion, stop and restart.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "    ULONG MaxPackets;\n    PULONG TdLengths;\n    ULONG BeiInterval;\n} XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;\n\nULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);\n",
+      "arrived": "    ULONG MaxPackets;\n    PULONG TdLengths;\n    ULONG BeiInterval;\n    ULONG WrapPadding;              /* wide TDs stay in one segment */\n} XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;\n\nULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);\n",
+      "count": 1,
+      "reason": "Opt in to padding for a prepared wide request.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": " * RdcUsbDmaStaging 0, its first chunk short of its length. IRQL: any. */\nULONG hcdMulti(PXHCI_CORE hc, PHCD_XFER x)\n{\n    if (hc->Staging) {\n        return HcdStageMulti(x);\n    }\n",
+      "arrived": " * RdcUsbDmaStaging 0, its first chunk short of its length. IRQL: any. */\nULONG hcdMulti(PXHCI_CORE hc, PHCD_XFER x)\n{\n    if (x->Isoch && x->Pipe->IsoWideRing) {\n        /* A wide request publishes one atomic group; it has no map chunks. */\n        return 0;\n    }\n    if (hc->Staging) {\n        return HcdStageMulti(x);\n    }\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "/* The exact worst-offset run count at the endpoint maximum (record 0063,\n * section 14.3). An aligned page cannot itself cross a 64 KiB window.\n * Context: any, with the caller's sizing parameters. */\nstatic ULONG hcdIsoMaxRuns(ULONG payload, ULONG staged)\n{\n    return (payload < 2) ? 1UL :\n           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;\n",
+      "arrived": "/* The exact worst-offset run count at the endpoint maximum (record 0063,\n * section 14.3). An aligned page cannot itself cross a 64 KiB window.\n * Context: any, with the caller's sizing parameters. */\nULONG HcdIsoMaxRuns(ULONG payload, ULONG staged)\n{\n    return (payload < 2) ? 1UL :\n           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        payload <= RDCU_PAGE_SIZE || payload > 0x80000UL) {\n        return 0;\n    }\n    runs = hcdIsoMaxRuns(payload, staged);\n    return hcdIsoPacketBytes(packets) +\n           packets * (runs > 2 ? runs - 2 : 0) * (ULONG)sizeof(XHCI_ISO_RUN);\n}\n",
+      "arrived": "        payload <= RDCU_PAGE_SIZE || payload > 0x80000UL) {\n        return 0;\n    }\n    runs = HcdIsoMaxRuns(payload, staged);\n    return hcdIsoPacketBytes(packets) +\n           packets * (runs > 2 ? runs - 2 : 0) * (ULONG)sizeof(XHCI_ISO_RUN);\n}\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "/* Controller lock held, with the filled record and its packet block. */\nstatic VOID hcdIsoUseRuns(PHCD_XFER x, XHCI_ISO_REQUEST *request)\n{\n    request->MaxRuns = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload,\n                                    x->Pipe->IsoShareBytes != 0);\n    request->OverflowRunCount = x->IsoRunCount;\n    if (x->IsoRunCount != 0) {\n",
+      "arrived": "/* Controller lock held, with the filled record and its packet block. */\nstatic VOID hcdIsoUseRuns(PHCD_XFER x, XHCI_ISO_REQUEST *request)\n{\n    request->MaxRuns = HcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload,\n                                    x->Pipe->IsoShareBytes != 0);\n    request->OverflowRunCount = x->IsoRunCount;\n    if (x->IsoRunCount != 0) {\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    capacity = hcdIsoPacketBytes(x->Pipe->IsoMaxPackets);\n    table = (XHCI_ISO_RUN *)((PUCHAR)blk + capacity);\n    capacity = (needed - capacity) / (ULONG)sizeof(*table);\n    limit = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload, staged);\n    blk->Signature = USBPORT_ISO_SIGNATURE;\n    blk->NumberOfPackets = t->PacketCount;\n    blk->SgElementCount = 0;\n",
+      "arrived": "    capacity = hcdIsoPacketBytes(x->Pipe->IsoMaxPackets);\n    table = (XHCI_ISO_RUN *)((PUCHAR)blk + capacity);\n    capacity = (needed - capacity) / (ULONG)sizeof(*table);\n    limit = HcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload, staged);\n    blk->Signature = USBPORT_ISO_SIGNATURE;\n    blk->NumberOfPackets = t->PacketCount;\n    blk->SgElementCount = 0;\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    ULONG before;\n    ULONG i;\n    XHCI_XSTAT_STAMP stamp;\n\n    ext = &hc->Hc;\n    if (ext->IsoDrainPending || ext->IsoLossLatched) {\n        /* Slots retired by provisional events cannot back a publication\n         * before ERDP and the verdict. On loss wait for recovery. */\n        return XHCI_XFER_BUSY;\n    }\n    t = x->Client;\n    blk = hcdIsoBlock(x);\n",
+      "arrived": "    ULONG before;\n    ULONG i;\n    XHCI_XSTAT_STAMP stamp;\n    PXHCI_TRANSFER held;\n\n    ext = &hc->Hc;\n    if (ext->IsoLossLatched ||\n        (ext->IsoDrainPending && !pipe->IsoWideRing)) {\n        return XHCI_XFER_BUSY;\n    }\n    if (ext->IsoDrainPending) {\n        /* An empty pipe with no provisional results has all its credits.\n         * Other wide pipes retry when an older record completes after ERDP. */\n        if (pipe->Queue->Count != 0) {\n            return XHCI_XFER_BUSY;\n        }\n        for (held = ext->IsoDrainHead; held != NULL; held = held->Next) {\n            if (HcdIoXferOf(held)->Pipe == pipe) {\n                return XHCI_XFER_BUSY;\n            }\n        }\n    }\n    t = x->Client;\n    blk = hcdIsoBlock(x);\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    /* The pipe's bound, the controller's scratch, BEI from xHCI 1.0. */\n    req.MaxPackets = pipe->IsoMaxPackets;\n    req.TdLengths = hc->IsoTdLengths;\n    req.BeiInterval = (ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)\n                          ? HCD_ISO_BEI_INTERVAL\n                          : 0UL;\n",
+      "arrived": "    /* The pipe's bound, the controller's scratch, BEI from xHCI 1.0. */\n    req.MaxPackets = pipe->IsoMaxPackets;\n    req.TdLengths = hc->IsoTdLengths;\n    req.WrapPadding = pipe->IsoWideRing;\n    req.BeiInterval = (ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)\n                          ? HCD_ISO_BEI_INTERVAL\n                          : 0UL;\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    before = XhciRingCapacity(pipe->Ring) - XhciRingFree(pipe->Ring);\n    answer = XhciXferSubmitIso(pipe->Queue, pipe->Ring, &req,\n                               req.DirectionIn, &x->Xfer, x, hc->IsoTrbs,\n                               XHCI_XFER_MAX_ISO_PAGE_TRBS, &ext->IsoLayout);\n    if (answer == XHCI_XFER_OK) {\n        /* The stream's timing; the system time is read only when this\n         * publication ended the longest gap, through the host (no service\n         * of the contract gives a system time). */\n",
+      "arrived": "    before = XhciRingCapacity(pipe->Ring) - XhciRingFree(pipe->Ring);\n    answer = XhciXferSubmitIso(pipe->Queue, pipe->Ring, &req,\n                               req.DirectionIn, &x->Xfer, x, hc->IsoTrbs,\n                               pipe->IsoWideRing ? XHCI_XFER_MAX_ISO_PAGE_TRBS\n                                                 : XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL,\n                               &ext->IsoLayout);\n    if (answer == XHCI_XFER_OK) {\n        if (hc->IsoWideRings) {\n            pipe->IsoPublished = 1;\n        }\n        /* The stream's timing; the system time is read only when this\n         * publication ended the longest gap, through the host (no service\n         * of the contract gives a system time). */\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        return;\n    }\n    if (answer == XHCI_XFER_BUSY && x->Isoch && pipe->Queue->Count != 0) {\n        /* The ring still holds the pipe's earlier groups: this one waits\n         * for room, mapped, and the pipe's next completion releases it\n         * (HcdIoDeferred). Failing it would be a gap in the stream. */\n",
+      "arrived": "        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        return;\n    }\n    if (answer == XHCI_XFER_BUSY && x->Isoch &&\n        (pipe->Queue->Count != 0 || pipe->IsoWideRing)) {\n        /* The ring still holds the pipe's earlier groups: this one waits\n         * for room, mapped, and the pipe's next completion releases it\n         * (HcdIoDeferred). Failing it would be a gap in the stream. */\n",
+      "count": 1,
+      "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
+      "record": "record 0063, step A4"
     }
   ]
 }

@@ -23,6 +23,73 @@ static union {
 static XHCI_TRB IsoRing[64];
 static RDCU_DEVADDR IsoPages[64];
 
+static void busy_retry(PHCD_PIPE iso)
+{
+    OWN first;
+    OWN second;
+    RDCU_ISO_PACKET firstPackets[2];
+    XHCI_TRB before[64];
+    PHCD_XFER held;
+    PXHCI_TRANSFER head;
+    ULONG enqueue;
+    ULONG i;
+
+    iso->IsoWideRing = 1;
+    iso->IsoMaxPackets = 2;
+    iso->IsoBlockBytes = hcdIsoRunBlockBytes(2, 65536, 0);
+    Core->IsoWideRings = 1;
+    ISO_CHECK(XhciRingInit(iso->Ring, IsoRing, 0x10000, 64,
+                          XHCI_RING_KIND_ISOCH) == XHCI_RING_OK, "retry ring init");
+    XhciXferQueueInit(iso->Queue);
+    for (i = 0; i < 64; i++) {
+        IsoPages[i] = 0x20000UL + i * 0x2000UL;
+    }
+    isoOwn(&first, iso, 2, RDCU_ISO_ASAP, 0);
+    first.X.Pages = IsoPages;
+    first.X.PageCount = 64;
+    first.X.PageOffset = 4095;
+    first.X.Length = 131072;
+    memset(firstPackets, 0, sizeof(firstPackets));
+    firstPackets[0].Length = firstPackets[1].Length = 65536;
+    firstPackets[1].Offset = 65536;
+    first.X.Packets = firstPackets;
+    ISO_CHECK(submit(&first) == RDCU_OK && iso->Queue->Count == 1, "first fills 34 slots");
+    head = iso->Queue->Head;
+    if (head == NULL) {
+        return;
+    }
+    memcpy(before, IsoRing, sizeof(before));
+    enqueue = iso->Ring->Enqueue;
+    isoOwn(&second, iso, 2, RDCU_ISO_ASAP, 0);
+    second.X.Pages = IsoPages;
+    second.X.PageCount = 64;
+    second.X.PageOffset = 4095;
+    second.X.Length = 131072;
+    IsoPk[0].Length = IsoPk[1].Length = 65536;
+    IsoPk[1].Offset = 65536;
+    ISO_CHECK(submit(&second) == RDCU_OK && iso->RingWait && !IsListEmpty(&iso->Held),
+              "temporarily busy request waits");
+    if (!IsListEmpty(&iso->Held)) {
+        held = CONTAINING_RECORD(iso->Held.Flink, HCD_XFER, Link);
+        ISO_CHECK(held->Mapped && held->State == HCD_XFER_HELD,
+                  "RingWait keeps the request mapped");
+    }
+    ISO_CHECK(iso->Ring->Enqueue == enqueue && memcmp(before, IsoRing, sizeof(before)) == 0,
+              "busy submit preserves the physical ring");
+    ISO_CHECK(XhciRingRetireIsoGroup(iso->Ring, head->LastIndex) == XHCI_RING_OK,
+              "first group reclaimed");
+    HcdIoRetireLocked(Core, HcdIoXferOf(head));
+    deferred();
+    ISO_CHECK(first.Calls == 1 && second.Calls == 0 && iso->Queue->Count == 1,
+              "completion retries the held request in order");
+    ISO_CHECK(!iso->RingWait && IsListEmpty(&iso->Held), "retry clears RingWait");
+    head = iso->Queue->Head;
+    if (head != NULL) {
+        HcdIoRetireLocked(Core, HcdIoXferOf(head));
+        deferred();
+    }
+}
+
 int main(void)
 {
     PHCD_PIPE iso;
@@ -140,6 +207,7 @@ int main(void)
             deferred();
         }
     }
+    busy_retry(iso);
     XhciMemFree(iso);
     unrig();
     caseEnd();

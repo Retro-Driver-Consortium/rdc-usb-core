@@ -7,7 +7,8 @@
 #define main RdcuTestMain
 #endif
 
-static RDCU_DEVADDR Pages[48];
+static RDCU_DEVADDR Pages[129];
+static ULONG LargeBlock[2048];
 static ULONG Checks;
 #define ISO_CHECK(cond, what) do { Checks++; CHECK(cond, what); } while (0)
 
@@ -55,6 +56,33 @@ int main(void)
         ISO_CHECK(blk->Packet[2].FragmentCount == 2, "4097 needs two runs");
         ISO_CHECK(blk->Packet[3].FragmentCount == 3, "4098 needs three runs");
     }
+
+    Case = "512 KiB worst-offset Pages and contiguous DMA";
+    for (i = 0; i < 129; i++) {
+        Pages[i] = 0x20000UL + i * 0x2000UL;
+    }
+    x = Reset(1, 524288, 1, 0);
+    Pipe.Ep.MaxEsitPayload = 524288;
+    Pipe.IsoMaxPackets = 1;
+    Pipe.Iso = (PHCD_ISO_BLOCK)LargeBlock;
+    Pipe.IsoBlockBytes = hcdIsoRunBlockBytes(1, 524288, 0);
+    Xfer.Pages = Pages;
+    Xfer.PageCount = 129;
+    Xfer.PageOffset = 2031;
+    Packets[0].Length = 524288;
+    ISO_CHECK(hcdIsoFill(x), "one maximum payload fills from arbitrary-offset Pages");
+    blk = hcdIsoBlock(x);
+    ISO_CHECK(blk->Packet[0].FragmentCount == 129 && x->IsoRunCount == 127,
+              "all 129 discontiguous page runs retained");
+    Core.Staging = 1;
+    Pipe.IsoShareBytes = 524288;
+    Pipe.IsoBlockBytes = hcdIsoRunBlockBytes(1, 524288, 1);
+    x->StageSegPa[0] = 0x2ABCD;
+    x->StageKind = HCD_STAGE_K_ISO;
+    ISO_CHECK(hcdIsoFill(x), "one maximum payload fills from a packed share");
+    blk = hcdIsoBlock(x);
+    ISO_CHECK(blk->Packet[0].FragmentCount == 9 && x->IsoRunCount == 7,
+              "all nine contiguous DMA runs retained");
 
     Case = "sparse empty intervals";
     x = Reset(2, 180000, 1, 0);

@@ -3129,6 +3129,9 @@ typedef struct _XHCI_TD_GROUP_PLACEMENT {
     ULONG FirstTrbPA;
     ULONG LastIndex;
     ULONG TrbCount;
+    ULONG PadIndex;
+    ULONG PadCount;
+    ULONG FirstCycle;
 } XHCI_TD_GROUP_PLACEMENT, *PXHCI_TD_GROUP_PLACEMENT;
 
 /*
@@ -3154,6 +3157,11 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
                              const ULONG *tdLengths,
                              ULONG tdCount,
                              PXHCI_TD_GROUP_PLACEMENT placement);
+
+/* Wide isochronous groups keep every TD within the segment. Controller lock. */
+ULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,
+                              ULONG count, const ULONG *tdLengths,
+                              ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement);
 
 /*
  * The next producer index, with the Link TRB skipped rather than rested on.
@@ -3859,6 +3867,10 @@ XHCI_C_ASSERT(init_evidence_size, sizeof(XHCI_INIT_EVIDENCE) == 60);
  * comparing against a head.
  */
 typedef struct _XHCI_TRANSFER {
+    ULONG IsoWideGroup;
+    ULONG IsoPadIndex;
+    ULONG IsoPadCount;
+    ULONG IsoFirstCycle;
     ULONG Signature;
     struct _XHCI_TRANSFER *Next;
     PVOID TransferParameters;   /* the transfer's identity at completion */
@@ -4127,7 +4139,8 @@ typedef struct _XHCI_TRANSFER {
  */
 #define XHCI_XFER_MAX_ISO_TRBS      (XHCI_POOL_RING_TRBS - 2UL)
 #define XHCI_XFER_MAX_ISO_PACKETS   XHCI_XFER_MAX_ISO_TRBS
-#define XHCI_ISO_PAGE_MAX_RING_TRBS 256UL
+#define XHCI_ISO_LEGACY_PAGE_RING_TRBS 256UL
+#define XHCI_ISO_PAGE_MAX_RING_TRBS 512UL
 #define XHCI_XFER_MAX_ISO_PAGE_TRBS (XHCI_ISO_PAGE_MAX_RING_TRBS - 2UL)
 #define XHCI_XFER_MAX_ISO_PAGE_PACKETS 128UL
 

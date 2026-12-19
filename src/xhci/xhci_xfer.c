@@ -3017,6 +3017,15 @@ ULONG XhciXferStopPosition(const XHCI_RING *ring, ULONG deqLow,
     return XHCI_XFER_STOP_POS_HOLDABLE;
 }
 
+/* A physical padding slot is a usable stop position but has no packet.
+ * Controller lock, with a queued record. */
+static ULONG xhciXferIsoPadAt(const XHCI_TRANSFER *transfer, ULONG index)
+{
+    return (transfer->Flags & XHCI_XFER_FLAG_ISOCH) != 0 &&
+           transfer->IsoPadCount != 0 && index >= transfer->IsoPadIndex &&
+           index - transfer->IsoPadIndex < transfer->IsoPadCount;
+}
+
 ULONG XhciXferStopPlace(const XHCI_TRANSFER_QUEUE *queue,
                         const XHCI_RING *ring,
                         ULONG deqLow,
@@ -3057,7 +3066,16 @@ ULONG XhciXferStopPlace(const XHCI_TRANSFER_QUEUE *queue,
             break;              /* the first TD past the position */
         }
         if ((walk->Flags & XHCI_XFER_FLAG_SHORT_DEFERRED) == 0) {
-            return XHCI_XFER_OK;    /* its event would have come: UNREAD */
+            /* Unanswered earlier groups cannot be settled here, but a
+             * padding position still locates the stopped wide group. */
+            for (walk = walk->Next; walk != NULL; walk = walk->Next) {
+                if (xhciXferIsoPadAt(walk, index)) {
+                    place->Verdict = XHCI_XFER_STOP_IN_TD;
+                    place->Stopped = walk;
+                    break;
+                }
+            }
+            return XHCI_XFER_OK;
         }
         passed++;
     }
@@ -4107,8 +4125,13 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
         return XHCI_XFER_ISO_TOO_LARGE;
     }
 
-    status = XhciRingEnqueueTdGroup(ring, scratch, layout->TrbCount,
-                                    lengths, layout->TdCount, &placement);
+    if (request->WrapPadding) {
+        status = XhciRingEnqueueIsoGroup(ring, scratch, layout->TrbCount,
+                                         lengths, layout->TdCount, &placement);
+    } else {
+        status = XhciRingEnqueueTdGroup(ring, scratch, layout->TrbCount,
+                                        lengths, layout->TdCount, &placement);
+    }
     if (status == XHCI_RING_FULL) {
         return XHCI_XFER_BUSY;
     }
@@ -4133,17 +4156,20 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
     transfer->FirstIndex = placement.FirstIndex;
     transfer->LastIndex = placement.LastIndex;
     transfer->TrbCount = placement.TrbCount;
+    transfer->IsoWideGroup = request->WrapPadding;
+    transfer->IsoPadIndex = placement.PadIndex;
+    transfer->IsoPadCount = placement.PadCount;
+    transfer->IsoFirstCycle = placement.FirstCycle;
     xhciXferForgetMidTdTails(queue, ring, placement.FirstIndex,
                              placement.TrbCount);
     /*
-     * Every TRB of this group carries data, exactly as a Normal TD's does - but
-     * the residual arithmetic is per *packet* here and never uses this range,
-     * because a sum taken across the whole group would fold eight audio frames
-     * into one length. It is filled because a transfer record with an unset data
-     * range is one every generic path has to special-case.
+     * Residuals use packet bounds. The group's physical range also covers
+     * padding and is the range used by stop, cancellation and retirement.
      */
-    transfer->DataFirstIndex = placement.FirstIndex;
-    transfer->DataTrbCount = placement.TrbCount;
+    transfer->DataFirstIndex = (placement.PadCount != 0 &&
+                                placement.PadIndex == placement.FirstIndex)
+                                   ? 0 : placement.FirstIndex;
+    transfer->DataTrbCount = layout->TrbCount;
 
     transfer->RequestedLength = requested;
     transfer->BytesTransferred = 0;
@@ -4190,9 +4216,8 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
  * of step with a rebuilt ring.
  *
  * Bounded by the transfer's own packet count, which is also its TD count.
- * Returns 1 and fills both outputs, or 0 - and a 0 means the ring's chain walk
- * and this record disagree, since the caller has already placed the index inside
- * this transfer's range.
+ * Returns 1 with the packet ordinal and bounds, 2 for padding, or 0 if
+ * the chain walk disagrees with the record.
  */
 static ULONG xhciXferIsoPacketAt(const XHCI_RING *ring,
                                  const XHCI_TRANSFER *transfer,
@@ -4220,8 +4245,14 @@ static ULONG xhciXferIsoPacketAt(const XHCI_RING *ring,
         return 0;
     }
 
+    if (xhciXferIsoPadAt(transfer, index)) {
+        return 2;
+    }
     cursor = transfer->FirstIndex;
     for (i = 0; i < transfer->IsoPacketCount; i++) {
+        if (transfer->IsoPadCount != 0 && cursor == transfer->IsoPadIndex) {
+            cursor = 0;           /* padding ends at the Link */
+        }
         if (XhciRingTdBounds(ring, cursor, &head, &tail) != XHCI_RING_OK) {
             return 0;
         }
@@ -4442,8 +4473,8 @@ ULONG XhciXferIsoEvent(PXHCI_TRANSFER_QUEUE queue,
         queue->ForeignEvents++;
         return XHCI_XFER_OK;
     }
-    if (!xhciXferIsoPacketAt(ring, owner, reportedIndex, &packetIndex,
-                             &packetHead, &packetTail)) {
+    if (xhciXferIsoPacketAt(ring, owner, reportedIndex, &packetIndex,
+                           &packetHead, &packetTail) != 1) {
         /*
          * **A record/ring divergence, not a stray event.** The caller has already
          * placed this index inside this transfer's range, so the walk failing
@@ -4461,6 +4492,12 @@ ULONG XhciXferIsoEvent(PXHCI_TRANSFER_QUEUE queue,
         return XHCI_XFER_OK;
     }
 
+    if (owner->IsoWideGroup && reportedIndex == owner->LastIndex &&
+        (packetIndex + 1 != owner->IsoPacketCount || packetTail != owner->LastIndex)) {
+        result->RefusedRetire = 1;
+        result->NeedsRecovery = 1;
+        return XHCI_XFER_OK;
+    }
     iso = (PUSBPORT_ISO_TRANSFER)owner->IsoParams;
 
     /*
@@ -4810,7 +4847,7 @@ static ULONG xhciXferIsoSettle(PXHCI_TRANSFER_QUEUE queue,
         xhciXferRangeContains(ring, owner->FirstIndex, owner->TrbCount,
                               index, NULL) &&
         xhciXferIsoPacketAt(ring, owner, index, &packetIndex, &packetHead,
-                            &packetTail) &&
+                            &packetTail) == 1 &&
         packetIndex + 1 == owner->IsoPacketCount &&
         packetTail == owner->LastIndex && index != packetTail &&
         XhciRingRetireIsoGroup(ring, owner->LastIndex) == XHCI_RING_OK) {

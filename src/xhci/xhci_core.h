@@ -513,7 +513,14 @@ typedef struct _XHCI_CORE {
     ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */
     ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */
 
+    ULONG IsoWideRings;             /* preparatory latch, clear in 0.43 */
     ULONG IsoCapOut;
+    ULONG IsoWideCapOut;
+    ULONG IsoCreditsPending;
+    ULONG IsoWideCreditsPending;
+    ULONG IsoEventTried;
+    PVOID IsoEventVa;
+    RDCU_DEVADDR IsoEventPa;
     ULONG IsoPagesBuilt;
     ULONG IsoPagesRefusedBudget;
     ULONG IsoPagesRefusedMemory;

@@ -346,9 +346,10 @@ ULONG XhciPipeIsoGrant(ULONG eventRingTrbs, ULONG counted, ULONG borrow,
 /* The ring's TRBs for a grant (capacity = poolCapacity + grant), and the
  * bytes the page allocation takes: the ring, doubled when `pad` (the
  * overfetch quirk), rounded up to whole `pageSize` pages. 0 when the ring
- * would be larger than XHCI_ISO_PAGE_MAX_RING_TRBS. */
+ * would exceed the legacy or wide page cap. Context: any. */
 ULONG XhciPipeIsoRingTrbs(ULONG grant, ULONG poolCapacity);
 ULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize);
+ULONG XhciPipeIsoWidePageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize);
 
 /* ------------------------------------------------------------------ */
 /* Fast polling of Low- and Full-Speed interrupt endpoints             */

@@ -643,6 +643,20 @@ $Tests["test_xhci_isomap"] = @($Tests["test_xhci_adapt"] | Where-Object {
 }) + @("tests\host\test_xhci_isomap.c", "tests\host\xisofill_rest.c", "tests\host\xisofill_engine.c")
 $Defines["test_xhci_isomap"] = @("RDCU_ON_CONTRACT", "XHCI_HOST_TEST")
 $XhciTests += "test_xhci_isomap"
+$Tests["test_xhci_isobudget"] = @($Tests["test_xhci_cfgctl"] | Where-Object {
+    $_ -ne "tests\host\test_xhci_cfgctl.c"
+}) + @("tests\host\test_xhci_isobudget.c")
+$Defines["test_xhci_isobudget"] = @("XHCI_ISOBUDGET_TEST")
+$Tests["test_xhci_isobudget"] += "src\xhci\xhci_stage.c"
+$XhciTests += "test_xhci_isobudget"
+$Tests["test_xhci_isowrap"] = @("tests\host\test_xhci_isowrap.c",
+    "src\xhci\xhci_xfer.c", "src\xhci\xhci_ring.c", "src\xhci\xhci_tol.c")
+$XhciTests += "test_xhci_isowrap"
+$Tests["test_xhci_isoevent"] = @($Tests["test_xhci_adapt"] | Where-Object {
+    $_ -ne "tests\host\test_xhci_adapt.c"
+}) + @("tests\host\test_xhci_isoevent.c")
+$Defines["test_xhci_isoevent"] = @($Defines["test_xhci_adapt"])
+$XhciTests += "test_xhci_isoevent"
 # The isochronous event-loss fence through a cancel, a stop, a reset and a
 # restart (design record 0063, section 14.5): the test includes xhci_evt.c,
 # xhci_init.c, xhci_devev.c and xhci_xferio.c, the engine and pipe units
@@ -653,6 +667,11 @@ $Tests["test_xhci_fencestop"] = @("tests\host\test_xhci_fencestop.c",
     "src\xhci\xhci_pipe.c")
 $Defines["test_xhci_fencestop"] = @("XHCI_HOST_TEST")
 $XhciTests += "test_xhci_fencestop"
+$Tests["test_xhci_isoerdp"] = @($Tests["test_xhci_fencestop"] | Where-Object {
+    $_ -ne "tests\host\test_xhci_fencestop.c"
+}) + @("tests\host\test_xhci_isoerdp.c")
+$Defines["test_xhci_isoerdp"] = @($Defines["test_xhci_fencestop"])
+$XhciTests += "test_xhci_isoerdp"
 # Design record 0071's members of the same unit (section 3): the test
 # includes it, on the fake host through the front, the configuration's
 # functions and the cycle its fakes, the descriptor's walk and the endpoint

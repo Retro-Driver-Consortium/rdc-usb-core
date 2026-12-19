@@ -78,3 +78,7 @@ REST_STUB(XhciTopoChildOf)
 REST_STUB(XhciTopoReset)
 REST_STUB(XhciXferRetryHeadIs)
 REST_STUB(XhciXferRetryPending)
+
+REST_STUB(HcdIsoMaxRuns)
+REST_STUB(hcdIsoRunBlockBytes)
+REST_STUB(XhciStageIsoSharePacked)

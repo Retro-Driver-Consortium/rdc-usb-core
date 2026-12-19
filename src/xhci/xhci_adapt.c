@@ -3333,6 +3333,9 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
     }
     core = obj->Core;
     if (!core->CommonBufferPinned) {
+        if (core->IsoEventVa != NULL) {
+            RdcuSvcDmaFree(obj->Host, core->IsoEventVa, XHCI_EVENT_RING_BIG_BYTES);
+        }
         if (core->ConfigDmaVa != NULL) {
             RdcuSvcDmaFree(obj->Host, core->ConfigDmaVa, HCD_CONFIG_DMA_BYTES);
         }
@@ -3342,6 +3345,15 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
         if (obj->Common != NULL) {
             RdcuSvcDmaFree(obj->Host, obj->Common, obj->CommonBytes);
         }
+    }
+    core->IsoEventVa = NULL;
+    core->IsoEventPa = 0;
+    core->IsoEventTried = 0;
+    if (core->IsoWideRings) {
+        core->IsoCapOut = 0;
+        core->IsoWideCapOut = 0;
+        core->IsoCreditsPending = 0;
+        core->IsoWideCreditsPending = 0;
     }
     core->ConfigDmaVa = NULL;
     core->ConfigDmaPa = 0;

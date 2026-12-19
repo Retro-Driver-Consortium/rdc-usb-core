@@ -321,3 +321,116 @@ at that point failed fewer: retaining hcdPlanChunk 1, relaxing MaxTransfer 2
 and dropping PageOffset plus Length from SgMax 2, on both compilers.
 
 No guest, hardware, Windows boot-ledger, GCC or full-gate reading was made.
+
+## Task 4.15, step A4
+
+These are x86 host readings for record 0063, sections 14.3 and 14.7.
+Fixtures set the private XHCI_CORE.IsoWideRings latch. A5 can set the
+same latch during activation. Ordinary 0.43 starts leave it clear and
+use the legacy open, publication, event ring and reporting paths.
+
+| Command or fixture | Host reading |
+|---|---|
+| `scripts/test-usb.ps1 -Suite test_xhci_isowrap -Rebuild` before wrap publication | Exit 1 on MSVC 6.0 and Open Watcom 2, with 16 failed checks out of 37 per compiler. |
+| `scripts/test-usb.ps1 -Suite test_xhci_isobudget -Rebuild` before admission | Exit 1 on both compilers, with one failed check out of 20 per compiler. |
+| `scripts/test-usb.ps1 -Suite test_xhci_isofill,test_xhci_isomap -Rebuild` around the RingWait fix | Before the fix, the submit fixture failed two checks per compiler. After the fix both suites exited 0, with 21 and 39 checks per compiler. |
+| `scripts/test-usb.ps1 -Suite test_xhci_isobudget,test_xhci_isowrap,test_xhci_isoevent,test_xhci_isoerdp,test_xhci_isofill,test_xhci_isomap,test_xhci_isostage,test_xhci_isostageopen,test_xhci_cfgctl,test_x98_cfgdeq,test_x98_resetorder,test_xhci_ep0ctl,test_xhci_adapt,test_xhci_iso,test_xhci_isopub,test_xhci_fencestop,test_iso,test_td,test_pipe,test_stage,test_ring,test_xhci_devev,test_xhci_dmakeep -Rebuild` | Exit 0, 23 suites per compiler, zero build warnings. |
+| `scripts/test-usb.ps1 -Suite test_xhci_isowrap -Rebuild` with the final padding-pressure and 129/9-slot cases | Exit 0, 134 checks on each compiler and zero build warnings. |
+| `scripts/refresh-arrival-sha.ps1 -Root <scratch arrival tree>` | Exit 0. Eleven destination rows refreshed across two manifests. A second refresh updated the transfer I/O row after the RingWait fix, also exit 0. |
+| `scripts/refresh-arrival-sha.ps1 -Check` | Exit 0. The check verified 288 rows in seven manifests. Each refresh and check passed 33 self-test checks. |
+| `python -B scripts/check-rules.py` | Exit 0, 225 files checked and the existing pending stdarg.h entry printed. |
+| `scripts/check-lists.ps1` | Exit 0, 102 ticked tasks and unique numbers across both roadmap files. |
+| `scripts/check-text.ps1` | Exit 0, 932 files and 16 self-test cases. |
+| `git --no-optional-locks diff --check` | Exit 0. |
+
+The 23-suite run reported the same readings on MSVC 6.0 and Open Watcom 2.
+
+| Suite | Checks per compiler |
+|---|---:|
+| test_xhci_isobudget | 162 |
+| test_xhci_isowrap | 106 |
+| test_xhci_isoevent | 42 |
+| test_xhci_isoerdp | 39 |
+| test_xhci_isofill | 21 |
+| test_xhci_isomap | 39 |
+| test_xhci_isostage | 17 |
+| test_xhci_isostageopen | 10 |
+| test_x98_cfgdeq | 33 |
+| test_x98_resetorder | 50 |
+| test_xhci_ep0ctl | 1,859 |
+| test_xhci_adapt | 2,403 |
+| test_xhci_fencestop | 314 |
+| test_iso | 1,639 |
+| test_td | 67,800 |
+| test_pipe | 19,212 |
+| test_stage | 2,117 |
+| test_ring | 2,302 |
+| test_xhci_devev | 571 |
+
+test_xhci_cfgctl, test_xhci_iso, test_xhci_isopub and test_xhci_dmakeep
+each exited 0 and report outcomes without a total check count.
+
+At 256 entries the aggregate charge was 213 for three narrow pool
+pipes and 263 for one 112-slot narrow page and two pools, against the
+192-entry target. The two-pipe cases charged 142 and 192. Those narrow
+charges and allocation choices also held with the larger event ring.
+A full wide page with two narrow pools charged 661 against 960.
+A second open interleaved during the first allocator call saw the
+provisional reservation. The replacement case supplied a borrow
+allowance and still refused the wide open. The success quirk charged
+133 on its pool, and the ring-padding quirk included the larger backing
+in its 64 KiB boundary check. The 256- and 257-slot grants straddled the
+direct 512 KiB cutoff at a longer interval. The budget arithmetic
+agreed with the design record.
+
+The event tests read the 1,024-entry ERST and separate 16 KiB grant,
+alignment past a crossing extent, invalid extent and allocation refusal
+fallback, a retained allocation on pinned stop, and release on normal
+unwind. The drain fixture read the old reservation at the final ERDP
+write and the reduced count after a clean verdict. A loss verdict kept
+the charge. The transfer ring open fixture read exact free arguments
+and fallback or rollback when the backing crossed 64 KiB or a later
+open step failed.
+
+The publication fixture submitted the full 64 KiB packet count and one
+above on 62-, 112- and 510-slot rings at a wrap. The direct counts were
+2, 5 and 29 and the staged counts were 5, 5 and 5. It checked both
+leading and interior padding, short and skipped packets, a stop and
+an error into padding, cancel and restart across a cycle change, dry
+settlement, and a single retirement. A group with room for its packet
+but no room for its padding returned busy with its slots, Link, enqueue
+index and cycle intact. The contract submit fixture checked that a
+wide request stayed mapped in RingWait until reclamation and then
+published in pipe order.
+
+The exact 62- and 112-slot endpoint payload boundaries were checked at
+open. The fill fixture counted 129 direct runs and nine packed runs
+for a 512 KiB packet at arbitrary offsets. The ring fixture placed TDs
+of those lengths across wrap. Submitting a payload above the legacy
+four-burst builder limit through the complete endpoint path remains an
+A5 reading. The existing pipe suite exercised the force policy in
+isolation. The combined QEMU force and open path was outside this host
+reading.
+
+The altered copies each ran `scripts/test-usb.ps1 -Suite <fixture> -Rebuild`
+with both compilers. All 22 rules below were caught on both compilers,
+with exit 1 and zero build warnings. The table lists failures per
+compiler. The wrap readings for the first six wrap alterations use
+the 128-check version of that fixture. The padding-room alteration
+uses the final fixture. An earlier alteration that moved the whole
+drain verdict before ERDP caused an access violation in the publication
+probe on both compilers. Moving only credit return before ERDP gave the
+counted failure in the table.
+
+| Fixture | Altered rule and failed checks per compiler |
+|---|---|
+| test_xhci_isobudget | Admit an unfit grant (9), bypass the aggregate ledger (15), lend the replacement's live credits (2), undercharge pool (61), undercharge success quirk (2), pass the stream DMA boundary (7), omit wide ring extent check (6), skip backing free after failure (1), ignore the staging share limit (2). |
+| test_xhci_isofill | Keep the two-run stage cap (3). |
+| test_xhci_isomap | Keep chunk exclusivity for wide groups (2). |
+| test_xhci_isowrap | Omit padding (42), count padding as a packet (6), commit at the first packet (8), set Link CH (2), restart after padding (2), write a slot on busy (1), omit padding from the space check (5). |
+| test_xhci_isoerdp | Return credits before writing ERDP (1). |
+| test_xhci_isoevent | Keep the old segment (5), skip returned extent validation (2), free a retained event segment (2). |
+
+No altered rule survived. These readings do not cover a guest, a real
+controller's padding cadence, a Windows boot ledger or backing retry,
+a DOS arena, GCC or the full gate.

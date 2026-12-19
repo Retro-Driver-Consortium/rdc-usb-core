@@ -1033,6 +1033,7 @@ typedef struct _XHCI_ISO_REQUEST {
     ULONG MaxPackets;
     PULONG TdLengths;
     ULONG BeiInterval;
+    ULONG WrapPadding;              /* wide TDs stay in one segment */
 } XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;
 
 ULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);

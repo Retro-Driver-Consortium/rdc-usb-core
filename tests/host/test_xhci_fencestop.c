@@ -81,6 +81,7 @@ static XHCI_TRB Next[2];
 static ULONG NextCount;
 static ULONG LockDepth, ResetRequests;
 static ULONG ProbeCredits, Probes, ProbesRefused;
+static ULONG CreditsAtErdp;
 
 void RdcuSvcRegWrite32(volatile void *base, RDCU_U32 offset, RDCU_U32 value)
 {
@@ -104,6 +105,7 @@ void RdcuSvcRegWrite32(volatile void *base, RDCU_U32 offset, RDCU_U32 value)
     if (offset != ERDP) {
         return;
     }
+    CreditsAtErdp = Core.IsoCapOut;
     if (ProbeCredits && LockDepth) {
         /* Whether a record could publish into slots this drain retired,
          * asked at each ERDP write the drain makes under its lock. */

@@ -88,6 +88,10 @@ ULONG hcdPlanChunk(PXHCI_CORE hc, PHCD_XFER x)
  * RdcUsbDmaStaging 0, its first chunk short of its length. IRQL: any. */
 ULONG hcdMulti(PXHCI_CORE hc, PHCD_XFER x)
 {
+    if (x->Isoch && x->Pipe->IsoWideRing) {
+        /* A wide request publishes one atomic group; it has no map chunks. */
+        return 0;
+    }
     if (hc->Staging) {
         return HcdStageMulti(x);
     }
@@ -1051,7 +1055,7 @@ static ULONG hcdSgPa(const USBPORT_SCATTER_GATHER_LIST *sg, ULONG offset,
 /* The exact worst-offset run count at the endpoint maximum (record 0063,
  * section 14.3). An aligned page cannot itself cross a 64 KiB window.
  * Context: any, with the caller's sizing parameters. */
-static ULONG hcdIsoMaxRuns(ULONG payload, ULONG staged)
+ULONG HcdIsoMaxRuns(ULONG payload, ULONG staged)
 {
     return (payload < 2) ? 1UL :
            (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;
@@ -1073,7 +1077,7 @@ ULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged)
         payload <= RDCU_PAGE_SIZE || payload > 0x80000UL) {
         return 0;
     }
-    runs = hcdIsoMaxRuns(payload, staged);
+    runs = HcdIsoMaxRuns(payload, staged);
     return hcdIsoPacketBytes(packets) +
            packets * (runs > 2 ? runs - 2 : 0) * (ULONG)sizeof(XHCI_ISO_RUN);
 }
@@ -1081,7 +1085,7 @@ ULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged)
 /* Controller lock held, with the filled record and its packet block. */
 static VOID hcdIsoUseRuns(PHCD_XFER x, XHCI_ISO_REQUEST *request)
 {
-    request->MaxRuns = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload,
+    request->MaxRuns = HcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload,
                                     x->Pipe->IsoShareBytes != 0);
     request->OverflowRunCount = x->IsoRunCount;
     if (x->IsoRunCount != 0) {
@@ -1117,7 +1121,7 @@ static ULONG hcdIsoFillRuns(PHCD_XFER x)
     capacity = hcdIsoPacketBytes(x->Pipe->IsoMaxPackets);
     table = (XHCI_ISO_RUN *)((PUCHAR)blk + capacity);
     capacity = (needed - capacity) / (ULONG)sizeof(*table);
-    limit = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload, staged);
+    limit = HcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload, staged);
     blk->Signature = USBPORT_ISO_SIGNATURE;
     blk->NumberOfPackets = t->PacketCount;
     blk->SgElementCount = 0;
@@ -1350,12 +1354,24 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     ULONG before;
     ULONG i;
     XHCI_XSTAT_STAMP stamp;
+    PXHCI_TRANSFER held;
 
     ext = &hc->Hc;
-    if (ext->IsoDrainPending || ext->IsoLossLatched) {
-        /* Slots retired by provisional events cannot back a publication
-         * before ERDP and the verdict. On loss wait for recovery. */
+    if (ext->IsoLossLatched ||
+        (ext->IsoDrainPending && !pipe->IsoWideRing)) {
         return XHCI_XFER_BUSY;
+    }
+    if (ext->IsoDrainPending) {
+        /* An empty pipe with no provisional results has all its credits.
+         * Other wide pipes retry when an older record completes after ERDP. */
+        if (pipe->Queue->Count != 0) {
+            return XHCI_XFER_BUSY;
+        }
+        for (held = ext->IsoDrainHead; held != NULL; held = held->Next) {
+            if (HcdIoXferOf(held)->Pipe == pipe) {
+                return XHCI_XFER_BUSY;
+            }
+        }
     }
     t = x->Client;
     blk = hcdIsoBlock(x);
@@ -1374,6 +1390,7 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     /* The pipe's bound, the controller's scratch, BEI from xHCI 1.0. */
     req.MaxPackets = pipe->IsoMaxPackets;
     req.TdLengths = hc->IsoTdLengths;
+    req.WrapPadding = pipe->IsoWideRing;
     req.BeiInterval = (ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)
                           ? HCD_ISO_BEI_INTERVAL
                           : 0UL;
@@ -1424,8 +1441,13 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     before = XhciRingCapacity(pipe->Ring) - XhciRingFree(pipe->Ring);
     answer = XhciXferSubmitIso(pipe->Queue, pipe->Ring, &req,
                                req.DirectionIn, &x->Xfer, x, hc->IsoTrbs,
-                               XHCI_XFER_MAX_ISO_PAGE_TRBS, &ext->IsoLayout);
+                               pipe->IsoWideRing ? XHCI_XFER_MAX_ISO_PAGE_TRBS
+                                                 : XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL,
+                               &ext->IsoLayout);
     if (answer == XHCI_XFER_OK) {
+        if (hc->IsoWideRings) {
+            pipe->IsoPublished = 1;
+        }
         /* The stream's timing; the system time is read only when this
          * publication ended the longest gap, through the host (no service
          * of the contract gives a system time). */
@@ -1893,7 +1915,8 @@ VOID HcdIoMapped(PXHCI_CORE hc, PHCD_XFER x, ULONG ok)
         XhciControllerLockRelease(&hc->Hc, oldIrql);
         return;
     }
-    if (answer == XHCI_XFER_BUSY && x->Isoch && pipe->Queue->Count != 0) {
+    if (answer == XHCI_XFER_BUSY && x->Isoch &&
+        (pipe->Queue->Count != 0 || pipe->IsoWideRing)) {
         /* The ring still holds the pipe's earlier groups: this one waits
          * for room, mapped, and the pipe's next completion releases it
          * (HcdIoDeferred). Failing it would be a gap in the stream. */

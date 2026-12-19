@@ -370,6 +370,8 @@ typedef struct _HCD_PIPE {
     PVOID IsoPageVa;
     RDCU_DEVADDR IsoPagePa;
     ULONG IsoPageBytes;
+    ULONG IsoWideRing;
+    ULONG IsoPublished;             /* producer needs an ERDP fence on close */
     ULONG IsoCount;
     ULONG IsoNext;                  /* the frame after the last queued
                                      * packet's; controller lock          */
