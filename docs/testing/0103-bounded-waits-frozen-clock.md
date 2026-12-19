@@ -68,8 +68,10 @@ and Open Watcom.
 The host fixtures held one clock sample while sleeps returned elapsed.
 The shared poll timed out with one cap trace when the register stayed
 unsettled, including when its ordinary stall budget was still available.
-A match after the last verification stall returned success. Cancellation
-during verification returned the original stopping or gone status.
+A match after the last verification stall returned success. Separate
+cases at that same final look returned `RDCU_E_CANCELLED` and
+`RDCU_E_GONE` for the corresponding host cancellation reasons. The
+cap-first alteration failed all three final-look assertions.
 
 The firmware settle reached the halted-register checks on a fixed sample.
 Port power returned the count from its last readback on both the on and
@@ -80,12 +82,32 @@ each used 320 stalls of 50 us and 160 one-millisecond parks, with at
 most 100 us of consecutive stall between parks.
 
 EHCI start failed at the held halt, reset, and run register polls on
-separate fixed-sample cases through its start entry. On a fixed sample,
-the stall-only cleanup halt stopped within 50 ms plus the declared
-16 ms clock resolution and one 100 us stall. On an advancing 16 ms
-sample it waited through the nominal 50 ms. Both runs retained DMA
-when the halt remained unproved. The BIOS Owned timeout still forced
-ownership clear.
+separate fixed-sample cases through its start entry. The cancelled
+held-halt start passed a 16 ms clock resolution through `RdcuCtlStart`.
+Its failed-start cleanup retained DMA on both clocks. On the fixed
+sample it used exactly 661 stalls of 100 us and emitted one
+`ehci.op.poll.cap` trace. On the advancing 16 ms clock it used 640
+stalls to reach the 64 ms sample, the first past 50 ms, with no cap
+trace. The BIOS Owned timeout still forced ownership clear.
+
+The EHCI resume exits were checked by reading the call paths.
+`EhciResume` calls `EhciHandoff` before opening operational registers.
+A BIOS semaphore held at a fixed sample reaches `ehci.bios.poll.cap`
+and takes the forced-clear and SMI-masking path unless completion or
+cancellation intervenes. `EhciResume` calls the stall form of
+`EhciHalt` when it finds the controller running and when the controller
+fails to run. A held halt at a fixed sample reaches `ehci.op.poll.cap`
+and returns `USB_ERR_IO` to the caller. Both resume branches retain DMA
+and return `USB_ERR_DMAKEPT` for an unproved halt, with the first branch
+checking for removal first. The failed-resume stop can also call the
+stall form through `EhciStopCore`.
+
+In the xHCI start fixture, the held BIOS semaphore and held HCHalted
+transition each returned `RDCU_E_TIMEOUT` from the shared poll on a
+fixed sample with elapsed sleeps. Each emitted one
+`start.reg.poll.cap` trace. The BIOS timeout masked USB SMI and
+continued to reset. The halt timeout returned `MP_STATUS_HW_ERROR`
+with Run/Stop clear and no reset or DMA base publication.
 OHCI continued after either ownership wait timed out. UHCI reported a
 reset failure and released its start resources.
 
@@ -100,7 +122,9 @@ MSVC 6.0 and Open Watcom each rebuilt and passed 24 affected host
 suites with zero build warnings. The UHCI suite also passed on both
 after adding the fixed-sample stall guard to its fixture.
 
-The start-wait mutation matrix rejected 72 variants on MSVC 6.0
-and 72 on Open Watcom. The xHCI wait mutation matrix rejected 35
-variants on MSVC 6.0 and 35 on Open Watcom. Each altered build
-failed at its expected assertion or guard.
+The amended EHCI and xHCI start fixtures passed on MSVC 6.0 and Open
+Watcom with zero build warnings. The start-wait mutation matrix
+rejected 73 variants on each compiler, including the altered copy
+that dropped the EHCI start's clock resolution assignment. The xHCI
+wait mutation matrix rejected 35 variants on each compiler. Each
+altered build failed at its expected assertion or guard.

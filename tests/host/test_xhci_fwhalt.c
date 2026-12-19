@@ -50,7 +50,7 @@ static ULONG nowMs, subMs, healthyTiming;
 
 static ULONG sleepGuardMs, sleepDispatchMs, winEarlySleeps;
 static void tick1(void);
-static ULONG waitMax, waitCalls, verifyStalls, coarseSleeps;
+static ULONG waitMax, waitCalls, verifyStalls, coarseSleeps, fixedWaitStep;
 static ULONG verifyCancel, cancelReason, portMatch, portInitiallyOn;
 static ULONG probeClockAt, probeParks, cancelOnProbePark;
 
@@ -65,9 +65,63 @@ static void waitLook(void)
 extern ULONG InitHostLogLines;
 extern const char *InitHostLogFilter;
 
+RDCU_TOKEN RdcuSvcCtlLock(RDCU_HOST *host)
+{
+    (void)host;
+    return 0;
+}
+
+void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
+{
+    (void)host;
+    (void)token;
+}
+
+RDCU_U32 RdcuSvcClockMs(void)
+{
+    return sleepGuardMs ? nowMs - nowMs % WDM_CLOCK_STEP_MS : nowMs;
+}
+
+#include "xhci_cmd.c"
+#include "usbhsvc.h"
+
+static RDCU_STATUS fixedPollStatus;
+static RDCU_STATUS observeStartPoll(RDCU_HOST *host, HS_POLL_READ read,
+                                    void *context, ULONG reg, ULONG mask,
+                                    ULONG value, RDCU_U32 timeoutMs, RDCU_U32 stallUs);
+#define HsPollRegOn observeStartPoll
+#include "xhci_init.c"
+#undef HsPollRegOn
+
+/* ------------------------------------------------------------------ */
+/* The modelled BAR, the clock and the firmware                        */
+/* ------------------------------------------------------------------ */
+
+#define OPS             0x20UL          /* CAPLENGTH of the modelled BAR */
+#define RTS             0x600UL         /* RTSOFF                         */
+#define R_USBCMD        (OPS + 0x00UL)
+#define R_USBSTS        (OPS + 0x04UL)
+#define BAR_WORDS       0x400UL
+#define TICK_MS         55UL            /* the PC's timer, 54.9 ms        */
+
+static XHCI_CORE gCore;
+#define gExt (gCore.Hc)
+
+/* Work context. Init translates the register poll's status for its caller. */
+static RDCU_STATUS observeStartPoll(RDCU_HOST *host, HS_POLL_READ read,
+                                    void *context, ULONG reg, ULONG mask,
+                                    ULONG value, RDCU_U32 timeoutMs, RDCU_U32 stallUs)
+{
+    RDCU_STATUS status = HsPollRegOn(host, read, context, reg, mask, value,
+                                    timeoutMs, stallUs);
+    if (fixedWaitStep && gExt.InitStep == fixedWaitStep)
+        fixedPollStatus = status;
+    return status;
+}
+
 void RdcuSvcStall(RDCU_U32 us)
 {
-    if (waitMax) {
+    if (waitMax && (!fixedWaitStep || gExt.InitStep == fixedWaitStep)) {
         waitLook();
         if (us == 50 && ++verifyStalls == probeClockAt) {
             nowMs += WDM_CLOCK_STEP_MS;
@@ -88,40 +142,6 @@ void RdcuSvcStall(RDCU_U32 us)
     startStallUs += us;
     if (startStallUs > peakStartStallUs) peakStartStallUs = startStallUs;
 }
-
-RDCU_TOKEN RdcuSvcCtlLock(RDCU_HOST *host)
-{
-    (void)host;
-    return 0;
-}
-
-void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
-{
-    (void)host;
-    (void)token;
-}
-
-RDCU_U32 RdcuSvcClockMs(void)
-{
-    return sleepGuardMs ? nowMs - nowMs % WDM_CLOCK_STEP_MS : nowMs;
-}
-
-#include "xhci_cmd.c"
-#include "xhci_init.c"
-
-/* ------------------------------------------------------------------ */
-/* The modelled BAR, the clock and the firmware                        */
-/* ------------------------------------------------------------------ */
-
-#define OPS             0x20UL          /* CAPLENGTH of the modelled BAR */
-#define RTS             0x600UL         /* RTSOFF                         */
-#define R_USBCMD        (OPS + 0x00UL)
-#define R_USBSTS        (OPS + 0x04UL)
-#define BAR_WORDS       0x400UL
-#define TICK_MS         55UL            /* the PC's timer, 54.9 ms        */
-
-static XHCI_CORE gCore;
-#define gExt (gCore.Hc)
 
 static ULONG bar[BAR_WORDS];
 static ULONG commandDead;       /* USBCMD unreadable; 2 once read, USBSTS halted then */
@@ -457,7 +477,7 @@ RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 milliseconds)
     ULONG i;
 
     (void)host;
-    if (waitMax) {
+    if (waitMax && (!fixedWaitStep || gExt.InitStep == fixedWaitStep)) {
         waitLook();
         if (milliseconds == 1 && startStallUs) {
             probeParks++;
@@ -910,6 +930,7 @@ static ULONG run(ULONG running, ULONG start)
     if (routeLegacy) {
         bar[0xC10 / 4] |= 4UL << 8;
         bar[0xC20 / 4] = 1UL | XHCI_USBLEGSUP_BIOS_OWNED;
+        bar[0xC24 / 4] = 0x00002001UL;  /* Ownership and USB SMI enables. */
     }
     switch (startFault) {
     case FAULT_CNR_BEFORE:
@@ -1550,6 +1571,50 @@ static void armStartWaitFixture(ULONG max, const char *trace)
     gExt.InitStartCancel = RDCU_OK;
 }
 
+/* Work context. Freeze only the selected start step so the handoff
+ * timeout can still be followed through reset. */
+static void test_fixed_start_register_waits(void)
+{
+    ULONG elapsedStatus;
+
+    knobs();
+    routeLegacy = 2;
+    elapsedStatus = run(0, 1);
+    armStartWaitFixture(4550, "start.reg.poll.cap");
+    fixedPollStatus = RDCU_OK;
+    fixedWaitStep = XHCI_INIT_STEP_HANDOFF;
+    CHECK(run(0, 1) == elapsedStatus && gExt.InitStartCancel == RDCU_OK &&
+          fixedPollStatus == RDCU_E_TIMEOUT && InitHostLogLines == 1 &&
+          verifyStalls == 320 && probeParks == 160,
+          "fixed xHCI BIOS poll takes the existing timeout path");
+    CHECK(resets == 1 &&
+          bar[0xC20 / 4] == (1UL | XHCI_USBLEGSUP_BIOS_OWNED |
+                             XHCI_USBLEGSUP_OS_OWNED) &&
+          (bar[0xC24 / 4] & 0xFFFFUL) == 0x2000UL,
+          "xHCI BIOS timeout masks USB SMI and continues to reset");
+
+    waitMax = fixedWaitStep = 0;
+    knobs();
+    haltNever = 1;
+    elapsedStatus = run(1, 1);
+    armStartWaitFixture(700, "start.reg.poll.cap");
+    fixedPollStatus = RDCU_OK;
+    fixedWaitStep = XHCI_INIT_STEP_HALT;
+    CHECK(run(1, 1) == MP_STATUS_HW_ERROR && elapsedStatus == MP_STATUS_HW_ERROR &&
+          gExt.InitStep == XHCI_INIT_STEP_HALT && gExt.InitStartCancel == RDCU_OK &&
+          fixedPollStatus == RDCU_E_TIMEOUT && InitHostLogLines == 1 &&
+          verifyStalls == 320 && probeParks == 160,
+          "fixed xHCI halt poll takes the existing timeout path");
+    CHECK(!resets && !runWrites && bar[R_USBCMD / 4] == 0 &&
+          !(bar[R_USBSTS / 4] & XHCI_USBSTS_HCH) &&
+          bar[(OPS + XHCI_OP_DCBAAP) / 4] == 0,
+          "xHCI halt timeout leaves the controller stopped by command and DMA untouched");
+
+    waitMax = fixedWaitStep = 0;
+    InitHostLogFilter = NULL;
+    knobs();
+}
+
 /* Work context. WDM sleeps can report elapsed against a fixed sample. */
 static void test_bounded_start_waits(void)
 {
@@ -1656,6 +1721,7 @@ int main(void)
     CHECK(!winEarlySleeps, "WDM sleep waits for the guarded clock advance");
     test_start_port_power();
     test_bounded_start_waits();
+    test_fixed_start_register_waits();
     test_start_zeroing();
     test_start_parks();
     test_start_evidence();

@@ -87,11 +87,23 @@ static void *CountDmaAlloc(USB_HC *hc, ULONG size, ULONG *phys)
         FhRecordStartWork(size, 0);
     return p;
 }
+static ULONG CleanupCapTraces;
+
+/* Any context. Track the cleanup trace separately from start diagnostics. */
+static RDCU_BOOL CountCleanupCap(const char *text)
+{
+    if (!strcmp(text, "ehci.op.poll.cap"))
+        CleanupCapTraces++;
+    return RdcuSvcLogLine(text);
+}
+
+#define RdcuSvcLogLine CountCleanupCap
 #define HsDmaAlloc(hc, size, phys) CountDmaAlloc((hc), (size), (phys))
 #define HsDmaFree(hc, p, size) CountDmaFree((hc), (p), (size))
 #include "../../src/ehci/hcehci.c"
 #undef HsDmaFree
 #undef HsDmaAlloc
+#undef RdcuSvcLogLine
 
 /* Work context, as the backend returns private DMA blocks to its pool. */
 static void CountDmaFree(USB_HC *Hc, void *Ptr, ULONG Size)
@@ -5894,7 +5906,7 @@ static void CaseQueueLateMark(void)
 
 static ULONG ProbeStalls, WaitLooks, WaitMaximum, MatchAtProbe, CancelAtProbe;
 static const char *WaitBound;
-static ULONG WaitStallUs;
+static ULONG HaltStalls;
 
 /* Fake host work and deferred contexts. Fail promptly on an unbounded loop. */
 static void BoundWaitLook(void)
@@ -5916,7 +5928,8 @@ static void BoundWaitStall(RDCU_U32 us, void *context)
 {
     (void)context;
     BoundWaitLook();
-    WaitStallUs += us;
+    if (us == 100)
+        HaltStalls++;
     if (us == 50 && ++ProbeStalls == CancelAtProbe)
         Host.Cancel = MatchAtProbe;
 }
@@ -5932,7 +5945,7 @@ static ULONG ReadBoundWait(void *context, ULONG reg)
 static void ArmWaitFixture(ULONG max, const char *failure)
 {
     ProbeStalls = WaitLooks = MatchAtProbe = CancelAtProbe = 0;
-    WaitStallUs = 0;
+    HaltStalls = 0;
     WaitMaximum = max;
     WaitBound = failure;
     Host.WaitHook = BoundWaitSleep;
@@ -5951,7 +5964,19 @@ static void CaseBoundedStartWaits(void)
     const char *haltBound = "fixed cleanup halt reaches its count bound";
     const char *biosBound = "fixed BIOS handoff reaches its count bound";
 
+    static const char *const pollChecks[] = {
+        "fixed shared poll reaches its count bound",
+        "shared poll accepts a match on its final look",
+        "shared poll preserves GONE during verification",
+        "shared poll preserves GONE on its final look",
+        "fixed shared poll reaches its count bound",
+        "shared poll preserves CANCELLED on its final look"
+    };
+
     for (mode = 0; mode < 6; mode++) {
+        /* Leave the final-look cancel for the poll itself to observe. */
+        RDCU_U32 stallBudget = mode >= 3 ? 100000UL : 0;
+
         Fresh("fixed shared start poll", 0x8086, 0x293A);
         ArmWaitFixture(550, pollBound);
         Host.PumpPeriodMs = 1;
@@ -5964,16 +5989,13 @@ static void CaseBoundedStartWaits(void)
         }
         logs = FhLogLines;
         status = HsPollRegOn(&Host, ReadBoundWait, NULL, 0, 1, 1, 1,
-                             mode == 4 ? 100000UL : 0);
-        if (!(status == ((mode == 0 || mode == 4) ? RDCU_E_TIMEOUT :
+                             stallBudget);
+        CHECK(status == ((mode == 0 || mode == 4) ? RDCU_E_TIMEOUT :
                          mode == 1 ? RDCU_OK :
                          mode == 5 ? RDCU_E_CANCELLED : RDCU_E_GONE) &&
               FhLogLines == logs + (mode == 0 || mode == 4) &&
-              ProbeStalls == (mode == 2 ? 2UL : 320UL))) {
-            CHECK(0, pollBound);
-            exit(1);
-        }
-        if (mode == 4) {
+              ProbeStalls == (mode == 2 ? 2UL : 320UL), pollChecks[mode]);
+        if (stallBudget != 0) {
             CHECK(Host.Sleeps == 0, "stall budget counts toward the bound");
         } else {
             CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
@@ -5996,30 +6018,28 @@ static void CaseBoundedStartWaits(void)
     RdcuCtlDestroy(Ctl);
     NoViolation();
 
-    UsbDebugLevel = 0;  /* Count only the cap trace. */
     for (mode = 0; mode < 2; mode++) {
         Fresh("EHCI cleanup halt", 0x8086, 0x293A);
         HoldStartWait(START_HALT);
-        E->Started = 1;
-        Hc->Running = 1;
-        Host.Cancel = RDCU_CANCEL_STOPPING;
-        E->ClockResolutionMs = FhClockStep = 16;
+        Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+        Host.CancelAtSleep = 1;
+        Start.ClockResolutionMs = FhClockStep = 16;
         FhClockFrozen = mode == 0;
         ArmWaitFixture(662, haltBound);
-        logs = FhLogLines;
+        CleanupCapTraces = 0;
         start = RdcuSvcClockMs();
-        EhciStopCore(Hc, FALSE);
-        CHECK(Hc->DmaKept && !Hc->Running && ProbeStalls == 0 &&
-              Host.Sleeps == 0 && WaitStallUs <= (EHCI_START_HALT_MS + 16) * 1000 + 100,
-              haltBound);
+        CHECK(RdcuCtlStart(Ctl, &Start, &Started) == RDCU_E_CANCELLED &&
+              Hc->DmaKept && Host.DmaKept == 1 && !Hc->Running &&
+              ProbeStalls == 0 && Host.Sleeps == 1,
+              "failed start keeps DMA when the halt remains unproved");
         if (mode == 0)
-            CHECK(FhLogLines == logs + 1, haltBound);
+            CHECK(HaltStalls == 661 && RdcuSvcClockMs() == start &&
+                  CleanupCapTraces == 1,
+                  haltBound);
         else
-            CHECK(RdcuSvcClockMs() - start >= EHCI_START_HALT_MS &&
-                  WaitStallUs >= EHCI_START_HALT_MS * 1000 && FhLogLines == logs,
+            CHECK(HaltStalls == 640 && RdcuSvcClockMs() - start == 64 &&
+                  CleanupCapTraces == 0,
                   "coarse cleanup halt waits through its elapsed deadline");
-        E->Started = 0;
-        Hc->DmaKept = 0;
         RdcuCtlDestroy(Ctl);
         NoViolation();
     }

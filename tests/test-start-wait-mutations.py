@@ -28,7 +28,10 @@ MUTATIONS = (
     (WAIT, "test_ehci_ct", POLL_BOUND,
      "        bound->ProbeLeft = 16000UL / (50UL * probe_stalls);",
      "        bound->ProbeLeft = 0;"),
-    (WAIT, "test_ehci_ct", POLL_BOUND,
+    (WAIT, "test_ehci_ct",
+     ("shared poll accepts a match on its final look",
+      "shared poll preserves CANCELLED on its final look",
+      "shared poll preserves GONE on its final look"),
      "    for (;;) {\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE)",
      "    for (;;) {\n"
      "        if (bound.Left == 0 && bound.ProbeLeft == 0 &&\n"
@@ -112,6 +115,9 @@ MUTATIONS = (
 
 EHCI = "src/ehci/hcehci.c"
 MUTATIONS += (
+    (EHCI, "test_ehci_ct", "coarse cleanup halt waits through its elapsed deadline",
+     "        e->ClockResolutionMs = start->ClockResolutionMs;",
+     "        (void)start->ClockResolutionMs;"),
     (EHCI, "test_ehci_ct", "EHCI halts before clearing BME on enable refusal",
      "        if (e->HandoffResult == USB_OK) {\n"
      "            /* The host still supplies exclusion until this start returns. */",
@@ -377,7 +383,9 @@ def check_batch(tree, mutations):
         outputs = re.findall(
             rf"((?:^   [^\n]*\n)*)^(msvc6|ow) {re.escape(suite)}: exit 1, 0 build warnings$",
             result.stdout, re.MULTILINE)
-        rejected = {kit for output, kit in outputs if assertion in output}
+        expected = (assertion,) if isinstance(assertion, str) else assertion
+        rejected = {kit for output, kit in outputs
+                    if all(message in output for message in expected)}
         if (result.returncode != 1 or rejected != {"msvc6", "ow"} or
                 "BUILD FAILED" in result.stdout):
             print(result.stdout + result.stderr, flush=True)
