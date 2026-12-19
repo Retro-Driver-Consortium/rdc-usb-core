@@ -1319,11 +1319,11 @@ static int UhciSubmit(USB_XFER *X)
     if (n > q->NTd) {
         if (q->Kind != 0)
             return USB_ERR_PARAM;
-        if (q->Depth)
+        if (q->Depth || q->Cancelling)
             return USB_ERR_BUSY;
         n = q->NTd;
     }
-    if (q->Solo || q->Cancelling)
+    if (q->Solo)
         return USB_ERR_BUSY;
     if (n > q->FreeN)
         return USB_ERR_BUSY;
@@ -1571,7 +1571,7 @@ static void UhciFailPipe(USB_PIPE *p)
     if (p->Type == USB_EP_INTERRUPT) {
         UQH *q = (UQH *)p->HcPriv;
 
-        if (q->Solo) {
+        if (q != NULL && q->Solo) {
             q->Solo = 0;
             --q->Depth;
         }

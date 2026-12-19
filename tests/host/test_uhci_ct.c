@@ -30,6 +30,7 @@
 #define _XOPEN_SOURCE 600
 #include <ucontext.h>
 #endif
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6581,12 +6582,141 @@ static void TestInterruptPartLifetime(int action, int boundary)
                       "cancel between parts prevents continuation after wake");
             }
         }
-        CHECK(q->Depth == 0 && CoSubmitBytes(3, &pipe, 8) == USB_OK,
-              "new interrupt accepted once the owner leaves");
+        if (action == PART_ABORT || action == PART_CANCEL_ONE ||
+            action == PART_CANCEL_ASLEEP || action == PART_ABORT_ASLEEP) {
+            volatile RDCU_U32 *td;
+
+            CHECK(pipe.Toggle == boundary, "interrupt cancel preserves the next device toggle");
+            CHECK(q->Depth == 0 && CoSubmitBytes(3, &pipe, 8) == USB_OK,
+                  "new interrupt accepted once the owner leaves");
+            td = QueueMap(q, q->Qh[1]);
+            CHECK(td != NULL && ((td[2] >> 19) & 1) == (ULONG)boundary,
+                  "first TD after interrupt cancel uses the next device toggle");
+        } else {
+            CHECK(q->Depth == 0 && CoSubmitBytes(3, &pipe, 8) == USB_OK,
+                  "new interrupt accepted once the owner leaves");
+        }
     }
     QueueFinish(&pipe);
 }
 
+
+/* The wait runs outside the controller lock. Submit once while unlinked. */
+static void PartsSubmitDuringCancel(RDCU_HOST *host, void *context)
+{
+    USB_PIPE *pipe = context;
+    UQH *q = pipe->HcPriv;
+
+    (void)host;
+    CHECK(q->Cancelling && !q->Linked, "cancel admission runs during the unlink wait");
+    if (q->Depth == 0) {
+        CHECK(CoSubmitBytes(1, pipe, 72) == USB_ERR_BUSY && q->Depth == 0 && !Cox[1].Busy,
+              "cancel wait refuses a new multipart interrupt");
+    } else {
+        CHECK(CoSubmitBytes(1, pipe, 8) == USB_OK && q->Depth == 2 &&
+              Cox[0].QNext == &Cox[1] && !CoDone[1],
+              "cancel wait queues an interrupt that fits");
+    }
+    Host.WaitHook = Hook;
+    Host.WaitHookContext = NULL;
+}
+
+/* Work context. An earlier completion can leave the core cancel with
+   an empty queue. Exercise admission there without the shared early return. */
+static void TestInterruptCancelAdmission(void)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, EpInt, "interrupt admission during cancel");
+
+    if (q != NULL) {
+        Host.WaitHook = PartsSubmitDuringCancel;
+        Host.WaitHookContext = &pipe;
+        UhciCancel(&pipe);
+        CHECK(q->Depth == 0 && q->Used == 0 && pipe.Cur == NULL,
+              "multipart refusal leaves the cancelled queue empty");
+
+        CHECK(CoSubmitBytes(0, &pipe, 8) == USB_OK, "interrupt queued before whole-pipe cancel");
+        Host.WaitHook = PartsSubmitDuringCancel;
+        Host.WaitHookContext = &pipe;
+        UsbCancelPipe(&pipe);
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED &&
+              CoDone[1] == 1 && CoStatus[1] == USB_ERR_ABORTED && !Cox[1].Actual &&
+              pipe.Cur == NULL && q->Depth == 0 && q->Used == 0,
+              "whole-pipe cancel aborts the fitting interrupt once");
+    }
+    QueueFinish(&pipe);
+}
+
+/* Work context. Inspect the queue after retirement, before detach frees it. */
+static void TestInterruptProvenRetire(void)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, EpInt, "proven interrupt retire");
+
+    if (q != NULL) {
+        CHECK(CoSubmitBytes(0, &pipe, 72) == USB_OK && q->Solo && q->Depth == 1,
+              "proven retire starts with a live interrupt owner");
+        UhciStop(Hc);
+        CHECK(!Hc->DmaKept && U.Halted, "interrupt stop proves the halt");
+        UsbCtlRetire(Hc, (BOOLEAN)!Hc->DmaKept);
+        CHECK(q->Solo == 0 && q->Depth == 0, "proven retire clears interrupt owner and depth");
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED,
+              "proven retire aborts the interrupt owner once");
+    }
+    QueueFinish(&pipe);
+}
+
+/* Report a fault at the call under test as a named fixture failure. */
+static void DetachedInterruptFault(int sig)
+{
+    (void)sig;
+    CHECK(0, "failure leaves the detached interrupt queue alone");
+    exit(1);
+}
+
+/* Directly exercise the failure helper with the pipe state left by an
+   unproven retire. The modeled halt is still available for cleanup. */
+static void TestInterruptFailDetached(void)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, EpInt, "failure after unproven interrupt retire");
+    volatile RDCU_U32 *td;
+    RDCU_U32 status;
+    OS_IRQL irql;
+
+    if (q != NULL) {
+        CHECK(CoSubmitBytes(0, &pipe, 72) == USB_OK, "detached interrupt owner queued");
+        td = QueueMap(q, q->Qh[1]);
+        CHECK(td != NULL, "detached interrupt first TD present");
+        if (td != NULL) {
+            void *ep0 = pipe.Dev->Ep0.HcPriv;
+
+            status = td[1];
+            UhciRetire(Hc, FALSE);
+            CHECK(pipe.HcPriv == NULL && q->Linked && q->Solo && q->Depth == 1,
+                  "unproven retire detaches the pipe and keeps its queue");
+            FhSetContext(FH_CTX_DEFERRED);
+            irql = HsLock(Hc);
+            signal(SIGSEGV, DetachedInterruptFault);
+            UhciFailPipe(&pipe);
+            signal(SIGSEGV, SIG_DFL);
+            HsUnlock(Hc, irql);
+            FhSetContext(FH_CTX_WORK);
+            CHECK(pipe.HcPriv == NULL && q->Linked && q->Solo && q->Depth == 1 &&
+                  q->Used == 8 && td[1] == status,
+                  "failure leaves the detached interrupt queue alone");
+            /* Restore the fixture's links so its normal teardown can free both QHs. */
+            pipe.Dev->Ep0.HcPriv = ep0;
+            pipe.HcPriv = q;
+            CoDeferred();
+            CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_IO && pipe.Cur == NULL,
+                  "failure ends the detached interrupt once with IO");
+        }
+    }
+    QueueFinish(&pipe);
+}
 
 int main(void)
 {
@@ -6688,6 +6818,9 @@ int main(void)
     TestInterruptPartLifetime(PART_STOP, 1);
     TestInterruptPartLifetime(PART_LOST, 1);
     TestInterruptPartLifetime(PART_MARK_DURING_SLEEP, 1);
+    TestInterruptCancelAdmission();
+    TestInterruptProvenRetire();
+    TestInterruptFailDetached();
     TestQueueCapacity(8);
     TestQueueCapacity(16);
     TestQueueCapacity(64);

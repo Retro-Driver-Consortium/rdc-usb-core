@@ -71,9 +71,16 @@ retains both defensive checks.
 Host readings from `scripts/test-usb.ps1` in MSVC 6 and Open Watcom.
 The final fixtures against the original core compiled without warnings
 and failed 44 checks in each build, including the 72-byte admission.
-With the amendment, `test_uhci_ct` passed 76,065 checks in each build.
-`test_qfake`, `test_ctdev`, `test_fakehost` and `test_x98_uhci` also
-passed in both builds. All five suites built without warnings.
+All five suites exited 0 and built without warnings. The queue model
+suite reports only its exit status. Its check count is from the source.
+
+| Host suite | MSVC 6 checks passed | Open Watcom checks passed |
+|---|---:|---:|
+| test_uhci_ct | 76,120 | 76,120 |
+| test_qfake | 41 | 41 |
+| test_ctdev | 1,082 | 1,082 |
+| test_fakehost | 2,664 | 2,664 |
+| test_x98_uhci | 108 | 108 |
 
 The interrupt model advanced one fake frame per visit at interval one,
 with a transaction bound of three. IN and OUT at packet size eight
@@ -97,9 +104,19 @@ and refused a successor during the first part, an empty boundary and
 the final part. A software-held request kept its place across the
 parts and ran after the owner. Whole-pipe cancel and cancel-one
 aborted active parts and requests at boundaries with one callback
-and zero Actual. The suspend fixtures checked the empty boundary,
-kept resume at the carried offset and toggle, a cancel-one racing
-suspend, failure during unlink, stop and lost resume.
+and zero Actual. Cancellation at an eight-packet boundary preserved
+DATA1, and cancellation after three packets preserved DATA0. The next
+transfer's first TD carried the saved toggle. The suspend fixtures
+checked the empty boundary, kept resume at the carried offset and
+toggle, a cancel-one racing suspend, failure during unlink, stop and
+lost resume.
+
+A submit during the unlink wait queued a fitting transfer, which
+whole-pipe cancellation then aborted once. The same wait on an empty
+queue rejected a multipart request with BUSY. After a proven halt,
+retirement cleared Solo and Depth. After an unproven retirement,
+failure handling completed the pending request with IO and left the
+detached queue state intact.
 
 The altered-copy script's 40 cases were rejected at their named
 assertions in both host builds. The breadth-first alteration failed

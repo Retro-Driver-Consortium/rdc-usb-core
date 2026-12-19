@@ -183,6 +183,21 @@ MUTATIONS = (
      "            x->Hc[2] += actual;",
      "            x->Hc[2] += actual;\n            if (x->Hc[2] == x->Length)\n                x->Hc[3] = 0;",
      "interrupt ZLP has its own visit"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "            if (q->Solo) {\n                q->Pipe->Toggle = (UCHAR)toggle;",
+     "            if (q->Solo) {\n                q->Pipe->Toggle = 0;",
+     ("interrupt cancel preserves the next device toggle",
+      "first TD after interrupt cancel uses the next device toggle")),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (q->Depth || q->Cancelling)", "if (q->Depth)",
+     "cancel wait refuses a new multipart interrupt"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "                    q->Depth = 0;\n                    q->Solo = 0;",
+     "                    q->Depth = 0;",
+     "proven retire clears interrupt owner and depth"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (q != NULL && q->Solo)", "if (q->Solo)",
+     "failure leaves the detached interrupt queue alone"),
 )
 
 
