@@ -138,3 +138,66 @@ The EHCI core keeps a pipe's next position as a frame on the frame axis and its 
 **The four** of `hcehci.c`: the next position read from `USB_PIPE.IsoNext` and shifted right, as before the fix; the same masked to 29 bits where it is read; masked to 29 bits where it is stored; the completion's difference taken modulo 2^32, as before the fix.
 
 Not run: MSVC 6.0's and Open Watcom 2's suites (one compiler suite in a lane; the batch's whole build runs both), `scripts/build-usb.ps1` on its kits (the batch's whole build, which compiles the core on the amd64 WDK 7.1 kit among them), `scripts/test-usb.ps1` and the two check scripts as PowerShell (not run from this lane; their rules ran as the Python equivalents above), the GCC suites at 64 bits (the build host's WSL GCC is LP64, where `rdcutypes.h` refuses a 64-bit `ULONG`), and `test_ehci_sleep.c`, which runs its second thread on Win32 fibers and so has no GCC build here. Logs were kept with the runs and are not tracked.
+
+## Task 4.15, steps A1 and A2
+
+These are x86 host readings of record 0063, sections 14.2, 14.5 and 14.7.
+The wide packets and the event loss fence were enabled in fixtures. Contract
+0.43 still uses the old endpoint limit, packet count, allocation and
+publication. The xHCI ring and device layer models were run separately.
+
+| Command or fixture | Host reading |
+|---|---|
+| `scripts/test-usb.ps1 -Suite test_iso,test_td -Rebuild`, before the builder and residual changes, MSVC 6.0 and Open Watcom 2 | Exit 1. On each compiler `test_iso` exited 5 with two failed overflow-chain checks and three failed tail or residual checks. `test_td` passed all 67,792 checks. The NASM preflight also reported its unset path in this run. |
+| `scripts/test-usb.ps1 -Suite test_xhci_gonelatch -Rebuild`, before the fence, MSVC 6.0 and Open Watcom 2 | Exit 1. Both executables failed 19 checks for the provisional result, continuation, loss verdict and surviving tail. |
+| `scripts/test-usb.ps1 -Suite test_iso,test_td,test_xhci_devev,test_xhci_gonelatch,test_xhci_gonelatch_qemu -Rebuild`, MSVC 6.0 and Open Watcom 2 | Exit 0. Each compiler passed 1,639, 67,800, 571, 104 and 109 checks respectively, with zero build warnings. |
+| `scripts/test-usb.ps1 -Suite test_iso,test_td,test_xfer,test_cmd,test_xhci_iso,test_xhci_isopub,test_xhci_adapt,test_xhci_devev,test_xhci_gonelatch,test_xhci_gonelatch_qemu,test_xhci_suspedge,test_xhci_fill,test_xhci_claim,test_xhci_done,test_xhci_ringagain,test_xhci_gone,test_xhci_plan,test_xhci_promote,test_xhci_wideopen,test_xhci_stagecopy,test_xhci_reset,test_xhci_dmakeep,test_xhci_fwhalt,test_xhci_stageopen,test_xhci_stageopen_qemu,test_xhci_xfermark,test_xhci_zero64,test_pipe -Rebuild`, MSVC 6.0 and Open Watcom 2 | Exit 0. All 28 suites passed on each compiler. The six suites covering the final staging and publication changes were then rebuilt with `-Suite test_xhci_stagecopy,test_xhci_stageopen,test_xhci_stageopen_qemu,test_xhci_dmakeep,test_xhci_iso,test_iso -Rebuild` and passed on both compilers. |
+| Altered copies compiled with MSVC 6.0, `-W3`, `XHCI_HOST_TEST` and the same test entry wrapper | All 28 compiled and each failed at least one fixture check. |
+
+The builder checked overflow indices, counts, addresses, byte sums and
+normalization before emission. Aligned 65,536 bytes occupied one TRB,
+unaligned 65,536 bytes occupied two, and an empty interval used one empty
+Isoch TRB. The fixture reads covered legacy 3/15 burst fields, Frame ID and
+SIA, ISP, CH, IOC and BEI, cumulative packet TD Size with partial and saturated
+counts, and the pre-1.0 KiB form at 3 KiB.
+
+The completion model measured 8,064 bytes from the middle of a
+4,096 + 4,096 + 512 byte chain. The IOC tail's duplicate residual of 700
+left those bytes, status and ResidualRejects intact and retired the TD once.
+A fresh narrow 700 + 324 byte tail short with residual 100 still measured
+924 bytes. A fresh residual of 325 on its 324-byte tail now fails with zero
+Actual. The engine continues to report DATA_UNDERRUN for an isochronous
+short, and the contract reports the successful interval with its measured
+bytes. The dry event with a TD pointer rang the endpoint again without
+answering a packet, and Stopped Short Packet recorded no partial bytes.
+
+Event Ring Full, Host Controller Event Lost and Transfer Event Lost each
+prevented the surviving tail from reaching the transfer engine. The bounded
+dispatch fixture held an earlier result to the continuation and observed one
+loss verdict after ERDP and one recovery request. The device fixture kept
+the invalidated retirement and the outstanding DMA owned for recovery. The
+staging fixture suppressed a copy that still carried old bytes, and the
+publication fixture refused ring reuse through the pending verdict and loss.
+
+The altered copies failed the following number of checks. For the overflow
+index, overflow count, per-packet run bound, high dword, window, merge, sum
+and preflight changes the counts were 2, 2, 2, 2, 4, 2, 2 and 8. The KiB,
+burst, empty-address, legacy split, cumulative rounding, saturation and
+head IOC/BEI changes failed 6, 4, 1, 2, 1,873, 2,770 and 159. Validating
+a duplicate, accepting a residual up to the TD prefix, and rejecting a
+fresh tail short failed 2, 2 and 30. Releasing at the bound and dispatching
+after loss failed 9 and 3. Omitting each of the three loss latches failed
+2 apiece. Bypassing the provisional queue, dry dispatch, publication fence,
+staged copy suppression and byte invalidation failed 4, 15, 2, 3 and 2.
+
+The record's older tail-short reference already measured a fresh narrow
+tail in the tree used for these readings. The preparatory change adds the
+named-TRB residual bound and moves duplicate handling ahead of it. It reuses
+the existing cumulative TD Size arithmetic and legacy splitting. The run
+bound is supplied explicitly in fixture requests until the wide open and
+mapping steps supply it. The loss fence holds ISO results before the
+existing DoneList and StageCopyQueue rather than placing provisional
+results on those queues.
+
+No guest or controller reading, combined recovery on a live controller,
+full build gate, GCC run or Open Watcom altered-copy run was made.

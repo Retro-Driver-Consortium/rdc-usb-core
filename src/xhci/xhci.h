@@ -4090,6 +4090,7 @@ typedef struct _XHCI_TRANSFER {
  * (`XhciXferIsoEvent`). Set or cleared at every arm.
  */
 #define XHCI_XFER_FLAG_ERROR_HELD   0x00000040UL
+#define XHCI_XFER_FLAG_ISO_LOST     0x00000080UL
 
 /* ------------------------------------------------------------------ */
 /* The isochronous group's storage                                    */
@@ -5931,6 +5932,14 @@ typedef struct _XHCI_EXTENSION {
      * request rather than how many arrived.
      */
     ULONG HostControllerEventResets;
+    /* The event drain owns these under the controller lock. Activation
+     * belongs with wide publication and its event credits (record 0063). */
+    ULONG IsoFenceEnabled;
+    ULONG IsoDrainPending;
+    ULONG IsoLossLatched;
+    PXHCI_TRANSFER IsoDrainHead;
+    PXHCI_TRANSFER IsoDrainTail;
+    PXHCI_TRANSFER IsoLostHead;
 
     /*
      * usbport's three interrupt callbacks (xhci_evt.c). The first two are

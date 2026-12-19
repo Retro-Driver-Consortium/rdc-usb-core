@@ -670,6 +670,16 @@ static VOID TestComplete(VOID)
     ULONG bytes;
     LONG st;
 
+    Case = "publication waits for the event verdict";
+    x = Reset(1, 192, 1, 0);
+    Core.Hc.IsoDrainPending = 1;
+    CHECK(hcdIsoPublish(&Core, x->Pipe, x) == XHCI_XFER_BUSY,
+          "a provisional retirement cannot supply ring space");
+    Core.Hc.IsoDrainPending = 0;
+    Core.Hc.IsoLossLatched = 1;
+    CHECK(hcdIsoPublish(&Core, x->Pipe, x) == XHCI_XFER_BUSY,
+          "loss keeps ring space frozen until recovery");
+
     Case = "the end: engine answers, IN";
     x = Reset(4, 4 * 192, 1, 0);
     blk = hcdIsoBlock(x);
@@ -714,6 +724,19 @@ static VOID TestComplete(VOID)
     st = hcdIsoComplete(x, 1, XHCI_USBD_STATUS_SUCCESS, &bytes);
     CHECK(st == HCD_USBD_ISOCH_REQUEST_FAILED, "the request failed");
     CHECK(UsbdList[1] == 0xC0000012UL, "each exact status kept");
+
+    Case = "the end: lost events";
+    x = Reset(2, 2 * 192, 1, 0);
+    blk = hcdIsoBlock(x);
+    x->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    blk->Packet[0].Status = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    blk->Packet[1].Status = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    st = hcdIsoComplete(x, 1, XHCI_USBD_STATUS_INTERNAL_HC_ERROR, &bytes);
+    CHECK(st == XHCI_USBD_STATUS_INTERNAL_HC_ERROR && bytes == 0,
+          "controller failure and no bytes");
+    CHECK(Packets[0].Actual == 0 && Packets[1].Actual == 0 &&
+          Packets[0].Status == RDCU_E_IO && Packets[1].Status == RDCU_E_IO,
+          "no bytes in either failed interval");
 
     Case = "the end: cancelled on the ring";
     x = Reset(2, 2 * 192, 1, 0);

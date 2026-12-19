@@ -164,6 +164,12 @@ static ULONG rearms;
 static ULONG resetsAsked;
 static ULONG erdpEhb;           /* the ehb of the last ERDP value formed */
 static ULONG stray;
+static ULONG lossType;
+static ULONG lossCode;
+static ULONG isoDispatched;
+static ULONG isoVerdicts;
+static ULONG isoLossVerdicts;
+static ULONG placedResets;
 
 ULONG XhciEventRingPending(const XHCI_EVENT_RING *ring)
 {
@@ -187,6 +193,14 @@ ULONG XhciEventRingDequeue(PXHCI_EVENT_RING ring, XHCI_TRB *out)
     dequeues++;
     memset(out, 0, sizeof(*out));
     out->Control = 48UL << 10;
+    if (lossType != 0) {
+        if (dequeues == 1 || ringLeft == 0) {
+            out->Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_TRANSFER_EVENT);
+        } else if (ringLeft == 1) {
+            out->Control = XHCI_TRB_TYPE(lossType);
+            out->Status = lossCode << 24;
+        }
+    }
     return XHCI_RING_OK;
 }
 
@@ -207,6 +221,14 @@ VOID XhciSlotDrainSettled(PXHCI_EXTENSION ext)
 {
     (void)ext;
     settles++;
+}
+
+VOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext)
+{
+    CHECK_EQ(erdpEhb, 1, "verdict follows the final ERDP write");
+    CHECK_EQ(lockHeld, 1, "verdict still holds the controller lock");
+    isoVerdicts++;
+    isoLossVerdicts += ext->IsoLossLatched;
 }
 
 ULONG XhciRearmInterrupter(PXHCI_EXTENSION ext)
@@ -234,6 +256,10 @@ VOID XhciRequestControllerResetPlaced(PXHCI_EXTENSION ext, ULONG reason,
     (void)reason;
     (void)extra;
     (void)place;
+    placedResets++;
+    if (ext->IsoFenceEnabled) {
+        ext->ControllerFailed = 1;
+    }
     resetsAsked++;
 }
 
@@ -293,6 +319,11 @@ ULONG XhciSlotTransferEvent(PXHCI_EXTENSION ext, const XHCI_TRB *event)
 {
     (void)ext;
     (void)event;
+    if (ext->IsoFenceEnabled) {
+        CHECK_EQ(ext->IsoDrainPending, 1, "result is provisional during dispatch");
+        isoDispatched++;
+        return 0;
+    }
     stray++;
     return 0;
 }
@@ -438,6 +469,12 @@ static void fresh(ULONG removed)
     resetsAsked = 0;
     erdpEhb = 0xFFUL;
     stray = 0;
+    lossType = 0;
+    lossCode = 0;
+    isoDispatched = 0;
+    isoVerdicts = 0;
+    isoLossVerdicts = 0;
+    placedResets = 0;
 }
 
 /* The doorbells the core rings, by slot and value: the command ring's;
@@ -591,12 +628,37 @@ static void test_qemu_injections(void)
 }
 #endif
 
+static void test_iso_loss_drain(void)
+{
+    ULONG i;
+
+    for (i = 0; i < 3; i++) {
+        fresh(0);
+        gExt.IsoFenceEnabled = 1;
+        lossType = i == 2 ? XHCI_TRB_TYPE_TRANSFER_EVENT
+                          : XHCI_TRB_TYPE_HOST_CONTROLLER;
+        lossCode = i == 0 ? XHCI_CC_EVENT_RING_FULL : XHCI_CC_EVENT_LOST;
+        ringLeft = XHCI_DPC_MAX_EVENTS + 2;
+        (void)XhciEventDpc(&gExt, TRUE);
+        CHECK_EQ(isoDispatched, 1, "first result reaches the device layer");
+        CHECK_EQ(isoVerdicts, 0, "bounded drain holds the first result");
+        CHECK_EQ(gExt.IsoDrainPending, 1, "hold survives the continuation");
+        (void)XhciEventDpc(&gExt, TRUE);
+        CHECK_EQ(isoDispatched, 1, "loss and surviving tail bypass TD dispatch");
+        CHECK_EQ(isoVerdicts, 1, "one verdict across both passes");
+        CHECK_EQ(isoLossVerdicts, 1, "loss invalidates the provisional result");
+        (void)XhciEventDpc(&gExt, TRUE);
+        CHECK_EQ(placedResets, 1, "only one recovery requested");
+    }
+}
+
 int main(void)
 {
     test_doorbell_rung();
     test_doorbell_withheld();
     test_other_writes_kept();
     test_dpc_in_interval();
+    test_iso_loss_drain();
 #if defined(XHCI_FLAVOUR_QEMU)
     test_qemu_injections();
 #endif

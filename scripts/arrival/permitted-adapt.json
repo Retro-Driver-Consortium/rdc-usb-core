@@ -6678,6 +6678,302 @@
       "count": 1,
       "reason": "Shared sleep service fixture.",
       "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": " */\n#define XHCI_XFER_FLAG_ERROR_HELD   0x00000040UL\n\n/* ------------------------------------------------------------------ */",
+      "arrived": " */\n#define XHCI_XFER_FLAG_ERROR_HELD   0x00000040UL\n#define XHCI_XFER_FLAG_ISO_LOST     0x00000080UL\n\n/* ------------------------------------------------------------------ */",
+      "count": 1,
+      "reason": "Reserve the provisional ISO drain ownership and lost-result state for activation with wide publication.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "     */\n    ULONG HostControllerEventResets;\n\n    /*",
+      "arrived": "     */\n    ULONG HostControllerEventResets;\n    /* The event drain owns these under the controller lock. Activation\n     * belongs with wide publication and its event credits (record 0063). */\n    ULONG IsoFenceEnabled;\n    ULONG IsoDrainPending;\n    ULONG IsoLossLatched;\n    PXHCI_TRANSFER IsoDrainHead;\n    PXHCI_TRANSFER IsoDrainTail;\n    PXHCI_TRANSFER IsoLostHead;\n\n    /*",
+      "count": 1,
+      "reason": "Reserve the provisional ISO drain ownership and lost-result state for activation with wide publication.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_devev.c",
+      "source": "{\n    PXHCI_TRANSFER t;\n\n    if (result->Fatal) {",
+      "arrived": "{\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n\n    if (result->Fatal) {",
+      "count": 1,
+      "reason": "Keep isochronous retirements from deferred copy and delivery until the event drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_devev.c",
+      "source": "    }\n    if (result->Action == XHCI_XFER_ACTION_COMPLETE) {\n        for (t = result->Completed; t != NULL; t = t->Next) {\n            if (t == &pipe->Device->HubXfer) {\n                /* A hub's status-change report: the thread's, not a URB's",
+      "arrived": "    }\n    if (result->Action == XHCI_XFER_ACTION_COMPLETE) {\n        for (t = result->Completed; t != NULL; t = next) {\n            next = t->Next;\n            if (hc->Hc.IsoDrainPending &&\n                (t->Flags & XHCI_XFER_FLAG_ISOCH) != 0) {\n                /* Keep the result away from both deferred copy and\n                 * callbacks until the drain can vouch for the events. */\n                t->Next = NULL;\n                if (hc->Hc.IsoDrainTail != NULL) {\n                    hc->Hc.IsoDrainTail->Next = t;\n                } else {\n                    hc->Hc.IsoDrainHead = t;\n                }\n                hc->Hc.IsoDrainTail = t;\n                continue;\n            }\n            if (t == &pipe->Device->HubXfer) {\n                /* A hub's status-change report: the thread's, not a URB's",
+      "count": 1,
+      "reason": "Keep isochronous retirements from deferred copy and delivery until the event drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_devev.c",
+      "source": "}\n\n/* IRQL: <= DISPATCH_LEVEL, controller lock released. */\nVOID XhciSlotDeferredWork(PXHCI_EXTENSION ext, ULONG armMode)",
+      "arrived": "}\n\n/* Deferred context, controller lock held. Retirement before this point\n * proved which transfer owned the event, but only the complete drain\n * proves its result can be handed to the client. */\nVOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext)\n{\n    PXHCI_CORE hc;\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n    PHCD_PIPE pipe;\n    ULONG slot;\n    ULONG dci;\n\n    hc = XhciCoreFromExt(ext);\n    for (t = ext->IsoDrainHead; t != NULL; t = next) {\n        next = t->Next;\n        if (ext->IsoLossLatched) {\n            t->Flags |= XHCI_XFER_FLAG_ISO_LOST;\n            XhciXferIsoFinalise(t);\n            t->Next = ext->IsoLostHead;\n            ext->IsoLostHead = t;\n        } else {\n            t->Next = NULL;\n            hc->Counters.TransfersCompleted++;\n            HcdIoRetired(hc, t);\n        }\n    }\n    ext->IsoDrainHead = NULL;\n    ext->IsoDrainTail = NULL;\n    if (!ext->IsoLossLatched) {\n        HcdIoRefillFlush(hc);\n        return;\n    }\n\n    /* The stop/reset path still owns the outstanding records and their\n     * DMA. Mark their results here even if it must retain those records. */\n    for (slot = 1; slot <= XHCI_MAX_SLOTS; slot++) {\n        if (hc->SlotDevice[slot] == NULL) {\n            continue;\n        }\n        for (dci = 2; dci < 32; dci++) {\n            pipe = hcdEventPipe(hc, slot, dci);\n            if (pipe == NULL || pipe->TransferType != XHCI_PIPE_XFER_ISOCH ||\n                pipe->Queue == NULL) {\n                continue;\n            }\n            for (t = pipe->Queue->Head; t != NULL; t = t->Next) {\n                t->Flags |= XHCI_XFER_FLAG_ISO_LOST;\n                XhciXferIsoFinalise(t);\n            }\n        }\n    }\n}\n\n/* IRQL: <= DISPATCH_LEVEL, controller lock released. */\nVOID XhciSlotDeferredWork(PXHCI_EXTENSION ext, ULONG armMode)",
+      "count": 1,
+      "reason": "Keep isochronous retirements from deferred copy and delivery until the event drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "source": "\n    case XHCI_TRB_TYPE_TRANSFER_EVENT:\n        /*\n         * XhciSlotTransferEvent resolves the event's Slot ID and Endpoint ID to",
+      "arrived": "\n    case XHCI_TRB_TYPE_TRANSFER_EVENT:\n        if (ext->IsoFenceEnabled) {\n            if (ext->IsoLossLatched) {\n                return 0;\n            }\n            if (XHCI_TRB_GET_COMPLETION(trb->Status) == XHCI_CC_EVENT_LOST) {\n                /* The endpoint halted and its pointer cannot establish\n                 * which results in this drain can still be trusted. */\n                ext->IsoLossLatched = 1;\n                XhciTolWhyStage(&ext->Why, XHCI_WHY_XFER_FATAL,\n                                 XHCI_CC_EVENT_LOST, NULL);\n                return 1;\n            }\n        }\n        /*\n         * XhciSlotTransferEvent resolves the event's Slot ID and Endpoint ID to",
+      "count": 1,
+      "reason": "Latch event-ring loss before transfer attribution and release isochronous results only after ERDP and the drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "source": "         */\n        ext->LastHostControllerCode = XHCI_TRB_GET_COMPLETION(trb->Status);\n        ext->HostControllerEventResets++;\n        /* Recorded in a release build, the code with it, so a controller",
+      "arrived": "         */\n        ext->LastHostControllerCode = XHCI_TRB_GET_COMPLETION(trb->Status);\n        if (ext->IsoFenceEnabled &&\n            (ext->LastHostControllerCode == XHCI_CC_EVENT_RING_FULL ||\n             ext->LastHostControllerCode == XHCI_CC_EVENT_LOST)) {\n            ext->IsoLossLatched = 1;\n        }\n        ext->HostControllerEventResets++;\n        /* Recorded in a release build, the code with it, so a controller",
+      "count": 1,
+      "reason": "Latch event-ring loss before transfer attribution and release isochronous results only after ERDP and the drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "source": "\n    ext->DpcCount++;\n\n    drained = 0;",
+      "arrived": "\n    ext->DpcCount++;\n    if (ext->IsoFenceEnabled) {\n        ext->IsoDrainPending = 1;\n    }\n\n    drained = 0;",
+      "count": 1,
+      "reason": "Latch event-ring loss before transfer attribution and release isochronous results only after ERDP and the drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "source": "        ext->DrainBoundEmptyHits++;\n    }\n    if (ringEmpty) {\n        XhciSlotDrainSettled(ext);\n    }",
+      "arrived": "        ext->DrainBoundEmptyHits++;\n    }\n    if (ringEmpty && !ext->IsoLossLatched) {\n        XhciSlotDrainSettled(ext);\n    }",
+      "count": 1,
+      "reason": "Latch event-ring loss before transfer attribution and release isochronous results only after ERDP and the drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "source": "     */\n    xhciPublishErdp(ext, 1);\n    if (drainedOut != NULL) {\n        *drainedOut = drained;",
+      "arrived": "     */\n    xhciPublishErdp(ext, 1);\n    if (ext->IsoDrainPending && (ringEmpty || ext->IsoLossLatched)) {\n        XhciSlotIsoDrainVerdict(ext);\n        ext->IsoDrainPending = 0;\n    }\n    if (drainedOut != NULL) {\n        *drainedOut = drained;",
+      "count": 1,
+      "reason": "Latch event-ring loss before transfer attribution and release isochronous results only after ERDP and the drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_evt.c",
+      "source": "     * reset of a controller that is gone. */\n    if (enableInterrupts && (ext->Flags & XHCI_EXT_FLAG_INTERRUPTS) != 0 &&\n        !ext->IntrBarred && !ext->RemovedLatch) {\n        if (!XhciRearmInterrupter(ext)) {\n            ext->RearmEscalations++;",
+      "arrived": "     * reset of a controller that is gone. */\n    if (enableInterrupts && (ext->Flags & XHCI_EXT_FLAG_INTERRUPTS) != 0 &&\n        !ext->IntrBarred && !ext->RemovedLatch && !ext->IsoLossLatched) {\n        if (!XhciRearmInterrupter(ext)) {\n            ext->RearmEscalations++;",
+      "count": 1,
+      "reason": "Latch event-ring loss before transfer attribution and release isochronous results only after ERDP and the drain verdict.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_hw.h",
+      "source": " */\nVOID XhciSlotDrainSettled(PXHCI_EXTENSION ext);\n\n/*",
+      "arrived": " */\nVOID XhciSlotDrainSettled(PXHCI_EXTENSION ext);\n/* Deferred context, controller lock held, after publishing ERDP. */\nVOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext);\n\n/*",
+      "count": 1,
+      "reason": "Declare the isochronous drain verdict call made under the controller lock.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    }\n\n    segmentPA = ext->EventRing.BasePA;\n",
+      "arrived": "    }\n\n    /* A clean event ring starts a new drain. Records retained with an\n     * unfenced old ring still belong to that ring's recovery. */\n    ext->IsoDrainPending = 0;\n    ext->IsoLossLatched = 0;\n    segmentPA = ext->EventRing.BasePA;\n",
+      "count": 1,
+      "reason": "Clear the drain state for the new event ring while retaining records owned by the old ring.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "    (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);\n    if (x->Isoch) {\n        t = x->Client;\n        blk = XhciXferIsoBlockAt(x->Pipe->Iso, (ULONG)(x - x->Pipe->Xfers),",
+      "arrived": "    (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);\n    if (x->Isoch) {\n        if ((x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0) {\n            allowed = 0;\n        }\n        t = x->Client;\n        blk = XhciXferIsoBlockAt(x->Pipe->Iso, (ULONG)(x - x->Pipe->Xfers),",
+      "count": 1,
+      "reason": "Suppress any staged copy from an isochronous result invalidated by event loss.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    }\n\n    trb = &state->Out[state->Count];\n    XhciTrbClear(trb);",
+      "arrived": "    }\n\n    /* The sizing pass uses the same splits without touching caller storage. */\n    if (state->Out == NULL) {\n        state->Count++;\n        state->TdTrbs++;\n        return XHCI_XFER_OK;\n    }\n\n    trb = &state->Out[state->Count];\n    XhciTrbClear(trb);",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    ULONG residue;\n\n    burst = maxBurstSize + 1;\n    tdpc = (packetLength + maxPacketSize - 1) / maxPacketSize;\n    if (tdpc == 0) {\n        tdpc = 1;\n    }\n\n    *tbc = ((tdpc + burst - 1) / burst) - 1;\n    residue = tdpc % burst;\n    *tlbpc = (residue == 0) ? maxBurstSize : (residue - 1);",
+      "arrived": "    ULONG residue;\n\n    if (maxBurstSize > XHCI_TRB_TLBPC_MAX) {\n        return 0;\n    }\n    burst = maxBurstSize + 1;\n    tdpc = packetLength / maxPacketSize;\n    if (packetLength % maxPacketSize != 0) {\n        tdpc++;\n    }\n    if (tdpc == 0) {\n        tdpc = 1;\n    }\n\n    *tbc = (tdpc - 1) / burst;\n    residue = tdpc % burst;\n    *tlbpc = (residue == 0) ? maxBurstSize : (residue - 1);",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "}\n\n/* One packet as one Isoch TD. `tdLength` receives the TRB count. */\nstatic ULONG xhciXferBuildIsoPacket(XHCI_ISO_BUILD_STATE *state,",
+      "arrived": "}\n\n/* Builder context. The normalized representation has already folded\n * adjacent bytes within each window (xHCI 6.4.1). Check it on the sizing\n * pass, before the request can write any TRBs. */\nstatic ULONG xhciXferIsoRuns(XHCI_ISO_BUILD_STATE *state,\n                            const USBPORT_ISO_PACKET *packet,\n                            const XHCI_ISO_REQUEST *request)\n{\n    const XHCI_ISO_RUN *overflow;\n    XHCI_ISO_RUN run;\n    ULONG count;\n    ULONG index;\n    ULONG remaining;\n    ULONG previousLast;\n    ULONG status;\n    ULONG i;\n\n    count = packet->FragmentCount;\n    if (count == 0 || count > request->MaxRuns ||\n        (packet->Length == 0 && count != 1)) {\n        return XHCI_XFER_ISO_MALFORMED;\n    }\n    overflow = NULL;\n    if (count > 2) {\n        index = packet->Reserved0;\n        if (request->OverflowRuns == NULL ||\n            index >= request->OverflowRunCount ||\n            count - 2 > request->OverflowRunCount - index) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n        overflow = request->OverflowRuns + index;\n    }\n\n    remaining = packet->Length;\n    previousLast = 0;\n    for (i = 0; i < count; i++) {\n        if (i == 0) {\n            run.AddressLo = packet->Fragment0AddressLo;\n            run.AddressHi = packet->Fragment0AddressHi;\n            run.Length = packet->Fragment0Length;\n        } else if (i == 1) {\n            run.AddressLo = packet->Fragment1AddressLo;\n            run.AddressHi = packet->Fragment1AddressHi;\n            run.Length = packet->Fragment1Length;\n        } else {\n            run = *overflow++;\n        }\n        if (run.AddressHi != 0 || run.Length > remaining ||\n            run.Length > 0x10000UL - (run.AddressLo & 0xFFFFUL) ||\n            (run.Length == 0 && packet->Length != 0)) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n        if (i != 0 && (run.AddressLo & 0xFFFFUL) != 0 &&\n            run.AddressLo - 1 == previousLast) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n        remaining -= run.Length;\n        if (run.Length != 0) {\n            previousLast = run.AddressLo + (run.Length - 1);\n        }\n        status = xhciXferEmitIsoData(state,\n                                     run.Length ? run.AddressLo : 0,\n                                     run.Length);\n        if (status != XHCI_XFER_OK) {\n            return status;\n        }\n    }\n    return remaining == 0 ? XHCI_XFER_OK : XHCI_XFER_ISO_MALFORMED;\n}\n\n/* One packet as one Isoch TD. `tdLength` receives the TRB count. */\nstatic ULONG xhciXferBuildIsoPacket(XHCI_ISO_BUILD_STATE *state,",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    ULONG status;\n\n    /*\n     * usbport writes 1 or 2 here and has no path that writes anything else.\n     * Checked rather than trusted, and the refusal is what turns a block this\n     * driver has misunderstood into a failed transfer instead of a walk off the\n     * end of usbport's allocation.\n     */\n    if (packet->FragmentCount == 0 || packet->FragmentCount > 2) {\n        return XHCI_XFER_ISO_MALFORMED;\n    }\n    /* usbport stores whatever the HAL returned and does not mask the high\n     * DWORD - the same rule the scatter/gather walk carries. */\n    if (packet->Fragment0AddressHi != 0 ||\n        (packet->FragmentCount == 2 && packet->Fragment1AddressHi != 0)) {\n        return XHCI_XFER_ISO_MALFORMED;\n    }\n    /*\n     * The fragments must describe exactly this packet. A shortfall would move\n     * fewer bytes than the client asked for while reporting the packet's own\n     * length back; an excess would read memory past what usbport mapped.\n     */\n    if (packet->FragmentCount == 1) {\n        if (packet->Fragment0Length != packet->Length) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n    } else {\n        if (packet->Fragment0Length == 0 || packet->Fragment1Length == 0) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n        if (packet->Fragment0Length > packet->Length ||\n            packet->Fragment1Length !=\n                packet->Length - packet->Fragment0Length) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n    }",
+      "arrived": "    ULONG status;\n\n    if (request->MaxRuns == 0) {\n        /*\n         * usbport writes 1 or 2 here and has no path that writes anything else.\n         * Checked rather than trusted, and the refusal is what turns a block this\n         * driver has misunderstood into a failed transfer instead of a walk off the\n         * end of usbport's allocation.\n         */\n        if (packet->FragmentCount == 0 || packet->FragmentCount > 2) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n        /* usbport stores whatever the HAL returned and does not mask the high\n         * DWORD - the same rule the scatter/gather walk carries. */\n        if (packet->Fragment0AddressHi != 0 ||\n            (packet->FragmentCount == 2 && packet->Fragment1AddressHi != 0)) {\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n        /*\n         * The fragments must describe exactly this packet. A shortfall would move\n         * fewer bytes than the client asked for while reporting the packet's own\n         * length back; an excess would read memory past what usbport mapped.\n         */\n        if (packet->FragmentCount == 1) {\n            if (packet->Fragment0Length != packet->Length) {\n                return XHCI_XFER_ISO_MALFORMED;\n            }\n        } else {\n            if (packet->Fragment0Length == 0 || packet->Fragment1Length == 0) {\n                return XHCI_XFER_ISO_MALFORMED;\n            }\n            if (packet->Fragment0Length > packet->Length ||\n                packet->Fragment1Length !=\n                    packet->Length - packet->Fragment0Length) {\n                return XHCI_XFER_ISO_MALFORMED;\n            }\n        }\n    }",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "     * packet, it is the ring running dry and a Ring Underrun.\n     */\n    if (packet->Length == 0) {\n        status = xhciXferEmitIsoData(state, packet->Fragment0AddressLo, 0);\n    } else {",
+      "arrived": "     * packet, it is the ring running dry and a Ring Underrun.\n     */\n    if (request->MaxRuns != 0) {\n        status = xhciXferIsoRuns(state, packet, request);\n    } else if (packet->Length == 0) {\n        status = xhciXferEmitIsoData(state, packet->Fragment0AddressLo, 0);\n    } else {",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    }\n\n    last = &state->Out[state->Count - 1];\n    /* \"The Chain bit is always '0' in the last TRB of an Isoch TD\" (Table 6-34)",
+      "arrived": "    }\n\n    if (state->Out == NULL) {\n        *tdLength = state->TdTrbs;\n        return XHCI_XFER_OK;\n    }\n    last = &state->Out[state->Count - 1];\n    /* \"The Chain bit is always '0' in the last TRB of an Isoch TD\" (Table 6-34)",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    useFrameId = XhciXferIsoUsesFrameIds(request);\n\n    state.Out = out;\n    state.Capacity = capacity;\n    state.Count = 0;",
+      "arrived": "    useFrameId = XhciXferIsoUsesFrameIds(request);\n\n    state.Out = NULL;\n    state.Capacity = capacity;\n    state.Count = 0;",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    state.TdSizeForm = request->TdSizeForm;\n\n    for (i = 0; i < packets; i++) {\n        status = xhciXferBuildIsoPacket(",
+      "arrived": "    state.TdSizeForm = request->TdSizeForm;\n\n    /* Prove every packet and the total split count before emitting. */\n    for (i = 0; i < packets; i++) {\n        ULONG count;\n\n        status = xhciXferBuildIsoPacket(&state, &iso->Packet[i], request,\n                                       0, 0, &count);\n        if (status != XHCI_XFER_OK) {\n            return status == XHCI_XFER_TOO_MANY_TRBS\n                       ? XHCI_XFER_ISO_TOO_LARGE : status;\n        }\n    }\n\n    state.Out = out;\n    state.Count = 0;\n    for (i = 0; i < packets; i++) {\n        status = xhciXferBuildIsoPacket(",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        return;\n    }\n    for (i = transfer->IsoPacketsAnswered; i < transfer->IsoPacketCount; i++) {\n        iso->Packet[i].LengthTransferred = 0;\n        iso->Packet[i].Status = transfer->UsbdStatus;",
+      "arrived": "        return;\n    }\n    i = transfer->IsoPacketsAnswered;\n    if ((transfer->Flags & XHCI_XFER_FLAG_ISO_LOST) != 0) {\n        /* A dropped event invalidates even previously answered bytes. */\n        transfer->BytesTransferred = 0;\n        transfer->UsbdStatus = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;\n        transfer->Flags |= XHCI_XFER_FLAG_FAILED;\n        i = 0;\n    }\n    for (; i < transfer->IsoPacketCount; i++) {\n        iso->Packet[i].LengthTransferred = 0;\n        iso->Packet[i].Status = transfer->UsbdStatus;",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "\n    /*\n     * **The bytes are this packet's, and the measurement stops at the TRB the\n     * event named.**\n     *\n     * `sum - residual` across the transfer's whole data range - which is what\n     * the bulk path computes - would fold every earlier packet's length into\n     * this one's answer, so the sum is taken over this TD alone: from the\n     * packet's head TRB through the one the event reported.\n     *\n     * **Not `packet->Length - residual`.** That form is a single-TRB-TD rule,\n     * as it is for the other two builders, and this is a shape that is not\n     * always single-TRB: a packet usbport splits across two fragments is two\n     * TRBs, and Table 6-39 p.441 says for that case the residual \"only reflects\n     * the number of bytes transferred for the buffer associated with the\n     * Transfer TRB pointed to by the Transfer Event, **not the total bytes\n     * transferred for the TD**\". A short read of 100 bytes on the first of a\n     * 700+324 split would therefore be reported as 1024-100 = 924 rather than\n     * 700-100 = 600 - over-reporting by an entire fragment, into the length\n     * usbport hands the audio client.\n     *\n     * An impossible residual is refused exactly as it is elsewhere rather than\n     * reported as a plausible number, and a ring that cannot sum the range is\n     * the same refusal: neither may fall through to a number.\n     *\n     * **The bound, stated rather than closed.** If the first of the two events\n     * p.175 promises is *dropped* - an Event Ring Full condition does that -\n     * and only the tail arrives, this sum runs to the tail and the residual it\n     * carries is the original one, so a short packet that ended on an early TRB\n     * is reported as though it ended on the last: the over-reporting direction.\n     * Nothing available here can tell that case from the ordinary one, because\n     * the two events are identical in every field the xHC provides and a short\n     * read on a TD's final TRB is the common, correct shape. Closing it would\n     * need Event Data TRBs, which this driver places none of - the same\n     * boundary as for the mid-TD tail. It is bounded by one TD's length and\n     * requires a dropped event, and it is written down here rather than\n     * mitigated by a rule that would be wrong more often than right.\n     */\n    bytes = 0;\n    packetLength = 0;\n    if (code.ResidualIsBytes) {\n        if (XhciRingSumTrbLengths(ring, packetHead, reportedIndex,\n                                  &packetLength) != XHCI_RING_OK ||\n            residual > packetLength) {\n            queue->ResidualRejects++;\n            code.Class = XHCI_XFER_CC_ERROR;\n            code.UsbdStatus = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;\n        } else {\n            bytes = packetLength - residual;\n        }\n    }\n\n    /*\n     * **Packets are answered in ring order and never twice.**\n     *",
+      "arrived": "\n    /*\n     * **Packets are answered in ring order and never twice.**\n     *",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        }\n    } else {\n        for (i = owner->IsoPacketsAnswered; i < packetIndex; i++) {\n            iso->Packet[i].LengthTransferred = 0;",
+      "arrived": "        }\n    } else {\n        /* The residual belongs to the named TRB (Table 6-38). A\n         * repeated IOC event can carry an earlier TRB's residual, so only\n         * the first measurement is subject to this bound. */\n        bytes = 0;\n        if (code.ResidualIsBytes) {\n            if (XhciRingSumTrbLengths(ring, packetHead, reportedIndex,\n                                      &packetLength) != XHCI_RING_OK ||\n                residual > XHCI_TRB_GET_LENGTH(ring->Base[reportedIndex].Status)) {\n                queue->ResidualRejects++;\n                code.Class = XHCI_XFER_CC_ERROR;\n                code.UsbdStatus = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;\n            } else {\n                bytes = packetLength - residual;\n            }\n        }\n        for (i = owner->IsoPacketsAnswered; i < packetIndex; i++) {\n            iso->Packet[i].LengthTransferred = 0;",
+      "count": 1,
+      "reason": "Validate and count packet runs before emission and distinguish a first residual measurement from an answered IOC tail.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "                            ULONG *frameId);\n\n/*\n * What SubmitIsoTransfer knows, gathered the way the other two request",
+      "arrived": "                            ULONG *frameId);\n\ntypedef struct _XHCI_ISO_RUN {\n    ULONG AddressLo;\n    ULONG AddressHi;\n    ULONG Length;\n} XHCI_ISO_RUN;\n\n/*\n * What SubmitIsoTransfer knows, gathered the way the other two request",
+      "count": 1,
+      "reason": "Carry the populated overflow run table and its per-packet bound without changing the usbport packet layout.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": " */\ntypedef struct _XHCI_ISO_REQUEST {\n    /* usbport's parameter block. Never NULL at the real call site - the\n     * allocator sets the pointer and the dispatch flag from one condition in",
+      "arrived": " */\ntypedef struct _XHCI_ISO_REQUEST {\n    /* A core-owned packet uses Reserved0 to index runs after the two\n     * inline runs. MaxRuns is the normalized per-packet bound chosen at\n     * open. Zero selects the original usbport fragment format. */\n    const XHCI_ISO_RUN *OverflowRuns;\n    ULONG OverflowRunCount;\n    ULONG MaxRuns;\n\n    /* usbport's parameter block. Never NULL at the real call site - the\n     * allocator sets the pointer and the dispatch flag from one condition in",
+      "count": 1,
+      "reason": "Carry the populated overflow run table and its per-packet bound without changing the usbport packet layout.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "\n    ext = &hc->Hc;\n    t = x->Client;\n    blk = hcdIsoBlock(x);",
+      "arrived": "\n    ext = &hc->Hc;\n    if (ext->IsoDrainPending || ext->IsoLossLatched) {\n        /* Slots retired by provisional events cannot back a publication\n         * before ERDP and the verdict. On loss wait for recovery. */\n        return XHCI_XFER_BUSY;\n    }\n    t = x->Client;\n    blk = hcdIsoBlock(x);",
+      "count": 1,
+      "reason": "Withhold ISO publication during the verdict and retire invalidated records through the stop or reset lifetime.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    }\n    *bytesOut = bytes;\n    if (!engine || XhciPipeUsbdIsCancel((ULONG)status) ||\n        status == HCD_USBD_DEVICE_GONE) {",
+      "arrived": "    }\n    *bytesOut = bytes;\n    if (engine && (x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0) {\n        return XHCI_USBD_STATUS_INTERNAL_HC_ERROR;\n    }\n    if (!engine || XhciPipeUsbdIsCancel((ULONG)status) ||\n        status == HCD_USBD_DEVICE_GONE) {",
+      "count": 1,
+      "reason": "Withhold ISO publication during the verdict and retire invalidated records through the stop or reset lifetime.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n    PLIST_ENTRY entry;\n    LIST_ENTRY waiting;",
+      "arrived": "    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n    PXHCI_TRANSFER *lost;\n    PLIST_ENTRY entry;\n    LIST_ENTRY waiting;",
+      "count": 1,
+      "reason": "Withhold ISO publication during the verdict and retire invalidated records through the stop or reset lifetime.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        InsertTailList(&hc->DoneList, &x->Link);\n    }\n    t = XhciXferQueueDrain(pipe->Queue, usbd, &count);\n    while (t != NULL) {",
+      "arrived": "        InsertTailList(&hc->DoneList, &x->Link);\n    }\n    /* Keep unanswered DMA and retired-but-untrusted records on the same\n     * stop/reset or retained-device lifetime. */\n    lost = &hc->Hc.IsoLostHead;\n    while ((t = *lost) != NULL) {\n        if (HcdIoXferOf(t)->Pipe != pipe) {\n            lost = &t->Next;\n            continue;\n        }\n        *lost = t->Next;\n        t->Next = NULL;\n        HcdIoRemoved(hc, t);\n    }\n    t = XhciXferQueueDrain(pipe->Queue, usbd, &count);\n    while (t != NULL) {",
+      "count": 1,
+      "reason": "Withhold ISO publication during the verdict and retire invalidated records through the stop or reset lifetime.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "            XhciBotXferRetired(hc, pipe->Device);\n        } else if (t != &pipe->Device->Ep0Xfer) {\n            t->UsbdStatus = usbd;\n            hc->Counters.TransfersCancelled++;\n            HcdIoRemoved(hc, t);",
+      "arrived": "            XhciBotXferRetired(hc, pipe->Device);\n        } else if (t != &pipe->Device->Ep0Xfer) {\n            t->UsbdStatus = (t->Flags & XHCI_XFER_FLAG_ISO_LOST)\n                         ? XHCI_USBD_STATUS_INTERNAL_HC_ERROR : usbd;\n            hc->Counters.TransfersCancelled++;\n            HcdIoRemoved(hc, t);",
+      "count": 1,
+      "reason": "Withhold ISO publication during the verdict and retire invalidated records through the stop or reset lifetime.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "tests/host/test_xhci_stagecopy.c",
+      "source": "    CHECK(blk->Packet[1].LengthTransferred == 0, \"a failed packet reports none\");\n    CHECK(Maps == 1, \"one mapping, for the good packet\");\n}\n",
+      "arrived": "    CHECK(blk->Packet[1].LengthTransferred == 0, \"a failed packet reports none\");\n    CHECK(Maps == 1, \"one mapping, for the good packet\");\n\n    Case = \"an isochronous IN invalidated before copy-out\";\n    x->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;\n    x->StageEvent = 1;\n    Seg0[0] = 0x99;\n    CHECK(hcdStageCopyOut(&Core, x) == 1, \"no copy owed\");\n    CHECK(Maps == 1 && Client[100] == 0x77 &&\n          blk->Packet[0].LengthTransferred == 0,\n          \"even a pending copy with old bytes must discard them\");\n}\n",
+      "count": 1,
+      "reason": "Verify that staging discards an isochronous result invalidated before copy-out.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "tests/xhci98/test_iso.c",
+      "source": "}\n\nint main(void)\n{\n    test_spurious_success();\n    test_iso_code_info();\n    test_frame_window();",
+      "arrived": "}\n\nstatic void test_normalized_runs(void)\n{\n    ISO_BUFFER iso;\n    XHCI_ISO_REQUEST req;\n    XHCI_ISO_RUN run[4] = {\n        {0, 1, 1}, {0x23000, 0, 512}, {0x25000, 0, 512}, {0x26000, 0, 512}\n    };\n    XHCI_TRB out[8];\n    XHCI_ISO_LAYOUT layout;\n    PUSBPORT_ISO_PACKET packet;\n    ULONG flags;\n    ULONG i;\n\n    iso_init(&iso);\n    iso_add_split(&iso, 0x10000, 4096, 4096, 700);\n    iso_add(&iso, 0x38000, 0, 701);\n    iso_request(&req, &iso, 1, 1024, 15);\n    req.MaxEsitPayload = 65536;\n    req.MaxRuns = 17;\n    req.BeiInterval = 8;\n    req.OverflowRuns = run;\n    req.OverflowRunCount = 2;\n    packet = &iso.Block.Packet[0];\n    packet->Fragment1AddressLo = 0x21000;\n    packet->FragmentCount = 3;\n    packet->Reserved0 = 1;\n    packet->Length = 8704;\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,\n             \"three runs with a nonzero overflow index\");\n    if (layout.TrbCount == 4) {\n        CHECK_EQ(out[2].Param0, run[1].AddressLo, \"selected overflow run\");\n        flags = XHCI_TRB_ISP | XHCI_TRB_CH | XHCI_TRB_IOC | XHCI_TRB_BEI;\n        CHECK_EQ(out[0].Control & flags, XHCI_TRB_ISP | XHCI_TRB_CH, \"head flags\");\n        CHECK_EQ(out[1].Control & flags, XHCI_TRB_ISP | XHCI_TRB_CH, \"middle flags\");\n        CHECK_EQ(out[2].Control & flags, XHCI_TRB_ISP | XHCI_TRB_IOC | XHCI_TRB_BEI,\n                 \"first packet tail flags\");\n        CHECK_EQ(out[3].Control & flags, XHCI_TRB_ISP | XHCI_TRB_IOC, \"empty tail flags\");\n        CHECK_EQ(out[0].Control & XHCI_TRB_SIA, XHCI_TRB_SIA, \"ASAP head\");\n        CHECK_EQ(out[3].Status & XHCI_TRB_LENGTH_MASK, 0, \"empty packet has a TRB\");\n        CHECK_EQ(out[3].Param0, 0, \"empty packet carries no DMA address\");\n    }\n    CHECK_EQ(layout.TrbCount, 4, \"three runs plus an empty packet\");\n    out[0].Param0 = 0xABCDEFUL;\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 3, &layout), XHCI_XFER_ISO_TOO_LARGE,\n             \"capacity counts all runs and the empty interval\");\n    CHECK_EQ(out[0].Param0, 0xABCDEFUL, \"capacity refusal leaves output intact\");\n    iso.Block.Packet[1].Fragment0Length = 1;\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_ISO_MALFORMED,\n             \"later malformed packet prevents emission\");\n    CHECK_EQ(out[0].Param0, 0xABCDEFUL, \"later refusal leaves output intact\");\n    iso.Block.Packet[1].Fragment0Length = 0;\n\n    for (i = 0; i < 10; i++) {\n        packet->Reserved0 = (i == 0) ? 3 : 1;\n        packet->FragmentCount = (i == 1) ? 4 : 3;\n        packet->Length = (i == 1) ? 9216 : 8704;\n        req.OverflowRuns = (i == 2) ? NULL : run;\n        req.MaxRuns = (i == 3) ? 2 : 17;\n        run[1].AddressHi = (i == 4) ? 1 : 0;\n        run[1].Length = (i == 5) ? 511 : (i == 6) ? 0xFFFFE200UL : 512;\n        run[1].AddressLo = (i == 7) ? 0xFFFFFF00UL :\n                           (i == 8) ? 0x2FF00UL : (i == 9) ? 0x22000UL : 0x23000UL;\n        out[0].Param0 = 0xABCDEFUL;\n        CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout),\n                 XHCI_XFER_ISO_MALFORMED, \"bad overflow range, extent or normalization\");\n        CHECK_EQ(out[0].Param0, 0xABCDEFUL, \"refusal leaves output intact\");\n    }\n\n    iso_init(&iso);\n    iso_add(&iso, 0x10000, 65536, 700);\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,\n             \"aligned 64 KiB fits one Isoch TRB\");\n    CHECK_EQ(layout.TrbCount, 1, \"one aligned TRB\");\n    CHECK_EQ(out[0].Status & XHCI_TRB_LENGTH_MASK, 65536, \"17-bit length\");\n    CHECK_EQ(out[0].Status & XHCI_TRB_TD_SIZE(31), 0, \"single TRB TD Size\");\n    CHECK_EQ(out[0].Control & (XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15)),\n             XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15), \"legacy 3/15 burst fields\");\n\n    iso_init(&iso);\n    iso_add_split(&iso, 0x11000, 61440, 4096, 700);\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,\n             \"runs adjacent across a window stay separate\");\n    CHECK_EQ(layout.TrbCount, 2, \"two unaligned normalized TRBs\");\n    req.MaxRuns = 0;\n    iso_init(&iso);\n    iso_add(&iso, 0x11000, 65536, 700);\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,\n             \"legacy fragment is split by the emitter\");\n    CHECK_EQ(layout.TrbCount, 2, \"two unaligned legacy TRBs\");\n    CHECK_EQ(out[0].Status & XHCI_TRB_LENGTH_MASK, 61440, \"split at the window\");\n    CHECK_EQ(out[1].Status & XHCI_TRB_LENGTH_MASK, 4096, \"rest of split\");\n\n    iso_init(&iso);\n    iso_add_split(&iso, 0x10400, 2048, 1024, 700);\n    req.MaxEsitPayload = 3072;\n    req.MaxBurstSize = 2;\n    req.TdSizeForm = XHCI_TD_SIZE_FORM_KIB;\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,\n             \"pre-1.0 legacy TD at 3 KiB builds\");\n    CHECK_EQ(out[0].Status & XHCI_TRB_TD_SIZE(31), XHCI_TRB_TD_SIZE(3),\n             \"KiB head includes the current TRB\");\n    CHECK_EQ(out[1].Status & XHCI_TRB_TD_SIZE(31), XHCI_TRB_TD_SIZE(1),\n             \"KiB tail includes its own length\");\n    CHECK_EQ(out[0].Control & (XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15)), 0,\n             \"pre-1.0 burst fields remain clear\");\n}\n\n/* The completion entry runs under the same ownership as the event drain. */\nstatic void test_iso_tail_measurement(void)\n{\n    ISO_FIXTURE fix;\n    XHCI_XFER_EVENT_RESULT result;\n    ULONG i;\n\n    for (i = 0; i < 3; i++) {\n        iso_fixture_init(&fix, 32);\n        iso_init(&fix.iso[0]);\n        iso_add_split(&fix.iso[0], 0xC000D44UL, 700, 324, 700);\n        iso_request(&fix.req, &fix.iso[0], 1, 1024, 0);\n        CHECK_EQ(XhciXferSubmitIso(&fix.queue, &fix.ring, &fix.req, 1,\n                                 &fix.transfers[0], (PVOID)0x2000UL,\n                                 fix.scratch, XHCI_XFER_MAX_ISO_TRBS, &fix.layout),\n                 XHCI_XFER_OK, \"page-crossing TD submitted\");\n        if (i == 2) {\n            CHECK_EQ(iso_event(&fix, 0, WANT_CC_SHORT_PACKET, 700, &result),\n                     XHCI_XFER_OK, \"first event answers the TD\");\n        }\n        CHECK_EQ(iso_event(&fix, 1, WANT_CC_SHORT_PACKET,\n                           (i == 0) ? 100 : (i == 1) ? 325 : 1025, &result),\n                 XHCI_XFER_OK, \"tail event consumed\");\n        CHECK_EQ(fix.iso[0].Block.Packet[0].LengthTransferred,\n                 (i == 0) ? 924UL : 0UL, \"genuine tail or already answered TD\");\n        CHECK_EQ(fix.queue.ResidualRejects, (i == 1) ? 1UL : 0UL,\n                 \"only the bad fresh residual is rejected\");\n        CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"owned tail retires\");\n    }\n}\n\nstatic void test_wide_iso_tail(void)\n{\n    ISO_FIXTURE fix;\n    XHCI_ISO_RUN run = {0x23000, 0, 512};\n    XHCI_XFER_EVENT_RESULT result;\n    PUSBPORT_ISO_PACKET p;\n    ULONG i;\n\n    for (i = 0; i < 2; i++) {\n        iso_fixture_init(&fix, 32);\n        iso_init(&fix.iso[0]);\n        iso_add_split(&fix.iso[0], 0x10000, 4096, 4096, 700);\n        p = &fix.iso[0].Block.Packet[0];\n        p->Fragment1AddressLo = 0x21000;\n        p->FragmentCount = 3;\n        p->Reserved0 = 0;\n        p->Length = 8704;\n        iso_request(&fix.req, &fix.iso[0], 1, 1024, 15);\n        fix.req.MaxRuns = 5;\n        fix.req.OverflowRuns = &run;\n        fix.req.OverflowRunCount = 1;\n        CHECK_EQ(XhciXferSubmitIso(&fix.queue, &fix.ring, &fix.req, 1,\n                                 &fix.transfers[0], (PVOID)0x2000UL,\n                                 fix.scratch, XHCI_XFER_MAX_ISO_TRBS, &fix.layout),\n                 XHCI_XFER_OK, \"three-run TD submitted\");\n        if (i == 0) {\n            CHECK_EQ(iso_event(&fix, 1, WANT_CC_SHORT_PACKET, 128, &result),\n                     XHCI_XFER_OK, \"middle short event consumed\");\n            CHECK_EQ(p->LengthTransferred, 8064, \"middle short stops at named TRB\");\n            CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"waits for IOC\");\n        }\n        CHECK_EQ(iso_event(&fix, 2, WANT_CC_SHORT_PACKET, i ? 128 : 700, &result),\n                 XHCI_XFER_OK, \"tail short event consumed\");\n        CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, \"retires at IOC\");\n        CHECK_EQ(p->LengthTransferred, i ? 8576 : 8064,\n                 \"genuine tail measured, duplicate preserves first result\");\n        CHECK_EQ((ULONG)p->Status, WANT_USBD_DATA_UNDERRUN, \"short keeps its interval status\");\n        CHECK_EQ(fix.queue.ResidualRejects, 0, \"duplicate residual was not judged\");\n        CHECK_EQ(iso_event(&fix, 2, WANT_CC_SHORT_PACKET, 700, &result),\n                 XHCI_XFER_OK, \"event after retirement consumed\");\n        CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, \"never retires twice\");\n    }\n}\n\nint main(void)\n{\n    test_spurious_success();\n    test_normalized_runs();\n    test_iso_tail_measurement();\n    test_wide_iso_tail();\n    test_iso_code_info();\n    test_frame_window();",
+      "count": 1,
+      "reason": "Exercise overflow normalization, preflight, TRB layout and wide and narrow short event attribution.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "\n#include <stdio.h>\n#include \"xhci_xfer.h\"\n#include \"xhci_pipe.h\"",
+      "arrived": "\n#include <stdio.h>\n#include <string.h>\n#include \"xhci_xfer.h\"\n#include \"xhci_pipe.h\"",
+      "count": 1,
+      "reason": "Check scheduled normalized chains and cumulative TD Size with partial and saturated packet counts.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "}\n\nint main(void)\n{",
+      "arrived": "}\n\nstatic void test_iso_cumulative_td_size(void)\n{\n    XHCI_ISO_REQUEST req;\n    PUSBPORT_ISO_PACKET p;\n\n    memset(&iso_block, 0, sizeof(iso_block));\n    iso_block.Block.Signature = USBPORT_ISO_SIGNATURE;\n    iso_block.Block.NumberOfPackets = 1;\n    iso_request(&req, 3, 1024, 1, 1000);\n    req.MaxRuns = 13;\n    req.MaxEsitPayload = 49152;\n    req.MaxBurstSize = 15;\n    p = &iso_block.Block.Packet[0];\n    p->FrameNumber = 1003;\n    p->FragmentCount = 2;\n    p->Fragment0AddressLo = 0x10000;\n    p->Fragment1AddressLo = 0x30000;\n    p->Length = 3000;\n    p->Fragment0Length = 1500;\n    p->Fragment1Length = 1500;\n    CHECK_EQ(XhciXferBuildIso(&req, 0, iso_out, 4, &iso_layout),\n             XHCI_XFER_OK, \"partial final USB packet builds\");\n    CHECK_EQ(iso_out[0].Status & XHCI_TRB_TD_SIZE(31),\n             XHCI_TRB_TD_SIZE(2), \"cumulative complete USB packets round down\");\n    CHECK_EQ(iso_out[1].Status & XHCI_TRB_TD_SIZE(31), 0,\n             \"a partial USB packet does not contribute to tail TD Size\");\n    CHECK_EQ(XHCI_TRB_GET_FRAME_ID(iso_out[0].Control), 1003,\n             \"normalized runs carry the scheduled frame\");\n    CHECK_EQ(iso_out[0].Control & XHCI_TRB_SIA, 0, \"Frame ID excludes SIA\");\n\n    p->Length = 49152;\n    p->Fragment0Length = 4096;\n    p->Fragment1Length = 45056;\n    CHECK_EQ(XhciXferBuildIso(&req, 0, iso_out, 4, &iso_layout),\n             XHCI_XFER_OK, \"large packet builds\");\n    CHECK_EQ(iso_out[0].Status & XHCI_TRB_TD_SIZE(31),\n             XHCI_TRB_TD_SIZE(31), \"cumulative size saturates\");\n    CHECK_EQ(iso_out[1].Status & XHCI_TRB_TD_SIZE(31), 0,\n             \"large packet tail has no TD Size\");\n}\n\nint main(void)\n{",
+      "count": 1,
+      "reason": "Check scheduled normalized chains and cumulative TD Size with partial and saturated packet counts.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "    test_wide_mapper_sweep();\n    test_wide_one_td();\n    test_normal_sweep();\n    test_control_sweep();",
+      "arrived": "    test_wide_mapper_sweep();\n    test_wide_one_td();\n    test_iso_cumulative_td_size();\n    test_normal_sweep();\n    test_control_sweep();",
+      "count": 1,
+      "reason": "Check scheduled normalized chains and cumulative TD Size with partial and saturated packet counts.",
+      "record": "record 0063, steps A1 and A2"
     }
   ]
 }

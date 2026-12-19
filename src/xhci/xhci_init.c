@@ -1539,6 +1539,10 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
         return status;
     }
 
+    /* A clean event ring starts a new drain. Records retained with an
+     * unfenced old ring still belong to that ring's recovery. */
+    ext->IsoDrainPending = 0;
+    ext->IsoLossLatched = 0;
     segmentPA = ext->EventRing.BasePA;
 
     erst = XhciCommonAt(ext, layout->ErstOffset);

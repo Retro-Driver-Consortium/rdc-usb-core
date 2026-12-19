@@ -1095,6 +1095,11 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     XHCI_XSTAT_STAMP stamp;
 
     ext = &hc->Hc;
+    if (ext->IsoDrainPending || ext->IsoLossLatched) {
+        /* Slots retired by provisional events cannot back a publication
+         * before ERDP and the verdict. On loss wait for recovery. */
+        return XHCI_XFER_BUSY;
+    }
     t = x->Client;
     blk = hcdIsoBlock(x);
     interval = pipe->Ep.Interval;
@@ -1280,6 +1285,9 @@ LONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,
         bytes += len;
     }
     *bytesOut = bytes;
+    if (engine && (x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0) {
+        return XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    }
     if (!engine || XhciPipeUsbdIsCancel((ULONG)status) ||
         status == HCD_USBD_DEVICE_GONE) {
         return status;
@@ -2533,6 +2541,7 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
     ULONG contained;
     PXHCI_TRANSFER t;
     PXHCI_TRANSFER next;
+    PXHCI_TRANSFER *lost;
     PLIST_ENTRY entry;
     LIST_ENTRY waiting;
     PHCD_XFER x;
@@ -2557,6 +2566,18 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
         x->State = HCD_XFER_DONE;
         InsertTailList(&hc->DoneList, &x->Link);
     }
+    /* Keep unanswered DMA and retired-but-untrusted records on the same
+     * stop/reset or retained-device lifetime. */
+    lost = &hc->Hc.IsoLostHead;
+    while ((t = *lost) != NULL) {
+        if (HcdIoXferOf(t)->Pipe != pipe) {
+            lost = &t->Next;
+            continue;
+        }
+        *lost = t->Next;
+        t->Next = NULL;
+        HcdIoRemoved(hc, t);
+    }
     t = XhciXferQueueDrain(pipe->Queue, usbd, &count);
     while (t != NULL) {
         next = t->Next;
@@ -2569,7 +2590,8 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
             t->UsbdStatus = usbd;
             XhciBotXferRetired(hc, pipe->Device);
         } else if (t != &pipe->Device->Ep0Xfer) {
-            t->UsbdStatus = usbd;
+            t->UsbdStatus = (t->Flags & XHCI_XFER_FLAG_ISO_LOST)
+                         ? XHCI_USBD_STATUS_INTERNAL_HC_ERROR : usbd;
             hc->Counters.TransfersCancelled++;
             HcdIoRemoved(hc, t);
         }

@@ -1499,6 +1499,83 @@ static void case_iso_error(void)
     CHECK(Core.Hc.Tol.Stats.Codes[XHCI_CC_SUCCESS] == 1, "the code counted");
 }
 
+static void case_iso_drain_verdict(void)
+{
+    USBPORT_ISO_TRANSFER blocks[2];
+    XHCI_ISO_REQUEST req;
+    XHCI_ISO_LAYOUT layout;
+    XHCI_TRB scratch[2];
+    XHCI_TRANSFER t[2];
+    XHCI_TRB ev;
+    PHCD_PIPE p;
+    ULONG i;
+    ULONG loss;
+
+    Case = "iso: drain verdict";
+    for (loss = 0; loss < 2; loss++) {
+        reset_fake();
+        p = iso_pipe();
+        CHECK(XhciRingInit(p->Ring, PMem[0].Mem, RING_PA, 32,
+                           XHCI_RING_KIND_ISOCH) == XHCI_RING_OK,
+              "isoch ring initialized");
+        memset(blocks, 0, sizeof(blocks));
+        memset(&req, 0, sizeof(req));
+        req.DirectionIn = 1;
+        req.MaxPacketSize = 1024;
+        req.MaxEsitPayload = 1024;
+        req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
+        for (i = 0; i < 2; i++) {
+            req.Iso = &blocks[i];
+            blocks[i].Signature = USBPORT_ISO_SIGNATURE;
+            blocks[i].NumberOfPackets = 1;
+            blocks[i].Packet[0].Length = 1024;
+            blocks[i].Packet[0].FragmentCount = 1;
+            blocks[i].Packet[0].Fragment0Length = 1024;
+            blocks[i].Packet[0].Fragment0AddressLo = 0x600000UL + i * 4096UL;
+            CHECK(XhciXferSubmitIso(p->Queue, p->Ring, &req, 1, &t[i],
+                                   NULL, scratch, 2, &layout) == XHCI_XFER_OK,
+                  "request published");
+        }
+        ev_at(&ev, p, &t[0], XHCI_CC_RING_OVERRUN, 0);
+        CHECK(deliver_ev(&ev) == 0 && p->Queue->Count == 2 &&
+              t[0].IsoPacketsAnswered == 0 && Bells == 1,
+              "a dry pointer leaves both packets to the endpoint");
+        ev_at(&ev, p, &t[0], XHCI_CC_STOPPED_SHORT_PACKET, 100);
+        CHECK(deliver_ev(&ev) == 0 && t[0].BytesTransferred == 0 &&
+              t[0].IsoPacketsAnswered == 0 && RetiredCount == 0,
+              "stop does not measure partial iso bytes");
+        Core.Hc.IsoDrainPending = 1;
+        ev_at(&ev, p, &t[0], XHCI_CC_SHORT_PACKET, 100);
+        CHECK(deliver_ev(&ev) == 0, "short event received");
+        CHECK(RetiredCount == 0 && Core.Hc.IsoDrainHead == &t[0],
+              "result stays away from the staging and callback path");
+        CHECK(blocks[0].Packet[0].LengthTransferred == 924,
+              "first measurement is provisional");
+
+        Core.Hc.IsoLossLatched = loss;
+        LockDepth = 1;
+        XhciSlotIsoDrainVerdict(&Core.Hc);
+        LockDepth = 0;
+        CHECK(Core.Hc.IsoDrainHead == NULL, "verdict consumes provisional list");
+        if (loss) {
+            CHECK(RetiredCount == 0 && Core.Hc.IsoLostHead == &t[0],
+                  "untrusted result remains owned until recovery");
+            CHECK(p->Queue->Head == &t[1], "outstanding DMA remains queued");
+            for (i = 0; i < 2; i++) {
+                CHECK(blocks[i].Packet[0].LengthTransferred == 0 &&
+                      blocks[i].Packet[0].Status == XHCI_USBD_STATUS_INTERNAL_HC_ERROR,
+                      "loss invalidates both provisional and outstanding bytes");
+            }
+        } else {
+            CHECK(RetiredCount == 1 && Retired[0] == &t[0] &&
+                  blocks[0].Packet[0].LengthTransferred == 924,
+                  "clean verdict hands the measured result onward once");
+            CHECK((t[1].Flags & XHCI_XFER_FLAG_ISO_LOST) == 0,
+                  "clean drain leaves outstanding work alone");
+        }
+    }
+}
+
 /* ---- Streams -------------------------------------------------------- */
 
 #define STREAM_RING_PA(n) (RING_PA + 0x20000UL + (n) * 0x1000UL)
@@ -2425,6 +2502,7 @@ int main(int argc, char **argv)
     RUN(case_event_stopped);
     RUN(case_iso_underrun);
     RUN(case_iso_error);
+    RUN(case_iso_drain_verdict);
     RUN(case_stream_trace_and_match);
     RUN(case_stream_halt_drain);
     RUN(case_invalid_stream_halt);

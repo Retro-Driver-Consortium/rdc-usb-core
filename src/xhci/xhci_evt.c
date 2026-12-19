@@ -186,6 +186,19 @@ static ULONG xhciHandleEvent(PXHCI_EXTENSION ext, const XHCI_TRB *trb)
         return XhciCommandEvent(ext, trb);
 
     case XHCI_TRB_TYPE_TRANSFER_EVENT:
+        if (ext->IsoFenceEnabled) {
+            if (ext->IsoLossLatched) {
+                return 0;
+            }
+            if (XHCI_TRB_GET_COMPLETION(trb->Status) == XHCI_CC_EVENT_LOST) {
+                /* The endpoint halted and its pointer cannot establish
+                 * which results in this drain can still be trusted. */
+                ext->IsoLossLatched = 1;
+                XhciTolWhyStage(&ext->Why, XHCI_WHY_XFER_FATAL,
+                                 XHCI_CC_EVENT_LOST, NULL);
+                return 1;
+            }
+        }
         /*
          * XhciSlotTransferEvent resolves the event's Slot ID and Endpoint ID to
          * a device record and hands it to that endpoint's queue, all under the
@@ -267,6 +280,11 @@ static ULONG xhciHandleEvent(PXHCI_EXTENSION ext, const XHCI_TRB *trb)
          * and they are readable from a release build besides.
          */
         ext->LastHostControllerCode = XHCI_TRB_GET_COMPLETION(trb->Status);
+        if (ext->IsoFenceEnabled &&
+            (ext->LastHostControllerCode == XHCI_CC_EVENT_RING_FULL ||
+             ext->LastHostControllerCode == XHCI_CC_EVENT_LOST)) {
+            ext->IsoLossLatched = 1;
+        }
         ext->HostControllerEventResets++;
         /* Recorded in a release build, the code with it, so a controller
          * failed by this event says why. The first four of a start are
@@ -852,6 +870,9 @@ static ULONG xhciEventDrain(PXHCI_EXTENSION ext, BOOLEAN enableInterrupts,
     }
 
     ext->DpcCount++;
+    if (ext->IsoFenceEnabled) {
+        ext->IsoDrainPending = 1;
+    }
 
     drained = 0;
     sincePublish = 0;
@@ -936,7 +957,7 @@ static ULONG xhciEventDrain(PXHCI_EXTENSION ext, BOOLEAN enableInterrupts,
         ringEmpty = 1;
         ext->DrainBoundEmptyHits++;
     }
-    if (ringEmpty) {
+    if (ringEmpty && !ext->IsoLossLatched) {
         XhciSlotDrainSettled(ext);
     }
 
@@ -957,6 +978,10 @@ static ULONG xhciEventDrain(PXHCI_EXTENSION ext, BOOLEAN enableInterrupts,
      * instead would strand them permanently.
      */
     xhciPublishErdp(ext, 1);
+    if (ext->IsoDrainPending && (ringEmpty || ext->IsoLossLatched)) {
+        XhciSlotIsoDrainVerdict(ext);
+        ext->IsoDrainPending = 0;
+    }
     if (drainedOut != NULL) {
         *drainedOut = drained;
     }
@@ -1007,7 +1032,7 @@ static ULONG xhciEventDrain(PXHCI_EXTENSION ext, BOOLEAN enableInterrupts,
      * written again, and a re-arm refused by its all-ones read would ask a
      * reset of a controller that is gone. */
     if (enableInterrupts && (ext->Flags & XHCI_EXT_FLAG_INTERRUPTS) != 0 &&
-        !ext->IntrBarred && !ext->RemovedLatch) {
+        !ext->IntrBarred && !ext->RemovedLatch && !ext->IsoLossLatched) {
         if (!XhciRearmInterrupter(ext)) {
             ext->RearmEscalations++;
             /* The escalation recorded, with IMAN as last read. */

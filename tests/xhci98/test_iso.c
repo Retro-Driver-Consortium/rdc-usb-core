@@ -2920,9 +2920,194 @@ static void test_page_publish(void)
     CHECK_EQ(fix->iso[1].Block.Packet[39].LengthTransferred, 192, "full");
 }
 
+static void test_normalized_runs(void)
+{
+    ISO_BUFFER iso;
+    XHCI_ISO_REQUEST req;
+    XHCI_ISO_RUN run[4] = {
+        {0, 1, 1}, {0x23000, 0, 512}, {0x25000, 0, 512}, {0x26000, 0, 512}
+    };
+    XHCI_TRB out[8];
+    XHCI_ISO_LAYOUT layout;
+    PUSBPORT_ISO_PACKET packet;
+    ULONG flags;
+    ULONG i;
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x10000, 4096, 4096, 700);
+    iso_add(&iso, 0x38000, 0, 701);
+    iso_request(&req, &iso, 1, 1024, 15);
+    req.MaxEsitPayload = 65536;
+    req.MaxRuns = 17;
+    req.BeiInterval = 8;
+    req.OverflowRuns = run;
+    req.OverflowRunCount = 2;
+    packet = &iso.Block.Packet[0];
+    packet->Fragment1AddressLo = 0x21000;
+    packet->FragmentCount = 3;
+    packet->Reserved0 = 1;
+    packet->Length = 8704;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "three runs with a nonzero overflow index");
+    if (layout.TrbCount == 4) {
+        CHECK_EQ(out[2].Param0, run[1].AddressLo, "selected overflow run");
+        flags = XHCI_TRB_ISP | XHCI_TRB_CH | XHCI_TRB_IOC | XHCI_TRB_BEI;
+        CHECK_EQ(out[0].Control & flags, XHCI_TRB_ISP | XHCI_TRB_CH, "head flags");
+        CHECK_EQ(out[1].Control & flags, XHCI_TRB_ISP | XHCI_TRB_CH, "middle flags");
+        CHECK_EQ(out[2].Control & flags, XHCI_TRB_ISP | XHCI_TRB_IOC | XHCI_TRB_BEI,
+                 "first packet tail flags");
+        CHECK_EQ(out[3].Control & flags, XHCI_TRB_ISP | XHCI_TRB_IOC, "empty tail flags");
+        CHECK_EQ(out[0].Control & XHCI_TRB_SIA, XHCI_TRB_SIA, "ASAP head");
+        CHECK_EQ(out[3].Status & XHCI_TRB_LENGTH_MASK, 0, "empty packet has a TRB");
+        CHECK_EQ(out[3].Param0, 0, "empty packet carries no DMA address");
+    }
+    CHECK_EQ(layout.TrbCount, 4, "three runs plus an empty packet");
+    out[0].Param0 = 0xABCDEFUL;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 3, &layout), XHCI_XFER_ISO_TOO_LARGE,
+             "capacity counts all runs and the empty interval");
+    CHECK_EQ(out[0].Param0, 0xABCDEFUL, "capacity refusal leaves output intact");
+    iso.Block.Packet[1].Fragment0Length = 1;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_ISO_MALFORMED,
+             "later malformed packet prevents emission");
+    CHECK_EQ(out[0].Param0, 0xABCDEFUL, "later refusal leaves output intact");
+    iso.Block.Packet[1].Fragment0Length = 0;
+
+    for (i = 0; i < 10; i++) {
+        packet->Reserved0 = (i == 0) ? 3 : 1;
+        packet->FragmentCount = (i == 1) ? 4 : 3;
+        packet->Length = (i == 1) ? 9216 : 8704;
+        req.OverflowRuns = (i == 2) ? NULL : run;
+        req.MaxRuns = (i == 3) ? 2 : 17;
+        run[1].AddressHi = (i == 4) ? 1 : 0;
+        run[1].Length = (i == 5) ? 511 : (i == 6) ? 0xFFFFE200UL : 512;
+        run[1].AddressLo = (i == 7) ? 0xFFFFFF00UL :
+                           (i == 8) ? 0x2FF00UL : (i == 9) ? 0x22000UL : 0x23000UL;
+        out[0].Param0 = 0xABCDEFUL;
+        CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout),
+                 XHCI_XFER_ISO_MALFORMED, "bad overflow range, extent or normalization");
+        CHECK_EQ(out[0].Param0, 0xABCDEFUL, "refusal leaves output intact");
+    }
+
+    iso_init(&iso);
+    iso_add(&iso, 0x10000, 65536, 700);
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "aligned 64 KiB fits one Isoch TRB");
+    CHECK_EQ(layout.TrbCount, 1, "one aligned TRB");
+    CHECK_EQ(out[0].Status & XHCI_TRB_LENGTH_MASK, 65536, "17-bit length");
+    CHECK_EQ(out[0].Status & XHCI_TRB_TD_SIZE(31), 0, "single TRB TD Size");
+    CHECK_EQ(out[0].Control & (XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15)),
+             XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15), "legacy 3/15 burst fields");
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x11000, 61440, 4096, 700);
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "runs adjacent across a window stay separate");
+    CHECK_EQ(layout.TrbCount, 2, "two unaligned normalized TRBs");
+    req.MaxRuns = 0;
+    iso_init(&iso);
+    iso_add(&iso, 0x11000, 65536, 700);
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "legacy fragment is split by the emitter");
+    CHECK_EQ(layout.TrbCount, 2, "two unaligned legacy TRBs");
+    CHECK_EQ(out[0].Status & XHCI_TRB_LENGTH_MASK, 61440, "split at the window");
+    CHECK_EQ(out[1].Status & XHCI_TRB_LENGTH_MASK, 4096, "rest of split");
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x10400, 2048, 1024, 700);
+    req.MaxEsitPayload = 3072;
+    req.MaxBurstSize = 2;
+    req.TdSizeForm = XHCI_TD_SIZE_FORM_KIB;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "pre-1.0 legacy TD at 3 KiB builds");
+    CHECK_EQ(out[0].Status & XHCI_TRB_TD_SIZE(31), XHCI_TRB_TD_SIZE(3),
+             "KiB head includes the current TRB");
+    CHECK_EQ(out[1].Status & XHCI_TRB_TD_SIZE(31), XHCI_TRB_TD_SIZE(1),
+             "KiB tail includes its own length");
+    CHECK_EQ(out[0].Control & (XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15)), 0,
+             "pre-1.0 burst fields remain clear");
+}
+
+/* The completion entry runs under the same ownership as the event drain. */
+static void test_iso_tail_measurement(void)
+{
+    ISO_FIXTURE fix;
+    XHCI_XFER_EVENT_RESULT result;
+    ULONG i;
+
+    for (i = 0; i < 3; i++) {
+        iso_fixture_init(&fix, 32);
+        iso_init(&fix.iso[0]);
+        iso_add_split(&fix.iso[0], 0xC000D44UL, 700, 324, 700);
+        iso_request(&fix.req, &fix.iso[0], 1, 1024, 0);
+        CHECK_EQ(XhciXferSubmitIso(&fix.queue, &fix.ring, &fix.req, 1,
+                                 &fix.transfers[0], (PVOID)0x2000UL,
+                                 fix.scratch, XHCI_XFER_MAX_ISO_TRBS, &fix.layout),
+                 XHCI_XFER_OK, "page-crossing TD submitted");
+        if (i == 2) {
+            CHECK_EQ(iso_event(&fix, 0, WANT_CC_SHORT_PACKET, 700, &result),
+                     XHCI_XFER_OK, "first event answers the TD");
+        }
+        CHECK_EQ(iso_event(&fix, 1, WANT_CC_SHORT_PACKET,
+                           (i == 0) ? 100 : (i == 1) ? 325 : 1025, &result),
+                 XHCI_XFER_OK, "tail event consumed");
+        CHECK_EQ(fix.iso[0].Block.Packet[0].LengthTransferred,
+                 (i == 0) ? 924UL : 0UL, "genuine tail or already answered TD");
+        CHECK_EQ(fix.queue.ResidualRejects, (i == 1) ? 1UL : 0UL,
+                 "only the bad fresh residual is rejected");
+        CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, "owned tail retires");
+    }
+}
+
+static void test_wide_iso_tail(void)
+{
+    ISO_FIXTURE fix;
+    XHCI_ISO_RUN run = {0x23000, 0, 512};
+    XHCI_XFER_EVENT_RESULT result;
+    PUSBPORT_ISO_PACKET p;
+    ULONG i;
+
+    for (i = 0; i < 2; i++) {
+        iso_fixture_init(&fix, 32);
+        iso_init(&fix.iso[0]);
+        iso_add_split(&fix.iso[0], 0x10000, 4096, 4096, 700);
+        p = &fix.iso[0].Block.Packet[0];
+        p->Fragment1AddressLo = 0x21000;
+        p->FragmentCount = 3;
+        p->Reserved0 = 0;
+        p->Length = 8704;
+        iso_request(&fix.req, &fix.iso[0], 1, 1024, 15);
+        fix.req.MaxRuns = 5;
+        fix.req.OverflowRuns = &run;
+        fix.req.OverflowRunCount = 1;
+        CHECK_EQ(XhciXferSubmitIso(&fix.queue, &fix.ring, &fix.req, 1,
+                                 &fix.transfers[0], (PVOID)0x2000UL,
+                                 fix.scratch, XHCI_XFER_MAX_ISO_TRBS, &fix.layout),
+                 XHCI_XFER_OK, "three-run TD submitted");
+        if (i == 0) {
+            CHECK_EQ(iso_event(&fix, 1, WANT_CC_SHORT_PACKET, 128, &result),
+                     XHCI_XFER_OK, "middle short event consumed");
+            CHECK_EQ(p->LengthTransferred, 8064, "middle short stops at named TRB");
+            CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, "waits for IOC");
+        }
+        CHECK_EQ(iso_event(&fix, 2, WANT_CC_SHORT_PACKET, i ? 128 : 700, &result),
+                 XHCI_XFER_OK, "tail short event consumed");
+        CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, "retires at IOC");
+        CHECK_EQ(p->LengthTransferred, i ? 8576 : 8064,
+                 "genuine tail measured, duplicate preserves first result");
+        CHECK_EQ((ULONG)p->Status, WANT_USBD_DATA_UNDERRUN, "short keeps its interval status");
+        CHECK_EQ(fix.queue.ResidualRejects, 0, "duplicate residual was not judged");
+        CHECK_EQ(iso_event(&fix, 2, WANT_CC_SHORT_PACKET, 700, &result),
+                 XHCI_XFER_OK, "event after retirement consumed");
+        CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, "never retires twice");
+    }
+}
+
 int main(void)
 {
     test_spurious_success();
+    test_normalized_runs();
+    test_iso_tail_measurement();
+    test_wide_iso_tail();
     test_iso_code_info();
     test_frame_window();
     test_build_one_packet();

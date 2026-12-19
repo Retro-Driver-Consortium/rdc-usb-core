@@ -923,6 +923,9 @@ ULONG hcdStageCopyOut(PXHCI_CORE hc, PHCD_XFER x)
     ok = 1;
     (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);
     if (x->Isoch) {
+        if ((x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0) {
+            allowed = 0;
+        }
         t = x->Client;
         blk = XhciXferIsoBlockAt(x->Pipe->Iso, (ULONG)(x - x->Pipe->Xfers),
                                  x->Pipe->IsoBlockBytes);
