@@ -47,7 +47,8 @@ The tasks of release 2 or later; [roadmap.md](roadmap.md) is release 1. The two 
 - [ ] 4.13 Kept for release 2 (maintainers), together with rdc-usb-function-drivers task 4.9. Capture and compare strong Bulk-Only medium identity across xHCI standby, default to standby keep on Windows XP through 10, and replay eligible changed root ports after successful Restore State ([record 0094](design/0094-xhci-storage-standby-keep.md)). Coordinate the function-drivers record 0078 and Windows records 0127 (guest rig) and 0128 (product changes). The core's [host readings](testing/xhci-storage-standby-keep.md) are recorded.
 - [ ] 4.13-R Kept for release 2 (maintainers). Read the standby keep grid, legacy sanity legs and the successful-restore root-port change cases of record 0094, recording each observed guest result.
 
-- [ ] 4.15 Core 0.2.1.0 (maintainers). Support xHCI isochronous service-interval packets above one page with SuperSpeed payloads, chained TRBs and Extended TBC where supported. Run and record the host fixtures and altered copies in [record 0063](design/0063-contract-isochronous-slice.md), section 14. Move the consumer pins with contract 0.44.
+- [ ] 4.15 Core 0.2.1.0 (maintainers). Support xHCI isochronous service-interval packets above one page with SuperSpeed payloads, chained TRBs and Extended TBC. Implement and exercise Extended TBC through RdcUsbXhciExtendedTbc, off by default pending 4.15-R (maintainers). Run and record the host fixtures and altered copies in [record 0063](design/0063-contract-isochronous-slice.md), section 14. Move the consumer pins with contract 0.44.
+- [ ] 4.15-R Record Extended TBC on a real xHCI controller with ETC, including a transfer requiring at least five bursts and ETE across reset or restore. The recorded reading lifts the default-off gate (maintainers, [record 0063](design/0063-contract-isochronous-slice.md), sections 14.1 and 14.7).
 
 ## Phase 6 - The compiler checks on every toolchain
 
