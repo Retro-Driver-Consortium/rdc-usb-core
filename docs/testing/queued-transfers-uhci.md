@@ -65,3 +65,42 @@ retains both defensive checks.
   terminates the element before the harvest advances. Any successor
   still has an active first TD, so the next iteration stops without
   harvesting it. The same restart then publishes the first active TD.
+
+## Task 3.40 interrupt parts
+
+Host readings from `scripts/test-usb.ps1` in MSVC 6 and Open Watcom.
+The final fixtures against the original core compiled without warnings
+and failed 44 checks in each build, including the 72-byte admission.
+With the amendment, `test_uhci_ct` passed 76,065 checks in each build.
+`test_qfake`, `test_ctdev`, `test_fakehost` and `test_x98_uhci` also
+passed in both builds. All five suites built without warnings.
+
+The interrupt model advanced one fake frame per visit at interval one,
+with a transaction bound of three. IN and OUT at packet size eight
+completed 64, 72, 100 and 4096 bytes in 8, 9, 13 and 512 visits in both
+queue configurations. Each case checked packet length and DMA offset,
+toggle starting at DATA1, one callback and aggregate Actual. The
+reported maximum was 4096. Maximum plus one returned PARAM with all
+TD words preserved. An OUT ZLP took its own ninth visit after 64
+bytes and shared the final part after 72 bytes. The ordinary zero
+length and the existing maximum bulk ZLP cases also passed.
+
+Two polls before the controller's element writeback preserved the
+part and counted its bytes once. The model checked a short inside the
+second part, a short at its nonfinal tail and split writeback for a
+short on the logical last TD. Later IO and STALL reported the bytes
+already accepted and preserved the device's next toggle. STALL also
+halted the pipe.
+
+Fresh hardware admission refused a long request behind a short one
+and refused a successor during the first part, an empty boundary and
+the final part. A software-held request kept its place across the
+parts and ran after the owner. Whole-pipe cancel and cancel-one
+aborted active parts and requests at boundaries with one callback
+and zero Actual. The suspend fixtures checked the empty boundary,
+kept resume at the carried offset and toggle, a cancel-one racing
+suspend, failure during unlink, stop and lost resume.
+
+The altered-copy script's 40 cases were rejected at their named
+assertions in both host builds. The breadth-first alteration failed
+the existing interrupt visit assertion and the visits for parts.
