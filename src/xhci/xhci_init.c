@@ -1525,6 +1525,7 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
     ULONG status;
     ULONG segmentPA;
     ULONG trbs;
+    PXHCI_TRANSFER held;
 
     layout = &ext->Layout;
 
@@ -1540,7 +1541,17 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
     }
 
     /* A clean event ring starts a new drain. Records retained with an
-     * unfenced old ring still belong to that ring's recovery. */
+     * unfenced old ring still belong to that ring's recovery, and a result
+     * the old ring's drain still held can no longer reach its verdict: it
+     * joins them as lost (record 0063, section 14.5). */
+    while ((held = ext->IsoDrainHead) != NULL) {
+        ext->IsoDrainHead = held->Next;
+        held->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+        XhciXferIsoFinalise(held);
+        held->Next = ext->IsoLostHead;
+        ext->IsoLostHead = held;
+    }
+    ext->IsoDrainTail = NULL;
     ext->IsoDrainPending = 0;
     ext->IsoLossLatched = 0;
     segmentPA = ext->EventRing.BasePA;

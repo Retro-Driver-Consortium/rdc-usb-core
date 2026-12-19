@@ -2755,6 +2755,7 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
     ULONG contained;
     PXHCI_TRANSFER t;
     PXHCI_TRANSFER next;
+    PXHCI_TRANSFER prev;
     PXHCI_TRANSFER *lost;
     PLIST_ENTRY entry;
     LIST_ENTRY waiting;
@@ -2779,6 +2780,27 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
         x->Status = usbd;
         x->State = HCD_XFER_DONE;
         InsertTailList(&hc->DoneList, &x->Link);
+    }
+    /* A result the fence still holds for a drain between its passes: the
+     * pipe's end comes before that drain's verdict can vouch for it, so it
+     * leaves the provisional list, the tail repaired, and is released below
+     * as lost (record 0063, section 14.5). */
+    prev = NULL;
+    lost = &hc->Hc.IsoDrainHead;
+    while ((t = *lost) != NULL) {
+        if (HcdIoXferOf(t)->Pipe != pipe) {
+            prev = t;
+            lost = &t->Next;
+            continue;
+        }
+        *lost = t->Next;
+        if (hc->Hc.IsoDrainTail == t) {
+            hc->Hc.IsoDrainTail = prev;
+        }
+        t->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+        XhciXferIsoFinalise(t);
+        t->Next = hc->Hc.IsoLostHead;
+        hc->Hc.IsoLostHead = t;
     }
     /* Keep unanswered DMA and retired-but-untrusted records on the same
      * stop/reset or retained-device lifetime. */

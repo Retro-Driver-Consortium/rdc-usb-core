@@ -7150,6 +7150,38 @@
       "count": 1,
       "reason": "Declare the wide record sizing needed by open and the fixture.",
       "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ULONG status;\n    ULONG segmentPA;\n    ULONG trbs;\n\n    layout = &ext->Layout;\n\n",
+      "arrived": "    ULONG status;\n    ULONG segmentPA;\n    ULONG trbs;\n    PXHCI_TRANSFER held;\n\n    layout = &ext->Layout;\n\n",
+      "count": 1,
+      "reason": "Move results the old event ring still held to the lost records when a reset or restart programs a clean event ring.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    }\n\n    /* A clean event ring starts a new drain. Records retained with an\n     * unfenced old ring still belong to that ring's recovery. */\n    ext->IsoDrainPending = 0;\n    ext->IsoLossLatched = 0;\n    segmentPA = ext->EventRing.BasePA;\n",
+      "arrived": "    }\n\n    /* A clean event ring starts a new drain. Records retained with an\n     * unfenced old ring still belong to that ring's recovery, and a result\n     * the old ring's drain still held can no longer reach its verdict: it\n     * joins them as lost (record 0063, section 14.5). */\n    while ((held = ext->IsoDrainHead) != NULL) {\n        ext->IsoDrainHead = held->Next;\n        held->Flags |= XHCI_XFER_FLAG_ISO_LOST;\n        XhciXferIsoFinalise(held);\n        held->Next = ext->IsoLostHead;\n        ext->IsoLostHead = held;\n    }\n    ext->IsoDrainTail = NULL;\n    ext->IsoDrainPending = 0;\n    ext->IsoLossLatched = 0;\n    segmentPA = ext->EventRing.BasePA;\n",
+      "count": 1,
+      "reason": "Move results the old event ring still held to the lost records when a reset or restart programs a clean event ring.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    ULONG contained;\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n    PXHCI_TRANSFER *lost;\n    PLIST_ENTRY entry;\n    LIST_ENTRY waiting;\n",
+      "arrived": "    ULONG contained;\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n    PXHCI_TRANSFER prev;\n    PXHCI_TRANSFER *lost;\n    PLIST_ENTRY entry;\n    LIST_ENTRY waiting;\n",
+      "count": 1,
+      "reason": "Take a drained pipe's held isochronous results off the provisional list, repair its tail and release them as lost.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        x->State = HCD_XFER_DONE;\n        InsertTailList(&hc->DoneList, &x->Link);\n    }\n    /* Keep unanswered DMA and retired-but-untrusted records on the same\n     * stop/reset or retained-device lifetime. */\n    lost = &hc->Hc.IsoLostHead;\n",
+      "arrived": "        x->State = HCD_XFER_DONE;\n        InsertTailList(&hc->DoneList, &x->Link);\n    }\n    /* A result the fence still holds for a drain between its passes: the\n     * pipe's end comes before that drain's verdict can vouch for it, so it\n     * leaves the provisional list, the tail repaired, and is released below\n     * as lost (record 0063, section 14.5). */\n    prev = NULL;\n    lost = &hc->Hc.IsoDrainHead;\n    while ((t = *lost) != NULL) {\n        if (HcdIoXferOf(t)->Pipe != pipe) {\n            prev = t;\n            lost = &t->Next;\n            continue;\n        }\n        *lost = t->Next;\n        if (hc->Hc.IsoDrainTail == t) {\n            hc->Hc.IsoDrainTail = prev;\n        }\n        t->Flags |= XHCI_XFER_FLAG_ISO_LOST;\n        XhciXferIsoFinalise(t);\n        t->Next = hc->Hc.IsoLostHead;\n        hc->Hc.IsoLostHead = t;\n    }\n    /* Keep unanswered DMA and retired-but-untrusted records on the same\n     * stop/reset or retained-device lifetime. */\n    lost = &hc->Hc.IsoLostHead;\n",
+      "count": 1,
+      "reason": "Take a drained pipe's held isochronous results off the provisional list, repair its tail and release them as lost.",
+      "record": "record 0063, steps A1 and A2"
     }
   ]
 }
