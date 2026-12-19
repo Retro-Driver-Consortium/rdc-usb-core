@@ -201,3 +201,70 @@ results on those queues.
 
 No guest or controller reading, combined recovery on a live controller,
 full build gate, GCC run or Open Watcom altered-copy run was made.
+
+## Task 4.15, step A3
+
+These are x86 host fixture readings for record 0063, sections 14.2, 14.3,
+14.4 and 14.7. The fixture installs a wide pipe with the preparatory block
+sizing before submitting through RdcuXferSubmit. The adapter's ordinary
+endpoint open and IsoMaxPackets are still in effect for contract 0.43.
+The submit fixture uses the adapter's modelled host and the real packet
+fill, transfer engine and ring publication. The staging fixtures model
+the contract DMA allocator and client buffer mapping.
+
+| Command or fixture | Host reading |
+|---|---|
+| `scripts/test-usb.ps1 -Suite test_xhci_isofill,test_xhci_isostage -Rebuild`, before A3 | Exit 1 with zero build warnings on MSVC 6.0 and Open Watcom 2. Packet fill failed two checks and the wide staging cases failed five on each compiler. |
+| `scripts/test-usb.ps1 -Suite test_xhci_isomap,test_xhci_isofill,test_xhci_isostage,test_xhci_isostageopen,test_stage,test_xhci_stageopen,test_xhci_stageopen_qemu,test_xhci_stagecopy,test_xhci_dmakeep,test_xhci_iso,test_xhci_isopub,test_xhci_adapt,test_iso,test_td,test_xhci_fill,test_xhci_plan,test_xhci_claim,test_xhci_done,test_xhci_ringagain,test_xhci_gone,test_xhci_promote,test_xhci_wideopen,test_xadapt_bot,test_xadapt_dev,test_xhci_pages -Rebuild` | Exit 0, 25 suites per compiler, zero build warnings. The new fixtures passed 31, 14, 17 and 10 checks respectively on each compiler. The three additional run sizing checks passed on both compilers in a final `-Suite test_xhci_isofill -Rebuild` (exit 0, 17 checks). The existing engine and staging arithmetic suites passed 1,639, 67,800 and 2,117 checks for test_iso, test_td and test_stage. The adapter suite passed 2,403 checks per compiler. |
+| `scripts/refresh-arrival-sha.ps1 -Root <scratch arrival tree>` and `scripts/refresh-arrival-sha.ps1 -Check` | Both exit 0. Five rows refreshed in two manifests. The check verified 288 rows in seven manifests, and both runs passed 33 self-test checks. |
+| `python -B scripts/check-rules.py` | Exit 0. The check covered 225 files under src/ and printed the existing pending stdarg.h entry. |
+| `scripts/check-lists.ps1` | Exit 0. The summaries and unique numbers agreed across the two roadmap files, with 102 ticked tasks. |
+| `scripts/check-text.ps1` | Exit 1. The only reported file was the concurrent test_xhci_fencestop.c, with 343 LF line endings. |
+| `scripts/check-text.ps1 -Root <A3 text tree>` | Exit 0. All 18 A3 files passed, with 16 self-test cases. |
+| `scripts/test-usb.ps1 -Suite test_xhci_isofill,test_xhci_isomap,test_xhci_iso,test_xhci_isopub,test_xhci_adapt -Rebuild` | Exit 0, five suites on each compiler, zero build warnings. Packet fill and submit through publication passed 17 and 31 checks per compiler. |
+| `git diff --check` | Exit 0. |
+
+The direct fixture published unaligned 48 and 64 KiB packets from
+discontiguous Pages in one request spanning over 32 pages. It published
+DevAddr runs, held and released a reused record for a mixed empty and
+64 KiB request, and published zero-byte TRBs for empty lists with sparse
+and zero-length spans. The limit cases included independent MaxTransfer,
+PageOffset plus Length, short page-list coverage, and a device range
+whose last byte exceeded 32 bits. The fill fixture also checked window
+splits, adjacent-page merges and the two-run and three-run worst offsets
+at 4,097 and 4,098 bytes.
+
+The staged fixture packed OUT bytes across holes and copied a short IN
+packet followed by failed, empty and successful intervals. It checked
+the original offsets, untouched holes and tail, and suppression for
+cancellation, lost events and pinned DMA without a retirement event.
+The open fixture measured eight 49,153-byte-payload shares rounded
+together, the 20 MiB grant at 512 KiB, allocator refusal at the modelled
+64 MiB live-plus-kept limit, and release and reuse of the rounded charge.
+
+The code keeps XhciStageIsoShare for the existing callers and fixtures,
+which also exercise its historical cap at hypothetical wide payloads.
+The packed formula is in XhciStageIsoSharePacked. The ledger remains in
+the host allocator. The adapter's direct walk uses the original Pages
+or DevAddr because its SG list is itself the result of the capped map.
+RDCU_DEVADDR is 32 bits, so the direct high-address checks cover addition
+and the device range through its last byte. The preparatory sizing
+function is used to provision fixture records. The live allocation
+continues using the existing block size. A scoped submit adapter supplies
+the A1 engine with those runs around the existing publication function.
+Packed copy-back has a separate dispatch branch so the A2 copy-out
+function retains its existing body.
+
+Each of 20 altered copies was rebuilt in scratch with the affected
+`scripts/test-usb.ps1 -Suite <fixture> -Rebuild` command. Every command
+exited 1 on the fixture failure, with zero warnings and the same number
+of failed checks on MSVC 6.0 and Open Watcom 2.
+
+| Fixture | Altered rule and failed checks per compiler |
+|---|---|
+| test_xhci_isofill | Conservative worst-offset bound (1), require a source for empty packets (1), merge across 64 KiB (1), omit merging (1), drop logical extent (1), drop page-list extent (1), drop the device end-address check (1), retain the staged preflight span gate (1). |
+| test_xhci_isomap | Retain hcdPlanChunk (4), use the capped SG dispatch for the wide request (5), shorten an overflow run (1), relax MaxTransfer (4), drop PageOffset plus Length from SgMax (4). |
+| test_xhci_isostage | Keep the old staged span in the share fill (6), use the old byte cap for packed sizing (3), advance by Actual (1), copy a failed packet (1). |
+| test_xhci_isostageopen | Use an unrounded grant (1), omit the grant free (2), bypass the live-plus-kept ledger limit (3). |
+
+No guest, hardware, Windows boot-ledger, GCC or full-gate reading was made.

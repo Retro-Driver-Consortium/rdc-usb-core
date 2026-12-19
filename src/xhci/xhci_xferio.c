@@ -772,6 +772,11 @@ VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)
 VOID hcdIoStart(PXHCI_CORE hc, PHCD_XFER x)
 {
     if (!hc->Staging) {
+        if (HCD_ISO_WIDE(x)) {
+            /* The packet walker reads the contract DMA source directly. */
+            HcdIoMapped(hc, x, 1);
+            return;
+        }
         /* RdcUsbDmaStaging 0: the map pump. */
         if (x->Length == 0) {
             HcdIoMapped(hc, x, 1);
@@ -787,7 +792,7 @@ VOID hcdIoStart(PXHCI_CORE hc, PHCD_XFER x)
     }
     x->State = HCD_XFER_MAPPING;
     if (x->Isoch) {
-        if (x->Length == 0) {
+        if (x->Length == 0 && !HCD_ISO_WIDE(x)) {
             HcdIoMapped(hc, x, 1);
             return;
         }
@@ -865,7 +870,8 @@ static ULONG hcdIsoPackets(RDCU_XFER *t, ULONG bufferLength, ULONG maxCount,
 
     p = t->Packets;
     count = t->PacketCount;
-    if (p == NULL || count == 0 || count > maxCount || bufferLength == 0) {
+    if (p == NULL || count == 0 || count > maxCount ||
+        (bufferLength == 0 && maxPacket <= RDCU_PAGE_SIZE)) {
         return XHCI_PIPE_BAD_PARAM;
     }
     for (i = 0; i < count; i++) {
@@ -993,6 +999,185 @@ static ULONG hcdSgPa(const USBPORT_SCATTER_GATHER_LIST *sg, ULONG offset,
     return 0;
 }
 
+/* The exact worst-offset run count at the endpoint maximum (record 0063,
+ * section 14.3). An aligned page cannot itself cross a 64 KiB window.
+ * Context: any, with the caller's sizing parameters. */
+static ULONG hcdIsoMaxRuns(ULONG payload, ULONG staged)
+{
+    return (payload < 2) ? 1UL :
+           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;
+}
+
+/* The packet array and tail table must agree at open, fill and publication.
+ * Context: any, with the caller's sizing parameters. */
+static ULONG hcdIsoPacketBytes(ULONG packets)
+{
+    return ((ULONG)XHCI_OFFSET_OF(USBPORT_ISO_TRANSFER, Packet) +
+            packets * (ULONG)sizeof(USBPORT_ISO_PACKET) + 7UL) & ~7UL;
+}
+
+ULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged)
+{
+    ULONG runs;
+
+    if (packets == 0 || packets > XHCI_XFER_MAX_ISO_PAGE_PACKETS ||
+        payload <= RDCU_PAGE_SIZE || payload > 0x80000UL) {
+        return 0;
+    }
+    runs = hcdIsoMaxRuns(payload, staged);
+    return hcdIsoPacketBytes(packets) +
+           packets * (runs > 2 ? runs - 2 : 0) * (ULONG)sizeof(XHCI_ISO_RUN);
+}
+
+/* Controller lock held, with the filled record and its packet block. */
+static VOID hcdIsoUseRuns(PHCD_XFER x, XHCI_ISO_REQUEST *request)
+{
+    request->MaxRuns = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload,
+                                    x->Pipe->IsoShareBytes != 0);
+    request->OverflowRunCount = x->IsoRunCount;
+    if (x->IsoRunCount != 0) {
+        request->OverflowRuns = (const XHCI_ISO_RUN *)
+            ((PUCHAR)request->Iso + hcdIsoPacketBytes(x->Pipe->IsoMaxPackets));
+    }
+}
+
+/* The caller owns the record. A packet is read only within its own source
+ * extent. A completed table is exposed only after every packet is checked.
+ * Context: deferred or work, no lock held. */
+static ULONG hcdIsoFillRuns(PHCD_XFER x)
+{
+    const RDCU_XFER *t;
+    PUSBPORT_ISO_TRANSFER blk;
+    PUSBPORT_ISO_PACKET p;
+    XHCI_ISO_RUN *table;
+    XHCI_ISO_RUN *run;
+    ULONG i, off, left, packed, used, needed, limit, capacity, staged;
+    ULONG pa, piece, window, index, inPage, next, address, len;
+
+    t = x->Client;
+    x->IsoRunCount = 0;
+    staged = x->Pipe->IsoShareBytes != 0;
+    needed = hcdIsoRunBlockBytes(x->Pipe->IsoMaxPackets,
+                                x->Pipe->Ep.MaxEsitPayload, staged);
+    if (needed == 0 || needed > x->Pipe->IsoBlockBytes ||
+        t->Packets == NULL || t->PacketCount == 0 ||
+        t->PacketCount > x->Pipe->IsoMaxPackets || x->Pipe->Iso == NULL) {
+        return 0;
+    }
+    blk = hcdIsoBlock(x);
+    capacity = hcdIsoPacketBytes(x->Pipe->IsoMaxPackets);
+    table = (XHCI_ISO_RUN *)((PUCHAR)blk + capacity);
+    capacity = (needed - capacity) / (ULONG)sizeof(*table);
+    limit = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload, staged);
+    blk->Signature = USBPORT_ISO_SIGNATURE;
+    blk->NumberOfPackets = t->PacketCount;
+    blk->SgElementCount = 0;
+    blk->Reserved = 0;
+    packed = used = 0;
+    for (i = 0; i < t->PacketCount; i++) {
+        p = &blk->Packet[i];
+        for (index = 0; index < sizeof(*p); index++) {
+            ((PUCHAR)p)[index] = 0;
+        }
+        off = t->Packets[i].Offset;
+        left = t->Packets[i].Length;
+        if (off > x->Length || left > x->Length - off ||
+            left > x->Pipe->Ep.MaxEsitPayload) {
+            return 0;
+        }
+        p->Length = left;
+        if (left == 0) {
+            p->FragmentCount = 1;
+            continue;
+        }
+        if (staged) {
+            if (left > x->Pipe->IsoShareBytes - packed ||
+                x->StageKind != HCD_STAGE_K_ISO) {
+                return 0;
+            }
+            off = packed;
+            packed += left;
+        } else if (t->Pages != NULL) {
+            if (t->PageOffset >= RDCU_PAGE_SIZE ||
+                off > 0xFFFFFFFFUL - t->PageOffset) {
+                return 0;
+            }
+            off += t->PageOffset;
+            if (left - 1UL > 0xFFFFFFFFUL - off) {
+                return 0;
+            }
+        }
+
+        address = len = 0;
+        p->Reserved0 = used;
+        while (left != 0) {
+            piece = left;
+            if (!staged && t->Pages != NULL) {
+                index = off / RDCU_PAGE_SIZE;
+                inPage = off & (RDCU_PAGE_SIZE - 1UL);
+                if (index >= t->PageCount ||
+                    (t->Pages[index] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
+                    return 0;
+                }
+                pa = t->Pages[index] + inPage;
+                next = RDCU_PAGE_SIZE - inPage;
+                if (piece > next) {
+                    piece = next;
+                }
+            } else {
+                pa = staged ? x->StageSegPa[0] : t->DevAddr;
+                if ((!staged && pa == 0) || off > 0xFFFFFFFFUL - pa ||
+                    left - 1UL > 0xFFFFFFFFUL - pa - off) {
+                    return 0;
+                }
+                pa += off;
+            }
+            window = 0x10000UL - (pa & 0xFFFFUL);
+            if (piece > window) {
+                piece = window;
+            }
+            if (len != 0 && len <= 0xFFFFFFFFUL - address &&
+                address + len == pa && (address >> 16) == (pa >> 16)) {
+                len += piece;
+            } else {
+                address = pa;
+                len = piece;
+                if (p->FragmentCount >= limit) {
+                    return 0;
+                }
+                p->FragmentCount++;
+                if (p->FragmentCount > 2) {
+                    if (used == capacity) {
+                        return 0;
+                    }
+                    used++;
+                }
+            }
+            if (p->FragmentCount == 1) {
+                p->Fragment0AddressLo = address;
+                p->Fragment0Length = len;
+            } else if (p->FragmentCount == 2) {
+                p->Fragment1AddressLo = address;
+                p->Fragment1Length = len;
+            } else {
+                run = &table[used - 1UL];
+                run->AddressLo = address;
+                run->AddressHi = 0;
+                run->Length = len;
+            }
+            left -= piece;
+            if (left != 0) {
+                off += piece;
+            }
+        }
+        if (p->FragmentCount <= 2) {
+            p->Reserved0 = 0;
+        }
+    }
+    x->IsoRunCount = used;
+    return 1;
+}
+
 /*
  * The record's block from its transfer's packets and its staged share, each
  * packet one or two page-bounded fragments at the client's own offsets in
@@ -1014,6 +1199,9 @@ ULONG hcdIsoFill(PHCD_XFER x)
     ULONG i;
     ULONG b;
 
+    if (HCD_ISO_WIDE(x)) {
+        return hcdIsoFillRuns(x);
+    }
     t = x->Client;
     blk = hcdIsoBlock(x);
     n = t->PacketCount;
@@ -1058,6 +1246,26 @@ ULONG hcdIsoFill(PHCD_XFER x)
     return 1;
 }
 
+/* Attach the record-owned table without changing the frame policy or the
+ * loss fence in the publication function. Context: controller lock held. */
+static ULONG hcdIsoSubmit(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
+                          XHCI_ISO_REQUEST *request, ULONG direction,
+                          PXHCI_TRANSFER transfer, PVOID parameters,
+                          PXHCI_TRB scratch, ULONG scratchCount,
+                          PXHCI_ISO_LAYOUT layout)
+{
+    PHCD_XFER x;
+
+    x = (PHCD_XFER)parameters;
+    if (HCD_ISO_WIDE(x)) {
+        hcdIsoUseRuns(x, request);
+    }
+    return XhciXferSubmitIso(queue, ring, request, direction, transfer,
+                             parameters, scratch, scratchCount, layout);
+}
+
+/* Scope the adapter to the existing ISO publication function. */
+#define XhciXferSubmitIso hcdIsoSubmit
 /*
  * Publish an isochronous record. ASAP is always SIA: SIA is "after the last
  * queued TD" by definition, where an explicit Frame ID from an estimate of
@@ -1234,6 +1442,7 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     }
     return answer;
 }
+#undef XhciXferSubmitIso
 
 /*
  * An isochronous record's end: the engine's per-packet answers - every
@@ -1317,6 +1526,7 @@ VOID hcdIoFillReset(PHCD_XFER x)
     x->RefillQueued = 0;
     x->RefillNext = NULL;
     x->Probe = 0;
+    x->IsoRunCount = 0;
 }
 
 /*
@@ -1393,6 +1603,10 @@ LONG hcdIoFillStaged(PXHCI_CORE hc, PHCD_XFER x)
         return HCD_USBD_INVALID_PARAMETER;
     }
     x->StageIsoBase = 0;
+    if (HCD_ISO_WIDE(x)) {
+        /* HcdStageIsoFill checks the packed byte count at staging admission. */
+        return XHCI_USBD_STATUS_SUCCESS;
+    }
     if (x->Isoch) {
         /* Packet 0's offset: the share holds the packets from there
          * (xhci_staging.c, HcdStageIsoFill); hcdIsoAdmit has checked every

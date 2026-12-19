@@ -504,7 +504,8 @@ static VOID xhciAdaptGo(PXHCI_ADAPT_CTL obj, PHCD_XFER x)
             ? (RDCU_UPTR)(PVOID)x->Host->IsoUsbd
             : 0;
     usbd = hcdIoFill(core, x);
-    if (usbd == XHCI_USBD_STATUS_SUCCESS && x->Length != 0) {
+    if (usbd == XHCI_USBD_STATUS_SUCCESS && x->Length != 0 &&
+        !HCD_ISO_WIDE(x)) {
         x->StagePage = (t->Pages != RDCU_NULL)
                            ? (ULONG)t->PageOffset
                            : (ULONG)t->DevAddr & (RDCU_PAGE_SIZE - 1UL);
@@ -608,7 +609,9 @@ static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
     p = ph->Pipe;
     if (xfer->Complete == (RDCU_XFER_DONE)0 ||
         (xfer->Length != 0 && xfer->Pages == RDCU_NULL &&
-         xfer->DevAddr == 0)) {
+         xfer->DevAddr == 0 &&
+         (p->TransferType != XHCI_PIPE_XFER_ISOCH ||
+          p->Ep.MaxEsitPayload <= RDCU_PAGE_SIZE))) {
         return RDCU_E_PARAM;
     }
     /* The limits RdcuDevInfo states (step 4), and an isochronous

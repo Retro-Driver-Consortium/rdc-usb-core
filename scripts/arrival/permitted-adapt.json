@@ -6974,6 +6974,182 @@
       "count": 1,
       "reason": "Check scheduled normalized chains and cumulative TD Size with partial and saturated packet counts.",
       "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": " * has handed over, so a stream of short requests is held on the ring\n * rather than waiting unmapped. The event budget counts one underrun for\n * each (XHCI_ISO_EVENTS_OVER_TRBS). */\n#define HCD_ISO_PIPE_XFERS  8UL\n\n/* Data elements per chunk (xhci_pipe.h XHCI_PIPE_CHUNK_ELEMENTS), and the\n",
+      "arrived": " * has handed over, so a stream of short requests is held on the ring\n * rather than waiting unmapped. The event budget counts one underrun for\n * each (XHCI_ISO_EVENTS_OVER_TRBS). */\n#define HCD_ISO_WIDE(x) ((x)->Isoch && (x)->Pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)\n#define HCD_ISO_PIPE_XFERS  8UL\n\n/* Data elements per chunk (xhci_pipe.h XHCI_PIPE_CHUNK_ELEMENTS), and the\n",
+      "count": 1,
+      "reason": "Identify the prepared wide ISO path and track the populated overflow runs for each record.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "    PUCHAR SysVa;\n    PUCHAR SmallVa;\n    ULONG SmallPa;\n    ULONG StagePage;\n    /* Held by the core (record 0038's helper; record 0039): set under the\n     * controller lock when the core holds the record's transfer (Client,\n",
+      "arrived": "    PUCHAR SysVa;\n    PUCHAR SmallVa;\n    ULONG SmallPa;\n    ULONG IsoRunCount;              /* populated runs beyond inline pairs */\n    ULONG StagePage;\n    /* Held by the core (record 0038's helper; record 0039): set under the\n     * controller lock when the core holds the record's transfer (Client,\n",
+      "count": 1,
+      "reason": "Identify the prepared wide ISO path and track the populated overflow runs for each record.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_stage.c",
+      "source": "    return packets * payload;\n}\n\nULONG XhciStageLedgerFits(ULONG live, ULONG kept, ULONG bytes, ULONG cap)\n{\n    if (live > cap || kept > cap - live) {\n",
+      "arrived": "    return packets * payload;\n}\n\n/* The staged wide-pipe limit, ceil(38 guaranteed intervals / 8 records)\n * full packets, bounded by the ring's request count. Context: any. */\nULONG XhciStageIsoSharePacked(ULONG packets, ULONG payload)\n{\n    if (payload <= XHCI_STAGE_PAGE || payload > 0x80000UL) {\n        return 0;\n    }\n    return (packets < 5UL ? packets : 5UL) * payload;\n}\n\nULONG XhciStageLedgerFits(ULONG live, ULONG kept, ULONG bytes, ULONG cap)\n{\n    if (live > cap || kept > cap - live) {\n",
+      "count": 1,
+      "reason": "Size packed wide shares for up to five complete endpoint intervals.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_stage.h",
+      "source": " * XHCI_STAGE_ISO_SHARE_MAX; 0 for a payload of 0 or above a slab, or a\n * packet count of 0. */\nULONG XhciStageIsoShare(ULONG packets, ULONG payload);\n\n/* Whether `bytes` more fit beside `live` and `kept` under `cap`, the sum\n * checked against overflow. */\n",
+      "arrived": " * XHCI_STAGE_ISO_SHARE_MAX; 0 for a payload of 0 or above a slab, or a\n * packet count of 0. */\nULONG XhciStageIsoShare(ULONG packets, ULONG payload);\nULONG XhciStageIsoSharePacked(ULONG packets, ULONG payload);\n\n/* Whether `bytes` more fit beside `live` and `kept` under `cap`, the sum\n * checked against overflow. */\n",
+      "count": 1,
+      "reason": "Declare the packed wide staging sizing rule alongside the retained legacy share rule.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "    ULONG pa;\n    ULONG n;\n    ULONG ok;\n\n    pipe = x->Pipe;\n    index = (ULONG)(x - pipe->Xfers);\n    if (hc->StageClosed || pipe->StageVa == NULL ||\n        pipe->IsoShareBytes == 0 || x->StageIsoBase > x->Length ||\n        x->Length - x->StageIsoBase > pipe->IsoShareBytes) {\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);\n        return 0;\n    }\n    bytes = x->Length - x->StageIsoBase;\n    pa = pipe->StagePa + index * pipe->IsoShareBytes;\n    hcdStageOne(x, HCD_STAGE_K_ISO, pipe->StageVa + index *\n                                         pipe->IsoShareBytes,\n                pa, pipe->IsoShareBytes);\n",
+      "arrived": "    ULONG pa;\n    ULONG n;\n    ULONG ok;\n    ULONG i;\n    ULONG off;\n    ULONG len;\n    ULONG wide;\n    const RDCU_ISO_PACKET *packets;\n\n    pipe = x->Pipe;\n    index = (ULONG)(x - pipe->Xfers);\n    wide = HCD_ISO_WIDE(x);\n    if (hc->StageClosed || pipe->StageVa == NULL ||\n        pipe->IsoShareBytes == 0 ||\n        (!wide && (x->StageIsoBase > x->Length ||\n                   x->Length - x->StageIsoBase > pipe->IsoShareBytes))) {\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);\n        return 0;\n    }\n    packets = x->Client->Packets;\n    if (wide) {\n        bytes = 0;\n        for (i = 0; i < x->Client->PacketCount; i++) {\n            off = packets[i].Offset;\n            len = packets[i].Length;\n            if (off > x->Length || len > x->Length - off ||\n                len > pipe->IsoShareBytes - bytes) {\n                (VOID)RdcuSvcAtomicAdd(\n                    (volatile RDCU_U32 *)&hc->IsoStageRefused, 1);\n                return 0;\n            }\n            bytes += len;\n        }\n    } else {\n        bytes = x->Length - x->StageIsoBase;\n    }\n    off = index * pipe->IsoShareBytes;\n    if (wide && (off > pipe->StageBytes ||\n                 pipe->IsoShareBytes > pipe->StageBytes - off ||\n                 off > 0xFFFFFFFFUL - pipe->StagePa ||\n                 (bytes != 0 && bytes - 1UL >\n                  0xFFFFFFFFUL - pipe->StagePa - off))) {\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);\n        return 0;\n    }\n    pa = pipe->StagePa + off;\n    hcdStageOne(x, HCD_STAGE_K_ISO, pipe->StageVa + index *\n                                         pipe->IsoShareBytes,\n                pa, pipe->IsoShareBytes);\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "    n = 0;\n    /* A URB of zero-length packets alone still names an address inside the\n     * share for their empty TRBs (hcdIsoFill), so at least one byte. */\n    if (!XhciStageRuns(x->Sg.List.SgElement, &n, HCD_SG_ELEMENTS, pa,\n                       bytes != 0 ? bytes : 1UL, 0)) {\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);\n        return 0;\n    }\n",
+      "arrived": "    n = 0;\n    /* A URB of zero-length packets alone still names an address inside the\n     * share for their empty TRBs (hcdIsoFill), so at least one byte. */\n    if (!wide && !XhciStageRuns(x->Sg.List.SgElement, &n, HCD_SG_ELEMENTS, pa,\n                                bytes != 0 ? bytes : 1UL, 0)) {\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);\n        return 0;\n    }\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "    ok = 1;\n    if (!x->In) {\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);\n        ok = hcdStageCopy(hc, x, 1, x->StageIsoBase, 0, bytes);\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, -1);\n    }\n    if (!ok) {\n",
+      "arrived": "    ok = 1;\n    if (!x->In) {\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);\n        if (wide) {\n            off = 0;\n            for (i = 0; i < x->Client->PacketCount && ok; i++) {\n                len = packets[i].Length;\n                ok = hcdStageCopy(hc, x, 1, packets[i].Offset, off, len);\n                off += len;\n            }\n        } else {\n            ok = hcdStageCopy(hc, x, 1, x->StageIsoBase, 0, bytes);\n        }\n        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, -1);\n    }\n    if (!ok) {\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "    return ok;\n}\n\n/*\n *\n * A copy-out that waits rather than runs now - its window would not map\n",
+      "arrived": "    return ok;\n}\n\n/* Copy from requested packet positions, even after a short or failed\n * interval. The record owns the share until this pass ends. Context:\n * deferred or work, no lock held. */\nstatic ULONG hcdStageCopyResult(PXHCI_CORE hc, PHCD_XFER x)\n{\n    const RDCU_XFER *t;\n    PUSBPORT_ISO_TRANSFER blk;\n    PUSBPORT_ISO_PACKET packet;\n    ULONG allowed, i, packed, len, actual, ok;\n\n    if (!HCD_ISO_WIDE(x)) {\n        return hcdStageCopyOut(hc, x);\n    }\n    allowed = (x->StageEvent || !hc->CommonBufferPinned) &&\n              !x->CancelRequested &&\n              (x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) == 0;\n    t = x->Client;\n    blk = XhciXferIsoBlockAt(x->Pipe->Iso, (ULONG)(x - x->Pipe->Xfers),\n                             x->Pipe->IsoBlockBytes);\n    (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);\n    XhciXferIsoFinalise(&x->Xfer);\n    packed = 0;\n    ok = 1;\n    for (i = 0; i < t->PacketCount && ok; i++) {\n        packet = &blk->Packet[i];\n        len = t->Packets[i].Length;\n        actual = packet->LengthTransferred;\n        if (!allowed || actual > len ||\n            (packet->Status != XHCI_USBD_STATUS_SUCCESS &&\n             packet->Status != XHCI_USBD_STATUS_DATA_UNDERRUN)) {\n            packet->LengthTransferred = 0;\n        } else {\n            ok = hcdStageCopy(hc, x, 0, t->Packets[i].Offset, packed, actual);\n        }\n        packed += len;\n    }\n    (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, -1);\n    return ok;\n}\n\n/*\n *\n * A copy-out that waits rather than runs now - its window would not map\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "            }\n        } else {\n            x->StageMoved = 0;\n            ok = hcdStageCopyOut(hc, x);\n            *budget += x->StageMoved;\n            if (!ok && hcdStageCopyWait(hc, x, 1)) {\n                return 0;\n",
+      "arrived": "            }\n        } else {\n            x->StageMoved = 0;\n            ok = hcdStageCopyResult(hc, x);\n            *budget += x->StageMoved;\n            if (!ok && hcdStageCopyWait(hc, x, 1)) {\n                return 0;\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "        x = CONTAINING_RECORD(entry, HCD_XFER, Link);\n        if (copied < HCD_STAGE_PASS_BYTES) {\n            x->StageMoved = 0;\n            ok = hcdStageCopyOut(hc, x);\n            copied += x->StageMoved;\n            if (ok) {\n                x->StageCopied = 1;\n",
+      "arrived": "        x = CONTAINING_RECORD(entry, HCD_XFER, Link);\n        if (copied < HCD_STAGE_PASS_BYTES) {\n            x->StageMoved = 0;\n            ok = hcdStageCopyResult(hc, x);\n            copied += x->StageMoved;\n            if (ok) {\n                x->StageCopied = 1;\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "        break;\n    case HCD_STAGE_HOLD_DRAINING:\n        x->StageMoved = 0;\n        if (hcdStageCopyOut(hc, x)) {\n            x->StageCopied = 1;\n        } else if (hcdStageCopyWait(hc, x, 1)) {\n            break;\n",
+      "arrived": "        break;\n    case HCD_STAGE_HOLD_DRAINING:\n        x->StageMoved = 0;\n        if (hcdStageCopyResult(hc, x)) {\n            x->StageCopied = 1;\n        } else if (hcdStageCopyWait(hc, x, 1)) {\n            break;\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "            /* A zero-bandwidth endpoint moves nothing (hcdIsoAdmit). */\n            return XHCI_USBD_STATUS_SUCCESS;\n        }\n        share = XhciStageIsoShare(pipe->IsoMaxPackets,\n                                  pipe->Ep.MaxEsitPayload);\n        if (share == 0) {\n            hc->StageNoReserve++;\n            return HCD_USBD_NO_MEMORY;\n        }\n        bytes = XhciStagePages(pipe->XferCount * share);\n        pipe->StageVa = (PUCHAR)RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes,\n                                                RDCU_PAGE_SIZE,\n                                                XHCI_STAGE_DMA_BOUNDARY,\n",
+      "arrived": "            /* A zero-bandwidth endpoint moves nothing (hcdIsoAdmit). */\n            return XHCI_USBD_STATUS_SUCCESS;\n        }\n        share = (pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)\n              ? XhciStageIsoSharePacked(pipe->IsoMaxPackets,\n                                       pipe->Ep.MaxEsitPayload)\n              : XhciStageIsoShare(pipe->IsoMaxPackets, pipe->Ep.MaxEsitPayload);\n        if (share == 0) {\n            hc->StageNoReserve++;\n            return HCD_USBD_NO_MEMORY;\n        }\n        if (pipe->XferCount > 0xFFFFFFFFUL / share ||\n            (bytes = XhciStagePages(pipe->XferCount * share)) == 0) {\n            hc->StageNoReserve++;\n            return HCD_USBD_NO_MEMORY;\n        }\n        pipe->StageVa = (PUCHAR)RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes,\n                                                RDCU_PAGE_SIZE,\n                                                XHCI_STAGE_DMA_BOUNDARY,\n",
+      "count": 1,
+      "reason": "Pack wide packet data per record, copy only trusted IN packet bytes, and charge the rounded pipe allocation.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "VOID hcdIoStart(PXHCI_CORE hc, PHCD_XFER x)\n{\n    if (!hc->Staging) {\n        /* RdcUsbDmaStaging 0: the map pump. */\n        if (x->Length == 0) {\n            HcdIoMapped(hc, x, 1);\n",
+      "arrived": "VOID hcdIoStart(PXHCI_CORE hc, PHCD_XFER x)\n{\n    if (!hc->Staging) {\n        if (HCD_ISO_WIDE(x)) {\n            /* The packet walker reads the contract DMA source directly. */\n            HcdIoMapped(hc, x, 1);\n            return;\n        }\n        /* RdcUsbDmaStaging 0: the map pump. */\n        if (x->Length == 0) {\n            HcdIoMapped(hc, x, 1);\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    }\n    x->State = HCD_XFER_MAPPING;\n    if (x->Isoch) {\n        if (x->Length == 0) {\n            HcdIoMapped(hc, x, 1);\n            return;\n        }\n",
+      "arrived": "    }\n    x->State = HCD_XFER_MAPPING;\n    if (x->Isoch) {\n        if (x->Length == 0 && !HCD_ISO_WIDE(x)) {\n            HcdIoMapped(hc, x, 1);\n            return;\n        }\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "\n    p = t->Packets;\n    count = t->PacketCount;\n    if (p == NULL || count == 0 || count > maxCount || bufferLength == 0) {\n        return XHCI_PIPE_BAD_PARAM;\n    }\n    for (i = 0; i < count; i++) {\n",
+      "arrived": "\n    p = t->Packets;\n    count = t->PacketCount;\n    if (p == NULL || count == 0 || count > maxCount ||\n        (bufferLength == 0 && maxPacket <= RDCU_PAGE_SIZE)) {\n        return XHCI_PIPE_BAD_PARAM;\n    }\n    for (i = 0; i < count; i++) {\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    return 0;\n}\n\n/*\n * The record's block from its transfer's packets and its staged share, each\n * packet one or two page-bounded fragments at the client's own offsets in\n",
+      "arrived": "    return 0;\n}\n\n/* The exact worst-offset run count at the endpoint maximum (record 0063,\n * section 14.3). An aligned page cannot itself cross a 64 KiB window.\n * Context: any, with the caller's sizing parameters. */\nstatic ULONG hcdIsoMaxRuns(ULONG payload, ULONG staged)\n{\n    return (payload < 2) ? 1UL :\n           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;\n}\n\n/* The packet array and tail table must agree at open, fill and publication.\n * Context: any, with the caller's sizing parameters. */\nstatic ULONG hcdIsoPacketBytes(ULONG packets)\n{\n    return ((ULONG)XHCI_OFFSET_OF(USBPORT_ISO_TRANSFER, Packet) +\n            packets * (ULONG)sizeof(USBPORT_ISO_PACKET) + 7UL) & ~7UL;\n}\n\nULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged)\n{\n    ULONG runs;\n\n    if (packets == 0 || packets > XHCI_XFER_MAX_ISO_PAGE_PACKETS ||\n        payload <= RDCU_PAGE_SIZE || payload > 0x80000UL) {\n        return 0;\n    }\n    runs = hcdIsoMaxRuns(payload, staged);\n    return hcdIsoPacketBytes(packets) +\n           packets * (runs > 2 ? runs - 2 : 0) * (ULONG)sizeof(XHCI_ISO_RUN);\n}\n\n/* Controller lock held, with the filled record and its packet block. */\nstatic VOID hcdIsoUseRuns(PHCD_XFER x, XHCI_ISO_REQUEST *request)\n{\n    request->MaxRuns = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload,\n                                    x->Pipe->IsoShareBytes != 0);\n    request->OverflowRunCount = x->IsoRunCount;\n    if (x->IsoRunCount != 0) {\n        request->OverflowRuns = (const XHCI_ISO_RUN *)\n            ((PUCHAR)request->Iso + hcdIsoPacketBytes(x->Pipe->IsoMaxPackets));\n    }\n}\n\n/* The caller owns the record. A packet is read only within its own source\n * extent. A completed table is exposed only after every packet is checked.\n * Context: deferred or work, no lock held. */\nstatic ULONG hcdIsoFillRuns(PHCD_XFER x)\n{\n    const RDCU_XFER *t;\n    PUSBPORT_ISO_TRANSFER blk;\n    PUSBPORT_ISO_PACKET p;\n    XHCI_ISO_RUN *table;\n    XHCI_ISO_RUN *run;\n    ULONG i, off, left, packed, used, needed, limit, capacity, staged;\n    ULONG pa, piece, window, index, inPage, next, address, len;\n\n    t = x->Client;\n    x->IsoRunCount = 0;\n    staged = x->Pipe->IsoShareBytes != 0;\n    needed = hcdIsoRunBlockBytes(x->Pipe->IsoMaxPackets,\n                                x->Pipe->Ep.MaxEsitPayload, staged);\n    if (needed == 0 || needed > x->Pipe->IsoBlockBytes ||\n        t->Packets == NULL || t->PacketCount == 0 ||\n        t->PacketCount > x->Pipe->IsoMaxPackets || x->Pipe->Iso == NULL) {\n        return 0;\n    }\n    blk = hcdIsoBlock(x);\n    capacity = hcdIsoPacketBytes(x->Pipe->IsoMaxPackets);\n    table = (XHCI_ISO_RUN *)((PUCHAR)blk + capacity);\n    capacity = (needed - capacity) / (ULONG)sizeof(*table);\n    limit = hcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload, staged);\n    blk->Signature = USBPORT_ISO_SIGNATURE;\n    blk->NumberOfPackets = t->PacketCount;\n    blk->SgElementCount = 0;\n    blk->Reserved = 0;\n    packed = used = 0;\n    for (i = 0; i < t->PacketCount; i++) {\n        p = &blk->Packet[i];\n        for (index = 0; index < sizeof(*p); index++) {\n            ((PUCHAR)p)[index] = 0;\n        }\n        off = t->Packets[i].Offset;\n        left = t->Packets[i].Length;\n        if (off > x->Length || left > x->Length - off ||\n            left > x->Pipe->Ep.MaxEsitPayload) {\n            return 0;\n        }\n        p->Length = left;\n        if (left == 0) {\n            p->FragmentCount = 1;\n            continue;\n        }\n        if (staged) {\n            if (left > x->Pipe->IsoShareBytes - packed ||\n                x->StageKind != HCD_STAGE_K_ISO) {\n                return 0;\n            }\n            off = packed;\n            packed += left;\n        } else if (t->Pages != NULL) {\n            if (t->PageOffset >= RDCU_PAGE_SIZE ||\n                off > 0xFFFFFFFFUL - t->PageOffset) {\n                return 0;\n            }\n            off += t->PageOffset;\n            if (left - 1UL > 0xFFFFFFFFUL - off) {\n                return 0;\n            }\n        }\n\n        address = len = 0;\n        p->Reserved0 = used;\n        while (left != 0) {\n            piece = left;\n            if (!staged && t->Pages != NULL) {\n                index = off / RDCU_PAGE_SIZE;\n                inPage = off & (RDCU_PAGE_SIZE - 1UL);\n                if (index >= t->PageCount ||\n                    (t->Pages[index] & (RDCU_PAGE_SIZE - 1UL)) != 0) {\n                    return 0;\n                }\n                pa = t->Pages[index] + inPage;\n                next = RDCU_PAGE_SIZE - inPage;\n                if (piece > next) {\n                    piece = next;\n                }\n            } else {\n                pa = staged ? x->StageSegPa[0] : t->DevAddr;\n                if ((!staged && pa == 0) || off > 0xFFFFFFFFUL - pa ||\n                    left - 1UL > 0xFFFFFFFFUL - pa - off) {\n                    return 0;\n                }\n                pa += off;\n            }\n            window = 0x10000UL - (pa & 0xFFFFUL);\n            if (piece > window) {\n                piece = window;\n            }\n            if (len != 0 && len <= 0xFFFFFFFFUL - address &&\n                address + len == pa && (address >> 16) == (pa >> 16)) {\n                len += piece;\n            } else {\n                address = pa;\n                len = piece;\n                if (p->FragmentCount >= limit) {\n                    return 0;\n                }\n                p->FragmentCount++;\n                if (p->FragmentCount > 2) {\n                    if (used == capacity) {\n                        return 0;\n                    }\n                    used++;\n                }\n            }\n            if (p->FragmentCount == 1) {\n                p->Fragment0AddressLo = address;\n                p->Fragment0Length = len;\n            } else if (p->FragmentCount == 2) {\n                p->Fragment1AddressLo = address;\n                p->Fragment1Length = len;\n            } else {\n                run = &table[used - 1UL];\n                run->AddressLo = address;\n                run->AddressHi = 0;\n                run->Length = len;\n            }\n            left -= piece;\n            if (left != 0) {\n                off += piece;\n            }\n        }\n        if (p->FragmentCount <= 2) {\n            p->Reserved0 = 0;\n        }\n    }\n    x->IsoRunCount = used;\n    return 1;\n}\n\n/*\n * The record's block from its transfer's packets and its staged share, each\n * packet one or two page-bounded fragments at the client's own offsets in\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    ULONG i;\n    ULONG b;\n\n    t = x->Client;\n    blk = hcdIsoBlock(x);\n    n = t->PacketCount;\n",
+      "arrived": "    ULONG i;\n    ULONG b;\n\n    if (HCD_ISO_WIDE(x)) {\n        return hcdIsoFillRuns(x);\n    }\n    t = x->Client;\n    blk = hcdIsoBlock(x);\n    n = t->PacketCount;\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    return 1;\n}\n\n/*\n * Publish an isochronous record. ASAP is always SIA: SIA is \"after the last\n * queued TD\" by definition, where an explicit Frame ID from an estimate of\n",
+      "arrived": "    return 1;\n}\n\n/* Attach the record-owned table without changing the frame policy or the\n * loss fence in the publication function. Context: controller lock held. */\nstatic ULONG hcdIsoSubmit(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,\n                          XHCI_ISO_REQUEST *request, ULONG direction,\n                          PXHCI_TRANSFER transfer, PVOID parameters,\n                          PXHCI_TRB scratch, ULONG scratchCount,\n                          PXHCI_ISO_LAYOUT layout)\n{\n    PHCD_XFER x;\n\n    x = (PHCD_XFER)parameters;\n    if (HCD_ISO_WIDE(x)) {\n        hcdIsoUseRuns(x, request);\n    }\n    return XhciXferSubmitIso(queue, ring, request, direction, transfer,\n                             parameters, scratch, scratchCount, layout);\n}\n\n/* Scope the adapter to the existing ISO publication function. */\n#define XhciXferSubmitIso hcdIsoSubmit\n/*\n * Publish an isochronous record. ASAP is always SIA: SIA is \"after the last\n * queued TD\" by definition, where an explicit Frame ID from an estimate of\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    }\n    return answer;\n}\n\n/*\n * An isochronous record's end: the engine's per-packet answers - every\n",
+      "arrived": "    }\n    return answer;\n}\n#undef XhciXferSubmitIso\n\n/*\n * An isochronous record's end: the engine's per-packet answers - every\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    x->RefillQueued = 0;\n    x->RefillNext = NULL;\n    x->Probe = 0;\n}\n\n/*\n",
+      "arrived": "    x->RefillQueued = 0;\n    x->RefillNext = NULL;\n    x->Probe = 0;\n    x->IsoRunCount = 0;\n}\n\n/*\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        return HCD_USBD_INVALID_PARAMETER;\n    }\n    x->StageIsoBase = 0;\n    if (x->Isoch) {\n        /* Packet 0's offset: the share holds the packets from there\n         * (xhci_staging.c, HcdStageIsoFill); hcdIsoAdmit has checked every\n",
+      "arrived": "        return HCD_USBD_INVALID_PARAMETER;\n    }\n    x->StageIsoBase = 0;\n    if (HCD_ISO_WIDE(x)) {\n        /* HcdStageIsoFill checks the packed byte count at staging admission. */\n        return XHCI_USBD_STATUS_SUCCESS;\n    }\n    if (x->Isoch) {\n        /* Packet 0's offset: the share holds the packets from there\n         * (xhci_staging.c, HcdStageIsoFill); hcdIsoAdmit has checked every\n",
+      "count": 1,
+      "reason": "Normalize wide packet DMA runs and bypass the legacy chunk and span gates for prepared records.",
+      "record": "record 0063, step A3"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.h",
+      "source": "#define HCD_XFER_ISO_USBD 6\nPUSBPORT_ISO_TRANSFER hcdIsoBlock(PHCD_XFER x);\nULONG hcdIsoFill(PHCD_XFER x);\nLONG hcdIsoAdmit(PXHCI_CORE hc, PHCD_XFER x);\nLONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,\n                    PULONG bytesOut);\n",
+      "arrived": "#define HCD_XFER_ISO_USBD 6\nPUSBPORT_ISO_TRANSFER hcdIsoBlock(PHCD_XFER x);\nULONG hcdIsoFill(PHCD_XFER x);\n/* Work at open, or fixture setup, before the pipe is shared. */\nULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged);\nLONG hcdIsoAdmit(PXHCI_CORE hc, PHCD_XFER x);\nLONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,\n                    PULONG bytesOut);\n",
+      "count": 1,
+      "reason": "Declare the wide record sizing needed by open and the fixture.",
+      "record": "record 0063, step A3"
     }
   ]
 }

@@ -813,17 +813,49 @@ ULONG HcdStageIsoFill(PXHCI_CORE hc, PHCD_XFER x)
     ULONG pa;
     ULONG n;
     ULONG ok;
+    ULONG i;
+    ULONG off;
+    ULONG len;
+    ULONG wide;
+    const RDCU_ISO_PACKET *packets;
 
     pipe = x->Pipe;
     index = (ULONG)(x - pipe->Xfers);
+    wide = HCD_ISO_WIDE(x);
     if (hc->StageClosed || pipe->StageVa == NULL ||
-        pipe->IsoShareBytes == 0 || x->StageIsoBase > x->Length ||
-        x->Length - x->StageIsoBase > pipe->IsoShareBytes) {
+        pipe->IsoShareBytes == 0 ||
+        (!wide && (x->StageIsoBase > x->Length ||
+                   x->Length - x->StageIsoBase > pipe->IsoShareBytes))) {
         (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);
         return 0;
     }
-    bytes = x->Length - x->StageIsoBase;
-    pa = pipe->StagePa + index * pipe->IsoShareBytes;
+    packets = x->Client->Packets;
+    if (wide) {
+        bytes = 0;
+        for (i = 0; i < x->Client->PacketCount; i++) {
+            off = packets[i].Offset;
+            len = packets[i].Length;
+            if (off > x->Length || len > x->Length - off ||
+                len > pipe->IsoShareBytes - bytes) {
+                (VOID)RdcuSvcAtomicAdd(
+                    (volatile RDCU_U32 *)&hc->IsoStageRefused, 1);
+                return 0;
+            }
+            bytes += len;
+        }
+    } else {
+        bytes = x->Length - x->StageIsoBase;
+    }
+    off = index * pipe->IsoShareBytes;
+    if (wide && (off > pipe->StageBytes ||
+                 pipe->IsoShareBytes > pipe->StageBytes - off ||
+                 off > 0xFFFFFFFFUL - pipe->StagePa ||
+                 (bytes != 0 && bytes - 1UL >
+                  0xFFFFFFFFUL - pipe->StagePa - off))) {
+        (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);
+        return 0;
+    }
+    pa = pipe->StagePa + off;
     hcdStageOne(x, HCD_STAGE_K_ISO, pipe->StageVa + index *
                                          pipe->IsoShareBytes,
                 pa, pipe->IsoShareBytes);
@@ -833,8 +865,8 @@ ULONG HcdStageIsoFill(PXHCI_CORE hc, PHCD_XFER x)
     n = 0;
     /* A URB of zero-length packets alone still names an address inside the
      * share for their empty TRBs (hcdIsoFill), so at least one byte. */
-    if (!XhciStageRuns(x->Sg.List.SgElement, &n, HCD_SG_ELEMENTS, pa,
-                       bytes != 0 ? bytes : 1UL, 0)) {
+    if (!wide && !XhciStageRuns(x->Sg.List.SgElement, &n, HCD_SG_ELEMENTS, pa,
+                                bytes != 0 ? bytes : 1UL, 0)) {
         (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->IsoStageRefused, 1);
         return 0;
     }
@@ -842,7 +874,16 @@ ULONG HcdStageIsoFill(PXHCI_CORE hc, PHCD_XFER x)
     ok = 1;
     if (!x->In) {
         (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);
-        ok = hcdStageCopy(hc, x, 1, x->StageIsoBase, 0, bytes);
+        if (wide) {
+            off = 0;
+            for (i = 0; i < x->Client->PacketCount && ok; i++) {
+                len = packets[i].Length;
+                ok = hcdStageCopy(hc, x, 1, packets[i].Offset, off, len);
+                off += len;
+            }
+        } else {
+            ok = hcdStageCopy(hc, x, 1, x->StageIsoBase, 0, bytes);
+        }
         (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, -1);
     }
     if (!ok) {
@@ -960,6 +1001,46 @@ ULONG hcdStageCopyOut(PXHCI_CORE hc, PHCD_XFER x)
     return ok;
 }
 
+/* Copy from requested packet positions, even after a short or failed
+ * interval. The record owns the share until this pass ends. Context:
+ * deferred or work, no lock held. */
+static ULONG hcdStageCopyResult(PXHCI_CORE hc, PHCD_XFER x)
+{
+    const RDCU_XFER *t;
+    PUSBPORT_ISO_TRANSFER blk;
+    PUSBPORT_ISO_PACKET packet;
+    ULONG allowed, i, packed, len, actual, ok;
+
+    if (!HCD_ISO_WIDE(x)) {
+        return hcdStageCopyOut(hc, x);
+    }
+    allowed = (x->StageEvent || !hc->CommonBufferPinned) &&
+              !x->CancelRequested &&
+              (x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) == 0;
+    t = x->Client;
+    blk = XhciXferIsoBlockAt(x->Pipe->Iso, (ULONG)(x - x->Pipe->Xfers),
+                             x->Pipe->IsoBlockBytes);
+    (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, 1);
+    XhciXferIsoFinalise(&x->Xfer);
+    packed = 0;
+    ok = 1;
+    for (i = 0; i < t->PacketCount && ok; i++) {
+        packet = &blk->Packet[i];
+        len = t->Packets[i].Length;
+        actual = packet->LengthTransferred;
+        if (!allowed || actual > len ||
+            (packet->Status != XHCI_USBD_STATUS_SUCCESS &&
+             packet->Status != XHCI_USBD_STATUS_DATA_UNDERRUN)) {
+            packet->LengthTransferred = 0;
+        } else {
+            ok = hcdStageCopy(hc, x, 0, t->Packets[i].Offset, packed, actual);
+        }
+        packed += len;
+    }
+    (VOID)RdcuSvcAtomicAdd((volatile RDCU_U32 *)&hc->StageOwners, -1);
+    return ok;
+}
+
 /*
  *
  * A copy-out that waits rather than runs now - its window would not map
@@ -1046,7 +1127,7 @@ ULONG HcdStageComplete(PXHCI_CORE hc, PHCD_XFER x, PULONG budget)
             }
         } else {
             x->StageMoved = 0;
-            ok = hcdStageCopyOut(hc, x);
+            ok = hcdStageCopyResult(hc, x);
             *budget += x->StageMoved;
             if (!ok && hcdStageCopyWait(hc, x, 1)) {
                 return 0;
@@ -1102,7 +1183,7 @@ VOID hcdStageRetryCopies(PXHCI_CORE hc)
         x = CONTAINING_RECORD(entry, HCD_XFER, Link);
         if (copied < HCD_STAGE_PASS_BYTES) {
             x->StageMoved = 0;
-            ok = hcdStageCopyOut(hc, x);
+            ok = hcdStageCopyResult(hc, x);
             copied += x->StageMoved;
             if (ok) {
                 x->StageCopied = 1;
@@ -1255,7 +1336,7 @@ VOID hcdStageHoldLetGo(PXHCI_CORE hc, ULONG point, PHCD_XFER x, ULONG closed,
         break;
     case HCD_STAGE_HOLD_DRAINING:
         x->StageMoved = 0;
-        if (hcdStageCopyOut(hc, x)) {
+        if (hcdStageCopyResult(hc, x)) {
             x->StageCopied = 1;
         } else if (hcdStageCopyWait(hc, x, 1)) {
             break;
@@ -1384,13 +1465,19 @@ LONG HcdStagePipeOpen(PXHCI_CORE hc, PHCD_PIPE pipe)
             /* A zero-bandwidth endpoint moves nothing (hcdIsoAdmit). */
             return XHCI_USBD_STATUS_SUCCESS;
         }
-        share = XhciStageIsoShare(pipe->IsoMaxPackets,
-                                  pipe->Ep.MaxEsitPayload);
+        share = (pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)
+              ? XhciStageIsoSharePacked(pipe->IsoMaxPackets,
+                                       pipe->Ep.MaxEsitPayload)
+              : XhciStageIsoShare(pipe->IsoMaxPackets, pipe->Ep.MaxEsitPayload);
         if (share == 0) {
             hc->StageNoReserve++;
             return HCD_USBD_NO_MEMORY;
         }
-        bytes = XhciStagePages(pipe->XferCount * share);
+        if (pipe->XferCount > 0xFFFFFFFFUL / share ||
+            (bytes = XhciStagePages(pipe->XferCount * share)) == 0) {
+            hc->StageNoReserve++;
+            return HCD_USBD_NO_MEMORY;
+        }
         pipe->StageVa = (PUCHAR)RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes,
                                                 RDCU_PAGE_SIZE,
                                                 XHCI_STAGE_DMA_BOUNDARY,
