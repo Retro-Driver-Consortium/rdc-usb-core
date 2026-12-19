@@ -95,9 +95,12 @@ The EHCI resume exits were checked by reading the call paths.
 A BIOS semaphore held at a fixed sample reaches `ehci.bios.poll.cap`
 and takes the forced-clear and SMI-masking path unless completion or
 cancellation intervenes. `EhciResume` calls the stall form of
-`EhciHalt` when it finds the controller running and when the controller
-fails to run. A held halt at a fixed sample reaches `ehci.op.poll.cap`
-and returns `USB_ERR_IO` to the caller. Both resume branches retain DMA
+`EhciHalt` when it finds the controller running. The failed-run resume
+path reaches that bounded halt only after the preceding `WaitOpGone`
+times out. A clock frozen during `WaitOpGone` is outside the start
+(resume) wait set, as listed in the design amendment. A held halt at a
+fixed sample reaches `ehci.op.poll.cap` and `EhciHalt` returns
+`USB_ERR_IO`. Both resume branches retain DMA
 and return `USB_ERR_DMAKEPT` for an unproved halt, with the first branch
 checking for removal first. The failed-resume stop can also call the
 stall form through `EhciStopCore`.
@@ -107,7 +110,8 @@ transition each returned `RDCU_E_TIMEOUT` from the shared poll on a
 fixed sample with elapsed sleeps. Each emitted one
 `start.reg.poll.cap` trace. The BIOS timeout masked USB SMI and
 continued to reset. The halt timeout returned `MP_STATUS_HW_ERROR`
-with Run/Stop clear and no reset or DMA base publication.
+with Run/Stop clear and no reset or DMA base publication. The fixture
+checked that both halves of DCBAAP, CRCR, ERSTBA and ERDP remained clear.
 OHCI continued after either ownership wait timed out. UHCI reported a
 reset failure and released its start resources.
 

@@ -1606,9 +1606,20 @@ static void test_fixed_start_register_waits(void)
           verifyStalls == 320 && probeParks == 160,
           "fixed xHCI halt poll takes the existing timeout path");
     CHECK(!resets && !runWrites && bar[R_USBCMD / 4] == 0 &&
-          !(bar[R_USBSTS / 4] & XHCI_USBSTS_HCH) &&
-          bar[(OPS + XHCI_OP_DCBAAP) / 4] == 0,
-          "xHCI halt timeout leaves the controller stopped by command and DMA untouched");
+          !(bar[R_USBSTS / 4] & XHCI_USBSTS_HCH),
+          "xHCI halt timeout clears Run/Stop without resetting");
+    CHECK(bar[(OPS + XHCI_OP_DCBAAP) / 4] == 0 &&
+          bar[(OPS + XHCI_OP_DCBAAP + 4) / 4] == 0,
+          "xHCI halt timeout leaves both halves of DCBAAP clear");
+    CHECK(bar[(OPS + XHCI_OP_CRCR) / 4] == 0 &&
+          bar[(OPS + XHCI_OP_CRCR + 4) / 4] == 0,
+          "xHCI halt timeout leaves both halves of CRCR clear");
+    CHECK(bar[(RTS + XHCI_RT_IR0 + XHCI_IR_ERSTBA) / 4] == 0 &&
+          bar[(RTS + XHCI_RT_IR0 + XHCI_IR_ERSTBA + 4) / 4] == 0,
+          "xHCI halt timeout leaves both halves of ERSTBA clear");
+    CHECK(bar[(RTS + XHCI_RT_IR0 + XHCI_IR_ERDP) / 4] == 0 &&
+          bar[(RTS + XHCI_RT_IR0 + XHCI_IR_ERDP + 4) / 4] == 0,
+          "xHCI halt timeout leaves both halves of ERDP clear");
 
     waitMax = fixedWaitStep = 0;
     InitHostLogFilter = NULL;
