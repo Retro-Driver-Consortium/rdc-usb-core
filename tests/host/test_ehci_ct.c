@@ -6069,9 +6069,12 @@ static void CaseBoundedStartWaits(void)
         R73Firmware(1);
         FhPciWriteHook = NULL;
         E->HccParams = Hccp;
+        Host.PumpPeriodMs = 1;
         FhClockFrozen = 1;
         ArmWaitFixture(5200, biosBound);
         if (mode != 0) {
+            /* Deliver cancellation to the final look after a stall-only probe. */
+            Hc->StartPollStallUs = HS_START_POLL_STALL_US;
             CancelAtProbe = 320;
             MatchAtProbe = mode == 1 ? RDCU_CANCEL_STOPPING : RDCU_CANCEL_GONE;
         }
@@ -6080,7 +6083,12 @@ static void CaseBoundedStartWaits(void)
         CHECK(status == (mode == 0 ? USB_OK :
                         mode == 1 ? RDCU_E_CANCELLED : RDCU_E_GONE) &&
               !gone && !!Host.Pci[0x6A] == (mode != 0) &&
-              FhLogLines == logs + (mode == 0) && ProbeStalls == 320, biosBound);
+              FhLogLines == logs + (mode == 0) && ProbeStalls == 320,
+              mode == 0 ? biosBound :
+              "fixed BIOS handoff preserves cancellation on its final look");
+        if (mode == 0)
+            CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
+                  "qualified BIOS handoff probe parks within the stall segment");
         RdcuCtlDestroy(Ctl);
         NoViolation();
     }

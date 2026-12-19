@@ -39,6 +39,7 @@ EXPECTED = {
     "firmware cap before cancellation": "fixed firmware settle checks cancellation and halted registers",
     "port power cap before cancellation": "fixed port power returns the final reached count or cancellation",
     "qualified firmware probe skips the park": "qualified firmware verification parks within the stall segment",
+    "qualified port power probe skips the park": "fixed port power-off returns the final reached count or gone status",
     "join as detach acknowledgement": "join alone leaves the caller owning PDOs",
     "cmd.busy.poll.cap": "frozen: command ring busy" + COMMAND_GUARD,
     "cmd.done.poll.cap": "frozen: command completion" + COMMAND_GUARD,
@@ -132,6 +133,11 @@ def alterations(name, source):
                     '            (VOID)XhciControllerUpdateFlags',
             '        } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 0)) {\n'
             '            (VOID)XhciControllerUpdateFlags')
+        yield "qualified port power probe skips the park", suite, replaced(
+            source, '            } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 1)) {\n'
+                    '                return reached;',
+            '            } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 0)) {\n'
+            '                return reached;')
     if name == "xhci_enumctl.c":
         yield "join as detach acknowledgement", "test_xhci_enumctl", replaced(
             source, "done = !hc->EnumTeardownPending;",

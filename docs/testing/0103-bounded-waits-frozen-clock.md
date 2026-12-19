@@ -62,6 +62,9 @@ Extend `tests/test-start-wait-mutations.py` and
 `tests/test-xhci-wait-mutations.py` with altered copies that remove
 the cap, enlarge it past the fixture maximum, omit the restart on a
 changed sample, omit verification, or check cancellation after the cap.
+The list also includes dropping the qualified EHCI BIOS handoff park,
+passing zero milliseconds to the qualified xHCI port-power park, and
+moving the EHCI BIOS handoff cancellation check after the cap.
 Require the affected fixtures to reject each copy with both MSVC 6.0
 and Open Watcom.
 

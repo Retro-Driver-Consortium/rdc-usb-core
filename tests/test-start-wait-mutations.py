@@ -15,8 +15,23 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 WAIT = "src/include/usbhsvc.h"
 FRONT = "src/common/rdcufront.c"
+EHCI = "src/ehci/hcehci.c"
 POLL_BOUND = "fixed shared poll reaches its count bound"
 MUTATIONS = (
+    (EHCI, "test_ehci_ct", "qualified BIOS handoff probe parks within the stall segment",
+     "                        if (probe_stalls == 2)\n"
+     "                            HsSleepB(hc, 1, return HsAbandon(hc));\n",
+     ""),
+    (EHCI, "test_ehci_ct", "fixed BIOS handoff preserves cancellation on its final look",
+     "                    if (RdcuSvcWaitCancelled(hc->Host) != RDCU_CANCEL_NONE)\n"
+     "                        return HsAbandon(hc);\n"
+     "                    cap = HsPciRead(hc, off, 4);",
+     "                    if (bound.Left == 0 && bound.ProbeLeft == 0 &&\n"
+     '                        HsWaitBoundSpent(&bound, OsTimeMs(), probe_stalls, "ehci.bios.poll.cap") == HS_WAIT_SPENT)\n'
+     "                        break;\n"
+     "                    if (RdcuSvcWaitCancelled(hc->Host) != RDCU_CANCEL_NONE)\n"
+     "                        return HsAbandon(hc);\n"
+     "                    cap = HsPciRead(hc, off, 4);"),
     (WAIT, "test_ehci_ct", POLL_BOUND,
      "        if (--bound->Left != 0)", "        if (bound->Left != 0)"),
     (WAIT, "test_ehci_ct", POLL_BOUND,
@@ -113,7 +128,6 @@ MUTATIONS = (
 )
 
 
-EHCI = "src/ehci/hcehci.c"
 MUTATIONS += (
     (EHCI, "test_ehci_ct", "coarse cleanup halt waits through its elapsed deadline",
      "        e->ClockResolutionMs = start->ClockResolutionMs;",

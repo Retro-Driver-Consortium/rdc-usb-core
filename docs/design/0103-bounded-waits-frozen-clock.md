@@ -164,6 +164,10 @@ less than one resolution step. The guaranteed stalls span at least
 Even a change once per 16 ms restarts the count. Long waits, including
 the 220 ms firmware settle and waits of 500 ms or more, therefore keep
 their nominal elapsed limits on a moving clock.
+The frozen-clock exit applies to hosts whose `RdcuSvcSleep` returns on a
+stopped clock (rdc-usb-windows record 0235), while DOS and the msbv VxD
+rely on clocks that always advance by reading the TSC or PIT within their
+own stall loops, so a frozen clock cannot occur there.
 
 - DOS uses elapsed TSC counts with the rate calibrated against the
   PIT where a TSC is available. The PIT path reads the hardware
