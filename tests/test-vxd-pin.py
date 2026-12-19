@@ -132,6 +132,23 @@ def exercise(root):
     log.write_bytes(saved_log.replace(pin.encode(), later.encode()))
     invoke(["--check"], 1, "log header")
 
+    # A core release tag vA.B.C.D is accepted beside dos-pin-N, in generation and in --check.
+    log.write_bytes(saved_log)
+    release = ["--statement", str(root / "release-pin.md")]
+    generate = ["--commit", pin, "--logs", str(logs),
+                *[arg for task in TASKS for arg in ("--task", f"{task}={merged}")]]
+    repo.ref("tags/v0.2.0.0", pin)
+    invoke(generate + ["--tag", "v0.2.0.0"] + release)
+    invoke(["--check", "--require-tag"] + release)
+    assert "v0.2.0.0" in (root / "release-pin.md").read_text(encoding="ascii")
+    for bad in ("v0.2.0", "v0.2.0.0.1", "v01.2.0.0", "v0.2.0.x", "V0.2.0.0", "dos-pin-0", "dos-pin-01", "dos-pin-"):
+        invoke(generate + ["--tag", bad] + release, 1, "tag")
+    repo.ref("tags/v0.3.0.0", later)
+    invoke(generate + ["--tag", "v0.3.0.0"] + release, 1, "peel")
+    release_text = (root / "release-pin.md").read_text(encoding="ascii")
+    (root / "release-pin.md").write_text(release_text.replace("v0.2.0.0", "v0.2.0"), encoding="ascii")
+    invoke(["--check"] + release, 1, "tag")
+
 
 if __name__ == "__main__":
     scratch = os.environ.get("RDCU_TEST_SCRATCH",

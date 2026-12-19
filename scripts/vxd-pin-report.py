@@ -46,9 +46,12 @@ def ancestor(root, earlier, later):
     return git(root, "merge-base", "--is-ancestor", earlier, later, allow_missing=True) is not None
 
 
+TAG = r"dos-pin-[1-9][0-9]*|v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}"
+
+
 def verify_commit(root, commit, tag, require_tag):
-    if not re.fullmatch(OID, commit) or not re.fullmatch(r"dos-pin-[1-9][0-9]*", tag):
-        raise ValueError("expected a full pin commit ID and a dos-pin-N tag")
+    if not re.fullmatch(OID, commit) or not re.fullmatch(TAG, tag):
+        raise ValueError("expected a full pin commit ID and a dos-pin-N or vA.B.C.D tag")
     if git(root, "rev-parse", "--verify", commit + "^{commit}").decode().strip() != commit:
         raise ValueError("pin ID must name a commit")
     ref = "refs/tags/" + tag
@@ -157,7 +160,7 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--statement", type=Path)
     parser.add_argument("--commit", help="full pin commit ID")
-    parser.add_argument("--tag", help="tag to request (default dos-pin-1)")
+    parser.add_argument("--tag", help="tag to request (dos-pin-N or a core release tag vA.B.C.D; default dos-pin-1)")
     parser.add_argument("--task", action="append", default=[], metavar="TASK=MERGE_COMMIT")
     parser.add_argument("--logs", type=Path, help="retained run folder containing results.json")
     args = parser.parse_args()
