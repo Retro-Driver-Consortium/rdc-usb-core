@@ -99,6 +99,14 @@ void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
 
 static RDCU_U32 hwClockMs;     /* the host's clock, 0 but in test_frame_axis */
 
+/* This model exercises the non-start path. */
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
+    return RDCU_WAIT_ELAPSED;
+}
+
 RDCU_U32 RdcuSvcClockMs(void)
 {
     return hwClockMs;

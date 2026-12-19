@@ -42,9 +42,25 @@ RDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)
     return *p;
 }
 
+static ULONG startStallUs, peakStartStallUs;
+static ULONG nowMs, subMs, healthyTiming;
+#define WDM_CLOCK_STEP_MS 16UL
+#define WDM_SLEEP_GUARD_MS (WDM_CLOCK_STEP_MS + 1)
+
+static ULONG sleepGuardMs, sleepDispatchMs, winEarlySleeps;
+static void tick1(void);
+
 void RdcuSvcStall(RDCU_U32 us)
 {
-    (void)us;
+    if (healthyTiming) {
+        subMs += us;
+        while (subMs >= 1000) {
+            subMs -= 1000;
+            tick1();
+        }
+    }
+    startStallUs += us;
+    if (startStallUs > peakStartStallUs) peakStartStallUs = startStallUs;
 }
 
 RDCU_TOKEN RdcuSvcCtlLock(RDCU_HOST *host)
@@ -61,7 +77,7 @@ void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
 
 RDCU_U32 RdcuSvcClockMs(void)
 {
-    return 0;
+    return sleepGuardMs ? nowMs - nowMs % WDM_CLOCK_STEP_MS : nowMs;
 }
 
 #include "xhci_cmd.c"
@@ -90,7 +106,6 @@ static ULONG restartAtTick;     /* the firmware sets Run/Stop again       */
 static ULONG unhaltAtTick;      /* HCHalted clears, Run/Stop still clear  */
 static ULONG rsAtTick;          /* Run/Stop set, HCHalted not yet clear   */
 static ULONG gone;
-static ULONG nowMs;
 static ULONG tickPhase;         /* the first tick at nowMs == tickPhase   */
 static ULONG ticks;
 static ULONG ticksHalted;       /* ticks seen with the controller halted  */
@@ -115,6 +130,43 @@ static ULONG pciReads;
 #define FAULT_NOOP      7
 #define FAULT_HALT      8
 static ULONG startFault;
+#define FAULT_CNR_BEFORE 9
+#define FAULT_HCRST_BEFORE 10
+#define FAULT_HCRST_AFTER 11
+#define FAULT_RUN_WAIT 12
+static ULONG parks, wakeLate, cancelOnPoll, parkCancelled, resetAtMs;
+static ULONG badCancelWrites;
+static ULONG faultStartedMs;
+static ULONG faultReads;
+static ULONG pollStartedMs, pollEndedMs, pollParks;
+static ULONG zeroSeen, maxZeroPiece, expectFreshZero;
+static ULONG cancelFloor, floorSleeps, earlyFloorReads, segmentZero;
+static ULONG pollExpected;
+enum { WIN_HANDOFF, WIN_HALT, WIN_HCRST, WIN_CNR, WIN_RUN, WIN_WAITS };
+static ULONG winStarted[WIN_WAITS], winElapsed[WIN_WAITS];
+static ULONG winSleeps[WIN_WAITS], winActive, winFloorUs;
+
+static ULONG wallUs(void)
+{
+    return nowMs * 1000 + subMs;
+}
+
+static void winBegin(unsigned wait)
+{
+    if (healthyTiming) {
+        winStarted[wait] = wallUs();
+        winActive |= 1UL << wait;
+    }
+}
+
+static int winSettled(unsigned wait, ULONG us)
+{
+    if ((winActive & (1UL << wait)) == 0 || wallUs() - winStarted[wait] < us)
+        return 0;
+    winElapsed[wait] = wallUs() - winStarted[wait];
+    winActive &= ~(1UL << wait);
+    return 1;
+}
 static ULONG cancelAtAsk;       /* the cancel word set from this ask on   */
 static ULONG cancelAsks;
 static ULONG fwPending;         /* the firmware's events not yet consumed */
@@ -130,8 +182,13 @@ static ULONG onesStsAtTick;     /* USBSTS alone reads all ones from it    */
 RDCU_U32 RdcuSvcWaitCancelled(RDCU_HOST *host)
 {
     (void)host;
-    cancelAsks++;
-    return (cancelAtAsk != 0 && cancelAsks >= cancelAtAsk) ? RDCU_CANCEL_STOPPING
+    if (gExt.InitStep == XHCI_INIT_STEP_HALT &&
+        gExt.InitEvidence.StepWord[XHCI_INIT_WAIT_CONDITION] ==
+            XHCI_INIT_WAIT_FW_SETTLE) {
+        cancelAsks++;
+    }
+    return ((cancelAtAsk != 0 && cancelAsks >= cancelAtAsk) ||
+            parkCancelled) ? RDCU_CANCEL_STOPPING
                                                           : RDCU_CANCEL_NONE;
 }
 
@@ -235,7 +292,23 @@ static void setHalted(void)
 ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
 {
     (void)ext;
+    if (healthyTiming) {
+        if (barOffset == 0xC20UL && winSettled(WIN_HANDOFF, 1000))
+            bar[0xC20 / 4] &= ~XHCI_USBLEGSUP_BIOS_OWNED;
+        if (barOffset == R_USBCMD && winSettled(WIN_HCRST, 3000))
+            bar[R_USBCMD / 4] &= ~XHCI_USBCMD_HCRST;
+        if (barOffset == R_USBSTS) {
+            if (winSettled(WIN_HALT, 1000))
+                setHalted();
+            if (winSettled(WIN_CNR, 3000))
+                bar[R_USBSTS / 4] &= ~XHCI_USBSTS_CNR;
+            if (winSettled(WIN_RUN, 2000))
+                bar[R_USBSTS / 4] &= ~XHCI_USBSTS_HCH;
+        }
+    }
     mmioReads++;
+    if (cancelFloor && resets && nowMs == resetAtMs && startStallUs < 1000)
+        earlyFloorReads++;
     if (barOffset >= OPS && barOffset < RTS) {
         opReads++;
         if (goneAtRead != 0 && opReads >= goneAtRead) {
@@ -263,6 +336,15 @@ ULONG XhciRead32(PXHCI_EXTENSION ext, ULONG barOffset)
     if (barOffset < OPS) {
         return capRead(barOffset);
     }
+    if ((barOffset == R_USBCMD &&
+         ((startFault == FAULT_HCRST_BEFORE) ||
+          (startFault == FAULT_HCRST_AFTER && resets))) ||
+        (barOffset == R_USBSTS &&
+         (startFault == FAULT_CNR_BEFORE ||
+          (startFault == FAULT_RESET && resets) ||
+          (startFault == FAULT_RUN_WAIT && runWrites)))) {
+        if (!faultReads++) faultStartedMs = nowMs;
+    }
     if (barOffset / 4UL >= BAR_WORDS) {
         CHECK(0, "a read inside the modelled BAR");
         return 0;
@@ -276,13 +358,24 @@ VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
     if (gone) {
         return;
     }
-    if ((routeHook || startFault == FAULT_NOOP) && barOffset == R_USBSTS) {
+    if (parkCancelled &&
+        !(barOffset == R_USBCMD &&
+          (value & (XHCI_USBCMD_HCRST | XHCI_USBCMD_INTE)) == 0 &&
+          ((value & XHCI_USBCMD_RS) == 0 ||
+           (bar[R_USBCMD / 4] & XHCI_USBCMD_RS) != 0)) &&
+        barOffset != RTS + 0x20UL) {
+        badCancelWrites++;
+    }
+    if ((routeHook || healthyTiming || startFault == FAULT_NOOP ||
+         startFault == FAULT_RUN_WAIT) && barOffset == R_USBSTS) {
         bar[R_USBSTS / 4] &= ~(value & XHCI_USBSTS_RW1C_MASK);
         return;
     }
     if (barOffset / 4UL < BAR_WORDS) {
         bar[barOffset / 4UL] = value;
     }
+    if (healthyTiming && barOffset == 0xC20UL && (value & XHCI_USBLEGSUP_OS_OWNED))
+        winBegin(WIN_HANDOFF);
     if (routeLegacy == 1 && barOffset == 0xC20UL &&
         (value & XHCI_USBLEGSUP_OS_OWNED) != 0) {
         bar[barOffset / 4UL] &= ~XHCI_USBLEGSUP_BIOS_OWNED;
@@ -292,28 +385,98 @@ VOID XhciWrite32(PXHCI_EXTENSION ext, ULONG barOffset, ULONG value)
         if (startFault == FAULT_NOOP) {
             ext->CommandHalted = 1;
         }
-        bar[R_USBSTS / 4] &= ~XHCI_USBSTS_HCH;
+        if (healthyTiming && !winElapsed[WIN_RUN] && !(winActive & (1UL << WIN_RUN)))
+            winBegin(WIN_RUN);
+        if (!healthyTiming && startFault != FAULT_RUN_WAIT)
+            bar[R_USBSTS / 4] &= ~XHCI_USBSTS_HCH;
     }
     if (barOffset == R_USBCMD && (value & 0x2UL) != 0) {
         /* HCRST, completed at once. */
-        bar[R_USBCMD / 4] = value & ~0x2UL;
+        resetAtMs = nowMs;
+        winBegin(WIN_HCRST);
+        winBegin(WIN_CNR);
+        if (!healthyTiming && startFault != FAULT_HCRST_AFTER)
+            bar[R_USBCMD / 4] = value & ~0x2UL;
         if (resets == 0) {
             ticksAtReset = ticksHalted;
             waitedAtReset = haltSeen ? nowMs - haltedAtMs : 0;
             fwPendingAtReset = fwPending;
         }
         resets++;
-        if (startFault == FAULT_RESET) {
+        if (healthyTiming || startFault == FAULT_RESET) {
             bar[R_USBSTS / 4] |= XHCI_USBSTS_CNR;
         }
     } else if (barOffset == R_USBCMD && (value & 0x1UL) == 0 && !haltNever &&
                (bar[R_USBSTS / 4] & 0x1UL) == 0) {
-        if (haltLateMs != 0) {
+        if (healthyTiming) {
+            if (!(winActive & (1UL << WIN_HALT)))
+                winBegin(WIN_HALT);
+        } else if (haltLateMs != 0) {
             haltDueMs = nowMs + haltLateMs;
         } else {
             setHalted();
         }
     }
+}
+
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 milliseconds)
+{
+    ULONG end = nowMs + milliseconds + wakeLate;
+    ULONG startClock = RdcuSvcClockMs();
+    ULONG need = milliseconds + sleepGuardMs;
+    ULONG *words;
+    ULONG bytes, piece;
+    ULONG i;
+
+    (void)host;
+    if (sleepGuardMs && milliseconds) {
+        /* First clock tick to satisfy the WDM wait, plus dispatch delay. */
+        end = startClock + ((need + WDM_CLOCK_STEP_MS - 1) / WDM_CLOCK_STEP_MS) * WDM_CLOCK_STEP_MS;
+        end += sleepDispatchMs;
+    }
+    if (healthyTiming) {
+        if (gExt.InitStep == XHCI_INIT_STEP_RESET && milliseconds == 2)
+            winFloorUs = (end - nowMs) * 1000;
+        if (milliseconds == 1) {
+            for (i = 0; i < WIN_WAITS; i++)
+                if (winActive & (1UL << i)) {
+                    winSleeps[i]++;
+                    break;
+                }
+        }
+    }
+    if (gExt.InitStep == XHCI_INIT_STEP_LAYOUT) {
+        bytes = gExt.Layout.TotalBytes;
+        words = (ULONG *)gExt.StartVA;
+        for (i = zeroSeen; i < bytes && words[i / sizeof(ULONG)] == 0;
+             i += sizeof(ULONG)) {}
+        piece = i - zeroSeen;
+        if (piece > maxZeroPiece) maxZeroPiece = piece;
+        zeroSeen = i;
+    }
+    startStallUs = 0;
+    if (resets && gExt.InitStep == XHCI_INIT_STEP_RESET && milliseconds == 2) {
+        floorSleeps++;
+        if (cancelFloor) {
+            parkCancelled = 1;
+            return RDCU_WAIT_CANCELLED;
+        }
+    }
+    if (parkCancelled) return RDCU_WAIT_CANCELLED;
+    if ((milliseconds == 1 && gExt.InitStep != XHCI_INIT_STEP_LAYOUT) ||
+        gExt.InitStep == XHCI_INIT_STEP_PORT_POWER) {
+        if (!pollParks++) pollStartedMs = nowMs;
+        pollEndedMs = end;
+        if (cancelOnPoll && gExt.InitStep == pollExpected) {
+            parkCancelled = 1;
+            return RDCU_WAIT_CANCELLED;
+        }
+    }
+    parks++;
+    while (nowMs < end) tick1();
+    if (sleepGuardMs && milliseconds && RdcuSvcClockMs() - startClock < need)
+        winEarlySleeps++;
+    return RDCU_WAIT_ELAPSED;
 }
 
 VOID XhciDelayMs(PXHCI_EXTENSION ext, ULONG milliseconds)
@@ -324,7 +487,11 @@ VOID XhciDelayMs(PXHCI_EXTENSION ext, ULONG milliseconds)
     if (resets == 0 && milliseconds == 10) {
         delays10++;
     }
-    end = nowMs + milliseconds;
+    if (healthyTiming) {
+        (void)RdcuSvcSleep((RDCU_HOST *)XhciCoreFromExt(ext)->Host, milliseconds);
+        return;
+    }
+    end = nowMs + milliseconds + wakeLate;
     while (nowMs < end) {
         tick1();
     }
@@ -380,7 +547,7 @@ VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
     (void)ext;
     (void)slot;
     (void)value;
-    CHECK(routeHook && runWrites, "no doorbell before Run");
+    CHECK((routeHook || healthyTiming) && runWrites, "no doorbell before Run");
 }
 
 ULONG XhciBarReader(PVOID context, ULONG byteOffset)
@@ -468,7 +635,7 @@ ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
     (void)fire;
     (void)older;
     (void)armed;
-    CHECK(routeHook && runWrites, "no timer before Run");
+    CHECK((routeHook || healthyTiming) && runWrites, "no timer before Run");
     return XHCI_TIMER_ARM_REFUSED;
 }
 
@@ -638,7 +805,7 @@ static ULONG run(ULONG running, ULONG start)
 
     memset(&gCore, 0, sizeof(gCore));
     memset(bar, 0, sizeof(bar));
-    memset(commonBuf, grantedBytes ? 0xA5 : 0, sizeof(commonBuf));
+    memset(commonBuf, grantedBytes && !expectFreshZero ? 0xA5 : 0, sizeof(commonBuf));
     memset(&res, 0, sizeof(res));
     gExt.HcInfo.OperationalOffset = OPS;
     gExt.HcInfo.RuntimeOffset = RTS;
@@ -650,10 +817,19 @@ static ULONG run(ULONG running, ULONG start)
     gExt.ResourceBase = 0x1000UL;
     gExt.EventDelivery = XHCI_POLL_DELIVERY_POLL;
     gExt.InitBelowPassive = belowPassive;
+    gExt.FreshCommonZeroed = expectFreshZero;
+    gExt.SegmentCommonZero = segmentZero;
+    gExt.StartPollStallUs = HsStartPollStallUs(sleepGuardMs ?
+        (RDCU_CAP_WORK_THREAD | RDCU_CAP_PASS_AT_ONCE) : RDCU_CAP_SEGMENT_BOUNDED);
     gExt.Signature = XHCI_EXTENSION_SIGNATURE;  /* the flags' writer's check */
     pciCommand = 0x0006U;
     gone = 0;
-    nowMs = 0;
+    nowMs = subMs = 0;
+    parks = faultReads = faultStartedMs = badCancelWrites = resetAtMs = 0;
+    startStallUs = peakStartStallUs = 0;
+    pollParks = pollStartedMs = pollEndedMs = 0;
+    zeroSeen = maxZeroPiece = parkCancelled = 0;
+    floorSleeps = earlyFloorReads = 0;
     ticks = 0;
     ticksHalted = 0;
     resets = 0;
@@ -693,6 +869,12 @@ static ULONG run(ULONG running, ULONG start)
         bar[0xC20 / 4] = 1UL | XHCI_USBLEGSUP_BIOS_OWNED;
     }
     switch (startFault) {
+    case FAULT_CNR_BEFORE:
+        bar[R_USBSTS / 4] |= XHCI_USBSTS_CNR;
+        break;
+    case FAULT_HCRST_BEFORE:
+        bar[R_USBCMD / 4] |= XHCI_USBCMD_HCRST;
+        break;
     case FAULT_HANDOFF:
         bar[0xC20 / 4] = 1 | XHCI_USBLEGSUP_BIOS_OWNED;
         bar[0xC24 / 4] = 0xFFFFFFFFUL;
@@ -1113,8 +1295,216 @@ static void test_decisive_status(void)
              "evidence takes the status read after it");
 }
 
+/* Serialized controller start, with a 10 ms late pump wake. */
+static void test_start_parks(void)
+{
+    static const ULONG faults[] = { FAULT_CNR_BEFORE, FAULT_HCRST_BEFORE,
+        FAULT_HCRST_AFTER, FAULT_RESET, FAULT_RUN_WAIT };
+    ULONG i, bound, result, allParked = 1, allCancelled = 1, exactBounds = 1;
+
+    for (i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
+        knobs();
+        wakeLate = 10;
+        startFault = faults[i];
+        bound = startFault == FAULT_RUN_WAIT ? XHCI_RUN_TIMEOUT_MS
+                                            : XHCI_RESET_TIMEOUT_MS;
+        result = run(0, 1);
+        CHECK(result != MP_STATUS_SUCCESS && faultReads &&
+              pollEndedMs - pollStartedMs >= bound &&
+              pollEndedMs - pollStartedMs <= bound + 12,
+              "xHCI busy start wait respects its elapsed timeout");
+        allParked = allParked && pollParks > 1;
+        CHECK(peakStartStallUs <= RDCU_START_SEG_STALL_US,
+              "xHCI start segment does not spin");
+        wakeLate = 0;
+        (void)run(0, 1);
+        exactBounds = exactBounds && pollEndedMs - pollStartedMs == bound;
+        if (startFault == FAULT_HCRST_AFTER) {
+            CHECK(faultStartedMs - resetAtMs >= XHCI_RESET_FLOOR_MS,
+                  "xHCI start sleeps through the post-HCRST floor");
+        }
+
+        pollExpected = startFault == FAULT_RUN_WAIT ? XHCI_INIT_STEP_RUN
+                                                     : XHCI_INIT_STEP_RESET;
+        cancelOnPoll = 1;
+        result = run(0, 1);
+        allCancelled = allCancelled && result != MP_STATUS_SUCCESS &&
+            parkCancelled && gExt.InitStartCancel == RDCU_E_CANCELLED &&
+            !badCancelWrites && (startFault == FAULT_RUN_WAIT || !runWrites);
+        cancelOnPoll = 0;
+    }
+    CHECK(allParked, "xHCI busy start wait parks with a late wake");
+    CHECK(exactBounds, "xHCI start waits use the full bound on an exact clock");
+    CHECK(allCancelled, "xHCI cancelled start abandons its register wait");
+
+    knobs();
+    routeLegacy = 2;
+    wakeLate = 10;
+    (void)run(1, 1);
+    CHECK(resets && pollEndedMs - pollStartedMs >= XHCI_HANDOFF_TIMEOUT_MS &&
+          pollEndedMs - pollStartedMs <= XHCI_HANDOFF_TIMEOUT_MS + 12,
+          "xHCI legacy handoff timeout still reaches reset");
+
+    pollExpected = XHCI_INIT_STEP_HANDOFF;
+    cancelOnPoll = 1;
+    CHECK(run(1, 1) != MP_STATUS_SUCCESS && !resets && !badCancelWrites &&
+          gExt.InitStartCancel == RDCU_E_CANCELLED,
+          "xHCI handoff cancellation skips the SMI write");
+    cancelOnPoll = 0;
+
+    knobs();
+    wakeLate = 0;
+    haltNever = 1;
+    (void)run(1, 1);
+    CHECK(!resets && gExt.InitStep == XHCI_INIT_STEP_HALT &&
+          pollEndedMs - pollStartedMs == XHCI_HALT_TIMEOUT_MS,
+          "xHCI start halt wait times out before firmware settling");
+    pollExpected = XHCI_INIT_STEP_HALT;
+    cancelOnPoll = 1;
+    CHECK(run(1, 1) != MP_STATUS_SUCCESS && !resets && !badCancelWrites &&
+          gExt.InitStartCancel == RDCU_E_CANCELLED,
+          "xHCI start halt wait abandons on cancellation");
+    cancelOnPoll = wakeLate = 0;
+    knobs();
+}
+
+/* Work context. Check the largest layout while the backing memory is visible
+ * to the sleep service, including the last piece before register programming. */
+static void test_start_zeroing(void)
+{
+    ULONG result, left, unsegmentedParks;
+    ULONG *words;
+
+    knobs();
+    scratchpadsBeforeReset = scratchpadsAfterReset = XHCI_MAX_SCRATCHPAD;
+    grantedBytes = XHCI_HC_BYTES_FOR_SCRATCHPADS(XHCI_MAX_SCRATCHPAD);
+    segmentZero = 1;
+    result = run(0, 1);
+    left = gExt.Layout.TotalBytes - zeroSeen;
+    words = (ULONG *)gExt.StartVA;
+    CHECK(gExt.InitStep > XHCI_INIT_STEP_LAYOUT && result != MP_STATUS_NO_RESOURCES &&
+          maxZeroPiece != 0 &&
+          maxZeroPiece <= RDCU_ZERO_PIECE_PAGES * XHCI_PAGE_SIZE &&
+          left <= RDCU_ZERO_PIECE_PAGES * XHCI_PAGE_SIZE &&
+          words[grantedBytes / sizeof(ULONG) - 1] == 0,
+          "xHCI start clears the common block in bounded pieces");
+    expectFreshZero = 1;
+    (void)run(0, 1);
+    CHECK(gExt.InitStep > XHCI_INIT_STEP_LAYOUT && !zeroSeen && !maxZeroPiece &&
+          !gExt.FreshCommonZeroed,
+          "xHCI prezeroed fresh common block needs no zeroing parks");
+    unsegmentedParks = parks;
+    expectFreshZero = segmentZero = 0;
+    (void)run(0, 1);
+    words = (ULONG *)gExt.StartVA;
+    CHECK(gExt.InitStep > XHCI_INIT_STEP_LAYOUT && floorSleeps == 1 &&
+          parks == unsegmentedParks && !zeroSeen && !maxZeroPiece &&
+          words[grantedBytes / sizeof(ULONG) - 1] == 0,
+          "xHCI unqualified start clears in one pass without extra sleeps");
+    knobs();
+
+    cancelFloor = 1;
+    result = run(0, 1);
+    /* The adapter's cleanup may read USBCMD as soon as init returns. */
+    (void)XhciRead32(&gExt, R_USBCMD);
+    CHECK(result != MP_STATUS_SUCCESS && gExt.InitStartCancel == RDCU_E_CANCELLED &&
+          floorSleeps == 1 && !earlyFloorReads,
+          "xHCI cancelled reset sleep still protects the register access floor");
+    cancelFloor = 0;
+}
+
+/* Work context. The model's ports read PP clear even after a power request. */
+static void test_start_port_power(void)
+{
+    ULONG start, powered;
+    ULONG minimum = XHCI_PORT_POWER_SETTLE_MS;
+
+    knobs();
+    (void)run(0, 1);
+    gExt.InitStep = XHCI_INIT_STEP_PORT_POWER;
+    pollParks = 0;
+    wakeLate = 10;
+    start = nowMs;
+    powered = xhciSettlePortPower(&gExt, XHCI_PP_WANT_ON, XHCI_PP_PHASE_START,
+                                  minimum, 1);
+    CHECK(!powered && pollParks > 1 &&
+          nowMs - start >= minimum + XHCI_PORT_POWER_SETTLE_MS &&
+          nowMs - start <= minimum + XHCI_PORT_POWER_SETTLE_MS +
+                           XHCI_PORT_POWER_POLL_MS + 2 * wakeLate,
+          "xHCI port power readback ends at its elapsed bound");
+
+    pollExpected = XHCI_INIT_STEP_PORT_POWER;
+    cancelOnPoll = 1;
+    start = nowMs;
+    CHECK(!xhciSettlePortPower(&gExt, XHCI_PP_WANT_ON, XHCI_PP_PHASE_START,
+                              minimum, 1) &&
+          gExt.InitStartCancel == RDCU_E_CANCELLED && nowMs == start,
+          "xHCI port power wait stops on cancellation");
+    cancelOnPoll = wakeLate = 0;
+    knobs();
+}
+
+static void test_healthy_start(ULONG dispatch, int dos)
+{
+    ULONG total;
+
+    knobs();
+    healthyTiming = 1;
+    sleepGuardMs = dos ? 0 : WDM_SLEEP_GUARD_MS;
+    sleepDispatchMs = dispatch;
+    routeLegacy = 2;
+    grantedBytes = 36UL * XHCI_PAGE_SIZE;
+    memset(winElapsed, 0, sizeof(winElapsed));
+    memset(winSleeps, 0, sizeof(winSleeps));
+    winActive = winFloorUs = 0;
+    CHECK(run(1, 1) == MP_STATUS_SUCCESS, "healthy xHCI starts");
+    total = wallUs();
+    printf("%s dispatch %lu ms (us/sleeps): BIOS %lu/%lu, halt %lu/%lu, "
+           "floor %lu/%lu, HCRST %lu/%lu, CNR %lu/%lu, run %lu/%lu, total %lu/%lu\n",
+           dos ? "DOS" : "WDM", dispatch,
+           winElapsed[WIN_HANDOFF], winSleeps[WIN_HANDOFF],
+           winElapsed[WIN_HALT], winSleeps[WIN_HALT], winFloorUs, floorSleeps,
+           winElapsed[WIN_HCRST] - winFloorUs, winSleeps[WIN_HCRST],
+           winElapsed[WIN_CNR] - winElapsed[WIN_HCRST], winSleeps[WIN_CNR],
+           winElapsed[WIN_RUN], winSleeps[WIN_RUN], total, parks);
+    if (dos) {
+        CHECK(winElapsed[WIN_HANDOFF] == 1000 && winSleeps[WIN_HANDOFF] == 1 &&
+              winElapsed[WIN_HALT] == 1000 && winSleeps[WIN_HALT] == 1 &&
+              winFloorUs == 2000 && floorSleeps == 1 &&
+              winElapsed[WIN_HCRST] == 3000 && winSleeps[WIN_HCRST] == 1 &&
+              winElapsed[WIN_CNR] == 3000 && winSleeps[WIN_CNR] == 0 &&
+              winElapsed[WIN_RUN] == 2000 && winSleeps[WIN_RUN] == 2 &&
+              peakStartStallUs <= RDCU_START_SEG_STALL_US,
+              "qualified xHCI start keeps its parking and segment stall cap");
+    } else {
+        CHECK(winElapsed[WIN_HANDOFF] == 1000 && winSleeps[WIN_HANDOFF] == 0 &&
+              winElapsed[WIN_HALT] == 1000 && winSleeps[WIN_HALT] == 0,
+              dispatch ? "WDM xHCI handoff and halt avoid dispatch delay" :
+                         "WDM xHCI handoff and halt settle without a sleep");
+        CHECK(winFloorUs == (32 + dispatch) * 1000 && floorSleeps == 1 &&
+              winElapsed[WIN_HCRST] == winFloorUs && winElapsed[WIN_CNR] == winFloorUs &&
+              winSleeps[WIN_HCRST] == 0 && winSleeps[WIN_CNR] == 0,
+              "WDM xHCI reset settles during the fixed floor");
+        CHECK(winElapsed[WIN_RUN] == (32 + dispatch) * 1000 && winSleeps[WIN_RUN] == 1,
+              "WDM xHCI slow run parks after the stall budget");
+        CHECK(maxZeroPiece == 0, "WDM xHCI adds no common buffer zero sleeps");
+        CHECK(total == (dispatch ? 448000UL : 368000UL) && parks == (dispatch ? 9UL : 11UL),
+              "WDM xHCI start accounts for every sleep");
+    }
+    CHECK(!winActive, "all healthy xHCI register transitions were observed");
+    healthyTiming = sleepGuardMs = sleepDispatchMs = 0;
+    knobs();
+}
+
 int main(void)
 {
+    test_healthy_start(0, 0);
+    test_healthy_start(16, 0);
+    test_healthy_start(0, 1);
+    CHECK(!winEarlySleeps, "WDM sleep waits for the guarded clock advance");
+    test_start_port_power();
+    test_start_zeroing();
+    test_start_parks();
     test_start_evidence();
     test_decisive_status();
     test_route_hook();

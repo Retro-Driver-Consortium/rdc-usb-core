@@ -127,3 +127,7 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0111](0111-xhci-split-protocol-ranges.md) | Accept split xHCI Supported Protocol ranges and pair adjacent ranges as spans | Directed for AMD Matisse 1022:149C |
 | [0112](0112-xhci-init-evidence.md) | Capture register evidence at every xHCI initialization refusal | Directed by the maintainers |
 | [0113](0113-xhci-start-refusals-scratchpad-bus-master.md) | xHCI start refusals: scratchpad buffers sized from the count up to 1023, Bus Master Enable clear at start set at the restore step on a granting host, and the grant carried into resume | Maintainers' choice from the start-refusal audit; agreed under the maintainers' standing decision once reviewed |
+| [0114](0114-xhci-gone-port-ticket-repoll.md) | Re-poll xHCI Gone port withdrawal tickets | Agreed under the maintainers' standing decision after an independent design review, before its code was written |
+| [0115](0115-vxd-service-clocks-across-interrupt-off.md) | VxD service clocks across interrupt-off time | Agreed under the maintainers' standing decision after an independent design review, before its code was written |
+| [0116](0116-vxd-split-pool-and-dos-pin.md) | The VxD host's split pool, the controllers' bounds and the DOS pin | Proposed for design review, release 2 task 8.4 |
+| [0117](0117-queued-transfers-uhci-ohci-ehci.md) | Several outstanding transfers per bulk or interrupt pipe on UHCI, OHCI and EHCI | Proposed for design review, release 2 task 3.39 |

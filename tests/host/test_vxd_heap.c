@@ -14,9 +14,17 @@
    the heap, of a pointer inside a block, and of a block not in use refused and
    logged, nothing changed; DMA pages page-aligned, zeroed, rounded up to whole
    pages, their physical address the pool's plus the offset, up to the pool's end
-   and no further, never given back; the pool forgotten (rdcv_heap_drop); the
+   and no further; split-pool pages reclaimed after scrub; the pool forgotten; the
    counters. Exit 0 when every check holds. */
+static void dma_work(unsigned kind, unsigned long amount);
+static void dma_clock_work(void);
+#define RDCV_DMA_CLOCK_WORK() dma_clock_work()
+static void *dma_metadata_alloc(unsigned long bytes);
+#define RDCV_DMA_METADATA_ALLOC(bytes) dma_metadata_alloc(bytes)
+#define RDCV_DMA_WORK(kind, amount) dma_work((kind), (amount))
 #include "vxdfake/all.h"
+#include "vxdfake/service.h"
+#include "rdcuhost.h"
 
 #define T_POOL_PAGES    32
 #define T_POOL_PHYS     0x00340000UL
@@ -383,6 +391,604 @@ static void test_drop(void)
     CHECK(rdcv_stats.frees == 0, "a block of the forgotten pool not taken back");
 }
 
+/* Host control before prepare. Keep the range poisoned until the last step. */
+#define PAGE 4096UL
+#define TEST_DMA_PAGES 8192
+static u32 work_words, work_runs, work_zero, work_exclusion_max, work_bits, work_fits;
+static int work_unexcluded, work_unreserved;
+static u32 metadata_fail;
+static int keep_on_claim, saw_claim;
+static u32 zero_us, zero_irq_us, scan_ticks, scan_clock_us;
+static u32 arm_clock_ops, arm_excluded_us;
+static int measure_arm, measure_scrub;
+
+static void dma_clock_work(void)
+{
+    if (measure_scrub) fake_advance(8);
+    if (!measure_arm) return;
+    arm_clock_ops++;
+    if (!(cpu_flags() & 0x200)) arm_excluded_us += 8;
+    fake_advance(8);
+}
+
+static void keep_at_restore(void);
+static u32 work_flags;
+static unsigned char range_mem[(TEST_DMA_PAGES + 2) * PAGE];
+
+static void split_host(u32 pages)
+{
+    vxd_reset();
+    rdcv_heap_drop();
+    work_words = work_runs = work_zero = work_exclusion_max = work_flags = 0;
+    work_unexcluded = work_unreserved = 0;
+    work_bits = work_fits = 0;
+    metadata_fail = 0;
+    keep_on_claim = saw_claim = 0;
+    zero_us = 25;
+    zero_irq_us = scan_ticks = scan_clock_us = 0;
+    t_host(body);
+    th.host_size = sizeof(th);
+    th.dma_lin = (((u32)range_mem + 8191) & ~8191UL);
+    th.dma_phys = 0x401000;
+    th.dma_bytes = pages * PAGE;
+    th.ladder[0] = 128;
+    th.ladder[1] = 0;
+    memset((void *)th.dma_lin, 0xCC, th.dma_bytes);
+    rdcv_init(&th);
+}
+
+static void test_prepare_range(void)
+{
+    u32 i, pages, phys, lin, bytes, high;
+    static const struct { u32 lin, phys, bytes, max; } bad[] = {
+        {0, 0x401000, 16 * PAGE, 0xFFFFF},
+        {1, 0x401000, 16 * PAGE, 0xFFFFF},
+        {0x100000, 0, 16 * PAGE, 0xFFFFF},
+        {0x100000, 0x401001, 16 * PAGE, 0xFFFFF},
+        {0x100000, 0x401000, 0, 0xFFFFF},
+        {0x100000, 0x401000, 15 * PAGE, 0xFFFFF},
+        {0x100000, 0x401000, 16 * PAGE + 1, 0xFFFFF},
+        {0x100000, 0x401000, (TEST_DMA_PAGES + 1) * PAGE, 0xFFFFF},
+        {0xFFFF0000, 0x401000, 17 * PAGE, 0xFFFFF},
+        {0x100000, 0xFFFF0000, 17 * PAGE, 0xFFFFF},
+        {0x100000, 0x401000, 16 * PAGE, 0x40F}
+    };
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        split_host(16);
+        th.dma_lin = bad[i].lin;
+        th.dma_phys = bad[i].phys;
+        th.dma_bytes = bad[i].bytes;
+        th.max_phys_page = bad[i].max;
+        /* If validation is lost, refuse the fake pool before using the address. */
+        fake_refuse_rungs = 1;
+        CHECK(rdcv_prepare_qualified() == RDCV_ERR_DMA && !fake_page_allocs,
+              "invalid DMA shape refused before VMM allocation");
+    }
+    split_host(16);
+    if (!fake_pool) {
+        CHECK(rdcv_prepare_qualified() == RDCV_OK, "initialize the fake pool");
+        rdcv_heap_drop();
+        split_host(16);
+    }
+    th.dma_lin = ((u32)fake_pool + PAGE - 1) & ~(PAGE - 1);
+    memset((void *)th.dma_lin, 0xCC, th.dma_bytes);
+    CHECK(rdcv_prepare_qualified() == RDCV_ERR_DMA && fake_page_frees == 1 &&
+          *(unsigned char *)th.dma_lin == 0xCC, "overlap frees pool before touching range");
+    split_host(16);
+    metadata_fail = 2;
+    CHECK(rdcv_prepare_qualified() == RDCV_ERR_NOPOOL && fake_page_frees == 1 &&
+          *(unsigned char *)th.dma_lin == 0xCC, "metadata failure leaves range poisoned");
+    split_host(16);
+    fake_refuse_rungs = 1;
+    CHECK(rdcv_prepare_qualified() == RDCV_ERR_NOPOOL &&
+          *(unsigned char *)th.dma_lin == 0xCC, "pool refusal leaves range poisoned");
+    split_host(16);
+    fake_no_mech1 = 1;
+    CHECK(rdcv_prepare_qualified() == RDCV_ERR_NOPCI && fake_page_frees == 1 &&
+          *(unsigned char *)th.dma_lin == 0xCC, "PCI refusal leaves range poisoned");
+    split_host(16);
+    CHECK(rdcv_prepare_qualified() == RDCV_OK, "valid split prepare");
+    rdcv_pool(&pages, &phys, &lin);
+    CHECK(pages == 128 && phys == 0 && lin != 0 && fake_page_flags == 8 &&
+          rdcv_stats.heap_size == 128 * PAGE, "split pool is fixed heap only");
+    rdcv_dma_range(&lin, &phys, &bytes, &high);
+    CHECK(lin == th.dma_lin && phys == th.dma_phys && bytes == th.dma_bytes &&
+          high == 0 && all_zero((void *)lin, bytes), "prepare zeroed the supplied range");
+    *(unsigned char *)th.dma_lin = 0xCC;
+    CHECK(rdcv_arm() != RDCV_OK && fake_page_frees == 1 &&
+          *(unsigned char *)th.dma_lin == 0xCC &&
+          rdcv_alloc(16) == NULL && rdcv_dma_alloc(1, &phys) == NULL,
+          "failed arm drops both allocators and leaves range alone");
+}
+
+static void test_range_fit(void)
+{
+    u32 phys = 0, high, lin, bytes;
+    void *p;
+    split_host(32);
+    CHECK(rdcv_prepare_qualified() == RDCV_OK, "fit fixture prepared");
+    p = rdcv_dma_alloc_within(PAGE, 2 * PAGE, 0, 2, &phys);
+    CHECK(p == (void *)(th.dma_lin + PAGE) && phys == th.dma_phys + PAGE &&
+          rdcv_stats.dma_align_loss == 1, "physical alignment with different linear alignment");
+    CHECK(rdcv_dma_alloc_within(16 * PAGE, PAGE, 16 * PAGE, 1, &phys) ==
+          (void *)(th.dma_lin + 15 * PAGE) && rdcv_stats.dma_boundary_loss != 0,
+          "boundary moves the run to the next window");
+    CHECK(rdcv_dma_alloc(1, &phys) == (void *)th.dma_lin, "first fit reuses low hole");
+    rdcv_dma_range(&lin, &phys, &bytes, &high);
+    CHECK(high == 31 * PAGE && rdcv_stats.dma_peak == 18, "peak and high-water reading");
+    CHECK(rdcv_dma_alloc(bytes, &phys) == NULL, "occupied range refuses request");
+    CHECK(rdcv_stats.dma_align_loss == 1 && rdcv_stats.dma_boundary_loss == 13,
+          "discarded extents do not count as allocation loss");
+    split_host(32);
+    CHECK(rdcv_prepare_qualified() == RDCV_OK, "loss fixture prepared");
+    CHECK(rdcv_dma_alloc_within(PAGE, 2 * PAGE, 0, 2, &phys) != NULL,
+          "loss fixture leaves an unaligned low hole");
+    CHECK(rdcv_dma_alloc_within(2 * PAGE, 2 * PAGE, 0, 2, &phys) ==
+          (void *)(th.dma_lin + 3 * PAGE) && rdcv_stats.dma_align_loss == 2,
+          "alignment loss counts only the chosen extent");
+    split_host(16);
+    th.dma_lin += PAGE;
+    th.dma_phys += PAGE;
+    CHECK(rdcv_prepare_qualified() == RDCV_OK, "reverse alignment fixture prepared");
+    CHECK(rdcv_dma_alloc_within(PAGE, 2 * PAGE, 0, 1, &phys) == (void *)th.dma_lin &&
+          phys == th.dma_phys, "physical alignment accepts a misaligned linear address");
+}
+
+static void bad_run_free(void *ptr, u32 bytes);
+
+static void test_range_lifetime(void)
+{
+    u32 phys, bad;
+    unsigned char *a, *b;
+    split_host(16);
+    CHECK(rdcv_prepare_qualified() == RDCV_OK, "lifetime fixture prepared");
+    a = rdcv_dma_alloc_within(5 * PAGE, PAGE, 0, 1, &phys);
+    b = rdcv_dma_alloc_within(11 * PAGE, PAGE, 0, 2, &phys);
+    if (!a || !b) { CHECK(0, "allocate two adjacent runs"); return; }
+    memset(a, 0xCC, 5 * PAGE);
+    bad = rdcv_stats.dma_bad_free;
+    CHECK(!rdcv_dma_free(a + PAGE, 4 * PAGE), "interior pointer refused");
+    CHECK(!rdcv_dma_free(a, 4 * PAGE), "short free refused");
+    CHECK(!rdcv_dma_free(a, 6 * PAGE), "enlarged free refused");
+    CHECK(!rdcv_dma_free(a, 16 * PAGE), "free spanning adjacent runs refused");
+    CHECK(!rdcv_dma_free(a - PAGE, PAGE), "outside pointer refused");
+    CHECK(rdcv_stats.dma_bad_free == bad + 5, "all invalid frees counted");
+    bad_run_free(a + PAGE, 4 * PAGE);
+    bad_run_free(a, 4 * PAGE);
+    bad_run_free(a, 6 * PAGE);
+    bad_run_free(a, 16 * PAGE);
+    bad_run_free((void *)(th.dma_lin - PAGE), PAGE);
+    bad = rdcv_stats.dma_bad_free;
+    rdcv_dma_keep(2);
+    CHECK(!rdcv_dma_free(b, 11 * PAGE) && rdcv_stats.dma_bad_free == bad,
+          "kept owner's free is silent");
+    CHECK(rdcv_dma_free(a, 5 * PAGE), "other owner can free");
+    CHECK(!rdcv_dma_free(a, 5 * PAGE) && rdcv_stats.dma_bad_free == bad + 1,
+          "duplicate before scrub refused");
+    bad_run_free(a, 5 * PAGE);
+    CHECK(rdcv_dma_alloc(1, &phys) == NULL, "pending pages cannot be allocated");
+    CHECK(rdcv_dma_scrub() == 5 && a[0] == 0xCC, "no scrub without clock admission");
+}
+
+/* Qualified prepare control. Fail the selected metadata allocation. */
+static void *dma_metadata_alloc(u32 bytes)
+{
+    if (metadata_fail && !--metadata_fail) return NULL;
+    return rdcv_alloc(bytes);
+}
+
+/* Fake the time of each batch of metadata operations and of zeroing. */
+static void dma_work(unsigned kind, u32 amount)
+{
+    if (kind == DMA_WORK_CALIBRATE) {
+        fake_advance(zero_us);
+        return;
+    }
+    if (kind == DMA_WORK_ZERO) {
+        work_zero += amount;
+        if (!(cpu_flags() & 0x200) || !reservation_depth ||
+            reservations[reservation_depth - 1].kind != RDCV_RESERVE_SYNC ||
+            reservations[reservation_depth - 1].maximum > dma_scrub_budget)
+            work_unreserved = 1;
+        fake_advance(amount * zero_us);
+        if (zero_irq_us) {
+            RDCV_RESERVATION irq;
+            u32 f = cpu_save_cli();
+            if (rdcv_reserve_begin(RDCV_RESERVE_IRQ, 1, 60, &irq) == RDCV_OK) {
+                fake_advance(zero_irq_us);
+                zero_irq_us = 0;
+                rdcv_reserve_end(&irq);
+            }
+            cpu_restore(f);
+        }
+        return;
+    }
+    if (kind == DMA_WORK_CLAIM && keep_on_claim) fake_irq_hook = keep_at_restore;
+    if (kind == DMA_WORK_CLAIM || kind == DMA_WORK_RUN) {
+        if (cpu_flags() & 0x200) work_unexcluded = 1;
+    }
+    if (kind == DMA_WORK_WORD) work_words += amount;
+    if (kind == DMA_WORK_RUN) work_runs += amount;
+    if (kind == DMA_WORK_BIT) work_bits += amount;
+    if (kind == DMA_WORK_FIT) work_fits += amount;
+    if (scan_ticks && (kind == DMA_WORK_BIT || kind == DMA_WORK_FIT || kind == DMA_WORK_WORD)) {
+        /* Charge CPU cycles at 60 MHz, including the loop around each step. */
+        u32 cost = kind == DMA_WORK_FIT ? 120 : 24;
+        scan_clock_us += amount * cost;
+        fake_advance(scan_clock_us / scan_ticks);
+        scan_clock_us %= scan_ticks;
+    }
+    if (!(cpu_flags() & 0x200)) {
+        work_flags += amount;
+        fake_advance(amount);
+    }
+}
+
+static unsigned char saved_runs[TEST_DMA_PAGES * sizeof(struct dma_run)];
+static u32 saved_bitmap[TEST_DMA_PAGES / 32 + 1];
+
+static void bad_run_free(void *ptr, u32 bytes)
+{
+    u32 bad = rdcv_stats.dma_bad_free;
+    u32 run_bytes = dma_capacity * sizeof(*dma_runs);
+    u32 map_bytes = ((rdcv_stats.dma_pages + 31) / 32) * sizeof(*dma_bitmap);
+    memcpy(saved_runs, dma_runs, run_bytes);
+    memcpy(saved_bitmap, dma_bitmap, map_bytes);
+    CHECK(!rdcv_dma_free(ptr, bytes) && rdcv_stats.dma_bad_free == bad + 1,
+          "bad free refused and counted");
+    CHECK(!memcmp(saved_runs, dma_runs, run_bytes) &&
+          !memcmp(saved_bitmap, dma_bitmap, map_bytes), "bad free leaves metadata byte-identical");
+}
+
+static int timed_range(u32 pages, u32 page_us, u32 tail)
+{
+    RDCV_CLOCK_PROFILE profile;
+    split_host(pages);
+    zero_us = page_us;
+    fake_tsc_present = 1;
+    if (rdcv_prepare_qualified() != RDCV_OK) return 0;
+    service_profile(&profile, 0x030A);
+    service_tsc_select(&profile);
+    profile.CallbackUs = th.callback_us = 1500;
+    profile.PumpTailUs = tail;
+    profile.VpicdEntryUs = profile.VpicdExitUs = 5;
+    profile.ForeignUs = 5;
+    profile.Irq0ServiceUs = 4;
+    profile.SetIfOffUs = profile.SetLockUs = tail + 25 + 60;
+    profile.BoundaryUs = th.boundary_us = profile.PumpTailUs + 25;
+    profile.Inventory[0].LockUs = profile.SetLockUs - profile.BoundaryUs;
+    profile.Inventory[0].IfOffUs = profile.SetIfOffUs - profile.BoundaryUs;
+    profile.Actual[0] = profile.Inventory[0];
+    if (!service_admit(profile)) {
+        CHECK(0, "scrub clock profile qualifies");
+        return 0;
+    }
+    arm_clock_ops = arm_excluded_us = 0;
+    measure_arm = 1;
+    {
+        int result = rdcv_arm();
+        measure_arm = 0;
+        return result == RDCV_OK;
+    }
+}
+
+static void test_arm_calibration(void)
+{
+    if (!timed_range(16, 25, 325)) { CHECK(0, "calibration fixture arms"); return; }
+    CHECK(arm_clock_ops && !arm_excluded_us, "arm calibrates scrub with interrupts enabled");
+}
+
+static void test_fragmented_callback(void)
+{
+    RDCV_RESERVATION reservation;
+    u32 i, phys, begin;
+    if (!timed_range(TEST_DMA_PAGES, 25, 325)) {
+        CHECK(0, "slow CPU fragmentation fixture arms");
+        return;
+    }
+    for (i = 0; i < TEST_DMA_PAGES / 32; i++) dma_bitmap[i] = 0xAAAAAAAAUL;
+    CHECK(rdcv_reserve_begin(RDCV_RESERVE_SYNC, 0, th.callback_us, &reservation) == RDCV_OK,
+          "fragmented allocation has a callback reservation");
+    scan_ticks = 60;
+    begin = fake_us;
+    /* Physical base is an odd page, so every free even slot is misaligned. */
+    CHECK(rdcv_dma_alloc_within(PAGE, 2 * PAGE, 0, 0, &phys) == NULL,
+          "misaligned alternating extents cannot satisfy the allocation");
+    scan_ticks = 0;
+    rdcv_reserve_end(&reservation);
+    CHECK(work_fits && running && fake_us - begin <= th.callback_us,
+          "fragmented allocation fits the callback on a slow CPU");
+}
+
+static int qualified_range(u32 pages)
+{
+    return timed_range(pages, 25, 325);
+}
+
+static void keep_at_restore(void)
+{
+    fake_irq_hook = NULL;
+    if (keep_on_claim) {
+        saw_claim = dma_runs[dma_pending_head - 1].state == DMA_SCRUBBING;
+        keep_on_claim = 0;
+    }
+    rdcv_dma_keep(1);
+}
+
+static void test_scrub(void)
+{
+    RDCV_RESERVATION r;
+    u32 phys, begin;
+    unsigned char *p;
+    if (!qualified_range(16)) { CHECK(0, "qualified scrub fixture arms"); return; }
+    p = rdcv_dma_alloc_within(5 * PAGE, PAGE, 0, 1, &phys);
+    if (!p) { CHECK(0, "scrub run allocated"); return; }
+    memset(p, 0xCC, 5 * PAGE);
+    fake_irq_hook = keep_at_restore;
+    CHECK(rdcv_dma_free(p, 5 * PAGE), "free commits before keep at restore");
+    CHECK(rdcv_reserve_begin(RDCV_RESERVE_SYNC, 1, 30, &r) == RDCV_OK,
+          "short enclosing reservation begins");
+    CHECK(rdcv_dma_scrub() == 5 && p[0] == 0xCC, "short reservation skips scrub");
+    rdcv_reserve_end(&r);
+    begin = fake_us;
+    keep_on_claim = 1;
+    CHECK(rdcv_dma_scrub() == 5 && work_zero == 4 && p[4 * PAGE] == 0xCC &&
+          all_zero(p, 4 * PAGE), "first scrub zeros exactly four pages");
+    CHECK(saw_claim, "keep at the scrub claim boundary sees a complete claim");
+    CHECK(fake_us - begin <= dma_scrub_budget && !work_unreserved && !work_unexcluded,
+          "scrub work uses capped SYNC and excluded metadata");
+    bad_run_free(p, 5 * PAGE);
+    CHECK(rdcv_dma_scrub() == 0 && all_zero(p, 5 * PAGE), "last scrub releases zeroed run");
+    CHECK(!rdcv_dma_alloc_within(PAGE, PAGE, 0, 1, &phys), "kept owner refuses allocation");
+    CHECK(rdcv_dma_alloc(5 * PAGE, &phys) == p, "first fit after scrub");
+}
+
+static void test_clean_scrub_release(void)
+{
+    u32 phys;
+    void *p;
+    if (!qualified_range(96)) { CHECK(0, "clean release fixture arms"); return; }
+    if (rdcv_dma_alloc(31 * PAGE, &phys) != (void *)th.dma_lin) {
+        CHECK(0, "clean release prefix allocated");
+        return;
+    }
+    p = rdcv_dma_alloc(34 * PAGE, &phys);
+    if (p != (void *)(th.dma_lin + 31 * PAGE) || !rdcv_dma_free(p, 34 * PAGE)) {
+        CHECK(0, "clean release run pending");
+        return;
+    }
+
+    /* Model a pass that finished zeroing but had no room to release bitmap
+       words. The prepared pages are already zero and have not been written. */
+    dma_runs[31].state = DMA_SCRUBBING;
+    dma_runs[31].scrubbed = 34;
+
+    /* The clean run spans three words, with one page in the last word. */
+    work_words = 0;
+    CHECK(rdcv_dma_scrub() == 33 && work_words == 1,
+          "clean scrub releases only one budgeted bitmap word");
+    work_words = 0;
+    CHECK(rdcv_dma_scrub() == 1 && work_words == 1, "clean scrub releases the middle word");
+    work_words = 0;
+    CHECK(rdcv_dma_scrub() == 0 && work_words == 1, "clean scrub releases the slot word last");
+    CHECK(rdcv_dma_alloc(34 * PAGE, &phys) == p, "fully released run can be allocated again");
+}
+
+static void test_pump_scrub(void)
+{
+    unsigned char *p;
+    u32 phys, begin;
+    RDCV_CLOCK_LIMITS limits;
+    if (!qualified_range(16)) { CHECK(0, "qualified pump scrub fixture arms"); return; }
+    p = rdcv_dma_alloc_within(4 * PAGE, PAGE, 0, 1, &phys);
+    if (!p) { CHECK(0, "pump scrub run allocated"); return; }
+    memset(p, 0xCC, 4 * PAGE);
+    CHECK(rdcv_dma_free(p, 4 * PAGE), "pump scrub run pending");
+    begin = fake_us;
+    vxd_event(0, NULL);
+    CHECK(all_zero(p, 4 * PAGE) && work_zero == 4 && !work_unreserved,
+          "pump tail invokes scrub in its own reservation");
+    CHECK(service_limits(limits) && limits.PumpTailUs >= dma_scrub_budget &&
+          limits.ArmUs >= limits.PumpTailUs && fake_us - begin >= 4 * 25 && running,
+          "pump tail bound and ArmUs include scrubbing");
+}
+
+static void test_scrub_at_slice_edge(void)
+{
+    u32 i, phys, f, begin;
+    unsigned char *p;
+    if (!qualified_range(16)) { CHECK(0, "slice edge fixture arms"); return; }
+    p = rdcv_dma_alloc(5 * PAGE, &phys);
+    if (!p) { CHECK(0, "slice edge run allocated"); return; }
+    memset(p, 0xCC, 5 * PAGE);
+    CHECK(rdcv_dma_free(p, 5 * PAGE), "slice edge run pending");
+    for (i = 0; i < RDCV_DEFER_SLOTS; i++) rdcv_defer_record(i, 5);
+    CHECK(rdcv_clock_stamp(&w.call_start) == RDCV_OK, "slice edge starts slice");
+    fake_advance(slice_us - pump_tail_us - 20);
+    begin = fake_us;
+    measure_scrub = 1;
+    rdcv_dma_scrub_tail(&dma_scrub_tail);
+    measure_scrub = 0;
+    CHECK(work_zero && dma_scrub_tail == dma_scrub_budget &&
+          fake_us - begin <= dma_scrub_tail &&
+          dma_scrub_tail <= pump_tail_us - 20 - RDCV_DEFER_SLOTS * 5,
+          "scrub charges planning and admission and leaves the full deferred scan");
+    f = cpu_save_cli();
+    pump_tail(1);
+    cpu_restore(f);
+    CHECK(running && defer_handle, "scrub and a full deferred scan fit at the slice edge");
+}
+
+static void test_scrub_interleave(int partial)
+{
+    u32 phys;
+    unsigned char *low, *a, *live, *b, *inserted;
+    if (!qualified_range(32)) { CHECK(0, "interleave fixture arms"); return; }
+    low = rdcv_dma_alloc(PAGE, &phys);
+    a = rdcv_dma_alloc(5 * PAGE, &phys);
+    live = rdcv_dma_alloc(PAGE, &phys);
+    b = rdcv_dma_alloc(PAGE, &phys);
+    if (!low || !a || !live || !b) { CHECK(0, "interleave runs allocated"); return; }
+    low[0] = a[0] = live[0] = b[0] = 0xCC;
+    CHECK(rdcv_dma_free(low, PAGE) && rdcv_dma_scrub() == 0, "low hole prepared");
+    CHECK(rdcv_dma_free(a, 5 * PAGE) && rdcv_dma_free(b, PAGE), "two runs pending");
+    if (partial) CHECK(rdcv_dma_scrub() == 6 && a[0] == 0, "first run partly scrubbed");
+    inserted = rdcv_dma_alloc(PAGE, &phys);
+    if (inserted != low) { CHECK(0, "insert into the earlier hole"); return; }
+    inserted[0] = 0xDD;
+    if (!partial) rdcv_dma_scrub();
+    CHECK(rdcv_dma_scrub() == 1 && inserted[0] == 0xDD && all_zero(a, 5 * PAGE),
+          partial ? "resume survives insertion" : "pending claim survives insertion");
+    CHECK(rdcv_dma_scrub() == 0 && live[0] == 0xCC && b[0] == 0,
+          "completion advances to the next pending run");
+}
+
+static void test_slow_scrub(void)
+{
+    u32 phys, i;
+    unsigned char *p;
+    if (!timed_range(16, 95, 300)) { CHECK(0, "short tail fixture arms"); return; }
+    p = rdcv_dma_alloc(5 * PAGE, &phys);
+    if (!p) { CHECK(0, "slow scrub run allocated"); return; }
+    memset(p, 0xCC, 5 * PAGE);
+    CHECK(rdcv_dma_free(p, 5 * PAGE), "slow scrub run pending");
+    CHECK(dma_scrub_budget <= 300 - (20 + RDCV_DEFER_SLOTS * 5),
+          "scrub leaves room for the full deferred tail scan");
+    zero_irq_us = 52;
+    vxd_event(0, NULL);
+    CHECK(running && !zero_irq_us && work_zero > 0 && work_zero < 4,
+          "short pump tail admits a smaller scrub with interrupt time");
+    CHECK(dma_page_us == rdcv_clock_dma_us(dma_zero_ticks) +
+          rdcv_clock_dma_us(dma_zero_ticks) / 8 + 1 && work_zero == 1, "scrub sizing preserves the measured rate and headroom");
+    for (i = 0; i < 5 && rdcv_dma_needs_scrub(); i++) vxd_event(0, NULL);
+    CHECK(running && all_zero(p, 5 * PAGE) && rdcv_dma_alloc(5 * PAGE, &phys) == p,
+          "slow scrub returns pages without a span fault");
+}
+
+static void test_scrub_unavailable(void)
+{
+    unsigned char *p;
+    u32 phys;
+    if (!timed_range(16, 400, 240)) { CHECK(0, "no-fit scrub fixture arms"); return; }
+    CHECK(strstr(t_log, "DMA scrub cannot fit one page") != NULL,
+          "arm logs insufficient room for one scrub page");
+    p = rdcv_dma_alloc(PAGE, &phys);
+    if (!p) { CHECK(0, "no-fit scrub run allocated"); return; }
+    p[0] = 0xCC;
+    CHECK(rdcv_dma_free(p, PAGE), "no-fit scrub run pending");
+    phys = t_log_lines;
+    vxd_event(0, NULL);
+    vxd_event(0, NULL);
+    CHECK(t_log_lines == phys && running && p[0] == 0xCC,
+          "no-fit scrub remains pending with one arm log");
+}
+
+static void test_cross_word_fit(void)
+{
+    u32 phys = 0;
+    void *p;
+    split_host(64);
+    if (rdcv_prepare_qualified() != RDCV_OK) { CHECK(0, "cross-word fixture prepares"); return; }
+
+    /* Pages 31 and 32 form the only two-page hole. The second word
+       considered alone has only isolated free pages. */
+    dma_bitmap[0] = 0x7FFFFFFFUL;
+    dma_bitmap[1] = 0xAAAAAAAAUL;
+    p = rdcv_dma_alloc(2 * PAGE, &phys);
+    CHECK(p == (void *)(th.dma_lin + 31 * PAGE) && phys == th.dma_phys + 31 * PAGE,
+          "first fit spans into a word of isolated holes");
+}
+
+static void test_fragmented(void)
+{
+    RDCU_DMA_NEED need = {0};
+    u32 i, phys, begin;
+    int filled = 1;
+    need.Base = TEST_DMA_PAGES;
+    need.Align = PAGE;
+    split_host(need.Base);
+    CHECK(rdcv_prepare_qualified() == RDCV_OK && dma_capacity == need.Base,
+          "run table has one row for every page of the need");
+    for (i = 0; i < need.Base; i++) {
+        if (rdcv_dma_alloc_within(1, need.Align, 0, i & 1, &phys) !=
+            (void *)(th.dma_lin + i * PAGE)) { filled = 0; break; }
+    }
+    CHECK(filled, "one single-page run per page without exhausting the table early");
+    if (!filled) return;
+    work_words = work_runs = 0;
+    begin = fake_us;
+    rdcv_dma_keep(1);
+    work_exclusion_max = fake_us - begin;
+    CHECK(work_runs == 1 && !work_unexcluded && work_exclusion_max <= 400,
+          "keep publishes its owner bit with IF clear");
+    for (i = 0; i < TEST_DMA_PAGES; i += 2)
+        if (!rdcv_dma_free((void *)(th.dma_lin + i * PAGE), 1)) filled = 0;
+    CHECK(filled, "fragmented range has alternating kept and pending runs");
+    /* Model alternating available pages without spending a pump pass per run. */
+    for (i = 0; i < TEST_DMA_PAGES / 32; i++) saved_bitmap[i] = 0xAAAAAAAAUL;
+    saved_bitmap[i] = 0xFFFFFFFFUL;
+    dma_bitmap = saved_bitmap;
+    rdcv_stats.dma_pages++;
+    dma_capacity = TEST_DMA_PAGES + 1;
+    work_words = work_runs = work_bits = work_fits = 0;
+    begin = fake_us;
+    CHECK(!rdcv_dma_alloc(2 * PAGE, &phys) && work_words == TEST_DMA_PAGES / 32 &&
+          work_runs <= TEST_DMA_PAGES, "fragmented bitmap scan stays within word cap");
+    CHECK(fake_us - begin <= 400, "alternating bitmap does not spend bit and fit costs under CLI");
+    CHECK(work_bits == 0 && work_fits == 0, "alternating bitmap rejects short extents by word");
+    dma_capacity = dma_count;
+    rdcv_stats.dma_pages--;
+    work_words = 0;
+    CHECK(!rdcv_dma_alloc(1, &phys) && work_words == 0, "full table refuses before bitmap scan");
+}
+
+static void test_reopens(void)
+{
+    u32 phys, i, peak = 0;
+    void *common, *slab, *bounce;
+    if (!qualified_range(64)) { CHECK(0, "qualified reopen fixture arms"); return; }
+    common = rdcv_dma_alloc_within(8 * PAGE, 2 * PAGE, 0, 1, &phys);
+    CHECK(common && !(phys & (2 * PAGE - 1)), "aligned common block");
+    for (i = 0; i < 1000; i++) {
+        slab = rdcv_dma_alloc_within(16 * PAGE, PAGE, 16 * PAGE, 1, &phys);
+        bounce = rdcv_dma_alloc_within(2 * PAGE, PAGE, 0, 1, &phys);
+        if (!slab || !bounce) break;
+        if (!i) peak = rdcv_stats.dma_peak;
+        if (rdcv_stats.dma_peak != peak || !rdcv_dma_free(slab, 16 * PAGE) ||
+            !rdcv_dma_free(bounce, 2 * PAGE)) break;
+        {
+            u32 pass;
+            for (pass = 0; pass < 5 && rdcv_dma_scrub(); pass++) {}
+            if (pass != 4) break;
+        }
+        fake_run_ms(th.period_ms);
+        if (!running) break;
+    }
+    CHECK(i == 1000 && peak == 26, "1000 pipe reopens keep the DMA peak flat");
+}
+
+static void test_legacy_range_bypass(void)
+{
+    u32 i, phys, lin, pages, heap_offset = 0, dma_offset = 0, dma_phys = 0;
+    void *p;
+    for (i = 0; i < 2; i++) {
+        split_host(16);
+        if (i) th.dma_lin = th.dma_phys = th.dma_bytes = 0;
+        CHECK((i ? rdcv_prepare_qualified() : rdcv_prepare()) == RDCV_OK &&
+              fake_page_flags == 14, "legacy and zero triple use existing pool flags");
+        rdcv_pool(&pages, &phys, &lin);
+        CHECK(phys == 0x00800000 && pages == 128, "contiguous pool reading");
+        p = rdcv_alloc(1);
+        if (!i) heap_offset = (u32)p - lin;
+        CHECK((u32)p - lin == heap_offset && heap_offset == 16, "golden heap address");
+        p = rdcv_dma_alloc(1, &phys);
+        if (!i) { dma_offset = (u32)p - lin; dma_phys = phys; }
+        CHECK((u32)p - lin == dma_offset && phys == dma_phys &&
+              dma_offset == th.heap_part && dma_phys == 0x00800000 + th.heap_part,
+              "golden bump address");
+    }
+}
+
 int main(void)
 {
     (void)fake_run_ms;
@@ -397,6 +1003,23 @@ int main(void)
     test_forged();
     test_peak();
     test_drop();
+    test_legacy_range_bypass();
+    test_prepare_range();
+    test_range_fit();
+    test_range_lifetime();
+    test_arm_calibration();
+    test_fragmented_callback();
+    test_scrub();
+    test_clean_scrub_release();
+    test_pump_scrub();
+    test_scrub_at_slice_edge();
+    test_scrub_interleave(0);
+    test_scrub_interleave(1);
+    test_slow_scrub();
+    test_scrub_unavailable();
+    test_cross_word_fit();
+    test_fragmented();
+    test_reopens();
     printf("test_vxd_heap: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

@@ -54,7 +54,12 @@
 #ifndef XHCI_ENUMCTL_C_PATH
 #define XHCI_ENUMCTL_C_PATH "../../src/xhci/xhci_enumctl.c"
 #endif
+#include "xhci_enum.h"
+static ULONG gone_enum_step(PXHCI_ENUM_PORT port, const XHCI_ENUM_EVENT *event,
+                            PXHCI_ENUM_ACTION action);
+#define XhciEnumStep gone_enum_step
 #include XHCI_ENUMCTL_C_PATH
+#undef XhciEnumStep
 
 static int Fails, Checks;
 static const char *Case = "";
@@ -81,6 +86,23 @@ static RDCU_U32 WalkHandles[4];
 static ULONG WalkActive, QuietCount, DrainMask, SettleCount, ClaimCount;
 static ULONG PortReads, RefReleased, DmaProofs, DmaPinned, TicketWaiting;
 static RDCU_U32 Now;
+static ULONG TicketTest, TicketQueries, ChildWaiting, ChildQueries;
+static ULONG ImmediatePendingThrough, RootStateOnRead;
+static ULONG HubLooks, HubConnected, HubCsc, HubResets, HubPresents, HubFrees;
+static HCD_USB_DEVICE HubDevice, Departed, Arrival;
+static PHCD_PORT ArrivalPort;
+
+#include "gone_enum_fake.h"
+
+/* Context: serialized enumeration work with the controller lock released. */
+static ULONG gone_enum_step(PXHCI_ENUM_PORT port, const XHCI_ENUM_EVENT *event,
+                            PXHCI_ENUM_ACTION action)
+{
+    if (TicketTest && ArrivalPort != NULL && port == &ArrivalPort->Enum) {
+        return gone_enum_reply(ArrivalPort, &Arrival, event, action);
+    }
+    return XhciEnumStep(port, event, action);
+}
 #define CMD_TEST_PA 0x2100UL
 static ULONG CmdTest, CmdSubmission, CmdLastReset, CmdResetAt, CmdWakeRounds;
 static ULONG CmdClaims, CmdRefuse, CmdOwnAtHandoff;
@@ -114,6 +136,10 @@ static void reset_fake(void)
     CmdClaims = CmdRefuse = CmdOwnAtHandoff = 0;
     CmdElapsed = CmdEventAt = CmdEventKind = CmdLateAt = CmdLateMs = 0;
     WrongHost = 0;
+    TicketTest = TicketQueries = ChildWaiting = ChildQueries = 0;
+    ImmediatePendingThrough = RootStateOnRead = 0;
+    HubLooks = HubConnected = HubCsc = HubResets = HubPresents = HubFrees = 0;
+    ArrivalPort = NULL;
     Wakes = Waits = WaitBadSlice = WaitSignalAt = Sets = Resets = 0;
     WaitCancelCount = WaitSignals = DelayCalls = 0;
     WaitFinishAt = WaitJoin = WaitJoinAt = Frozen = StopDrops = 0;
@@ -909,8 +935,17 @@ ULONG XhciPoolReleaseDevice(PXHCI_RING_POOL pool, ULONG ref)
     return 1;
 }
 
+/* Context for these observation fakes: serialized work, controller lock released. */
 ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
 {
+    if (TicketTest) {
+        CHECK(ext == &Core.Hc && port == 1 && !LockDepth,
+              "inspect the scripted disconnected root port");
+        if (!PortReads)
+            RootStateOnRead = Core.Ports[0].Enum.State;
+        PortReads++;
+        return 0;
+    }
     CHECK(ext == &Core.Hc && LockDepth == 0 && ClaimCount == 3 &&
               port == 1 && Core.ResumeKeepPending && Core.Ports[2].Device == NULL,
           "first restore observes only after all claims and departures");
@@ -921,14 +956,25 @@ ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
 ULONG HcdDevicePdoGone(struct _HCD_CONTROLLER *hc, PHCD_USB_DEVICE dev)
 {
     host_h(hc);
+    if (TicketTest) {
+        CHECK(!LockDepth && (dev == &Departed || dev == &HubDevice),
+              "report withdrawal of the old device unlocked");
+        return dev == &Departed && Core.Hubs[0].Draining ? 20 : 19;
+    }
     return dev == &WalkDevs[0] ? 19 : 0;
 }
 
 ULONG HcdDevicePdoExists(struct _HCD_CONTROLLER *hc, ULONG ticket)
 {
     host_h(hc);
+    CHECK(!LockDepth, "withdrawal queried with the controller lock released");
+    if (TicketTest && ticket == 20) {
+        ChildQueries++;
+        return ChildWaiting;
+    }
+    TicketQueries++;
     CHECK(ticket == 19, "the withdrawal ticket names the departed group");
-    return TicketWaiting;
+    return TicketWaiting || TicketQueries <= ImmediatePendingThrough;
 }
 
 ULONG HcdCtlProveDmaStopped(PXHCI_EXTENSION ext)
@@ -1317,6 +1363,484 @@ static void case_command_join_and_late(void)
           "late dispatch still receives the full abort window");
 }
 
+/* Context for the Gone-ticket fakes below: serialized enumeration or
+ * teardown work with the controller lock released, except where stated. */
+/* hcdSettleCheck calls this before acquiring the controller lock and
+ * again with the lock held. */
+ULONG XhciPortIsManaged(const XHCI_PORT_MAP *map, ULONG port)
+{
+    if (!TicketTest) {
+        RestStrayCalls++;
+        RestStrayLast = "XhciPortIsManaged";
+        return 0;
+    }
+    return map == &Core.Hc.PortMap && port == 1;
+}
+
+ULONG XhciPortIsUsb3(const XHCI_PORT_MAP *map, ULONG port)
+{
+    (void)map;
+    (void)port;
+    if (!TicketTest) {
+        RestStrayCalls++;
+        RestStrayLast = "XhciPortIsUsb3";
+    }
+    return 0;
+}
+
+ULONG XhciLinkPortFeed(PXHCI_LINK_PORT link, ULONG usb3, ULONG portsc,
+                       ULONG state, PXHCI_LINK_ACTION action)
+{
+    (void)link;
+    (void)usb3;
+    (void)portsc;
+    (void)state;
+    memset(action, 0, sizeof(*action));
+    if (!TicketTest) {
+        RestStrayCalls++;
+        RestStrayLast = "XhciLinkPortFeed";
+    }
+    return 0;
+}
+
+VOID HcdHubCollect(PXHCI_CORE hc, PHCD_HUB hub)
+{
+    CHECK(TicketTest && hc == &Core && !hub->Draining && !LockDepth,
+          "collect only from a live hub");
+}
+
+VOID HcdHubRearm(PXHCI_CORE hc, PHCD_HUB hub)
+{
+    CHECK(TicketTest && hc == &Core && !hub->Draining && !LockDepth,
+          "rearm only a live hub");
+}
+
+ULONG HcdHubPortLook(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, ULONG state,
+                      PXHCI_HUB_PORT_DECISION decision)
+{
+    CHECK(TicketTest && hc == &Core && !hub->Draining && !LockDepth,
+          "inspect only a live downstream port");
+    memset(decision, 0, sizeof(*decision));
+    HubLooks |= 1UL << n;
+    if (HcdHubPort(hc, hub, n) == ArrivalPort) {
+        decision->Connect = HubConnected && (HubCsc || state == XHCI_ENUM_EMPTY);
+        HubCsc = 0;
+    }
+    return 1;
+}
+
+ULONG HcdHubPortDebounce(PXHCI_CORE hc, PHCD_HUB hub, ULONG n)
+{
+    CHECK(HcdHubPort(hc, hub, n) == ArrivalPort && !LockDepth,
+          "debounce the downstream arrival unlocked");
+    return HubConnected;
+}
+
+ULONG HcdHubPortReset(PXHCI_CORE hc, PHCD_HUB hub, ULONG n, PULONG speedClass)
+{
+    CHECK(HcdHubPort(hc, hub, n) == ArrivalPort && !LockDepth,
+          "reset the downstream arrival unlocked");
+    HubResets++;
+    *speedClass = XHCI_SPEED_HIGH;
+    return 1;
+}
+
+ULONG XhciHubEnumSpeed(ULONG speedClass)
+{
+    CHECK(speedClass == XHCI_SPEED_HIGH, "hub reset reports high speed");
+    return XHCI_ENUM_SPEED_HIGH;
+}
+
+/* Context: enumeration work with the controller lock held. */
+VOID HcdPollPromoteLocked(PXHCI_CORE hc, ULONG needMs)
+{
+    CHECK(hc == &Core && needMs == 0 && LockDepth == 1, "promote for reset");
+}
+
+LONG HcdDevicePdoCreate(struct _HCD_CONTROLLER *hc, PHCD_USB_DEVICE dev)
+{
+    host_h(hc);
+    CHECK(dev == &Arrival && !LockDepth, "present the fresh hub device unlocked");
+    dev->Presented = 1;
+    HubPresents++;
+    return 0;
+}
+
+ULONG XhciHubReleaseOrder(const ULONG *parent, ULONG count, ULONG top, PULONG order)
+{
+    CHECK(TicketTest && count == HCD_MAX_HUBS && top == 0 &&
+          parent[top] == XHCI_HUB_NO_PARENT && parent[1] == XHCI_HUB_DETACHED,
+          "the departing hub is the only hub in the subtree");
+    order[0] = top;
+    return 1;
+}
+
+VOID HcdHubForget(PXHCI_CORE hc, PHCD_HUB hub)
+{
+    CHECK(TicketTest && hc == &Core && hub->Draining && !LockDepth,
+          "detach the draining hub's topology");
+    if (hub->Device != NULL)
+        hub->Device->Hub = NULL;
+    hub->Device = NULL;
+}
+
+/* Context: teardown work with the controller lock held. */
+VOID XhciSuspDeviceGone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    if (!TicketTest) {
+        RestStrayCalls++;
+        RestStrayLast = "XhciSuspDeviceGone";
+        return;
+    }
+    CHECK(hc == &Core && (dev == &Departed || dev == &HubDevice) && LockDepth == 1,
+          "freeze the departed fixture device under lock");
+}
+
+ULONG HcdIoDeviceGone(struct _HCD_CONTROLLER *hc, PHCD_USB_DEVICE dev)
+{
+    if (!TicketTest) {
+        RestStrayCalls++;
+        RestStrayLast = "HcdIoDeviceGone";
+        return 0;
+    }
+    host_h(hc);
+    CHECK(!LockDepth && (dev == &Departed || dev == &HubDevice),
+          "retire the departed device's I/O unlocked");
+    return 1;
+}
+
+VOID HcdCfgDeviceGone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(TicketTest && hc == &Core && (dev == &Departed || dev == &HubDevice),
+          "retire the departed device's configurations");
+}
+
+VOID HcdStagePipeClose(PXHCI_CORE hc, PHCD_PIPE pipe)
+{
+    CHECK(TicketTest && hc == &Core &&
+          (pipe == &Departed.Ep0Pipe || pipe == &HubDevice.Ep0Pipe),
+          "close the departed device's EP0 staging");
+}
+
+/* Caller-side checks only: verify settlement of the served ports before
+ * free. test_xhci_hubctl exercises the real free and slot reuse. */
+VOID HcdHubFree(PXHCI_CORE hc, PHCD_HUB hub)
+{
+    ULONG n;
+
+    CHECK(hc == &Core && hub->Used && !hub->Changed && !LockDepth,
+          "free the hub without marking draining ports");
+    for (n = 1; n <= hub->Ports; n++) {
+        CHECK(!HcdHubPort(hc, hub, n)->AwaitSerial &&
+              !HcdHubPort(hc, hub, n)->AwaitHub,
+              "settlement or detach clears the downstream waits before free");
+    }
+    hub->Used = 0;
+    HubFrees++;
+}
+
+/* Begin at the state left by teardown after the old device record is gone. */
+static void wait_on_ticket(PHCD_PORT port, ULONG ticket)
+{
+    port->Enum.State = XHCI_ENUM_GONE;
+    port->Enum.PdoExists = 1;
+    port->AwaitSerial = ticket;
+}
+
+static void setup_ticket_work(void)
+{
+    static UCHAR scratch[64];
+
+    reset_fake();
+    memset(&HubDevice, 0, sizeof(HubDevice));
+    memset(&Departed, 0, sizeof(Departed));
+    memset(&Arrival, 0, sizeof(Arrival));
+    Core.GoneTicketPoll = Core.RootHubStarted = 1;
+    Core.Hc.Flags = XHCI_EXT_FLAG_STARTED;
+    Core.Hc.PortMap.PortCount = 1;
+    Core.ScratchVa = scratch;
+    Core.Ports[0].PortId = 1;
+    TicketTest = TicketWaiting = 1;
+    PortReads = 0;
+}
+
+static PHCD_HUB ticket_hub(ULONG draining)
+{
+    PHCD_HUB hub;
+    PHCD_PORT port;
+    ULONG n;
+
+    hub = &Core.Hubs[0];
+    hub->Used = 1;
+    hub->Draining = draining;
+    hub->Ports = 2;
+    hub->Device = draining ? NULL : &HubDevice;
+    for (n = 1; n <= hub->Ports; n++) {
+        port = HcdHubPort(&Core, hub, n);
+        port->PortId = XHCI_MAX_ROOT_PORTS + n;
+        port->Hub = hub;
+        port->Number = n;
+    }
+    return hub;
+}
+
+static void presented_port(PHCD_PORT port, PHCD_USB_DEVICE device)
+{
+    port->Device = device;
+    port->Enum.State = XHCI_ENUM_PRESENT;
+    port->Enum.PdoExists = 1;
+    device->Presented = 1;
+}
+
+static void case_hub_ticket(unsigned connect_pass)
+{
+    PHCD_HUB hub;
+    ULONG before;
+
+    Case = connect_pass == 0 ? "0114: hub connect after completion" :
+           connect_pass == 1 ? "0114: hub change consumed while Gone" :
+                               "0114: hub connect with completion";
+    setup_ticket_work();
+    hub = ticket_hub(0);
+    ArrivalPort = HcdHubPort(&Core, hub, 1);
+    presented_port(ArrivalPort, &Departed);
+    hcdDropPort(&Core, ArrivalPort);
+    CHECK(!ArrivalPort->Device && ArrivalPort->Enum.State == XHCI_ENUM_GONE &&
+          ArrivalPort->AwaitSerial == 19, "withdrawal leaves a downstream ticket");
+    before = TicketQueries;
+    if (connect_pass == 1) {
+        HubConnected = HubCsc = 1;
+        hub->Changed = 1UL << 1;
+    }
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == before + 1, "pending downstream ticket queried once on work");
+    CHECK(ArrivalPort->Enum.State == XHCI_ENUM_GONE &&
+          ArrivalPort->AwaitSerial == 19 && !HubResets && !HubPresents,
+          "pending downstream withdrawal blocks enumeration");
+    CHECK(!HubCsc && !hub->Changed, "no downstream change carried to the next pass");
+
+    TicketWaiting = 0;
+    if (connect_pass == 2) {
+        HubConnected = HubCsc = 1;
+        hub->Changed = 1UL << 1;
+    }
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == before + 2 && !ArrivalPort->AwaitSerial,
+          "completion pass retires downstream ticket without a removal bit");
+    if (connect_pass == 0) {
+        CHECK(ArrivalPort->Enum.State == XHCI_ENUM_EMPTY &&
+              !HubResets && !HubPresents, "disconnected downstream port settles Empty");
+        HubConnected = HubCsc = 1;
+        hub->Changed = 1UL << 1;
+        HcdEnumService(&Core, 1);
+    }
+    CHECK(HubResets == 1 && HubPresents == 1 && ArrivalPort->Device == &Arrival &&
+          ArrivalPort->Enum.State == XHCI_ENUM_PRESENT && ArrivalPort->Enum.PdoExists,
+          "downstream port resets and presents a fresh device");
+}
+
+static void case_draining_ticket(void)
+{
+    PHCD_HUB hub;
+    PHCD_PORT root, child;
+
+    Case = "0114: draining hub waits for its child";
+    setup_ticket_work();
+    hub = ticket_hub(0);
+    root = &Core.Ports[0];
+    child = HcdHubPort(&Core, hub, 1);
+    hub->Upstream = root;
+    HubDevice.Hub = hub;
+    presented_port(root, &HubDevice);
+    presented_port(child, &Departed);
+    ChildWaiting = 1;
+    hcdDropPort(&Core, root);
+    CHECK(!root->Device && !child->Device && hub->Draining &&
+          root->AwaitSerial == 19 && root->AwaitHub == hub && child->AwaitSerial == 20,
+          "hub withdrawal retains the draining subtree and both tickets");
+    TicketQueries = ChildQueries = 0;
+    TicketWaiting = 0;
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == 1 && ChildQueries == 1 && !root->AwaitSerial,
+          "upstream ticket retires while child ticket remains pending");
+    CHECK(root->Enum.State == XHCI_ENUM_GONE && root->AwaitHub == hub &&
+          hub->Used && !HubFrees && !HubLooks && !PortReads,
+          "retain the draining subtree without inspecting either port");
+    ChildWaiting = 0;
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == 1 && ChildQueries == 2 && !child->AwaitSerial,
+          "a subtree-only wait polls once and never re-queries its upstream ticket");
+    CHECK(root->Enum.State == XHCI_ENUM_EMPTY && !root->AwaitHub && HubFrees == 1 &&
+          !hub->Used && !HubLooks && PortReads > 0,
+          "only the upstream port gets a new inspection after the hub frees");
+}
+
+static void case_ticket_wait_forever(void)
+{
+    PHCD_HUB hub;
+    PHCD_PORT root;
+    PVOID scratch;
+    ULONG pass;
+
+    Case = "0114: pending ticket does not starve another port";
+    setup_ticket_work();
+    hub = ticket_hub(0);
+    root = &Core.Ports[0];
+    wait_on_ticket(root, 19);
+    scratch = Core.ScratchVa;
+    Core.ScratchVa = NULL;
+    HcdEnumService(&Core, 1);
+    CHECK(!TicketQueries && root->AwaitSerial == 19,
+          "work without scratch leaves the wait untouched");
+    Core.ScratchVa = scratch;
+    Core.RootHubStarted = 0;
+    HcdEnumService(&Core, 1);
+    CHECK(!TicketQueries && root->AwaitSerial == 19,
+          "work before root hub start leaves the wait untouched");
+    Core.RootHubStarted = 1;
+    for (pass = 1; pass <= 3; pass++) {
+        HubLooks = 0;
+        hub->Changed = 1UL << 2;
+        HcdEnumService(&Core, 1);
+        CHECK(TicketQueries == pass, "exactly one query per eligible pass");
+        CHECK(root->Enum.State == XHCI_ENUM_GONE && root->AwaitSerial == 19 &&
+              !PortReads, "stuck ticket keeps its port Gone without an inspection");
+        CHECK(HubLooks == (1UL << 2) && !hub->Changed, "another port makes progress");
+    }
+    CHECK(!Wakes, "periodic waits request no wake");
+}
+
+static void case_ticket_restart(void)
+{
+    PHCD_PORT root;
+    ULONG completed, before;
+
+    for (completed = 0; completed <= 1; completed++) {
+        Case = completed ? "0114: completion during stop clears at init" :
+                           "0114: wait survives stop and recovery";
+        setup_ticket_work();
+        root = &Core.Ports[0];
+        wait_on_ticket(root, 19);
+        HcdEnumDrop(&Core);
+        CHECK(root->Enum.State == XHCI_ENUM_GONE && root->AwaitSerial == 19,
+              "stop preserves a pending wait");
+        TicketWaiting = !completed;
+        HcdEnumInit(&Core);
+        CHECK((root->Enum.State == XHCI_ENUM_GONE) == !completed &&
+              root->AwaitSerial == (completed ? 0UL : 19UL),
+              "start retains only the pending ticket");
+        before = TicketQueries;
+        HcdEnumService(&Core, 0);
+        Core.Hc.ControllerFailed = 1;
+        HcdEnumService(&Core, 1);
+        CHECK(TicketQueries == before &&
+              root->AwaitSerial == (completed ? 0UL : 19UL) &&
+              (root->Enum.State == XHCI_ENUM_GONE) == !completed,
+              "unpowered and halted work leave the wait untouched");
+        Core.Hc.ControllerFailed = 0;
+        TicketWaiting = 0;
+        HcdEnumService(&Core, 1);
+        CHECK(TicketQueries == before + !completed &&
+              root->Enum.State == XHCI_ENUM_EMPTY && !root->AwaitSerial,
+              "recovered work retires a preserved wait once");
+        before = TicketQueries;
+        HcdEnumService(&Core, 1);
+        CHECK(TicketQueries == before, "later work does not poll a retired ticket");
+    }
+}
+
+static void case_ticket_recovery(void)
+{
+    PHCD_PORT root;
+
+    Case = "0114: recovery sweep precedes the invalidation rescan";
+    setup_ticket_work();
+    root = &Core.Ports[0];
+    wait_on_ticket(root, 19);
+    Core.Hc.ControllerFailed = 1;
+    HcdEnumService(&Core, 1);
+    CHECK(!TicketQueries && root->AwaitSerial == 19 &&
+          root->Enum.State == XHCI_ENUM_GONE && !PortReads,
+          "failed work leaves the retained wait untouched");
+
+    Core.Hc.ControllerFailed = 0;
+    Core.SlotsInvalidated = 1;
+    Core.PortChange[0] = 0xFFFFFFFFUL; /* Recovery schedules a rescan. */
+    TicketWaiting = 0;
+    /* The immediate invalidation query still sees pending. Completion
+     * becomes visible to the sweep later in this same work pass. */
+    ImmediatePendingThrough = 1;
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == 2 && !root->AwaitSerial,
+          "recovery observes completion after the immediate drop query");
+    CHECK(PortReads > 0 && RootStateOnRead == XHCI_ENUM_EMPTY,
+          "invalidation rescan first sees the port after settlement");
+}
+
+static void case_ticket_detach(void)
+{
+    PHCD_HUB hub;
+
+    Case = "0114: detach clears root and downstream waits";
+    setup_ticket_work();
+    hub = ticket_hub(1);
+    wait_on_ticket(&Core.Ports[0], 19);
+    Core.Ports[0].AwaitHub = hub;
+    wait_on_ticket(HcdHubPort(&Core, hub, 1), 20);
+    Core.RootHubStarted = 0;
+    hcdDetach(&Core, 0);
+    CHECK(!Core.Ports[0].AwaitSerial && !Core.Ports[0].AwaitHub && HubFrees == 1,
+          "detach clears the root wait and releases the hub");
+    Core.RootHubStarted = 1;
+    HcdEnumService(&Core, 1);
+    CHECK(!TicketQueries && !ChildQueries, "work never polls a detached ticket");
+}
+
+static void case_ticket_removal_indication(void)
+{
+    PHCD_HUB hub;
+    PHCD_PORT root, child;
+    ULONG root_reads;
+
+    Case = "0114: WDM indication remains required";
+    setup_ticket_work();
+    Core.GoneTicketPoll = 0;
+    hub = ticket_hub(0);
+    root = &Core.Ports[0];
+    child = HcdHubPort(&Core, hub, 1);
+    wait_on_ticket(root, 19);
+    wait_on_ticket(child, 20);
+    TicketWaiting = 0;
+    HcdEnumService(&Core, 1);
+    CHECK(!TicketQueries && !ChildQueries && !PortReads && !HubLooks &&
+          root->AwaitSerial == 19 && child->AwaitSerial == 20,
+          "unmarked work does not query completed tickets");
+    ArrivalPort = child;
+    HubConnected = 1;
+    Core.PortPdoRemoved[0] = 1UL << 1;
+    HcdEnumService(&Core, 1);
+    CHECK(!TicketQueries && root->AwaitSerial == 19 && !PortReads,
+          "another port's indication does not settle a root serial-only wait");
+    CHECK(ChildQueries == 1 && !child->AwaitSerial && HubLooks == (1UL << 1) &&
+          HubResets == 1 && HubPresents == 1 && child->Enum.PdoExists,
+          "another port's indication still settles and enumerates a live hub port");
+
+    Core.PortPdoRemoved[0] = 1;
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == 1 && ChildQueries == 1 && !root->AwaitSerial &&
+          root->Enum.State == XHCI_ENUM_EMPTY && PortReads > 0,
+          "the root port's own indication settles its ticket and inspects it");
+
+    Case = "0114: polling enabled with no ticket";
+    Core.GoneTicketPoll = 1;
+    root_reads = PortReads;
+    HubLooks = 0;
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == 1 && ChildQueries == 1 && PortReads == root_reads &&
+          !HubLooks && !Core.PortChange[0] && !hub->Changed,
+          "idle work with no waits makes no completion query or inspection");
+}
+
 int main(void)
 {
     case_command_verdicts();
@@ -1349,6 +1873,15 @@ int main(void)
     case_walk_order();
     case_unproven_walk();
     case_recovery_before_csc();
+    case_hub_ticket(0);
+    case_hub_ticket(1);
+    case_hub_ticket(2);
+    case_draining_ticket();
+    case_ticket_wait_forever();
+    case_ticket_restart();
+    case_ticket_recovery();
+    case_ticket_detach();
+    case_ticket_removal_indication();
     printf("test_xhci_enumctl: %d checks, %d failures\n", Checks, Fails);
     return Fails ? 1 : 0;
 }

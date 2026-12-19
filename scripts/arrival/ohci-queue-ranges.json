@@ -1,0 +1,58 @@
+{
+  "file": "src/ohci/hcohci.c",
+  "record": "0117, section 5",
+  "post_arrival": [
+    {
+      "regions": [
+        "OHCI_QUEUE_TDS",
+        "OED",
+        "EdFree",
+        "EdTdAt",
+        "OhciPipeOpen",
+        "TdVirt",
+        "DoneIndexOwned",
+        "OhciCtlDmaNeed"
+      ],
+      "reason": "Size bulk and interrupt queues and their DMA figures together; preserve the control limit and find done TDs across the full pool."
+    },
+    {
+      "regions": [
+        "FillTd",
+        "EdOutSteps",
+        "QueueTds",
+        "OhciSubmit"
+      ],
+      "reason": "Preflight free slots and the ED-wide OUT budget before writing, then publish complete TDs before advancing TailP."
+    },
+    {
+      "regions": [
+        "EdHeadPos",
+        "EdTakeBack",
+        "EdRemove",
+        "EdRefill",
+        "CheckEd"
+      ],
+      "reason": "Harvest in transfer order from the software chain and HeadP, preserve the done queue, and restart only after a short packet clears the halt."
+    },
+    {
+      "regions": [
+        "IsoCancel",
+        "EdWaitBack",
+        "OhciPipeClose",
+        "OhciCancelQueue",
+        "OhciCancel",
+        "OhciCancelMarked",
+        "OhciPipeReset",
+        "OhciRetire"
+      ],
+      "reason": "Use the existing frame and done waits; detach marked requests without rewriting retired links or returning survivors' slots."
+    },
+    {
+      "regions": [
+        "OhciOps",
+        "OhciCtlCreate"
+      ],
+      "reason": "Advertise the bulk and interrupt queue and expose its marked cancel operation."
+    }
+  ]
+}

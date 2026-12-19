@@ -104,7 +104,7 @@
    version it implements in RDCU_START.Version; a core answers its own from
    RdcuCoreVersion. */
 #define RDCU_CONTRACT_MAJOR     0UL
-#define RDCU_CONTRACT_MINOR     42UL    /* 0.2: RdcuSvcBusMasterOff, RdcuCtlHalt (record 0018); 0.3: RdcuSvcAtomicAdd one step (record 0025); 0.4: RdcuSvcXferKept, RdcuSvcKeptDone, RDCU_E_KEPT (record 0038); 0.5: RdcuSvcCtlStep, the failed start's handshake (record 0039); 0.6: RDCU_XFER_ZERO_PACKET, and the cancel's guarantees, the callback's argument and DevAddr outside retention stated (record 0045); 0.7: the connection manager's part, rdcutbt.h (record 0051); 0.8: RDCU_E_NOBW, RDCU_E_LOST, RdcuSvcClockMs's bound on an elapsed time, the settings table's version 3 (record 0057, step 4a); RdcuCtlDelivery, the poll path's call of RdcuCtlInterrupt, RdcuCtlResume's answers, RdcuCtlBiosReturn with RDCU_BIOS_* and RDCU_START's PciCommand (record 0057, step 4b); 0.9: the log's text ring and export, RdcuLogSetup, RdcuLogPut, RdcuLogExport, RdcuLogClear and RdcuLogRead's form (record 0037, step 1); 0.10: RdcuCtlCreate given the identity, RDCU_PCI_CLASS_*, the cores' tables RDCU_CORE and the image's RdcuCoreList, and the handles' head (record 0057, step 4c); 0.11: the device layer, RdcuDevInfo with RDCU_DEV_INFO and RDCU_SPEED_*, RdcuPipeOpen, RdcuPipeClose, RdcuDevSelectAlt, RdcuPipeReset, RdcuDevReset with RDCU_RESET_* and its three upcalls, RdcuDevPipe0 and a client's control transfer through RdcuXferSubmit (record 0057, step 4d); 0.12: PCI Express hot plug done by the driver, rdcutbt.h's RDCU_PCIHP part, RdcuSvcPciWriteAt, and RdcuSvcPciReadAt's reach for a grant (record 0059, step 2); 0.13: the timer lock, RdcuSvcTimerLock and RdcuSvcTimerUnlock, innermost (record 0061, gap T1); 0.14: RdcuDevSelectAlt and RdcuDevReset on the controller's work sequence, a select's reservations taken by RdcuPipeOpen, a cycle's port reset made by the work entry, a port reset whose device did not come back dropped (record 0056, step 7's rest); 0.15: the log's controller sections, the cores' parts of the export, RDCU_LOG_CORE_* and RDCU_LOG_IDENT_NONE, RdcuLogExport and RdcuLogClear restated (record 0060, step 2a); 0.16: the isochronous slice, RdcuCtlFrame with RDCU_FRAME, RdcuPipeIsoInfo with RDCU_ISO_INFO, RDCU_E_FRAME, an explicit start frame's window and late packets, StartFrame written back (record 0063, step 1); 0.17: the connection manager's view, RdcuTbtView, and its settings table's version 2 with RDCU_TBT_SET_PCIE_TUNNEL, rdcutbt.h (record 0064); 0.18: RdcuXferCancelOne, the request path counted as deferred context for the submit and the cancels that mark, RDCU_PRESENT_DEFERRED, RdcuSvcDevDormantAll ending the host's hold of the handles, and the xHCI part, rdcuxhc.h (record 0065); 0.19: RDCU_DEV_INFO's HubMtt and TtPort, a hub's multiple-TT setting and a device's transaction translator (record 0066); 0.20: RDCU_CAP_PASS_AT_ONCE, a completion pass at once in the context that asked it, callbacks in that work context, beside or inside one another, never inside a submit or a request cancel's call chain (record 0067); 0.21: the dormant keep restated, every device still presented told absent after it, the host answering 0 for one it kept (record 0065, question 1414); 0.22: the xHCI part's hold of a device around the core's own function release, HcdCfgReleaseEnter and HcdCfgReleaseLeave, services of its list (a) (record 0065, section 14); 0.23: RdcuDevSelectConfig and RDCU_CAP_SELECTS_CONFIG, RDCU_DEV_INFO's Config until the next selection, RdcuPipeOpen taking an endpoint a selection reserved, and a port reset that keeps the pipes' endpoints for a core that states it (record 0071); 0.24: the snapshot's image, RDCU_SNAP*, and the shared layer's counters, RDCU_CTLC_*, RdcuCtlSnapshot restated, the log's kinds RDCU_LOG_KIND_CTL_COUNTERS and RDCU_LOG_KIND_HOST_STATE, RdcuLogExport and RdcuLogClear restated for the UHCI, OHCI and EHCI cores (record 0072); 0.25: the firmware's record given by the host, RDCU_BIOS_RECORD, RdcuCtlBiosRecord and RDCU_START's Firmware, and RdcuCtlBiosReturn restated (record 0073); 0.26: the xHCI poll settings input, tick policy and application reports, and connected delivery interval (record 0076); 0.27: RdcuSvcClockUnits, RdcuSvcRetryFacts and the retry burst part entries, Setup/StatusLocked in step 1 and ResumeAdmitLocked/ResumeCommitLocked in step 4, all at this minor before integration (record 0078); 0.28: Bulk-Only request-idle service, portable values and sleep class, and bounded transfer snapshots (record 0079); 0.29: shared clock accumulator (record 0082, E1); 0.30: the xHCI readers' stream milestone and synchronous log sink/host publication services (record 0082, Q1/Q4);
+#define RDCU_CONTRACT_MINOR     43UL    /* 0.2: RdcuSvcBusMasterOff, RdcuCtlHalt (record 0018); 0.3: RdcuSvcAtomicAdd one step (record 0025); 0.4: RdcuSvcXferKept, RdcuSvcKeptDone, RDCU_E_KEPT (record 0038); 0.5: RdcuSvcCtlStep, the failed start's handshake (record 0039); 0.6: RDCU_XFER_ZERO_PACKET, and the cancel's guarantees, the callback's argument and DevAddr outside retention stated (record 0045); 0.7: the connection manager's part, rdcutbt.h (record 0051); 0.8: RDCU_E_NOBW, RDCU_E_LOST, RdcuSvcClockMs's bound on an elapsed time, the settings table's version 3 (record 0057, step 4a); RdcuCtlDelivery, the poll path's call of RdcuCtlInterrupt, RdcuCtlResume's answers, RdcuCtlBiosReturn with RDCU_BIOS_* and RDCU_START's PciCommand (record 0057, step 4b); 0.9: the log's text ring and export, RdcuLogSetup, RdcuLogPut, RdcuLogExport, RdcuLogClear and RdcuLogRead's form (record 0037, step 1); 0.10: RdcuCtlCreate given the identity, RDCU_PCI_CLASS_*, the cores' tables RDCU_CORE and the image's RdcuCoreList, and the handles' head (record 0057, step 4c); 0.11: the device layer, RdcuDevInfo with RDCU_DEV_INFO and RDCU_SPEED_*, RdcuPipeOpen, RdcuPipeClose, RdcuDevSelectAlt, RdcuPipeReset, RdcuDevReset with RDCU_RESET_* and its three upcalls, RdcuDevPipe0 and a client's control transfer through RdcuXferSubmit (record 0057, step 4d); 0.12: PCI Express hot plug done by the driver, rdcutbt.h's RDCU_PCIHP part, RdcuSvcPciWriteAt, and RdcuSvcPciReadAt's reach for a grant (record 0059, step 2); 0.13: the timer lock, RdcuSvcTimerLock and RdcuSvcTimerUnlock, innermost (record 0061, gap T1); 0.14: RdcuDevSelectAlt and RdcuDevReset on the controller's work sequence, a select's reservations taken by RdcuPipeOpen, a cycle's port reset made by the work entry, a port reset whose device did not come back dropped (record 0056, step 7's rest); 0.15: the log's controller sections, the cores' parts of the export, RDCU_LOG_CORE_* and RDCU_LOG_IDENT_NONE, RdcuLogExport and RdcuLogClear restated (record 0060, step 2a); 0.16: the isochronous slice, RdcuCtlFrame with RDCU_FRAME, RdcuPipeIsoInfo with RDCU_ISO_INFO, RDCU_E_FRAME, an explicit start frame's window and late packets, StartFrame written back (record 0063, step 1); 0.17: the connection manager's view, RdcuTbtView, and its settings table's version 2 with RDCU_TBT_SET_PCIE_TUNNEL, rdcutbt.h (record 0064); 0.18: RdcuXferCancelOne, the request path counted as deferred context for the submit and the cancels that mark, RDCU_PRESENT_DEFERRED, RdcuSvcDevDormantAll ending the host's hold of the handles, and the xHCI part, rdcuxhc.h (record 0065); 0.19: RDCU_DEV_INFO's HubMtt and TtPort, a hub's multiple-TT setting and a device's transaction translator (record 0066); 0.20: RDCU_CAP_PASS_AT_ONCE, a completion pass at once in the context that asked it, callbacks in that work context, beside or inside one another, never inside a submit or a request cancel's call chain (record 0067); 0.21: the dormant keep restated, every device still presented told absent after it, the host answering 0 for one it kept (record 0065, question 1414); 0.22: the xHCI part's hold of a device around the core's own function release, HcdCfgReleaseEnter and HcdCfgReleaseLeave, services of its list (a) (record 0065, section 14); 0.23: RdcuDevSelectConfig and RDCU_CAP_SELECTS_CONFIG, RDCU_DEV_INFO's Config until the next selection, RdcuPipeOpen taking an endpoint a selection reserved, and a port reset that keeps the pipes' endpoints for a core that states it (record 0071); 0.24: the snapshot's image, RDCU_SNAP*, and the shared layer's counters, RDCU_CTLC_*, RdcuCtlSnapshot restated, the log's kinds RDCU_LOG_KIND_CTL_COUNTERS and RDCU_LOG_KIND_HOST_STATE, RdcuLogExport and RdcuLogClear restated for the UHCI, OHCI and EHCI cores (record 0072); 0.25: the firmware's record given by the host, RDCU_BIOS_RECORD, RdcuCtlBiosRecord and RDCU_START's Firmware, and RdcuCtlBiosReturn restated (record 0073); 0.26: the xHCI poll settings input, tick policy and application reports, and connected delivery interval (record 0076); 0.27: RdcuSvcClockUnits, RdcuSvcRetryFacts and the retry burst part entries, Setup/StatusLocked in step 1 and ResumeAdmitLocked/ResumeCommitLocked in step 4, all at this minor before integration (record 0078); 0.28: Bulk-Only request-idle service, portable values and sleep class, and bounded transfer snapshots (record 0079); 0.29: shared clock accumulator (record 0082, E1); 0.30: the xHCI readers' stream milestone and synchronous log sink/host publication services (record 0082, Q1/Q4);
                                      0.31: xHCI staging map permission and observation, staging options, lifecycle snapshot and test-flavour invalidation gap (record 0081, steps 1 and 2);
                                      0.32: xHCI configuration queue, request-context entries, embedded queue links, host arbitration and completion (record 0080);
                                      0.33: the mode-4 helpers and watchdog with the live predicate (record 0082, M1 and M2);
@@ -116,7 +116,9 @@
                                      0.39: RdcuXhciPswBind and its callback phases (record 0107);
                                      0.40: RDCU_CAP_XHCI_RESTORE_BME, the xHCI start's Bus Master Enable set by the core on the host's grant (record 0108);
                                      0.41: RdcuCtlStop quiesces a present controller's interrupt source, RdcuCtlDelivery to RDCU_IRQ_NONE accepted for a failed or stopped present controller and answering RDCU_OK only with source masks proven, UHCI declining after NONE, and the UHCI, OHCI and EHCI interrupt watchdog in RdcuCtlWork with RdcuSvcDeliveryPolled, and RDCU_CAP_INTX_OWNED granting the UHCI, OHCI and EHCI cores the PCI Command Interrupt Disable bit as a second mask (record 0109);
-                                     0.42: UHCI and OHCI RdcuCtlSuspend and RdcuCtlResume (record 0110) */
+                                     0.42: UHCI and OHCI RdcuCtlSuspend and RdcuCtlResume (record 0110);
+                                     0.43: RdcuCtlDmaNeed and RDCU_CAP_DMA_ZEROED (record 0116),
+                                     queued bulk and interrupt pipes (record 0117) */
 #define RDCU_CONTRACT_VERSION   ((RDCU_CONTRACT_MAJOR << 16) | RDCU_CONTRACT_MINOR)
 #define RDCU_CONTRACT_UNSTABLE  1
 
@@ -626,6 +628,21 @@ typedef struct RdcuPciId {
    proven. The xHCI core ignores the grant. */
 #define RDCU_CAP_INTX_OWNED     0x00000020UL
 
+/* Every fresh RdcuSvcDmaAlloc block is already zeroed. A start may omit
+   its explicit zeroing of a fresh block with this grant. */
+#define RDCU_CAP_DMA_ZEROED     0x00000040UL
+
+/* The host bounds work between parks on a start. Set this on every
+   controller using qualified segments. The start polls that can sleep
+   on UHCI, OHCI, EHCI and xHCI park on their first unsettled read. xHCI
+   also splits explicit common-buffer zeroing into bounded pieces.
+   Independent of RDCU_CAP_DMA_ZEROED (record 0116). */
+#define RDCU_CAP_SEGMENT_BOUNDED 0x00000080UL
+
+/* Start segment bounds (record 0116, section 3). */
+#define RDCU_START_SEG_STALL_US 100UL
+#define RDCU_ZERO_PIECE_PAGES     4UL
+
 /* One setting of the pushed configuration (choice 15 (b), adopted for the
    work): its identifier, the value and whether it was found and valid.
    The host gives the default it chose for its system (G12) as the Value
@@ -807,7 +824,17 @@ typedef RDCU_U32 (*RDCU_IRQ_FN)(void *context);
    RDCU_E_PARAM; SgMax 0: no page list taken, the transfer's DevAddr
    only. IsoOk RDCU_FALSE: an isochronous pipe's open is refused
    RDCU_E_NOT_SUPPLIED. QueueOk RDCU_FALSE: a pipe takes one transfer at a
-   time and a second submit is refused RDCU_E_BUSY. MaxControl: the
+   time and a second submit is refused RDCU_E_BUSY. QueueOk RDCU_TRUE:
+   bulk and interrupt pipes accept transfers in order while earlier ones
+   are outstanding, up to the controller's free descriptor room. A submit
+   that does not fit returns RDCU_E_BUSY, queues nothing and owes no
+   callback. It may be retried when a transfer ends. An accepted request
+   that was held and then ends with RDCU_E_BUSY receives its normal
+   completion callback. The core takes ends in submission order on each
+   pipe. With RDCU_CAP_PASS_AT_ONCE the host
+   can use submission order to sequence callbacks that overlap. Control
+   and isochronous pipes follow their own rules regardless of QueueOk.
+   MaxControl: the
    largest data stage of a client's control transfer on the default pipe
    (RdcuDevPipe0), which for UHCI is 256 of the default pipe's packets
    (record 0055, question 453). The resume state of a Bulk-Only drive is
@@ -877,7 +904,8 @@ void RdcuSvcMemFree(void *p);
    least one page); its CPU address is returned and its 32-bit device
    address stored in *devaddr. The device address is the one the host
    provides for the controller, not necessarily the CPU's physical address
-   (choice 6).
+   (choice 6). RDCU_CAP_DMA_ZEROED allows the start's explicit zero pass
+   to be omitted for a fresh block.
    Context: work. May wait. RDCU_NULL on failure; the core then fails the
    start or the operation, never half-starts. */
 void *RdcuSvcDmaAlloc(RDCU_HOST *host, RDCU_SIZE size, RDCU_SIZE align,
@@ -1536,6 +1564,32 @@ RDCU_U32 RdcuCoreVersion(void);
    Context: work; no contract lock held. May wait. */
 RDCU_STATUS RdcuCtlCreate(RDCU_HOST *host, const RDCU_PCI_ID *id,
                           RDCU_CTL **ctl);
+
+/* Base, PerDevice, PerBulkPipe and PerIntPipe count 4 KiB pages. Each
+   allocation run is rounded separately, including its alignment and
+   boundary losses. Align and Boundary are the largest requirements in
+   bytes. Margin counts extra pages for fragmentation. */
+typedef struct RdcuDmaNeed {
+    RDCU_U32 Base;
+    RDCU_U32 PerDevice;
+    RDCU_U32 PerBulkPipe;
+    RDCU_U32 PerIntPipe;
+    RDCU_U32 Align;
+    RDCU_U32 Boundary;
+    RDCU_U32 Margin;
+    RDCU_BOOL Exact;
+} RDCU_DMA_NEED;
+
+/* Work context, no lock, after create and serialized with start, stop and
+   destroy. Never waits or writes registers. Before mapping the registers
+   the core gives its class's worst case (Exact false). After start it
+   gives this controller's figures (Exact true), or RDCU_E_GONE if the
+   controller no longer answers. A core without the query always gives
+   the front's class bound (Exact false, no hardware access).
+   Base covers start from an empty page range. The device, pipe and
+   fragmentation terms are sizing estimates. A device or pipe allocation
+   may still fail. Both pointers are required (RDCU_E_PARAM otherwise). */
+RDCU_STATUS RdcuCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need);
 
 /* Starts the controller whose state RdcuCtlCreate made: start gives its
    identity, its windows, its interrupt mode, its pushed configuration and
@@ -2399,8 +2453,11 @@ RDCU_U32 RdcuXferCancelRequest(RDCU_PIPE *pipe);
 
 /* Cancellation, one transfer (0.18; record 0065, questions 1357 to 1359):
    marks xfer alone, an accepted transfer of pipe whose callback has not
-   begun, and returns RDCU_TRUE; it ends none of the pipe's other
-   transfers, though a core may keep one submitted meanwhile at the pipe's
+   begun, and returns RDCU_TRUE. On a queued bulk or interrupt pipe this
+   cancels the named request alone and preserves the order of the others.
+   If EHCI cannot prove an unlink it aborts the pipe's queue and retains
+   transfers on client pages until safe retirement. A core may keep a
+   request submitted meanwhile at the pipe's
    gate until its hardware part has ended, as the request form does (the
    cores of src/common's shared layer). A marked
    transfer completes once, as cancelled (RDCU_E_CANCELLED), or, racing a

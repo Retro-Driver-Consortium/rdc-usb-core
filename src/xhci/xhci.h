@@ -5416,6 +5416,12 @@ typedef struct _XHCI_COMMAND_KEY {
     ULONG PA;
 } XHCI_COMMAND_KEY;
 
+/* The exclusive lifecycle caller requests a whole halt wait. The port
+ * pass runs before the quiesce activates the request. */
+#define XHCI_STOP_HALT_NONE      0
+#define XHCI_STOP_HALT_REQUESTED 1
+#define XHCI_STOP_HALT_ACTIVE    2
+
 typedef struct _XHCI_EXTENSION {
     ULONG Signature;
 
@@ -6588,6 +6594,11 @@ typedef struct _XHCI_EXTENSION {
      * re-runs the sequence on hardware that has not been re-enumerated since.
      */
     ULONG InitBelowPassive;
+    LONG InitStartCancel; /* start wait cancellation, through cleanup */
+    ULONG FreshCommonZeroed;     /* consumed by the first init of the block */
+    ULONG SegmentCommonZero;     /* start may park between zeroing pieces */
+    ULONG StartPollStallUs;       /* start register wait budget before sleep */
+    ULONG StopHaltWait;
 
     /*
      * RdcUsbDmaStaging as the HCD's start read it: non-zero, every transfer is

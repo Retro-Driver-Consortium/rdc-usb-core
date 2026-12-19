@@ -103,6 +103,7 @@
 #define CC_DATAUNDERRUN 9
 
 #define OHCI_MAX_TDS    12
+#define OHCI_QUEUE_TDS  32
 
 /* Host_Delay of USB 2.0, section 5.11.3, the time the controller takes
    beyond the bus protocol for each transaction. OHCI 1.0a gives no figure
@@ -111,6 +112,10 @@
    1,000 ns is an assumption (an ED, a TD and its data fetched across PCI),
    to be tuned by record (record 0022, question 4) */
 #define OHCI_HOST_DELAY_NS  1000UL
+#define OHCI_HCCA_SIZE  256
+#define OHCI_ED_SIZE    32
+#define OHCI_HEAD_EDS   3
+#define OHCI_MAX_XFER   0x10000UL
 #define TD_SIZE         32
 /* a general TD's word 7, past the 16 bytes the controller reads and
    writes: 1 while the TD is the controller's, from QueueTds until the done
@@ -138,11 +143,16 @@
 typedef struct _OED {
     ULONG      *Ed;
     ULONG       EdPhys;
-    ULONG      *Td[OHCI_MAX_TDS];
-    ULONG       TdPhys[OHCI_MAX_TDS];
-    ULONG       TdStart[OHCI_MAX_TDS];
-    ULONG       TdLen[OHCI_MAX_TDS];
-    UCHAR       Order[OHCI_MAX_TDS];
+    ULONG      *Td[OHCI_QUEUE_TDS];
+    ULONG       TdPhys[OHCI_QUEUE_TDS];
+    ULONG       TdStart[OHCI_QUEUE_TDS];
+    ULONG       TdLen[OHCI_QUEUE_TDS];
+    UCHAR       Chain[OHCI_QUEUE_TDS];
+    UCHAR       NTd;
+    UCHAR       Solo;
+    UCHAR       Stopped;
+    UCHAR       Depth;
+    UCHAR       Peak;
     UCHAR       Used;
     UCHAR       Dummy;
     UCHAR       Kind;           /* 0 int, 1 control, 2 bulk */
@@ -162,7 +172,7 @@ typedef struct _OHC {
     UCHAR      *Regs;
     ULONG      *Hcca;
     ULONG       HccaPhys;
-    OED         Head[4];        /* interrupt, control, bulk, isochronous; Head[0] has no ED, only the list of interrupt EDs by Next */
+    OED         Head[1 + OHCI_HEAD_EDS];        /* interrupt, control, bulk, isochronous; Head[0] has no ED, only the list of interrupt EDs by Next */
     ULONG      *Tree[USB_SCHED_NODES];     /* the tree's EDs, skipped (record 0021) */
     ULONG       TreePhys[USB_SCHED_NODES];
     struct _OED *TreeFirst[USB_SCHED_NODES];   /* the interrupt EDs under each node, by NodeNext */
@@ -237,6 +247,12 @@ typedef struct _OISO {
 #define OHCP(hc)    (((OHC *)(hc)->Priv)->Started ? (OHC *)(hc)->Priv : (OHC *)0)
 
 static ULONG Rd(OHC *o, ULONG r) { return MmioRd32(o->Regs + r); }
+
+/* Work context, no lock held. One MMIO read for the start's ownership polls. */
+static ULONG OhciPollRead(void *context, ULONG reg)
+{
+    return Rd((OHC *)context, reg);
+}
 static void  Wr(OHC *o, ULONG r, ULONG v) { MmioWr32(o->Regs + r, v); }
 
 /* ------------------------------------------------------------------ */
@@ -364,8 +380,8 @@ static void EdUnlink(OHC *o, OED *q, BOOLEAN Zombie)
  * Bus 2.x) turned on or off by a read-modify-write of that register; one
  * that reads all ones (the function gone) is not written. The start turns
  * it off once the core owns the controller (after any firmware hand-off,
- * whose schedule needs it until then) and on only after the halt and
- * reset; a start that fails after that turns it off again (design record
+ * whose schedule needs it until then) and on only after USBRESET
+ * is proven; a start that fails after that turns it off again (design record
  * 0018, section 8). Work context, no lock held.
  */
 static void OhciBusMaster(USB_HC *Hc, BOOLEAN On)
@@ -431,6 +447,47 @@ static void OhciStartReset(OHC *o)
     o->SleepIrqSaved = FALSE;
 }
 
+/* Work context, no lock held. Build the schedule before taking the
+   reset-to-operational window (OpenHCI 1.0a, section 5.1.1.4). */
+static int OhciMakeSchedule(OHC *o)
+{
+    USB_HC *Hc = o->Hc;
+    ULONG i;
+
+    o->Hcca = (ULONG *)HsDmaAlloc(Hc, OHCI_HCCA_SIZE, &o->HccaPhys);
+    if (o->Hcca == NULL) {
+        return USB_ERR_NOMEM;
+    }
+    for (i = 1; i <= OHCI_HEAD_EDS; i++) {
+        o->Head[i].Ed = (ULONG *)HsDmaAlloc(Hc, OHCI_ED_SIZE, &o->Head[i].EdPhys);
+        if (o->Head[i].Ed == NULL) {
+            return USB_ERR_NOMEM;
+        }
+        o->Head[i].Ed[0] = ED_SKIP;
+        o->Head[i].Kind = (UCHAR)i;
+    }
+    /* periodic list: interrupt EDs, then the isochronous EDs. The interrupt
+       part is a static tree of 63 skipped EDs (OHCI 1.0a, section 5.2.7.2,
+       Figures 5-4 and 5-5): each node's NextED its parent, the node of
+       period one's the isochronous head, and HccaInterruptTable entry i
+       (section 4.4.2.1) leaf i (record 0021, section 2, A) */
+    for (i = 0; i < USB_SCHED_NODES; i++) {
+        o->Tree[i] = (ULONG *)HsDmaAlloc(Hc, OHCI_ED_SIZE, &o->TreePhys[i]);
+        if (o->Tree[i] == NULL) {
+            return USB_ERR_NOMEM;
+        }
+        o->Tree[i][0] = ED_SKIP;
+    }
+    for (i = 0; i < USB_SCHED_NODES; i++) {
+        o->Tree[i][3] = (i == 0) ? o->Head[3].EdPhys : o->TreePhys[UsbSchedParent(i)];
+    }
+    for (i = 0; i < 32; i++) {
+        o->Hcca[i] = o->TreePhys[UsbSchedLeaf(i)];
+    }
+    return USB_OK;
+}
+
+/* Work context, no lock held. Only the ownership polls park. */
 static int OhciStartUp(USB_HC *Hc)
 {
     OHC *o;
@@ -438,8 +495,8 @@ static int OhciStartUp(USB_HC *Hc)
     ULONG ctl;
     ULONG desc;
     ULONG i;
-    ULONG start;
     ULONG ports;
+    RDCU_STATUS wait;
 
     /* each start reports afresh; what is owed, and a request still
        outstanding, stay (design record 0043, section 3) */
@@ -493,20 +550,14 @@ static int OhciStartUp(USB_HC *Hc)
        taken as not answering and the start goes on as from
        InterruptRouting clear (design record 0043, section 5.2) */
     if (Hc->Bios.Offered) {
-        start = OsTimeMs();
+#define OHCI_FIRMWARE_WAIT_MS 1000UL
         Wr(o, OR_CMDSTATUS, CS_OCR);
-        for (;;) {
-            ctl = Rd(o, OR_CONTROL);
-            if ((ctl & CTL_IR) || OsTimeMs() - start >= 1000) {
-                break;
-            }
-            /* the start's sleeps are of class B: the cancel word, which the
-               host clears before the start, ends the start with
-               HsAbandon's answer, nothing written after (design record
-               0056, section 4; question 1174) */
-            HsSleepB(Hc, 10, return HsAbandon(Hc));
-        }
-        if (!(ctl & CTL_IR)) {
+        wait = HsPollRegOn(Hc->Host, OhciPollRead, o, OR_CONTROL, CTL_IR, CTL_IR,
+                           OHCI_FIRMWARE_WAIT_MS, Hc->StartPollStallUs);
+        if (wait == RDCU_E_CANCELLED || wait == RDCU_E_GONE)
+            return (int)wait;
+        ctl = Rd(o, OR_CONTROL);
+        if (wait == RDCU_E_TIMEOUT) {
             Hc->Bios.Offered = 0;
             UsbLog(LOG_ERR, "ohci: the firmware did not answer an outstanding ownership request; taking the controller\n");
         }
@@ -520,12 +571,13 @@ static int OhciStartUp(USB_HC *Hc)
            MasterInterruptEnable and OwnershipChange are enabled (sections
            6.5, 6.5.8, 7.1.4, 7.1.5), so MasterInterruptEnable is left as it
            is until the change and OwnershipChange is enabled for it */
-        start = OsTimeMs();
+#define OHCI_SMM_WAIT_MS 1000UL
         Wr(o, OR_INTENABLE, INT_OC);
         Wr(o, OR_CMDSTATUS, CS_OCR);
-        while ((Rd(o, OR_CONTROL) & CTL_IR) && OsTimeMs() - start < 1000) {
-            HsSleepB(Hc, 10, return HsAbandon(Hc));
-        }
+        wait = HsPollRegOn(Hc->Host, OhciPollRead, o, OR_CONTROL, CTL_IR, 0,
+                           OHCI_SMM_WAIT_MS, Hc->StartPollStallUs);
+        if (wait == RDCU_E_CANCELLED || wait == RDCU_E_GONE)
+            return (int)wait;
         /* masked before the routing changes and before anything is logged:
            with InterruptRouting clear, an event the firmware left enabled
            would reach the host bus's interrupt line (section 7.1.2), which
@@ -547,7 +599,8 @@ static int OhciStartUp(USB_HC *Hc)
         Hc->Bios.Offered = 0;
     } else if ((ctl & CTL_HCFS_MASK) != CTL_HCFS_RESET) {
         Wr(o, OR_CONTROL, CTL_HCFS_RESET);
-        HsSleepB(Hc, 50, return HsAbandon(Hc));
+#define OHCI_RESET_SLEEP_MS 50UL
+        HsSleepB(Hc, OHCI_RESET_SLEEP_MS, return HsAbandon(Hc));
     }
     /* the controller the core's, any SMM driver's ownership handed over
        (its schedule needed bus mastering until then) and a BIOS driver's
@@ -566,49 +619,42 @@ static int OhciStartUp(USB_HC *Hc)
     if (fi < 11000 || fi > 13000) {
         fi = 11999;
     }
+    if (OhciMakeSchedule(o) != USB_OK)
+        return USB_ERR_NOMEM;
+
+    /* PCI configuration may wait. Prove that the firmware's schedule
+       cannot run before re-enabling bus mastering ahead of HCR. */
+    ctl = Rd(o, OR_CONTROL);
+    if ((ctl & CTL_HCFS_MASK) != CTL_HCFS_RESET) {
+        Wr(o, OR_CONTROL, CTL_HCFS_RESET);
+        ctl = Rd(o, OR_CONTROL);
+        if (ctl == 0xFFFFFFFFUL)
+            return USB_ERR_NODEV;
+        if ((ctl & CTL_HCFS_MASK) != CTL_HCFS_RESET)
+            return USB_ERR_IO;
+    }
+    if (RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE)
+        return HsAbandon(Hc);
+    OhciBusMaster(Hc, TRUE);
+    o->BmeOn = 1;
+    if (RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE)
+        return HsAbandon(Hc);
+
+    /* OpenHCI 1.0a, section 5.1.1.4: HCR normally clears within 10 us.
+       Once it clears, only MMIO is allowed until USBOPERATIONAL. */
+#define OHCI_HCR_STALL_US 10UL
+#define OHCI_HCR_WAIT_US  RDCU_START_SEG_STALL_US
     Wr(o, OR_CMDSTATUS, CS_HCR);
-    start = OsTimeMs();
-    while (Rd(o, OR_CMDSTATUS) & CS_HCR) {
-        if (OsTimeMs() - start > 50) {
+    for (i = 0;; i += OHCI_HCR_STALL_US) {
+        if (RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE)
+            return HsAbandon(Hc);
+        if (!(Rd(o, OR_CMDSTATUS) & CS_HCR))
+            break;
+        if (i >= OHCI_HCR_WAIT_US) {
             UsbLog(LOG_ERR, "ohci: reset failed\n");
             return USB_ERR_IO;
         }
-        OsStallUs(10);
-    }
-    /* bus mastering on only now, the controller halted and reset
-       (OhciBusMaster) */
-    OhciBusMaster(Hc, TRUE);
-    o->BmeOn = 1;
-
-    o->Hcca = (ULONG *)HsDmaAlloc(Hc, 256, &o->HccaPhys);
-    if (o->Hcca == NULL) {
-        return USB_ERR_NOMEM;
-    }
-    for (i = 1; i < 4; i++) {
-        o->Head[i].Ed = (ULONG *)HsDmaAlloc(Hc, 32, &o->Head[i].EdPhys);
-        if (o->Head[i].Ed == NULL) {
-            return USB_ERR_NOMEM;
-        }
-        o->Head[i].Ed[0] = ED_SKIP;
-        o->Head[i].Kind = (UCHAR)i;
-    }
-    /* periodic list: interrupt EDs, then the isochronous EDs. The interrupt
-       part is a static tree of 63 skipped EDs (OHCI 1.0a, section 5.2.7.2,
-       Figures 5-4 and 5-5): each node's NextED its parent, the node of
-       period one's the isochronous head, and HccaInterruptTable entry i
-       (section 4.4.2.1) leaf i (record 0021, section 2, A) */
-    for (i = 0; i < USB_SCHED_NODES; i++) {
-        o->Tree[i] = (ULONG *)HsDmaAlloc(Hc, 32, &o->TreePhys[i]);
-        if (o->Tree[i] == NULL) {
-            return USB_ERR_NOMEM;
-        }
-        o->Tree[i][0] = ED_SKIP;
-    }
-    for (i = 0; i < USB_SCHED_NODES; i++) {
-        o->Tree[i][3] = (i == 0) ? o->Head[3].EdPhys : o->TreePhys[UsbSchedParent(i)];
-    }
-    for (i = 0; i < 32; i++) {
-        o->Hcca[i] = o->TreePhys[UsbSchedLeaf(i)];
+        OsStallUs(OHCI_HCR_STALL_US);
     }
 
     Wr(o, OR_HCCA, o->HccaPhys);
@@ -622,7 +668,8 @@ static int OhciStartUp(USB_HC *Hc)
     Wr(o, OR_PERIODICSTART, (fi * 9) / 10);
     Wr(o, OR_LSTHRESHOLD, 0x628);
     Wr(o, OR_CONTROL, CTL_HCFS_OPER | CTL_PLE | CTL_IE | CTL_CLE | CTL_BLE | CTL_CBSR3);
-    HsSleepB(Hc, 2, return HsAbandon(Hc));
+#define OHCI_OPER_SLEEP_MS 2UL
+    HsSleepB(Hc, OHCI_OPER_SLEEP_MS, return HsAbandon(Hc));
     if ((Rd(o, OR_CONTROL) & CTL_HCFS_MASK) != CTL_HCFS_OPER) {
         UsbLog(LOG_ERR, "ohci: controller did not become operational\n");
         return USB_ERR_IO;
@@ -649,11 +696,13 @@ static int OhciStartUp(USB_HC *Hc)
                 Wr(o, OR_RHPORT(i), RH_PPS);
             }
         }
-        i = ((desc >> 24) & 0xFF) * 2;
-        HsSleepB(Hc, i < 20 ? 20 : i, return HsAbandon(Hc));
+#define OHCI_POWER_UNIT_MS 2UL
+#define OHCI_POWER_MIN_MS 20UL
+        i = ((desc >> 24) & 0xFF) * OHCI_POWER_UNIT_MS;
+        HsSleepB(Hc, i < OHCI_POWER_MIN_MS ? OHCI_POWER_MIN_MS : i, return HsAbandon(Hc));
     }
     Hc->NumPorts = (UCHAR)ports;
-    Hc->MaxXfer = 0x10000;
+    Hc->MaxXfer = OHCI_MAX_XFER;
     Hc->IsoOk = 1;
     /* the isochronous slice's MaxPackets (design record 0063, section 5,
        step 3o): 63, one packet to an ITD, the ring's OISO_TDS less its dummy */
@@ -701,6 +750,7 @@ static void OhciStop(USB_HC *Hc)
         UsbLog(LOG_ERR, "ohci: removed at the stop; its memory kept\n");
     } else {
         Wr(o, OR_INTDISABLE, INT_MIE);
+        (void)Rd(o, OR_INTENABLE);
         Wr(o, OR_CONTROL, CTL_HCFS_RESET);
         /* RdcuCtlStop answers whether the halt was proven and the release
            cannot fail, so the stop waits for USBRESET read, within the
@@ -884,7 +934,7 @@ static void IsoFree(USB_HC *Hc, OISO *iso)
         }
     }
     if (iso->Q.Ed != NULL) {
-        HsDmaFree(Hc, iso->Q.Ed, 32);
+        HsDmaFree(Hc, iso->Q.Ed, OHCI_ED_SIZE);
     }
     OsFree(iso);
 }
@@ -901,7 +951,7 @@ static int IsoOpen(OHC *o, USB_PIPE *Pipe)
     if (iso == NULL) {
         return USB_ERR_NOMEM;
     }
-    iso->Q.Ed = (ULONG *)HsDmaAlloc(o->Hc, 32, &iso->Q.EdPhys);
+    iso->Q.Ed = (ULONG *)HsDmaAlloc(o->Hc, OHCI_ED_SIZE, &iso->Q.EdPhys);
     if (iso->Q.Ed == NULL) {
         IsoFree(o->Hc, iso);
         return USB_ERR_NOMEM;
@@ -970,7 +1020,7 @@ static void IsoTakeBack(OISO *iso)
 }
 
 /* Serialized work, no lock held on entry. */
-static void IsoCancel(OISO *iso)
+static void IsoCancel(OISO *iso, BOOLEAN Marked)
 {
     USB_HC *hc = iso->Pipe->Dev->Hc;
     OS_IRQL irql = HsLock(hc);
@@ -983,6 +1033,12 @@ static void IsoCancel(OISO *iso)
         irql = HsLock(hc);
     }
     IsoTakeBack(iso);
+    if (Marked) {
+        USB_XFER *x;
+
+        for (x = iso->Pipe->Cur; x != NULL; x = x->QNext)
+            x->HwOff = 1;
+    }
     iso->Q.Ed[0] &= ~ED_SKIP;
     HsUnlock(hc, irql);
 }
@@ -1261,10 +1317,10 @@ static void EdFree(USB_HC *Hc, OED *q)
 {
     int i;
 
-    for (i = 0; i < OHCI_MAX_TDS; i++) {
+    for (i = 0; i < q->NTd; i++) {
         HsDmaFree(Hc, q->Td[i], TD_SIZE);
     }
-    HsDmaFree(Hc, q->Ed, 32);
+    HsDmaFree(Hc, q->Ed, OHCI_ED_SIZE);
     OsFree(q);
 }
 
@@ -1288,7 +1344,7 @@ static int EdTdAt(OED *q, ULONG Phys)
 {
     int k;
 
-    for (k = 0; k < OHCI_MAX_TDS; k++) {
+    for (k = 0; k < q->NTd; k++) {
         if (q->TdPhys[k] == Phys) {
             return k;
         }
@@ -1296,31 +1352,42 @@ static int EdTdAt(OED *q, ULONG Phys)
     return -1;
 }
 
-/*
- * The TDs of q the controller has not retired are software's again, before
- * the ED's head is moved past them, with the ED halted, skipped and its
- * frame passed, or unlinked: the controller will not retire them. They are
- * the TDs still on the ED's queue, from HeadP by NextTD to TailP; a retired
- * TD has left that queue for the done queue and comes back through it
- * (record 0024). A TD is told by its place on the queue, not by its
- * condition code: the controller writes NoError after every good packet,
- * before the TD is retired (OHCI 1.0a, sections 4.3.1.3.3 and 6.4.4.5.1),
- * so a part-done TD reads NoError (design record 0029). Lock held, or the
- * ED unlinked.
- */
-static void EdTakeBack(OED *q)
+/* Lock held. The tail is immediately after the last queued TD. */
+static int EdHeadPos(const OED *q, ULONG head)
 {
-    ULONG p = q->Ed[2] & ~0xFUL;
-    ULONG tail = q->Ed[1] & ~0xFUL;
-    int n;
+    int k;
 
-    for (n = 0; p != tail && n < OHCI_MAX_TDS; n++) {
-        int k = EdTdAt(q, p);
-        if (k < 0) {
+    for (k = 0; k < q->Used; k++) {
+        if (q->TdPhys[q->Chain[k]] == (head & ~0xFUL))
             break;
-        }
-        q->Td[k][TD_OWN] = 0;
-        p = q->Td[k][2] & ~0xFUL;
+    }
+    return k;
+}
+
+/* ED stopped and lock held. Retired TDs remain owned by the done queue
+ * (OHCI 1.0a, section 4.4.2). The bound is the transfer's end in Chain. */
+static void EdTakeBack(OED *q, int head, int end)
+{
+    int k;
+
+    for (k = head; k < end; k++)
+        q->Td[q->Chain[k]][TD_OWN] = 0;
+}
+
+/* Lock held. Move the retained suffix and adjust its transfer records. */
+static void EdRemove(OED *q, int first, int end, USB_XFER *next)
+{
+    int k;
+    int count = end - first;
+
+    if (!count)
+        return;
+    for (k = end; k < q->Used; k++)
+        q->Chain[k - count] = q->Chain[k];
+    q->Used -= (UCHAR)count;
+    for (; next != NULL; next = next->QNext) {
+        if (!next->HwOff)
+            next->Hc[4] -= count;
     }
 }
 
@@ -1329,7 +1396,7 @@ static BOOLEAN EdOut(OED *q)
 {
     int k;
 
-    for (k = 0; k < OHCI_MAX_TDS; k++) {
+    for (k = 0; k < q->NTd; k++) {
         if (q->Td[k][TD_OWN] != 0) {
             return TRUE;
         }
@@ -1339,8 +1406,8 @@ static BOOLEAN EdOut(OED *q)
 
 /*
  * Waits up to 10 ms, in 1 ms sleeps, walking the done queue under the lock
- * each time, until the TDs of q the controller retired have come back, so
- * that a transfer queued next finds its TDs (record 0024). Worker context,
+ * each time, until retired TDs removed from Chain have come back
+ * (record 0024). The surviving queue does not extend this wait. Worker context,
  * no lock held.
  */
 static void EdWaitBack(OHC *o, OED *q)
@@ -1356,7 +1423,21 @@ static void EdWaitBack(OHC *o, OED *q)
             return;
         }
         (void)DoneWalk(o, NULL);
-        out = EdOut(q);
+        {
+            UCHAR queued[OHCI_QUEUE_TDS];
+            int k;
+
+            UsbMemSet(queued, 0, sizeof(queued));
+            for (k = 0; k < q->Used; k++)
+                queued[q->Chain[k]] = 1;
+            out = FALSE;
+            for (k = 0; k < q->NTd; k++) {
+                if (!queued[k] && q->Td[k][TD_OWN]) {
+                    out = TRUE;
+                    break;
+                }
+            }
+        }
         HsUnlock(o->Hc, irql);
         if (!out || o->Hc->Removed || OsTimeMs() - t0 > 10) {
             return;
@@ -1446,12 +1527,13 @@ static int OhciPipeOpen(USB_PIPE *Pipe)
     }
     q->Pipe = Pipe;
     q->Kind = (UCHAR)((Pipe->Type == USB_EP_INTERRUPT) ? 0 : (Pipe->Type == USB_EP_CONTROL) ? 1 : 2);
-    q->Ed = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, 32, &q->EdPhys);
+    q->NTd = q->Kind == 1 ? OHCI_MAX_TDS : OHCI_QUEUE_TDS;
+    q->Ed = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, OHCI_ED_SIZE, &q->EdPhys);
     if (q->Ed == NULL) {
         OsFree(q);
         return USB_ERR_NOMEM;
     }
-    for (i = 0; i < OHCI_MAX_TDS; i++) {
+    for (i = 0; i < q->NTd; i++) {
         q->Td[i] = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, TD_SIZE, &q->TdPhys[i]);
         if (q->Td[i] == NULL) {
             EdFree(Pipe->Dev->Hc, q);
@@ -1523,7 +1605,7 @@ static void OhciPipeClose(USB_PIPE *Pipe)
     Pipe->HcPriv = NULL;
     if (!o->Hc->DmaKept) {
         OS_IRQL irql = HsLock(Pipe->Dev->Hc);
-        EdTakeBack(q);
+        EdTakeBack(q, EdHeadPos(q, q->Ed[2]), q->Used);
         HsUnlock(Pipe->Dev->Hc, irql);
     }
     ZombieReap(o, FALSE);
@@ -1539,19 +1621,42 @@ static int OhciDevUpdate(USB_DEV *Dev)
     return USB_OK;
 }
 
-static void FillTd(OED *q, int k, ULONG Flags, ULONG Phys, ULONG Len)
+/* Lock held. Write a TD before publishing TailP to the controller. */
+static void FillTd(OED *q, int slot, ULONG Flags, ULONG Phys, ULONG Len)
 {
-    ULONG *t = q->Td[q->Order[k]];
+    volatile ULONG *t = q->Td[slot];
 
-    /* DelayInterrupt 0 on every general TD, so that the done queue is
-       written back at the next frame whatever ends the transfer (record
-       0024) */
+    /* DelayInterrupt 0 on every general TD so the done queue is written
+       back at the next frame even if this TD ends a transfer (record 0024). */
     t[0] = (Flags & ~TD_NOINT) | TD_CC_NOTACC;
     t[1] = Len ? Phys : 0;
     t[2] = 0;
     t[3] = Len ? Phys + Len - 1 : 0;
-    q->TdStart[k] = Phys;
-    q->TdLen[k] = Len;
+    q->TdStart[slot] = Phys;
+    q->TdLen[slot] = Len;
+}
+
+/* Lock held. The ED runs one OUT packet per service step. Sample HeadP
+ * first so a concurrent retirement can only overestimate the cost. */
+static ULONG EdOutSteps(OED *q, ULONG mp)
+{
+    int k;
+    ULONG steps = 0;
+
+    for (k = EdHeadPos(q, *(volatile ULONG *)&q->Ed[2]); k < q->Used; k++) {
+        int slot = q->Chain[k];
+        ULONG len = q->TdLen[slot];
+
+        steps += len ? (len + mp - 1) / mp : 1;
+    }
+    return steps;
+}
+
+/* Lock held. A bulk list that went idle needs a fresh command write. */
+static void EdRefill(OHC *o, const OED *q)
+{
+    if (q->Kind == 2 && q->Used && !o->Asleep)
+        Wr(o, OR_CMDSTATUS, CS_BLF);
 }
 
 /*
@@ -1574,26 +1679,33 @@ static int QueueTds(OHC *o, OED *q, USB_XFER *X)
     int k;
     int idx;
     UCHAR newDummy;
+    UCHAR order[OHCI_QUEUE_TDS];
+    UCHAR inChain[OHCI_QUEUE_TDS];
+    volatile ULONG *td;
+    volatile ULONG *ed = q->Ed;
 
     /* first TD is the current dummy, the rest are the other free TDs */
-    q->Order[0] = q->Dummy;
+    if (q->Used && q->Solo)
+        return USB_ERR_BUSY;
+    UsbMemSet(inChain, 0, sizeof(inChain));
+    for (k = 0; k < q->Used; k++)
+        inChain[q->Chain[k]] = 1;
+    order[0] = q->Dummy;
     idx = 1;
-    for (k = 0; k < OHCI_MAX_TDS; k++) {
+    for (k = 0; k < q->NTd; k++) {
         /* only a TD the done queue has returned (record 0024) */
-        if (k != q->Dummy && q->Td[k][TD_OWN] == 0) {
-            q->Order[idx++] = (UCHAR)k;
+        if (k != q->Dummy && !inChain[k] && q->Td[k][TD_OWN] == 0) {
+            order[idx++] = (UCHAR)k;
         }
     }
-    q->DataIdx = 0xFF;
-    if (p->Type == USB_EP_CONTROL && idx < 4) {
-        return USB_ERR_BUSY;            /* SETUP, data, STATUS and the dummy */
-    }
-
     if (p->Type == USB_EP_CONTROL) {
         ULONG done = X->Hc[1];
         ULONG end = X->Length;
+        if (idx < 4)
+            return USB_ERR_BUSY;        /* SETUP, data, STATUS and dummy */
+        q->DataIdx = 0xFF;
         if (X->Hc[3] == 0) {
-            FillTd(q, n++, TD_DP_SETUP | TD_T_DATA0 | TD_NOINT, X->SetupPhys, 8);
+            FillTd(q, order[n++], TD_DP_SETUP | TD_T_DATA0 | TD_NOINT, X->SetupPhys, 8);
             X->Hc[3] = 1;
         }
         /* two steps of every part kept for the SETUP and the STATUS */
@@ -1616,76 +1728,87 @@ static int QueueTds(OHC *o, OED *q, USB_XFER *X)
         }
         if (end != done) {
             q->DataIdx = (UCHAR)n;
-            FillTd(q, n++, (X->DirIn ? TD_DP_IN : TD_DP_OUT) | (done == 0 ? TD_T_DATA1 : 0) | TD_NOINT | TD_ROUNDING,
+            FillTd(q, order[n++], (X->DirIn ? TD_DP_IN : TD_DP_OUT) | (done == 0 ? TD_T_DATA1 : 0) | TD_NOINT | TD_ROUNDING,
                    X->Phys + done, end - done);
         }
         X->Hc[1] = end;
         if (end == X->Length) {
-            FillTd(q, n++, ((X->Length == 0 || !X->DirIn) ? TD_DP_IN : TD_DP_OUT) | TD_T_DATA1 |
+            FillTd(q, order[n++], ((X->Length == 0 || !X->DirIn) ? TD_DP_IN : TD_DP_OUT) | TD_T_DATA1 |
                    (o->IrqBuilt ? 0 : TD_NOINT), 0, 0);
             X->Hc[3] = 2;
         } else if (o->IrqBuilt) {
-            q->Td[q->Order[n - 1]][0] &= ~TD_NOINT;
+            ((volatile ULONG *)q->Td[order[n - 1]])[0] &= ~TD_NOINT;
         }
+        q->Solo = (UCHAR)(X->Hc[3] != 2);
     } else {
         ULONG start = X->Hc[1];
         ULONG done = start;
         ULONG end = X->Length;
         ULONG dp = p->DirIn ? TD_DP_IN : TD_DP_OUT;
-        if (o->OutPackets != 0 && !p->DirIn && end - done > o->OutPackets * (ULONG)p->MaxPacket) {
-            end = done + o->OutPackets * (ULONG)p->MaxPacket;
-        }
+        ULONG room, len;
+        ULONG lengths[OHCI_QUEUE_TDS];
+        ULONG budget = p->DirIn ? 0 : o->OutPackets;
+        ULONG mp = p->MaxPacket;
+        BOOLEAN zlp = (BOOLEAN)(UsbXferZlp(X) && X->Hc[3] == 0);
+        BOOLEAN addZlp = FALSE;
+
+        if (budget && (end - done + mp - 1) / mp > budget)
+            end = done + budget * mp;
         do {
-            ULONG phys = X->Phys + done;
-            ULONG len = end - done;
-            ULONG room = 0x2000 - (phys & 0xFFF);
-            if (len > room) {
-                len = room - room % p->MaxPacket;
-            }
-            if (n + 1 >= OHCI_MAX_TDS) {
+            room = 0x2000 - ((X->Phys + done) & 0xFFF);
+            len = end - done;
+            if (len > room)
+                len = room - room % mp;
+            if (n + 1 >= q->NTd)
                 return USB_ERR_PARAM;
-            }
-            if (n + 1 >= idx) {
-                return USB_ERR_BUSY;    /* TDs still out on the done queue (record 0024) */
-            }
-            FillTd(q, n++, dp | TD_NOINT, phys, len);
+            lengths[n++] = len;
             done += len;
         } while (done < end);
+        if (n >= idx)
+            return USB_ERR_BUSY;
+        if (zlp && done == X->Length && start != done && n + 1 < idx &&
+            (!budget || (done - start) / mp < budget)) {
+            addZlp = TRUE;
+        }
+        if (q->Used && (done < X->Length || (zlp && !addZlp) ||
+            (budget && EdOutSteps(q, mp) +
+             (done == start ? 1 : (done - start + mp - 1) / mp) + addZlp > budget))) {
+            return USB_ERR_BUSY;
+        }
+
+        done = start;
+        for (k = 0; k < n; k++) {
+            FillTd(q, order[k], dp | TD_NOINT, X->Phys + done, lengths[k]);
+            done += lengths[k];
+        }
+        if (addZlp)
+            FillTd(q, order[n++], dp | TD_NOINT, 0, 0);
+        if (addZlp || (zlp && start == X->Length))
+            X->Hc[3] = 1;
         X->Hc[1] = done;
-        /* the zero-length packet asked for (design record 0045, section
-           2.3). A part entered with the data all queued is the part of its
-           own that CheckEd queues for it: its loop built the one TD of 0
-           bytes, which is that packet. A part whose loop moved the last of
-           the data takes one more general TD, CurrentBufferPointer 0 (OHCI
-           1.0a, section 4.3.1.2, Table 4-2), its toggle from toggleCarry,
-           when a free TD is left beside the new dummy (idx counts the
-           dummy and the TDs back from the done queue, never more than
-           OHCI_MAX_TDS) and a step in the OUT packet budget; else nothing
-           here, and CheckEd queues the part of its own */
-        if (UsbXferZlp(X) && X->Hc[3] == 0 && done == X->Length) {
-            if (start == X->Length) {
-                X->Hc[3] = 1;
-            } else if (n + 1 < idx &&
-                       (o->OutPackets == 0 || (done - start) / p->MaxPacket < o->OutPackets)) {
-                FillTd(q, n++, dp | TD_NOINT, 0, 0);
-                X->Hc[3] = 1;
-            }
-        }
-        q->Td[q->Order[n - 1]][0] |= TD_ROUNDING;
-        if (o->IrqBuilt) {
-            q->Td[q->Order[n - 1]][0] &= ~TD_NOINT;
-        }
+        q->Solo = (UCHAR)(done < X->Length || (zlp && !X->Hc[3]));
+        td = q->Td[order[n - 1]];
+        td[0] |= TD_ROUNDING;
+        if (o->IrqBuilt)
+            td[0] &= ~TD_NOINT;
     }
-    newDummy = q->Order[n];
+    newDummy = order[n];
     for (k = 0; k < n; k++) {
-        q->Td[q->Order[k]][2] = q->TdPhys[q->Order[k + 1]];
-        q->Td[q->Order[k]][TD_OWN] = 1;
+        td = q->Td[order[k]];
+        td[2] = q->TdPhys[order[k + 1]];
+        td[TD_OWN] = 1;
+        q->Chain[q->Used + k] = order[k];
     }
-    UsbMemSet(q->Td[newDummy], 0, 16);
-    q->Used = (UCHAR)n;
+    td = q->Td[newDummy];
+    for (k = 0; k < 4; k++)
+        td[k] = 0;
+    X->Hc[4] = q->Used;
+    X->Hc[5] = n;
+    q->Used += (UCHAR)n;
     q->Dummy = newDummy;
     X->Hc[0] = q->TdPhys[newDummy];
-    q->Ed[1] = q->TdPhys[newDummy];
+    HsOrder();
+    ed[1] = q->TdPhys[newDummy];
     if (q->Kind == 1) {
         Wr(o, OR_CMDSTATUS, CS_CLF);
     } else if (q->Kind == 2) {
@@ -1694,6 +1817,7 @@ static int QueueTds(OHC *o, OED *q, USB_XFER *X)
     return USB_OK;
 }
 
+/* Submit context, controller lock held. */
 static int OhciSubmit(USB_XFER *X)
 {
     USB_PIPE *p = X->Pipe;
@@ -1709,7 +1833,13 @@ static int OhciSubmit(USB_XFER *X)
     X->Hc[1] = 0;                       /* data bytes queued */
     X->Hc[2] = 0;                       /* data bytes moved by the parts already retired */
     X->Hc[3] = 0;                       /* control: 1 SETUP queued, 2 STATUS queued */
-    return QueueTds(o, q, X);
+    {
+        int r = QueueTds(o, q, X);
+
+        if (r == USB_OK && ++q->Depth > q->Peak)
+            q->Peak = q->Depth;
+        return r;
+    }
 }
 
 static int CcStatus(ULONG cc)
@@ -1755,92 +1885,105 @@ static void EdCarryFromHead(OED *q)
     }
 }
 
-/*
- * Lock held. A part of a transfer that retired with more to queue is
- * followed by the next part, unless OhciCancel is running on the pipe: the
- * transfer is then left for UsbCancelPipe to complete as aborted.
- */
+/* Lock held. Use a single HeadP snapshot for this harvest. Later progress
+ * is visible on the next pass, and retired TD links belong to the done queue. */
 static void CheckEd(OED *q)
 {
     USB_PIPE *p = q->Pipe;
     USB_XFER *X = p->Cur;
-    ULONG head;
-    ULONG actual;
-    int k;
+    OHC *o = OHCP(p->Dev->Hc);
     BOOLEAN control = (BOOLEAN)(p->Type == USB_EP_CONTROL);
+    volatile ULONG *ed = q->Ed;
+    ULONG head;
+    int pos, first = 0;
 
-    if (X == NULL || q->Used == 0) {
+    if (!q->Used)
         return;
-    }
-    head = q->Ed[2];
-    if ((head & ~0xFUL) != X->Hc[0] && !(head & ED_HALTED)) {
-        return;
-    }
-    /* stopped; complete once every TD the controller retired has come back
-       from the done queue, so that none is rewritten while it may still be
-       the controller's (OHCI 1.0a, section 4.4.2.3; record 0024) */
-    for (k = 0; k < q->Used; k++) {
-        ULONG *t = q->Td[q->Order[k]];
-        if (t[TD_OWN] != 0 && (t[0] >> 28) < 0xE) {
-            return;
-        }
-    }
-    actual = X->Hc[2];
-    for (k = 0; k < q->Used; k++) {
-        ULONG *t = q->Td[q->Order[k]];
-        ULONG cc = t[0] >> 28;
-        ULONG got;
-        if (cc >= 0xE) {
-            break;
-        }
-        got = (t[1] == 0) ? q->TdLen[k] : t[1] - q->TdStart[k];
-        if (!control || k == q->DataIdx) {
-            actual += got;
-        }
-        if (cc == CC_NOERROR) {
-            /* a short packet (CurrentBufferPointer not 0: OHCI 1.0a, section
-               4.3.1.3.6.2) ends the data of a control IN: STATUS is the
-               next part (design record 0055, section 4.2) */
-            if (control && k == q->DataIdx && t[1] != 0 && X->DirIn) {
-                X->Hc[1] = X->Length;
-            }
+    head = ed[2];
+    pos = EdHeadPos(q, head);
+    while (X != NULL) {
+        USB_XFER *next = X->QNext;
+        ULONG actual = X->Hc[2];
+        int end, k;
+        int status = USB_OK;
+        BOOLEAN halted;
+        BOOLEAN returned = TRUE;
+        BOOLEAN controlShort = FALSE;
+
+        if (X->HwOff) {
+            X = next;
             continue;
         }
-        if (cc == CC_DATAUNDERRUN) {
-            EdTakeBack(q);
-            EdSkipRest(q);
-            q->Used = 0;
-            UsbXferDone(X, USB_OK, actual);
+        end = (int)(X->Hc[4] + X->Hc[5]);
+        /* Cancel can stop the ED while a predecessor still awaits its
+           done handoff. Harvest up to HeadP without assigning the removed
+           transfer's halt to the first survivor at HeadP. */
+        halted = (BOOLEAN)(!q->Stopped && (head & ED_HALTED) && pos <= end);
+        if (pos < end && !halted)
+            break;
+        for (k = first; k < pos && k < end; k++) {
+            int slot = q->Chain[k];
+            volatile ULONG *td = q->Td[slot];
+            ULONG cc, bp;
+
+            if (td[TD_OWN]) {
+                returned = FALSE;
+                break;
+            }
+            cc = td[0] >> 28;
+            bp = td[1];
+            if (!control || k - first == q->DataIdx)
+                actual += bp ? bp - q->TdStart[slot] : q->TdLen[slot];
+            if (cc != CC_NOERROR) {
+                status = cc == CC_DATAUNDERRUN ? USB_OK : CcStatus(cc);
+                break;
+            }
+            if (control && k - first == q->DataIdx && bp && X->DirIn)
+                controlShort = TRUE;
+        }
+        if (!returned)
+            break;
+        if (controlShort)
+            X->Hc[1] = X->Length;
+        first = end;
+        if (halted) {
+            if (k == pos || k == end)
+                status = USB_ERR_IO;
+            EdTakeBack(q, pos, end);
+            q->Stopped = (UCHAR)(status != USB_OK && end < q->Used);
+            ed[2] = X->Hc[0] | (head & ED_CARRY) | (q->Stopped ? ED_HALTED : 0);
+            if (!q->Stopped && end < q->Used)
+                EdRefill(o, q);
+        } else if (control ? X->Hc[3] != 2 : q->Solo) {
+            EdRemove(q, 0, end, next);
+            if (!q->Cancelling) {
+                X->Hc[2] = actual;
+                if (QueueTds(o, q, X) != USB_OK) {
+                    q->Solo = 0;
+                    q->Depth--;
+                    UsbXferDone(X, USB_ERR_IO, actual);
+                }
+            } else {
+                X->Hc[5] = 0;
+            }
             return;
         }
-        EdTakeBack(q);
+        q->Solo = 0;
+        q->Depth--;
+        UsbXferDone(X, status, actual);
+        X = next;
+        if (halted)
+            break;
+    }
+    EdRemove(q, 0, first, X);
+    if (!q->Used && q->Stopped) {
+        /* A cancelled halt can outlive its request until the last
+           predecessor returns through the done queue. */
         EdSkipRest(q);
-        q->Used = 0;
-        UsbXferDone(X, CcStatus(cc), actual);
-        return;
+        q->Stopped = 0;
+        if (!q->Cancelling)
+            ed[0] &= ~ED_SKIP;
     }
-    if (head & ED_HALTED) {
-        EdTakeBack(q);
-        EdSkipRest(q);
-        q->Used = 0;
-        UsbXferDone(X, USB_ERR_IO, actual);
-        return;
-    }
-    q->Used = 0;
-    /* more data to queue, or the zero-length packet asked for and not yet
-       queued (design record 0045, section 2.3); a control transfer's more
-       data or its STATUS (design record 0055, section 4.2) */
-    if (control ? X->Hc[3] != 2 : (X->Hc[1] < X->Length || (UsbXferZlp(X) && X->Hc[3] == 0))) {
-        if (q->Cancelling) {
-            return;
-        }
-        X->Hc[2] = actual;
-        if (QueueTds(OHCP(p->Dev->Hc), q, X) != USB_OK) {
-            UsbXferDone(X, USB_ERR_IO, actual);
-        }
-        return;
-    }
-    UsbXferDone(X, USB_OK, actual);
 }
 
 /* the virtual address of the TD at Phys, among the controller's general
@@ -1855,7 +1998,7 @@ static ULONG *TdVirt(OHC *o, ULONG Phys, BOOLEAN *General, UCHAR **Own)
     *Own = NULL;
     for (k = 0; k < 4; k++) {
         for (q = (k < 3) ? o->Head[k].Next : o->Zombie; q != NULL; q = q->Next) {
-            for (i = 0; i < OHCI_MAX_TDS; i++) {
+            for (i = 0; i < q->NTd; i++) {
                 if (q->TdPhys[i] == Phys) {
                     return q->Td[i];
                 }
@@ -1910,7 +2053,7 @@ static ULONG DoneIndexOwned(OHC *o, const DONE_INDEX *Index)
 
     for (k = 0; k < 4; k++) {
         for (q = (k < 3) ? o->Head[k].Next : o->Zombie; q != NULL; q = q->Next) {
-            for (i = 0; i < OHCI_MAX_TDS; i++) {
+            for (i = 0; i < q->NTd; i++) {
                 if (q->Td[i] != NULL && q->Td[i][TD_OWN]) {
                     if (Index != NULL) {
                         DONE_ENTRY *e = DoneSlot(Index, q->TdPhys[i]);
@@ -2256,7 +2399,8 @@ static BOOLEAN OhciInterrupt(USB_HC *Hc)
     return TRUE;
 }
 
-static void OhciCancel(USB_PIPE *Pipe)
+/* Serialized work, no lock held on entry. */
+static void OhciCancelQueue(USB_PIPE *Pipe, BOOLEAN Marked)
 {
     OHC *o = OHCP(Pipe->Dev->Hc);
     OED *q = (OED *)Pipe->HcPriv;
@@ -2266,7 +2410,7 @@ static void OhciCancel(USB_PIPE *Pipe)
         return;
     }
     if (Pipe->Type == USB_EP_ISOCH) {
-        IsoCancel((OISO *)q);
+        IsoCancel((OISO *)q, Marked);
         return;
     }
     /* a poll during the wait below must not queue a next part */
@@ -2281,16 +2425,75 @@ static void OhciCancel(USB_PIPE *Pipe)
         irql = HsLock(Pipe->Dev->Hc);
     }
     CheckEd(q);
-    EdCarryFromHead(q);
-    EdTakeBack(q);
-    EdSkipRest(q);
-    q->Ed[2] &= ~ED_HALTED;
-    q->Used = 0;
-    q->Ed[0] &= ~ED_SKIP;
-    q->Cancelling = 0;
+    if (Marked) {
+        USB_XFER *x;
+        USB_XFER *prev = NULL;
+
+        for (x = Pipe->Cur; x != NULL; x = x->QNext) {
+            int first, end, head;
+
+            if (x->HwOff)
+                continue;
+            if (!x->Marked) {
+                prev = x;
+                continue;
+            }
+            first = (int)x->Hc[4];
+            end = first + (int)x->Hc[5];
+            head = EdHeadPos(q, q->Ed[2]);
+            if (first <= head && head < end) {
+                EdCarryFromHead(q);
+                q->Ed[2] = x->Hc[0] | (q->Ed[2] & (ED_CARRY | ED_HALTED));
+            } else if (head < first) {
+                q->Td[q->Chain[first - 1]][2] = x->Hc[0];
+            }
+            /* A halt at a shared boundary still belongs to the preceding
+               transfer when that transfer stays in the queue. */
+            if ((q->Ed[2] & ED_HALTED) && head <= end &&
+                (head > first || (head == first && prev == NULL)))
+                q->Stopped = 1;
+            if (prev != NULL)
+                prev->Hc[0] = x->Hc[0];
+            EdTakeBack(q, head < first ? first : head, end);
+            x->HwOff = 1;
+            if (q->Depth)
+                q->Depth--;
+            q->Solo = 0;
+            EdRemove(q, first, end, x->QNext);
+        }
+    } else {
+        EdCarryFromHead(q);
+        EdTakeBack(q, EdHeadPos(q, q->Ed[2]), q->Used);
+        q->Used = 0;
+        q->Depth = 0;
+        q->Solo = 0;
+    }
+    if (!q->Used) {
+        EdSkipRest(q);
+        q->Stopped = 0;
+    }
     HsUnlock(Pipe->Dev->Hc, irql);
     EdWaitBack(o, q);
+    irql = HsLock(Pipe->Dev->Hc);
+    if (!q->Stopped) {
+        q->Ed[0] &= ~ED_SKIP;
+        EdRefill(o, q);
+    }
+    q->Cancelling = 0;
+    HsUnlock(Pipe->Dev->Hc, irql);
     ZombieReap(o, FALSE);
+}
+
+/* Serialized work, no lock held on entry. */
+static void OhciCancel(USB_PIPE *Pipe)
+{
+    OhciCancelQueue(Pipe, FALSE);
+}
+
+/* Serialized work, no lock held on entry. */
+static void OhciCancelMarked(USB_PIPE *Pipe)
+{
+    OhciCancelQueue(Pipe, TRUE);
 }
 
 static int OhciPipeReset(USB_PIPE *Pipe)
@@ -2303,14 +2506,18 @@ static int OhciPipeReset(USB_PIPE *Pipe)
         return USB_ERR_NODEV;
     }
     if (Pipe->Type == USB_EP_ISOCH) {
-        IsoCancel((OISO *)q);
+        IsoCancel((OISO *)q, FALSE);
         return USB_OK;
     }
     q->Ed[0] |= ED_SKIP;
     HsSleepWhole(Pipe->Dev->Hc, 2);
     irql = HsLock(Pipe->Dev->Hc);
-    EdTakeBack(q);
+    EdTakeBack(q, EdHeadPos(q, q->Ed[2]), q->Used);
     q->Ed[2] = q->Ed[1] & ~0xFUL;
+    q->Used = 0;
+    q->Depth = 0;
+    q->Solo = 0;
+    q->Stopped = 0;
     q->Ed[0] &= ~ED_SKIP;
     HsUnlock(Pipe->Dev->Hc, irql);
     EdWaitBack(o, q);
@@ -2353,9 +2560,9 @@ static int OhciRelease(USB_HC *Hc)
     if (o->IsoList != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
     for (i = 0; i < 4; i++) if (o->Head[i].Next != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
     ZombieReap(o, TRUE);    /* halted and reset: no TD is the controller's (record 0024) */
-    for (i = 1; i < 4; i++) HsDmaFree(Hc, o->Head[i].Ed, 32);
-    for (i = 0; i < USB_SCHED_NODES; i++) HsDmaFree(Hc, o->Tree[i], 32);
-    HsDmaFree(Hc, o->Hcca, 256);
+    for (i = 1; i <= OHCI_HEAD_EDS; i++) HsDmaFree(Hc, o->Head[i].Ed, OHCI_ED_SIZE);
+    for (i = 0; i < USB_SCHED_NODES; i++) HsDmaFree(Hc, o->Tree[i], OHCI_ED_SIZE);
+    HsDmaFree(Hc, o->Hcca, OHCI_HCCA_SIZE);
     /* the state stays, made at the create (design record 0056, section
        5.6): the start ended, its blocks back in the pool, whose pages the
        shared layer gives back */
@@ -2656,8 +2863,11 @@ static void OhciRetire(USB_HC *Hc, BOOLEAN Proven)
     for (k = 0; k < 3; k++) {
         for (q = o->Head[k].Next; q != NULL; q = q->Next) {
             if (Proven) {
-                EdTakeBack(q);
+                EdTakeBack(q, EdHeadPos(q, q->Ed[2]), q->Used);
                 q->Used = 0;
+                q->Depth = 0;
+                q->Solo = 0;
+                q->Stopped = 0;
             } else if (q->Pipe != NULL) {
                 q->Pipe->HcPriv = NULL;
             }
@@ -2703,7 +2913,8 @@ const HCD_OPS OhciOps = {
     ,
     OhciRetire
     ,
-    OhciFrameRead
+    OhciFrameRead,
+    OhciCancelMarked
 };
 
 /* ------------------------------------------------------------------ */
@@ -2734,7 +2945,40 @@ static RDCU_STATUS OhciCtlCreate(RDCU_HOST *host, const RDCU_PCI_ID *id, RDCU_CT
     UsbMemSet(o, 0, sizeof(OHC));
     o->Hc = hc;
     hc->Priv = o;
+    hc->QueueOk = 1;
     *ctl = (RDCU_CTL *)(void *)&hc->Head;
+    return RDCU_OK;
+}
+
+#define OHCI_DMA_PAGES(bytes) (((bytes) + USB_PAGE_SIZE - 1) / USB_PAGE_SIZE)
+#define OHCI_PIPE_DMA_PAGES(tds) OHCI_DMA_PAGES(OHCI_ED_SIZE + (tds) * TD_SIZE)
+#define OHCI_CONFIG_PAGES   OHCI_DMA_PAGES(OHCI_MAX_XFER)
+#define OHCI_CONFIG_SLACK   (OHCI_CONFIG_PAGES - 1)
+
+/* Work context, serialized with start and stop. Schedule blocks share a
+   pool page by size class. The shared device layer can also take a page
+   for control traffic and one aligned run for a long configuration read. */
+static RDCU_STATUS OhciCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
+{
+    USB_HC *hc = CTL_HC(ctl);
+    OHC *o = (OHC *)hc->Priv;
+    BOOLEAN mapped = (BOOLEAN)(o->Regs != NULL);
+
+    if (hc->Removed || (mapped && hc->Running && !hc->Sleeping &&
+                        !hc->Retired && Rd(o, OR_REVISION) == 0xFFFFFFFFUL))
+        return RDCU_E_GONE;
+
+    need->Base = OHCI_DMA_PAGES(OHCI_HCCA_SIZE) +
+                 OHCI_DMA_PAGES((OHCI_HEAD_EDS + USB_SCHED_NODES) * OHCI_ED_SIZE);
+    need->PerDevice = 1 + OHCI_PIPE_DMA_PAGES(OHCI_MAX_TDS) +
+                      OHCI_CONFIG_PAGES + OHCI_CONFIG_SLACK;
+    need->PerBulkPipe = OHCI_PIPE_DMA_PAGES(OHCI_QUEUE_TDS);
+    need->PerIntPipe = OHCI_PIPE_DMA_PAGES(OHCI_QUEUE_TDS);
+    need->Align = OHCI_MAX_XFER;
+    need->Boundary = OHCI_MAX_XFER;
+    /* One spare page per descriptor size class used at admission. */
+    need->Margin = need->Base;
+    need->Exact = mapped ? RDCU_TRUE : RDCU_FALSE;
     return RDCU_OK;
 }
 
@@ -3453,7 +3697,7 @@ static BOOLEAN OhciSnapSched(USB_HC *Hc, ULONG *Out)
     Out[0] = o->Hcca != NULL ? o->HccaPhys : RDCU_SNAP_NONE;
     Out[1] = o->Hcca != NULL ? o->Hcca[0x80 / 4] : RDCU_SNAP_NONE;
     Out[2] = o->Hcca != NULL ? o->Hcca[0x84 / 4] : RDCU_SNAP_NONE;
-    for (i = 1; i < 4; i++) {
+    for (i = 1; i <= OHCI_HEAD_EDS; i++) {
         Out[2 + i] = o->Head[i].Ed != NULL ? o->Head[i].EdPhys : RDCU_SNAP_NONE;
     }
     return TRUE;
@@ -3486,5 +3730,5 @@ const RDCU_CORE RdcuCoreOhci = {
     UsbDlPipeOpen, UsbDlDevSelectAlt, UsbDlDevReset,
     USB_LOGX_ENTRIES, OhciCtlLogPart, UsbCtlLogClear,
     UsbDlCtlFrame, UsbDlPipeIsoInfo, UsbDlXferCancelOne, UsbDlDevSelectConfig,
-    UsbCtlBiosRecord
+    UsbCtlBiosRecord, OhciCtlDmaNeed
 };

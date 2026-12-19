@@ -4261,8 +4261,8 @@ static ULONG hcdPerform(PXHCI_CORE hc, PHCD_PORT p,
 
     case XHCI_ENUM_ACT_REPORT_GONE:
         /* The machine waits in Gone for that PDO's deletion (AwaitSerial,
-         * checked when PortPdoRemoved says to look), and for a departed
-         * hub's subtree (AwaitHub), unless both went at once. */
+         * checked on PortPdoRemoved or by the Gone-ticket sweep) and for
+         * a departed hub's subtree (AwaitHub), unless both went at once. */
         p->AwaitSerial = hcdSubtreeGo(hc, p, HCD_GO_UNPLUG, 1);
         if (p->AwaitSerial != 0 || p->AwaitHub != NULL) {
             return 0;
@@ -6164,8 +6164,9 @@ static ULONG hcdHubQuiet(PXHCI_CORE hc, PHCD_HUB hub)
     return quiet;
 }
 
-/* A port to be looked at on the next pass: a root port's change bit, or
- * its live hub's Changed bit. */
+/* A port to be looked at during port inspection: a root port's change bit,
+ * or its live hub's Changed bit.
+ * Context: serialized enumeration work, no contract lock held. */
 static VOID hcdMarkChanged(PHCD_PORT p, PULONG changed)
 {
     PHCD_HUB hub;
@@ -6202,6 +6203,42 @@ static VOID hcdSettleWaiting(PXHCI_CORE hc, PULONG changed)
         for (n = 1; n <= hub->Ports; n++) {
             p = HcdHubPort(hc, hub, n);
             if (hcdSettleGone(hc, p)) {
+                hcdMarkChanged(p, changed);
+            }
+        }
+    }
+}
+
+/* The connect change may have been acknowledged while the port was Gone.
+ * Inspect it again when its withdrawal settles. Departed subtrees are
+ * reached through AwaitHub by hcdSettleGone and hcdHubQuiet.
+ * Context: serialized, powered enumeration work with a started root hub,
+ * scratch available and the controller running. The host's power gate is
+ * held in normal work. No contract lock is held on entry or across the
+ * ticket completion query. */
+static VOID hcdPollGoneTickets(PXHCI_CORE hc, PULONG changed)
+{
+    PHCD_HUB hub;
+    PHCD_PORT p;
+    ULONG i;
+    ULONG n;
+
+    for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {
+        p = &hc->Ports[i];
+        if ((p->AwaitSerial != 0 || p->AwaitHub != NULL) &&
+            hcdSettleGone(hc, p)) {
+            hcdMarkChanged(p, changed);
+        }
+    }
+    for (i = 0; i < HCD_MAX_HUBS; i++) {
+        hub = &hc->Hubs[i];
+        if (!hub->Used || hub->Draining || hub->Device == NULL) {
+            continue;
+        }
+        for (n = 1; n <= hub->Ports; n++) {
+            p = HcdHubPort(hc, hub, n);
+            if ((p->AwaitSerial != 0 || p->AwaitHub != NULL) &&
+                hcdSettleGone(hc, p)) {
                 hcdMarkChanged(p, changed);
             }
         }
@@ -8822,6 +8859,8 @@ VOID HcdEnumLeftRestored(PXHCI_CORE hc)
     }
 }
 
+/* Context: serialized enumeration work with the host's power gate held
+ * in normal work and no contract lock held on entry. */
 VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
 {
     PXHCI_EXTENSION ext;
@@ -9088,6 +9127,9 @@ VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)
          * its start marks every port again. A halted controller's recovery
          * does the same through the invalidation. */
         return;
+    }
+    if (hc->GoneTicketPoll) {
+        hcdPollGoneTickets(hc, changed);
     }
     now = hc->Usb2FlapGuard ? HcdTolNow(hc->Host) : 0;
     for (port = 1; port <= ext->PortMap.PortCount &&

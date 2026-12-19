@@ -278,8 +278,9 @@ void HcdCfgSelectSource(struct _HCD_CONTROLLER *hc,
  * (XhciBotKeepDefault(XHCI_BOT_POLICY_OFF)). The bus driver's own words (its wide map, its
  * firmware tables, its URB policies) have no counterpart here. With no
  * root hub of the host's own, the start is told to enumerate the root
- * ports itself (RootPortsAtStart; design record 0075). Context: work; the
- * core's state the start's alone.
+ * ports itself (RootPortsAtStart; design record 0075). The contract also
+ * supplies no removal indication (RemovalNotSignalled; design record 0114).
+ * Context: start work with enumeration excluded and no contract lock held.
  */
 VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
 {
@@ -341,6 +342,7 @@ VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
      * the root hub as started and marks every root port, as the bus
      * driver's root hub does through HcdEnumAttach when it starts. */
     obj->RootPortsAtStart = 1;
+    obj->RemovalNotSignalled = 1;
 }
 
 /* The USB4 tunnel's statement of isolation: not asked, a host of the

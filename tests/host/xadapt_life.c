@@ -20,8 +20,8 @@
  * debt after a restore, the retry's power mark, selective suspend's link
  * and the failure's record. Each counts its calls,
  * and those with a context of their own check it (LifeContextBad). The
- * core's own units are tested by their own suites; this suite tests the
- * adapter's calls of them.
+ * core's stop and quiesce are also built here for the cancelled halt
+ * cases, using this file's modeled registers and waits.
  *
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
@@ -42,6 +42,8 @@
 
 BOOLEAN LifeIsrClaim;
 MPSTATUS LifeInitAnswer;
+/* Nonzero only for the halt timing cases. */
+ULONG LifeTimedStop;
 /* Record 0075: observed inside the controller start, before it succeeds. */
 ULONG LifeRootAtInit;
 /* Record 0108: the Bus Master Enable mark the start leaves for the
@@ -214,6 +216,7 @@ VOID XhciCommandInit(PXHCI_EXTENSION ext)
 /* The start's initialization: the resource packet kept; on success the
  * decode and the event ring as XhciInitController leaves them (HcInfo
  * good, INITIALIZED, the ring's base), so the drain's admission holds. */
+/* Serialized controller startup, with no controller lock held. */
 MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 {
     lifeIn(FH_CTX_WORK);
@@ -231,6 +234,14 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     }
     if (LifeInitAnswer != MP_STATUS_SUCCESS) {
         ext->InitStep = 1;
+        if (LifeTimedStop) {
+            /* Fail after Run/Stop was set, so cleanup has a live halt to prove. */
+            ext->HcInfoStatus = XHCI_HC_OK;
+            ext->HcInfo.OperationalOffset = LifeOpOffset;
+            ext->Flags |= XHCI_EXT_FLAG_RUNNING;
+            LifeUsbCmd = XHCI_USBCMD_RS;
+            LifeUsbSts = 0;
+        }
         ext->InitStatus = LifeInitAnswer;
         return LifeInitAnswer;
     }
@@ -272,12 +283,44 @@ VOID XhciDisableInterrupts(PXHCI_EXTENSION ext)
     ext->Flags &= ~XHCI_EXT_FLAG_INTERRUPTS;
 }
 
+ULONG LifeHaltDelay;
+ULONG LifePortPassDelay;           /* PORTSC.PP read-back needs one delay */
+
+ULONG LifeStopHaltCleared;
+static ULONG lifeStopPortPowered, lifeStopPortWritten;
+ULONG LifeModelXhciStopController(PXHCI_EXTENSION ext);
+
+/* Context: serialized controller work, no controller lock held. */
+static ULONG lifeHaltWait(PXHCI_EXTENSION ext)
+{
+    ULONG start = RdcuSvcClockMs(), i;
+
+    LifeUsbCmd &= ~XHCI_USBCMD_RS;
+    for (i = 0; i < 500; i++)
+        RdcuSvcStall(20);
+    for (i = 0; i < 3; i++) {
+        HcdSvcWaitMs(ext, 10);
+        if (LifeHaltDelay && RdcuSvcClockMs() - start >= LifeHaltDelay) {
+            LifeUsbSts = XHCI_USBSTS_HCH;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Context: serialized stop work, with no controller lock. */
 ULONG XhciStopController(PXHCI_EXTENSION ext)
 {
     lifeIn(FH_CTX_WORK);
     LifeStops++;
     /* Whether the removed latch was already set (design record 0070). */
     LifeStopRemoved = ext->RemovedLatch;
+    if (LifeTimedStop && (ext->Flags & XHCI_EXT_FLAG_RUNNING)) {
+        LifeStopHaltCleared = 0;
+        lifeStopPortPowered = LifePortPassDelay;
+        lifeStopPortWritten = 0;
+        return LifeModelXhciStopController(ext);
+    }
     if (XhciCoreFromExt(ext)->PswOwed && LifeStopProven) {
         LifeUsbSts = XHCI_USBSTS_HCH;
         LifeUsbCmd = 0;
@@ -891,12 +934,20 @@ VOID HcdQuirkResumed(PXHCI_CORE hc, ULONG restoresBefore)
     LifeQuirkResumedCalls++;
 }
 
-/* The suspend: SUSPENDED set, as the core's sets it after its halt. */
+/* Context: serialized suspend work, no controller lock held. */
+VOID LifeModelXhciSuspendController(PXHCI_EXTENSION ext);
+
+/* Context: serialized suspend work, no controller lock held.
+ * Only the timed case needs the production quiesce and halt call. */
 VOID XhciSuspendController(PXHCI_EXTENSION ext)
 {
     lifeIn(FH_CTX_WORK);
     LifeSuspends++;
     LifeAtSuspend = ++LifeSeq;
+    if (LifeTimedStop) {
+        LifeModelXhciSuspendController(ext);
+        return;
+    }
     if (XhciCoreFromExt(ext)->PswOwed) {
         LifeUsbSts = XHCI_USBSTS_HCH;
     }
@@ -952,11 +1003,12 @@ MPSTATUS XhciResumeController(PXHCI_EXTENSION ext)
 ULONG XhciPortIsManaged(const XHCI_PORT_MAP *map, ULONG port)
 { return port && port <= map->PortCount; }
 
-/* Context: powered work, serialized by the power gate. */
+/* Context: serialized powered work or stop, no controller lock held. */
 ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
 {
     (void)ext;
     return XHCI_PORTSC_CCS | XHCI_PORTSC_PED |
+           (LifePortPassDelay && lifeStopPortPowered ? XHCI_PORTSC_PP : 0) |
            (port == LifeResumeCsc ? XHCI_PORTSC_CSC : 0);
 }
 
@@ -988,3 +1040,254 @@ VOID HcdSvcRecordWhyLocked(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
     }
     LifeWhyRecords++;
 }
+
+/* Serialized controller work. Close modeled interrupt admission. */
+VOID XhciControllerBeginQuiesce(PXHCI_EXTENSION ext)
+{
+    ext->Flags &= ~XHCI_EXT_FLAG_INITIALIZED;
+    LifeUsbCmd &= ~XHCI_USBCMD_INTE;
+    LifeIman &= ~XHCI_IMAN_IE;
+}
+
+/* Serialized controller work. Only the stop halt is modeled. */
+ULONG XhciWaitForBits(PXHCI_EXTENSION ext, ULONG offset, ULONG mask,
+                     ULONG want, ULONG timeoutMs, ULONG *last)
+{
+    ULONG halted;
+    if (offset != ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS ||
+        mask != XHCI_USBSTS_HCH || want != XHCI_USBSTS_HCH ||
+        timeoutMs != 32UL || (LifeUsbCmd & XHCI_USBCMD_RS)) {
+        LifeContextBad++;
+        if (last) *last = LifeUsbSts;
+        return 0;
+    }
+    halted = lifeHaltWait(ext);
+    if (last) *last = XhciReadOp(ext, XHCI_OP_USBSTS);
+    return halted;
+}
+
+/* Serialized controller work. A timed start or reset wait is unexpected here. */
+ULONG XhciWaitForBitsTimed(PXHCI_EXTENSION ext, ULONG offset, ULONG mask,
+                          ULONG want, ULONG timeoutMs, ULONG *last, ULONG *waited)
+{
+    (void)ext;
+    (void)offset;
+    (void)mask;
+    (void)want;
+    (void)timeoutMs;
+    if (last) *last = 0;
+    if (waited) *waited = 0;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized stop work after the controller's halt attempt. No slots are owed. */
+VOID XhciSlotDeferredWorkForced(PXHCI_EXTENSION ext, ULONG armMode)
+{
+    (void)ext;
+    (void)armMode;
+}
+
+/* Controller lock held at the first slot teardown after quiesce. */
+VOID LifeModelXhciSlotInvalidateAll(PXHCI_EXTENSION ext, ULONG stopped)
+{
+    (void)stopped;
+    LifeStopHaltCleared = ext->StopHaltWait == XHCI_STOP_HALT_NONE;
+}
+
+/* Serialized stop before the quiesce. PORTSC.PP reflects the write after one delay. */
+VOID LifeModelXhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
+{
+    if (!LifePortPassDelay || port != 1 || (value & XHCI_PORTSC_PP) ||
+        !(LifeUsbCmd & XHCI_USBCMD_RS) || ext->StopHaltWait != XHCI_STOP_HALT_NONE)
+        LifeContextBad++;
+    lifeStopPortWritten = 1;
+}
+
+/* Serialized control. This model cannot prove a PCI Command fence. */
+MPSTATUS LifeModelXhciReadPciConfig(PXHCI_EXTENSION ext, ULONG offset,
+                                   PVOID buffer, ULONG bytes)
+{
+    (void)ext;
+    (void)offset;
+    (void)buffer;
+    (void)bytes;
+    return MP_STATUS_FAILURE;
+}
+
+/* Serialized control. This model refuses PCI Command writes. */
+MPSTATUS LifeModelXhciWritePciConfig(PXHCI_EXTENSION ext, ULONG offset,
+                                    PVOID buffer, ULONG bytes)
+{
+    (void)ext;
+    (void)offset;
+    (void)buffer;
+    (void)bytes;
+    return MP_STATUS_FAILURE;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciReadRt(PXHCI_EXTENSION ext, ULONG off)
+{
+    (void)ext;
+    (void)off;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciSlotSaveCommit(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciSlotSaveBusy(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciSlotSaveSpoiled(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+VOID XhciRootHubDeferredWork(PXHCI_EXTENSION ext, ULONG mode)
+{
+    (void)ext;
+    (void)mode;
+    LifeContextBad++;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+VOID XhciSlotResumeSweep(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    LifeContextBad++;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciRootHubInit(PXHCI_EXTENSION ext, ULONG restore)
+{
+    (void)ext;
+    (void)restore;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciEventDiscardStale(PXHCI_EXTENSION ext, PULONG fatal)
+{
+    (void)ext;
+    (void)fatal;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+VOID XhciWrite64(PXHCI_EXTENSION ext, ULONG off, ULONG low)
+{
+    (void)ext;
+    (void)off;
+    (void)low;
+    LifeContextBad++;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciStageCommandProof(ULONG command, ULONG staging)
+{
+    (void)command;
+    (void)staging;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciCommandNoOpSelfTest(PXHCI_EXTENSION ext, ULONG mode)
+{
+    (void)ext;
+    (void)mode;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+VOID XhciSlotInit(PXHCI_EXTENSION ext)
+{
+    (void)ext;
+    LifeContextBad++;
+}
+
+/* Serialized stop before the quiesce, with no controller lock held. */
+VOID XhciDelayMs(PXHCI_EXTENSION ext, ULONG ms)
+{
+    if (!lifeStopPortWritten || !lifeStopPortPowered) {
+        LifeContextBad++;
+        return;
+    }
+    HcdSvcWaitMs(ext, ms);
+    lifeStopPortPowered = 0;
+}
+
+/* Serialized controller work. Unexpected in the stop model. */
+ULONG XhciBarReader(PVOID ctx, ULONG off)
+{
+    (void)ctx;
+    (void)off;
+    LifeContextBad++;
+    return 0;
+}
+
+/* Keep the adapter's existing fakes for unrelated paths. */
+#define XhciPciFirmwareOffset LifeModelXhciPciFirmwareOffset
+#define XhciPortIsManaged LifeModelXhciPortIsManaged
+#define XhciPortIsUsb3 LifeModelXhciPortIsUsb3
+#define XhciTdSizeFormOf LifeModelXhciTdSizeFormOf
+#define XhciVersionFloor LifeModelXhciVersionFloor
+#include "xhci_caps.c"
+#define XhciEndpointContextOffset LifeModelXhciEndpointContextOffset
+#define XhciPoolFree LifeModelXhciPoolFree
+#include "xhci_mem.c"
+#define XhciEventRingPending LifeModelXhciEventRingPending
+#define XhciRingCapacity LifeModelXhciRingCapacity
+#define XhciRingDequeueCycle LifeModelXhciRingDequeueCycle
+#define XhciRingDequeuePA LifeModelXhciRingDequeuePA
+#define XhciRingFree LifeModelXhciRingFree
+#define XhciTrbResetEndpoint LifeModelXhciTrbResetEndpoint
+#define XhciTrbSetTrDequeue LifeModelXhciTrbSetTrDequeue
+#define XhciTrbStopEndpoint LifeModelXhciTrbStopEndpoint
+#include "xhci_ring.c"
+#define XhciQuirkMatchAll LifeModelXhciQuirkMatchAll
+#define XhciQuirkOn LifeModelXhciQuirkOn
+#define XhciQuirkSetValue LifeModelXhciQuirkSetValue
+#include "xhci_quirk.c"
+#include "xhci_frameax.c"
+#define XhciCommonAt LifeModelXhciCommonAt
+#define XhciCommonPA LifeModelXhciCommonPA
+#define XhciFailClosedDma LifeModelXhciFailClosedDma
+#define XhciFrameIdNow LifeModelXhciFrameIdNow
+#define XhciFrameNumber LifeModelXhciFrameNumber
+#define XhciFrameRead LifeModelXhciFrameRead
+#define XhciFrameSample LifeModelXhciFrameSample
+#define XhciInitController LifeModelXhciInitController
+#define XhciMaskInterrupts LifeModelXhciMaskInterrupts
+#define XhciQuiesceController LifeModelXhciQuiesceController
+#define XhciRecoverCharge LifeModelXhciRecoverCharge
+#define XhciRecoverController LifeModelXhciRecoverController
+#define XhciResumeController LifeModelXhciResumeController
+#define XhciStopController LifeModelXhciStopController
+#define XhciSuspendController LifeModelXhciSuspendController
+#define XhciReadPciConfig LifeModelXhciReadPciConfig
+#define XhciWritePciConfig LifeModelXhciWritePciConfig
+#define XhciSlotInvalidateAll LifeModelXhciSlotInvalidateAll
+#define XhciWritePortsc LifeModelXhciWritePortsc
+MPSTATUS LifeModelXhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources);
+#include "xhci_init.c"

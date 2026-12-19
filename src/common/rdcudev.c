@@ -313,6 +313,13 @@ static void EndHeld(USB_PIPE *P, USB_XFER *X, LONG Status)
     UsbXferDone(X, Status, 0);
 }
 
+/* The controller's QueueOk applies to bulk and interrupt. Lock held. */
+static BOOLEAN QueuedPipe(USB_PIPE *P)
+{
+    return (BOOLEAN)(P->Dev->Hc->QueueOk &&
+                     (P->Type == USB_EP_BULK || P->Type == USB_EP_INTERRUPT));
+}
+
 /* UsbDlFeed's body; *Left: a request is still held. Lock held. */
 static BOOLEAN Feed(USB_PIPE *P, BOOLEAN *Left)
 {
@@ -320,6 +327,8 @@ static BOOLEAN Feed(USB_PIPE *P, BOOLEAN *Left)
     USB_XFER *prev = NULL;
     USB_XFER *x;
     USB_XFER *next;
+    USB_XFER *tail;
+    BOOLEAN queued = QueuedPipe(P);
     BOOLEAN ended = FALSE;
     int r;
 
@@ -328,7 +337,7 @@ static BOOLEAN Feed(USB_PIPE *P, BOOLEAN *Left)
         for (x = P->HeldHead; x != NULL; x = next) {
             next = x->QNext;
             /* one given at a time on a pipe of one transfer */
-            if (P->Type != USB_EP_ISOCH && P->Cur != NULL) {
+            if (!queued && P->Type != USB_EP_ISOCH && P->Cur != NULL) {
                 break;
             }
             /* the core's own first while its synchronous transfer has the
@@ -338,6 +347,7 @@ static BOOLEAN Feed(USB_PIPE *P, BOOLEAN *Left)
                 continue;
             }
             Unheld(P, x, prev);
+            tail = P->Tail;
             if (P->Cur == NULL) {
                 P->Cur = x;
             } else {
@@ -348,6 +358,19 @@ static BOOLEAN Feed(USB_PIPE *P, BOOLEAN *Left)
                 r = USB_ERR_NODEV;
             } else {
                 r = UsbDlGive(x);
+            }
+            if (queued && r == USB_ERR_BUSY && P->Cur != x) {
+                /* This request still owns its place ahead of later holds.
+                   The next retirement gives the feed list another pass. */
+                tail->QNext = NULL;
+                P->Tail = tail;
+                x->Gated = 1;
+                x->QNext = P->HeldHead;
+                P->HeldHead = x;
+                if (P->HeldTail == NULL) {
+                    P->HeldTail = x;
+                }
+                break;
             }
             if (r != USB_OK) {
                 UsbXferDone(x, r, 0);
@@ -619,9 +642,12 @@ static void Reap(USB_HC *Hc, BOOLEAN All)
 /* ---- The hardware part (section 5.2) -------------------------------- */
 
 /* A cancel's hardware part, which ends N of the gate's counts: the core's
-   cancel when a marked request is given to it (on a pipe of one transfer
-   the one given, so never the core's own), then every marked request
-   still on the queue or held ended as aborted, then the gate's counts
+   cancel when a marked request is given to it. CancelMarked detaches
+   transfers individually, so only its detached marks are ended. A mark
+   arriving after that operation examined a transfer owes another pass.
+   Without a running controller or pipe state, a mark can end in
+   software as long as the controller has not kept its DMA.
+   Held marks can end immediately. Then the gate's counts
    lowered and, the gate open, the held requests given in turn. With the
    cancel word set nothing is written and nothing given: the stop's
    retirement ends them. Work context, no lock held. */
@@ -632,6 +658,8 @@ static void HwPart(USB_PIPE *P, ULONG N)
     USB_XFER *x;
     USB_XFER *next;
     BOOLEAN need = FALSE;
+    BOOLEAN canCancel;
+    BOOLEAN marked = (BOOLEAN)(hc->QueueOk && hc->Ops->CancelMarked != NULL);
     BOOLEAN ended = FALSE;
     BOOLEAN left = FALSE;
     BOOLEAN cancelled = Cancelled(hc);
@@ -645,14 +673,20 @@ static void HwPart(USB_PIPE *P, ULONG N)
     HsUnlock(hc, irql);
     /* the gate is closed, so nothing more is given meanwhile: what the
        core has of the pipe only shrinks */
-    if (need && hc->Running && hc->Ops->Cancel != NULL && P->HcPriv != NULL) {
-        hc->Ops->Cancel(P);
+    canCancel = (BOOLEAN)(hc->Running && P->HcPriv != NULL);
+    if (need && canCancel) {
+        if (marked) {
+            hc->Ops->CancelMarked(P);
+        } else if (hc->Ops->Cancel != NULL) {
+            hc->Ops->Cancel(P);
+        }
     }
     irql = HsLock(hc);
     if (!cancelled) {
         for (x = P->Cur; x != NULL; x = next) {
             next = x->QNext;
-            if (x->Req != NULL && x->Marked) {
+            if (x->Req != NULL && x->Marked &&
+                (!marked || x->HwOff || (!canCancel && !hc->DmaKept))) {
                 UsbXferDone(x, USB_ERR_ABORTED, 0);
                 ended = TRUE;
             }
@@ -742,8 +776,8 @@ RDCU_U32 UsbDlXferCancelRequest(RDCU_PIPE *Pipe)
 /* The one-transfer form (RdcuXferCancelOne; design record 0065, question
    1358): Xfer's request found on the pipe's outstanding list in the hold
    that marks. Held (Gated): ended alone as aborted, its callback a
-   deferred run's. Given to the core and the only request of the pipe the
-   core has: marked alone, the gate closed and the hardware part owed to
+   deferred run's. Given alone or on a queued bulk or interrupt pipe
+   with CancelMarked: marked alone, the gate closed and the hardware part owed to
    the work entry as the request form's, which ends the marked request and
    gives the held ones after it. Given beside another (an isochronous
    pipe): the core's cancel (HCD_OPS.Cancel) takes every request of the
@@ -772,7 +806,8 @@ RDCU_BOOL UsbDlXferCancelOne(RDCU_PIPE *Pipe, RDCU_XFER *Xfer)
         if (x != NULL && x->Gated) {
             EndHeld(p, x, USB_ERR_ABORTED);
             held = TRUE;
-        } else if (x != NULL && p->Cur == x && x->QNext == NULL) {
+        } else if (x != NULL && ((QueuedPipe(p) && hc->Ops->CancelMarked != NULL) ||
+                                 (p->Cur == x && x->QNext == NULL))) {
             x->Marked = 1;
             p->Gate++;
             if (p->Asked++ == 0) {

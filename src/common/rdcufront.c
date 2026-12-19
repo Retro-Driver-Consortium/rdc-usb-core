@@ -58,6 +58,45 @@ RDCU_STATUS RdcuCtlCreate(RDCU_HOST *host, const RDCU_PCI_ID *id,
 
 /* ---- A controller's ----------------------------------------------- */
 
+/* Work context, no lock, serialized with the controller's lifecycle. */
+RDCU_STATUS RdcuCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
+{
+    const RDCU_CORE *core;
+
+    if (ctl == RDCU_NULL || need == RDCU_NULL)
+        return RDCU_E_PARAM;
+    core = CTL_CORE(ctl);
+    if (core->CtlDmaNeed != RDCU_NULL)
+        return core->CtlDmaNeed(ctl, need);
+
+    need->Exact = RDCU_FALSE;
+    if (core->Class == RDCU_PCI_CLASS_XHCI) {
+        /* Up to 16 MiB of staging slabs, two 1,152-page allowances for
+           the common run and boundary loss (including 1,023 scratchpad
+           pages), and 256 pages for the control slab and other runs. */
+        need->Base = 4096 + 2 * 1152 + 256;
+        need->PerDevice = 64;
+        need->PerBulkPipe = 64;
+        need->PerIntPipe = 64;
+        need->Align = 0x10000UL;  /* the enumeration configuration run */
+        need->Boundary = 0x80000000UL;
+        need->Margin = 128;
+    } else {
+        /* The shared-layer cores allocate the frame/schedule page and
+           descriptor pages in page runs. Allow 64 runs at start. */
+        need->Base = 64;
+        /* A long configuration read may need a 64 KiB bounce run
+           with its own 64 KiB alignment and boundary. */
+        need->PerDevice = 40;
+        need->PerBulkPipe = 8;
+        need->PerIntPipe = 8;
+        need->Align = 0x10000UL;
+        need->Boundary = 0x10000UL;
+        need->Margin = 16;
+    }
+    return RDCU_OK;
+}
+
 RDCU_STATUS RdcuCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
                          RDCU_STARTED *started)
 {

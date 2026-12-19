@@ -1,0 +1,67 @@
+{
+  "file": "src/ehci/hcehci.c",
+  "record": "0117, sections 6 and 9",
+  "post_arrival": [
+    {
+      "regions": [
+        "EQH",
+        "QhIdle",
+        "EhciPipeOpen",
+        "EHCI_QUEUE_BULK",
+        "EHCI_QUEUE_INT",
+        "EHCI_QUEUE_SLOTS"
+      ],
+      "reason": "Allocate the EHCI descriptor pools and ring dummy together."
+    },
+    {
+      "regions": [
+        "FillTdX",
+        "QueuePiece",
+        "QueueSubmit",
+        "EhciSubmit"
+      ],
+      "reason": "Count room before stores and publish the qTDs with a final activation after the barrier."
+    },
+    {
+      "regions": [
+        "DummyToken",
+        "QueueFree",
+        "CheckQueue",
+        "CheckQh"
+      ],
+      "reason": "Harvest requests in order, preserving errors, short packets and the stopped queue."
+    },
+    {
+      "regions": [
+        "EhciPoll",
+        "RefreshSlot",
+        "QueueProbe"
+      ],
+      "reason": "Detect swallowed dummies after harvest and defer recovery until work context."
+    },
+    {
+      "regions": [
+        "QueueRemove",
+        "EndUnlinkedPipe",
+        "EhciCancelMarked",
+        "EhciCancel"
+      ],
+      "reason": "Unlink and harvest before repairing the survivors, retaining client pages if proof fails."
+    },
+    {
+      "regions": [
+        "EhciOps",
+        "EhciCtlCreate",
+        "EhciCtlDmaNeed"
+      ],
+      "reason": "Register marked cancellation and advertise queued transfers with DMA bounds derived from the pools."
+    },
+    {
+      "regions": [
+        "QueueRefresh",
+        "EhciCtlWork"
+      ],
+      "reason": "Recheck and recover a swallowed overlay in work context after proving unlink."
+    }
+  ]
+}

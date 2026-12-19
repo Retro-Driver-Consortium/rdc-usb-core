@@ -7,10 +7,14 @@
    after vxdfake/rdcvcpu.h and vxdfake/fakevmm.c, and this file after them: every
    static of the helpers zeroed, as a host's Sys_Critical_Init zeroes its BSS, and
    the fake's state reset, so that each case of a test starts as a VxD does. */
+/* IF-enabled test control with zero interrupt and lock depth. */
 static void vxd_reset(void)
 {
     /* rdcvexec.c */
     lock_depth = breach_logged = 0;
+    service_started = heartbeat_seen = slice_active = lock_measured = 0;
+    defer_slot_us = pump_tail_us = 0;
+    startup_registering = startup_consumed = 0;
     memset(&w, 0, sizeof(w));
     rdcv_work_wake = 0;
     ready = in_poll = polls = poll_max = last_poll_ms = 0;
@@ -18,7 +22,8 @@ static void vxd_reset(void)
     budget_fine = 0;
     busy = owed = sync_held = active = 0;
     memset(slot, 0, sizeof(slot));
-    defer_handle = defer_for = 0;
+    defer_handle = defer_for = defer_dropped = 0;
+    defer_owed = 0;
     memset(&rdcv_stats, 0, sizeof(rdcv_stats));
     rdcv_host = NULL;
     /* rdcvclk.c */
@@ -32,10 +37,15 @@ static void vxd_reset(void)
     state = 0;
     pool_phys = pool_lin = pool_pages = pool_handle = 0;
     check_left = 0;
+    qualification_required = stop_pending = 0;
     memset(win, 0, sizeof(win));
     nwin = 0;
     /* rdcvpci.c, rdcvcom.c */
     probed = 0;
     rdcv_com_port = 0;
+    fake_clock_hypervisor = 1;
+    fake_clock_hyper_max = 0x40000000UL;
+    fake_clock_hyper_reads = 0;
+    fake_clock_overlap = 0;
     fake_reset();
 }

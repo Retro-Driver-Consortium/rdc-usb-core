@@ -163,6 +163,47 @@ static RDCU_U32 NowMs;
 static RDCU_U32 NowUs;          /* microseconds past NowMs, below 1,000 */
 static RDCU_U32 NowWraps;       /* times NowMs has wrapped since it was set */
 
+unsigned FhStalls;
+FH_START_SEGMENT FhStartCurrent, FhStartLast, FhStartPeak;
+
+#define FH_TRACE_MAX 8192
+static FH_SERVICE_CALL ServiceTrace[FH_TRACE_MAX];
+static unsigned TraceCount, TraceDropped;
+static int TraceEnabled;
+
+void FhTraceStart(void)
+{
+    TraceCount = TraceDropped = 0;
+    TraceEnabled = 1;
+}
+
+const FH_SERVICE_CALL *FhTraceAt(unsigned index)
+{
+    return index < TraceCount ? &ServiceTrace[index] : NULL;
+}
+
+unsigned FhTraceDropped(void)
+{
+    return TraceDropped;
+}
+
+void FhRecordStartWork(RDCU_U32 bytes_zeroed, RDCU_U32 metadata_ops)
+{
+    if (FhCtx != FH_CTX_WORK)
+        return;
+    FhStartCurrent.BytesZeroed += bytes_zeroed;
+    FhStartCurrent.MetadataOps += metadata_ops;
+    if (FhStartCurrent.BytesZeroed > FhStartPeak.BytesZeroed)
+        FhStartPeak.BytesZeroed = FhStartCurrent.BytesZeroed;
+    if (FhStartCurrent.MetadataOps > FhStartPeak.MetadataOps)
+        FhStartPeak.MetadataOps = FhStartCurrent.MetadataOps;
+}
+
+int FhUnlinkUnlocked(void)
+{
+    return !CtlDepth && !PollDepth && !StageDepth && !SerialDepth && !TimerDepth;
+}
+
 /* The clock's check (FhClockFaults): the first and the previous reading
    since the anchor was dropped, each with the real time it was read at,
    in milliseconds and the microseconds within, and the step and rounding
@@ -297,6 +338,17 @@ static int Check(int svc)
     unsigned f = FhRules[svc].Flags;
     unsigned need;
 
+    if (TraceEnabled) {
+        if (TraceCount < FH_TRACE_MAX) {
+            FH_SERVICE_CALL *call = &ServiceTrace[TraceCount++];
+
+            memset(call, 0, sizeof(*call));
+            call->Service = svc;
+            call->TimeUs = NowMs * 1000UL + NowUs;
+        } else {
+            TraceDropped++;
+        }
+    }
     switch (FhCtx) {
     case FH_CTX_WORK:      need = IN_W; break;
     case FH_CTX_DEFERRED:  need = IN_D; break;
@@ -327,10 +379,15 @@ static int Check(int svc)
 }
 
 /* The table's check and the handle's. */
-static void CheckHost(int svc, RDCU_HOST *host)
+static int CheckHost(int svc, RDCU_HOST *host)
 {
-    if (Check(svc) && (host == (RDCU_HOST *)RDCU_NULL || host->Magic != FH_HOST_MAGIC))
+    if (!Check(svc))
+        return 0;
+    if (host == (RDCU_HOST *)RDCU_NULL || host->Magic != FH_HOST_MAGIC) {
         Violate(svc, FH_WHY_ARG);
+        return 0;
+    }
+    return 1;
 }
 
 void FhHostInit(RDCU_HOST *host)
@@ -362,6 +419,13 @@ void FhDmaGive(void *cpu, RDCU_DEVADDR devaddr, RDCU_SIZE size)
 void FhReset(void)
 {
     int i;
+
+    TraceEnabled = 0;
+    TraceCount = TraceDropped = 0;
+    FhStalls = 0;
+    memset(&FhStartCurrent, 0, sizeof(FhStartCurrent));
+    memset(&FhStartLast, 0, sizeof(FhStartLast));
+    memset(&FhStartPeak, 0, sizeof(FhStartPeak));
     FhCtx = FH_CTX_NONE;
     CtlDepth = PollDepth = StageDepth = SerialDepth = TimerDepth = 0;
     CtlOwner = PollOwner = StageOwner = SerialOwner = TimerOwner = (RDCU_HOST *)RDCU_NULL;
@@ -509,9 +573,7 @@ static void ClockCheck(RDCU_U32 v)
 static void WaitStep(RDCU_HOST *host)
 {
     int saved;
-    NowMs++;
-    if (NowMs == 0)
-        NowWraps++;
+    FhAdvanceUs(1000);
     if (host->WaitHook != (FH_WAIT_HOOK)0) {
         saved = FhCtx;
         FhCtx = FH_CTX_DEFERRED;
@@ -577,6 +639,7 @@ void *RdcuSvcDmaAlloc(RDCU_HOST *host, RDCU_SIZE size, RDCU_SIZE align,
             break;
         }
     }
+    FhRecordStartWork(0, (RDCU_U32)(i + (i < FH_DMA_MAX)));
     if (b == (FH_DMA *)NULL)
         return RDCU_NULL;
     /* The device address: aligned, moved to the next boundary when the
@@ -594,6 +657,7 @@ void *RdcuSvcDmaAlloc(RDCU_HOST *host, RDCU_SIZE size, RDCU_SIZE align,
     b->Raw = calloc(1, (size_t)(size + align));
     if (b->Raw == NULL)
         return RDCU_NULL;
+    FhRecordStartWork(0, 1);
     if (GiveCpu != NULL && GiveSize >= size && (GiveDev & ((RDCU_U32)align - 1)) == 0 &&
         (GiveDev & ~((RDCU_U32)boundary - 1)) == ((GiveDev + (RDCU_U32)size - 1) & ~((RDCU_U32)boundary - 1))) {
         memset(GiveCpu, 0, (size_t)size);
@@ -633,9 +697,11 @@ void RdcuSvcDmaFree(RDCU_HOST *host, void *p, RDCU_SIZE size)
             free(DmaBlocks[i].Raw);
             memset(&DmaBlocks[i], 0, sizeof(DmaBlocks[i]));
             FhDmaLive--;
+            FhRecordStartWork(0, (RDCU_U32)i + 2);
             return;
         }
     }
+    FhRecordStartWork(0, FH_DMA_MAX);
     Violate(FH_SVC_DMA_FREE, FH_WHY_ARG);
 }
 
@@ -798,6 +864,18 @@ RDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)
     return *p;
 }
 
+void FhOrderSnapshot(volatile RDCU_U32 *word, RDCU_U32 value, void *context)
+{
+    FH_ORDER_SNAPSHOT *snapshot = context;
+    unsigned i;
+
+    (void)word;
+    (void)value;
+    for (i = 0; i < snapshot->Count; ++i)
+        snapshot->Before[i] = snapshot->Words[i];
+    snapshot->Hits++;
+}
+
 RDCU_U32 RdcuSvcAtomicXchg(volatile RDCU_U32 *p, RDCU_U32 value)
 {
     RDCU_U32 old;
@@ -848,36 +926,78 @@ void RdcuSvcDeliveryPolled(RDCU_HOST *host)
 
 /* ---- Time -------------------------------------------------------------- */
 
-void RdcuSvcStall(RDCU_U32 us)
+RDCU_U32 FhWallUs(void)
+{
+    return NowMs * 1000UL + NowUs;
+}
+
+void FhAdvanceUs(RDCU_U32 us)
 {
     RDCU_U32 was = NowMs;
 
-    Check(FH_SVC_STALL);
     NowUs += us % 1000UL;
     NowMs += us / 1000UL + NowUs / 1000UL;
     NowUs %= 1000UL;
     /* a stall moves at most 4,294,968 ms, so at most one wrap */
     if (NowMs < was)
         NowWraps++;
+}
+
+void RdcuSvcStall(RDCU_U32 us)
+{
+    Check(FH_SVC_STALL);
+    FhStalls++;
+    if (FhCtx == FH_CTX_WORK) {
+        FhStartCurrent.StallUs += us;
+        if (FhStartCurrent.StallUs > FhStartPeak.StallUs)
+            FhStartPeak.StallUs = FhStartCurrent.StallUs;
+    }
+    FhAdvanceUs(us);
     if (FhStallHook != (FH_STALL_HOOK)0)
         FhStallHook(us, FhStallHookContext);
 }
 
+/* Fake service context. The cancel word remains visible to the core. */
+static int SleepCancelled(RDCU_HOST *host)
+{
+    return host->Cancel != RDCU_CANCEL_NONE &&
+           (!host->StopWaits || host->Cancel == RDCU_CANCEL_GONE);
+}
+
 RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
 {
-    RDCU_U32 done;
-    CheckHost(FH_SVC_SLEEP, host);
+    RDCU_U32 done, guard, start, late = 0;
+
+    if (!CheckHost(FH_SVC_SLEEP, host))
+        return RDCU_WAIT_CANCELLED;
     host->Sleeps++;
     if (host->CancelAtSleep != 0 && --host->CancelAtSleep == 0)
         host->Cancel = host->CancelAtSleepReason != 0 ? host->CancelAtSleepReason : RDCU_CANCEL_STOPPING;
-    for (done = 0; done < ms; done++) {
-        if (host->Cancel != RDCU_CANCEL_NONE)
+    if (SleepCancelled(host))
+        return RDCU_WAIT_CANCELLED;
+    if (ms != 0 && host->PumpPeriodMs != 0) {
+        host->Parks++;
+        FhStartLast = FhStartCurrent;
+        memset(&FhStartCurrent, 0, sizeof(FhStartCurrent));
+        late = host->WakeLateMs < host->PumpPeriodMs ? host->WakeLateMs : host->PumpPeriodMs;
+    }
+    guard = ms ? host->SleepGuardMs : 0;
+    start = guard ? RdcuSvcClockMs() : 0;
+    ms += guard;
+    for (done = 0; done < ms;) {
+        if (SleepCancelled(host))
+            return RDCU_WAIT_CANCELLED;
+        WaitStep(host);
+        done = guard ? RdcuSvcClockMs() - start : done + 1;
+    }
+    for (done = 0; done < late; done++) {
+        if (SleepCancelled(host))
             return RDCU_WAIT_CANCELLED;
         WaitStep(host);
     }
     /* The time has passed in full; a cancel set at its last step still
        ends the sleep cancelled, as a host would see the word first. */
-    if (host->Cancel != RDCU_CANCEL_NONE)
+    if (SleepCancelled(host))
         return RDCU_WAIT_CANCELLED;
     return RDCU_WAIT_ELAPSED;
 }
@@ -1343,6 +1463,7 @@ RDCU_BOOL RdcuSvcDevAbsentDone(RDCU_HOST *host, RDCU_U32 ticket)
 {
     (void)ticket;
     CheckHost(FH_SVC_DEV_ABSENT_DONE, host);
+    host->AbsentDoneQueries++;
     return host->AbsentDoneAnswer;
 }
 
@@ -1437,40 +1558,69 @@ static void RegOut(volatile void *base, RDCU_U32 offset, int width, RDCU_U32 val
         *(volatile RDCU_U32 *)p = value;
 }
 
+/* Reserve the trace entry before a model runs: the model can make
+   additional service calls inside a register access. */
+static FH_SERVICE_CALL *CheckReg(int svc, volatile void *base, RDCU_U32 offset)
+{
+    unsigned index = TraceCount;
+    FH_SERVICE_CALL *call;
+
+    Check(svc);
+    if (index == TraceCount)
+        return NULL;
+    call = &ServiceTrace[index];
+    call->Base = base;
+    call->Offset = offset;
+    return call;
+}
+
+static RDCU_U32 ReadReg(int svc, volatile void *base, RDCU_U32 offset, int width)
+{
+    FH_SERVICE_CALL *call = CheckReg(svc, base, offset);
+    RDCU_U32 value = RegIn(base, offset, width);
+
+    if (call != NULL)
+        call->Value = value;
+    return value;
+}
+
+static void WriteReg(int svc, volatile void *base, RDCU_U32 offset, int width, RDCU_U32 value)
+{
+    FH_SERVICE_CALL *call = CheckReg(svc, base, offset);
+
+    if (call != NULL)
+        call->Value = value;
+    RegOut(base, offset, width, value);
+}
+
 RDCU_U8 RdcuSvcRegRead8(volatile void *base, RDCU_U32 offset)
 {
-    Check(FH_SVC_REG_READ8);
-    return (RDCU_U8)RegIn(base, offset, 1);
+    return (RDCU_U8)ReadReg(FH_SVC_REG_READ8, base, offset, 1);
 }
 
 RDCU_U16 RdcuSvcRegRead16(volatile void *base, RDCU_U32 offset)
 {
-    Check(FH_SVC_REG_READ16);
-    return (RDCU_U16)RegIn(base, offset, 2);
+    return (RDCU_U16)ReadReg(FH_SVC_REG_READ16, base, offset, 2);
 }
 
 RDCU_U32 RdcuSvcRegRead32(volatile void *base, RDCU_U32 offset)
 {
-    Check(FH_SVC_REG_READ32);
-    return RegIn(base, offset, 4);
+    return ReadReg(FH_SVC_REG_READ32, base, offset, 4);
 }
 
 void RdcuSvcRegWrite8(volatile void *base, RDCU_U32 offset, RDCU_U8 value)
 {
-    Check(FH_SVC_REG_WRITE8);
-    RegOut(base, offset, 1, value);
+    WriteReg(FH_SVC_REG_WRITE8, base, offset, 1, value);
 }
 
 void RdcuSvcRegWrite16(volatile void *base, RDCU_U32 offset, RDCU_U16 value)
 {
-    Check(FH_SVC_REG_WRITE16);
-    RegOut(base, offset, 2, value);
+    WriteReg(FH_SVC_REG_WRITE16, base, offset, 2, value);
 }
 
 void RdcuSvcRegWrite32(volatile void *base, RDCU_U32 offset, RDCU_U32 value)
 {
-    Check(FH_SVC_REG_WRITE32);
-    RegOut(base, offset, 4, value);
+    WriteReg(FH_SVC_REG_WRITE32, base, offset, 4, value);
 }
 
 /* Ports: little-endian bytes of FhPorts, the port taken modulo 64 KiB. */

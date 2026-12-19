@@ -17,6 +17,7 @@
    each with interrupts on and with the lock held. Exit 0 when every check holds. */
 #define VXD_FAKE_COUNT_TIMERS
 #include "vxdfake/all.h"
+#include "vxdfake/service.h"
 
 static void body(void)
 {
@@ -685,8 +686,339 @@ static void test_wait_edges(void)
     }
 }
 
+
+#define REFUSE_IF_CLEAR 100
+#define REFUSE_LATE 101
+#define REFUSE_RESERVE 102
+
+/* Test control, IF enabled outside the targeted context fault. */
+static void test_service_preflight(u32 reason)
+{
+    RDCV_CLOCK_PROFILE p;
+    RDCV_CLOCK_LIMITS limits;
+    RDCV_ELAPSED elapsed;
+    int admitted;
+
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.map_ahead = 1;
+    if (reason == REFUSE_IF_CLEAR || reason == REFUSE_RESERVE) {
+        CHECK(rdcv_prepare() == RDCV_OK, "0115 preflight: legacy prepare without register windows");
+    } else {
+        CHECK(rdcv_map_ahead(0x12340000UL, 4096) &&
+              rdcv_prepare_qualified() == RDCV_OK && fake_page_allocs > 0 && !fake_maps,
+              "0115 preflight: qualified prepare takes only the pool");
+        CHECK(rdcv_map(0x12340000UL, 4096) == NULL && !fake_maps,
+              "0115 preflight: no map in Prepared");
+    }
+    service_profile(&p, 0x030A);
+    switch (reason) {
+    case RDCV_CLOCK_NO_TSC:
+        fake_tsc_present = 0;
+        fake_cpuid_only = 1;
+        break;
+    case RDCV_CLOCK_NO_TIMER_PROOF:
+        fake_service_proof = 0;
+        break;
+    case RDCV_CLOCK_BAD_INVENTORY:
+        p.Actual[0].DeliveryMode++;
+        break;
+    case RDCV_CLOCK_NO_CONTINUITY:
+        p.Continuity = 0;
+        p.ContinuityRead = NULL;
+        break;
+    case RDCV_CLOCK_RATE:
+        p.TransientPpm = 0xFFFFFFFFUL;
+        break;
+    }
+    if (reason == REFUSE_IF_CLEAR) fake_eflags &= ~0x200UL;
+    if (reason == REFUSE_RESERVE) p.MaxUncheckedUs = p.MaxSampleGapUs = 130000;
+    admitted = service_admit(p);
+    fake_eflags |= 0x200UL;
+    if (reason == REFUSE_LATE) {
+        CHECK(admitted, "0115 preflight: verification before the late fault");
+        fake_service_flags |= RDCV_CLOCK_TRANSIENT_FAULT;
+    } else if (reason == REFUSE_RESERVE) {
+        CHECK(admitted, "0115 preflight: qualified before final reserve test");
+        fake_service_flags |= RDCV_CLOCK_WINDOW_DIRTY;
+        fake_advance(p.MaxUncheckedUs - p.StopReserveUs - 500);
+    }
+    if (reason == 0) {
+        CHECK(admitted && service_limits(limits) && limits.Status.State == RDCV_CLOCK_LIVE &&
+              service_read(elapsed), "0115 preflight: verified profile publishes live status and epoch");
+        if (admitted) CHECK(rdcv_arm() == RDCV_OK, "0115 preflight: verified profile can arm");
+    } else {
+        if (reason != REFUSE_LATE && reason != REFUSE_RESERVE) {
+            CHECK(!admitted && service_limits(limits) && limits.Status.State == RDCV_CLOCK_CLOSED &&
+                  (reason == REFUSE_IF_CLEAR || limits.Status.Reason == reason),
+                  "0115 preflight: refusal publishes the specific missing proof");
+            CHECK(!service_read(elapsed), "0115 preflight: refused profile has no epoch");
+        }
+        CHECK(rdcv_arm() == RDCV_ERR_CLOCK && rdcv_state() == RDCV_S_FAILED &&
+              rdcv_arm() == RDCV_ERR_STATE && !fake_maps && fake_cfc_outs == 0,
+              "0115 arm refusal: failed qualification cannot arm or map");
+        if (reason == REFUSE_RESERVE)
+            CHECK(fake_sets == 0, "0115 arm refusal: avoid timer setup without first dispatch proof");
+    }
+    if (rdcv_state() == RDCV_S_ARMED) {
+        CHECK(fake_maps == 1 && rdcv_map(0x12340000UL, 4096) != NULL,
+              "0115 preflight: verified arm maps the window");
+        CHECK(rdcv_stop() == RDCV_OK, "0115 preflight: armed delivery stops");
+        CHECK(rdcv_map(0x12340000UL, 4096) == NULL,
+              "qualified map gate: stopped lookup cannot grant new access");
+        vmm_page_free(pool_handle);
+        rdcv_heap_drop();
+    }
+    CHECK(fake_page_frees == 1 && fake_freed == fake_pool_handle && fake_nev == 0 &&
+          fake_timers_of((void *)thk_timer) == 0 && rdcv_stats.heap_size == 0,
+          "0115 preflight: host unwind releases prepared pool and delivery");
+}
+
+/* Test control, IF enabled with no lock. Queue a real window before startup. */
+static void test_qualified_map_gate(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.map_ahead = 1;
+    CHECK(rdcv_map_ahead(0x12340000UL, 4096) && rdcv_prepare_qualified() == RDCV_OK,
+          "qualified map gate fixture: prepared with queued window");
+    service_profile(&p, 0x030A);
+    p.MaxUncheckedUs = p.MaxSampleGapUs = 130000;
+    if (!service_admit(p)) {
+        CHECK(0, "qualified map gate fixture: profile admitted");
+        return;
+    }
+    fake_service_flags |= RDCV_CLOCK_WINDOW_DIRTY;
+    fake_advance(p.MaxUncheckedUs - p.StopReserveUs - 500);
+    CHECK(rdcv_arm() == RDCV_ERR_CLOCK && !fake_maps && !running && fake_page_frees == 1,
+          "qualified map gate: first dispatch must fit before mapping");
+}
+
+/* IF-enabled startup control, without a contract lock or interrupt depth. */
+static void test_startup_static_gate(int mode)
+{
+    RDCV_CLOCK_PROFILE p;
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.map_ahead = 1;
+    CHECK(rdcv_map_ahead(0x12340000UL, 4096) && rdcv_prepare_qualified() == RDCV_OK,
+          "startup configuration: prepared with queued window");
+    service_profile(&p, 0x030A);
+    if (mode == 3) p.ArmSetupUs = 0;
+    if (mode == 4) service_tsc_select(&p);
+    if (!service_admit(p)) {
+        CHECK(mode == 3 && !fake_maps, "startup configuration: qualification refuses zero setup");
+        return;
+    }
+    if (mode == 0) th.callback_us--;
+    if (mode == 1) th.budget_ms = 1;
+    if (mode == 2) th.period_ms = 0;
+    if (mode == 4) th.period_ms++;
+    if (mode == 5) th.stop_request = NULL;
+    if (mode == 6) th.host_size--;
+    CHECK(rdcv_arm() == RDCV_ERR_CLOCK && !fake_maps && !fake_sets && !running,
+          "startup configuration: refuse invalid arm parameters before mapping");
+}
+
+/* Test control, IF enabled with no lock. Inject a VMM registration failure
+   or let the setup consume the final proof before delivery is published. */
+static void test_qualified_timeout_setup(int refuse)
+{
+    RDCV_CLOCK_PROFILE p;
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    CHECK(rdcv_prepare_qualified() == RDCV_OK, "qualified timer setup fixture: prepared");
+    service_profile(&p, 0x030A);
+    p.MaxUncheckedUs = p.MaxSampleGapUs = 130000;
+    if (!service_admit(p)) {
+        CHECK(0, "qualified timer setup fixture: admitted");
+        return;
+    }
+    fake_timeout_refusals = refuse;
+    if (!refuse) {
+        fake_service_flags |= RDCV_CLOCK_WINDOW_DIRTY;
+        fake_advance(p.MaxUncheckedUs - p.StopReserveUs - 4000);
+        fake_timeout_cost = 3000;
+    }
+    CHECK(rdcv_arm() == RDCV_ERR_CLOCK && !running && fake_page_frees == 1 &&
+          fake_timers_of((void *)thk_timer) == 0 && !fake_bad_cancel,
+          "qualified timer setup: do not publish delivery after setup failure or expiry");
+}
+
+/* Test control. Check the scheduler's epoch across its own wrap and then
+   fractional carry across the distinct serviced-counter low-word wrap. */
+static void test_service_counter(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    RDCV_CLOCK_EVIDENCE sample;
+    double time;
+    start(RDCV_CLOCK_AUTO, 0x0300);
+    service_profile(&p, 0x0300);
+    fake_us = 0xFFFFFFE0UL;
+    fake_run_ms(1);
+    CHECK(fake_us == 968 && fake_reference_us() == 4294968264.0,
+          "0115 fake schedule: advancing timers extends the reference wrap");
+    time = 4294967296.0 * fake_period_us() + 100.0;
+    fake_reference_base = (u32)(time / 4294967296.0) * 4294967296.0;
+    fake_us = fake_mod32(time);
+    fake_service_carry_num = 1;
+    fake_service_carry_den = 3;
+    service_evidence(NULL, &sample);
+    fake_service_system_time();
+    CHECK(sample.ServicedTicks[1] == 1 && sample.ServicedTicks[0] == 0 &&
+          fake_sys_last == 1431655765UL,
+          "0115 fake serviced wrap: high word still contributes its carry");
+}
+
+/* IF-enabled test control, no lock or interrupt depth. */
+static void test_startup_consumed_handle(int twice)
+{
+    RDCV_CLOCK_PROFILE p;
+    int result;
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.map_ahead = 1;
+    CHECK(rdcv_map_ahead(0x12340000UL, 4096) && rdcv_prepare_qualified() == RDCV_OK,
+          "0115 startup handle: window queued before qualify");
+    service_profile(&p, 0x030A);
+    service_tsc_select(&p);
+    if (!service_admit(p)) {
+        CHECK(0, "0115 startup handle: profile admitted");
+        return;
+    }
+    fake_consume_timer = twice ? 2 : 1;
+    fake_e9_len = fake_com_len = 0;
+    t_log_len = 0;
+    result = rdcv_arm();
+    CHECK(fake_sets == 2 && fake_timer_maps == 1 && !fake_timer_sets_enabled &&
+          !fake_nev && !fake_bad_cancel && !t_log_len && !fake_com_len && fake_e9_len,
+          "0115 startup handle: register after mapping, retry once, log only to E9");
+    if (twice) {
+        CHECK(result == RDCV_ERR_CLOCK && !running && fake_page_frees == 1 &&
+              !fake_timers_of((void *)thk_timer) && rdcv_map(0x12340000UL, 4096) == NULL,
+              "0115 startup handle: twice-consumed timer refuses publication");
+        rdcv_init(&th);
+        CHECK(rdcv_map_ahead(0x12340000UL, 4096) && rdcv_prepare_qualified() == RDCV_OK,
+              "0115 startup residue: prepare a later lifetime");
+        service_profile(&p, 0x030A);
+        service_tsc_select(&p);
+        CHECK(service_admit(p) && rdcv_arm() == RDCV_OK && fake_maps == 1 &&
+              rdcv_map(0x12340000UL, 4096) != NULL,
+              "0115 startup residue: later lifetime reuses original mapping");
+    } else {
+        CHECK(result == RDCV_OK && fake_timers_of((void *)thk_timer) == 1,
+              "0115 startup handle: publish only a still-outstanding registration");
+    }
+}
+
+/* IF-enabled test control, no lock or interrupt depth. */
+static void test_stop_mapping(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    RDCV_RESERVATION r;
+    void *window;
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.map_ahead = 1;
+    CHECK(rdcv_map_ahead(0x12340000UL, 4096) && rdcv_prepare_qualified() == RDCV_OK,
+          "0115 stop map: window queued");
+    service_profile(&p, 0x030A);
+    FAKE_ROOMY_CLOCK(&p);
+    service_tsc_select(&p);
+    if (!service_admit(p) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 stop map: armed");
+        return;
+    }
+    window = rdcv_map(0x12340010UL, 8);
+    CHECK(window && rdcv_map_stop(0x12340010UL, 8) == NULL &&
+          rdcv_close_admission(0) == RDCV_OK &&
+          rdcv_map_stop(0x12340010UL, 8) == NULL,
+          "0115 stop map: requires closing and a reservation");
+    if (rdcv_reserve_begin(RDCV_RESERVE_STOP, 0, p.CallbackUs, &r) != RDCV_OK) {
+        CHECK(0, "0115 stop map: reservation admitted");
+        return;
+    }
+    CHECK(rdcv_map_stop(0x12340010UL, 8) == window &&
+          rdcv_map_stop(0x12340FFCUL, 8) == NULL && fake_maps == 1,
+          "0115 stop map: bounded lookup uses only a window of this lifetime");
+    rdcv_reserve_end(&r);
+}
+
+/* IF-enabled test control, no lock or interrupt depth. */
+static void test_prepare_size(void)
+{
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.host_size--;
+    CHECK(rdcv_prepare_qualified() == RDCV_ERR_STATE && !fake_page_allocs &&
+          !rdcv_clock_opted_in(),
+          "0115 prepare size: wrong version rejected before entering qualified startup");
+}
+
+/* IF-enabled test control with no lock or interrupt depth. The first
+   irreversible operation consumes the allowance for the second. */
+static void test_map_proof_renewal(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.map_ahead = 1;
+    CHECK(rdcv_map_ahead(0x12340000UL, 4096) && rdcv_map_ahead(0x22340000UL, 4096) &&
+          rdcv_prepare_qualified() == RDCV_OK, "0115 map renewal: two windows queued");
+    service_profile(&p, 0x030A);
+    p.MaxUncheckedUs = p.MaxSampleGapUs = 130000;
+    if (!service_admit(p)) {
+        CHECK(0, "0115 map renewal: qualification succeeds before the late mapping");
+        return;
+    }
+    fake_service_flags |= RDCV_CLOCK_WINDOW_DIRTY;
+    fake_advance(p.MaxUncheckedUs - p.StopReserveUs - 8000);
+    fake_map_cost = 6500;
+    CHECK(rdcv_arm() == RDCV_ERR_CLOCK && fake_maps == 1 && !fake_sets && fake_page_frees == 1,
+          "0115 map renewal: gate rechecks the remaining startup cost before each window");
+}
+
+/* IF-enabled test control at lock and interrupt depth zero. */
+static void test_startup_dispatch_limit(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    start(RDCV_CLOCK_AUTO, 0x030A);
+    th.map_ahead = 1;
+    CHECK(rdcv_map_ahead(0x12340000UL, 4096) && rdcv_prepare_qualified() == RDCV_OK,
+          "0115 startup dispatch: queued window");
+    service_profile(&p, 0x030A);
+    service_tsc_select(&p);
+    p.DispatchUs = 13000;
+    if (!service_admit(p)) {
+        CHECK(0, "0115 startup dispatch: fixture proves the long clock window");
+        return;
+    }
+    CHECK(rdcv_arm() == RDCV_ERR_CLOCK && !fake_maps && !fake_sets,
+          "0115 startup dispatch: first dispatch must also fit the heartbeat limit");
+}
+
+/* IF-enabled test control, no lock or interrupt depth. */
 int main(void)
 {
+    test_prepare_size();
+    test_map_proof_renewal();
+    test_startup_dispatch_limit();
+    test_startup_consumed_handle(0);
+    test_startup_consumed_handle(1);
+    test_stop_mapping();
+    test_service_counter();
+    test_qualified_map_gate();
+    test_startup_static_gate(0);
+    test_startup_static_gate(1);
+    test_startup_static_gate(2);
+    test_startup_static_gate(3);
+    test_startup_static_gate(4);
+    test_startup_static_gate(5);
+    test_startup_static_gate(6);
+    test_qualified_timeout_setup(0);
+    test_qualified_timeout_setup(1);
+    test_service_preflight(0);
+    test_service_preflight(RDCV_CLOCK_NO_TSC);
+    test_service_preflight(RDCV_CLOCK_NO_TIMER_PROOF);
+    test_service_preflight(RDCV_CLOCK_BAD_INVENTORY);
+    test_service_preflight(RDCV_CLOCK_NO_CONTINUITY);
+    test_service_preflight(RDCV_CLOCK_RATE);
+    test_service_preflight(REFUSE_IF_CLEAR);
+    test_service_preflight(REFUSE_LATE);
+    test_service_preflight(REFUSE_RESERVE);
     test_dispatch();
     test_ladder();
     test_windows();

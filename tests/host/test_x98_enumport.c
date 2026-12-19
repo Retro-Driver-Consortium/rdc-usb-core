@@ -46,7 +46,12 @@
 #ifndef X98_ENUMCTL_C_PATH
 #define X98_ENUMCTL_C_PATH "../../src/xhci/xhci_enumctl.c"
 #endif
+#include "xhci_enum.h"
+static ULONG gone_enum_step(PXHCI_ENUM_PORT port, const XHCI_ENUM_EVENT *event,
+                            PXHCI_ENUM_ACTION action);
+#define XhciEnumStep gone_enum_step
 #include X98_ENUMCTL_C_PATH
+#undef XhciEnumStep
 
 static int Fails;
 static int Checks;
@@ -84,6 +89,107 @@ static ULONG WriteCount, Reads, SleptMs, Resets;
 static ULONG LockDepth, LockFaults;
 static ULONG SuspendPasses, PassKeepPending, PassResumePhase, PassPortWrites;
 static ULONG StrictClears;
+static ULONG TicketTest, TicketPending, TicketQueries, PortResets, Presents;
+static HCD_USB_DEVICE Departed, Arrival;
+
+#include "gone_enum_fake.h"
+
+/* Context: serialized enumeration work with the controller lock released. */
+static ULONG gone_enum_step(PXHCI_ENUM_PORT port, const XHCI_ENUM_EVENT *event,
+                            PXHCI_ENUM_ACTION action)
+{
+    if (TicketTest && port == &Core.Ports[PORT - 1].Enum) {
+        return gone_enum_reply(&Core.Ports[PORT - 1], &Arrival, event, action);
+    }
+    return XhciEnumStep(port, event, action);
+}
+
+/* Context for the Gone-ticket fakes below: serialized enumeration or
+ * teardown work with the controller lock released, except where stated. */
+ULONG HcdDevicePdoGone(struct _HCD_CONTROLLER *hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(hc == Core.Host && dev == &Departed && !LockDepth,
+          "withdraw the old presentation unlocked");
+    return 19;
+}
+
+ULONG HcdDevicePdoExists(struct _HCD_CONTROLLER *hc, ULONG ticket)
+{
+    CHECK(hc == Core.Host && ticket == 19 && !LockDepth,
+          "query the withdrawal ticket unlocked");
+    TicketQueries++;
+    return TicketPending;
+}
+
+LONG HcdDevicePdoCreate(struct _HCD_CONTROLLER *hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(hc == Core.Host && dev == &Arrival && !LockDepth,
+          "present the fresh device unlocked");
+    dev->Presented = 1;
+    Presents++;
+    return 0;
+}
+
+/* Context: enumeration work with the controller lock held. */
+VOID HcdPollPromoteLocked(PXHCI_CORE hc, ULONG needMs)
+{
+    CHECK(hc == &Core && needMs == 0 && LockDepth == 1, "promote for reset");
+}
+
+ULONG XhciPortSpeedClass(const XHCI_PORT_MAP *map, ULONG port, ULONG psiv,
+                         PULONG speedClass)
+{
+    CHECK(map == &Core.Hc.PortMap && port == PORT && psiv == 3,
+          "decode the scripted high-speed reset");
+    *speedClass = XHCI_SPEED_HIGH;
+    return 1;
+}
+
+ULONG XhciPortSpeedSource(const XHCI_PORT_MAP *map, ULONG port, ULONG psiv)
+{
+    CHECK(map == &Core.Hc.PortMap && port == PORT && psiv == 3,
+          "report the speed source for the scripted port");
+    return 0;
+}
+
+ULONG XhciPortRate(const XHCI_PORT_MAP *map, ULONG port, ULONG psiv,
+                   PULONG kbps, PULONG plus)
+{
+    CHECK(map == &Core.Hc.PortMap && port == PORT && psiv == 3,
+          "report the rate for the scripted port");
+    *kbps = 480000;
+    *plus = 0;
+    return 1;
+}
+
+/* Context: teardown work with the controller lock held. */
+VOID XhciSuspDeviceGone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(hc == &Core && dev == &Departed && LockDepth == 1,
+          "freeze the withdrawn device under lock");
+}
+
+ULONG HcdIoDeviceGone(struct _HCD_CONTROLLER *hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(hc == Core.Host && dev == &Departed && !LockDepth,
+          "retire the withdrawn device unlocked");
+    return 1;
+}
+
+VOID HcdCfgDeviceGone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+{
+    CHECK(hc == &Core && dev == &Departed, "retire the old configuration");
+}
+
+VOID HcdStagePipeClose(PXHCI_CORE hc, PHCD_PIPE pipe)
+{
+    CHECK(hc == &Core && pipe == &Departed.Ep0Pipe, "close old EP0 staging");
+}
+
+void RdcuSvcMemFree(void *ptr)
+{
+    CHECK(ptr == &Departed, "release the old fixture record");
+}
 
 void HcdStrictForgetSlots(PXHCI_STRICT_RUN strict)
 {
@@ -124,6 +230,7 @@ static void reset_fake(void)
     LockDepth = LockFaults = 0;
     SuspendPasses = PassKeepPending = PassResumePhase = PassPortWrites = 0;
     StrictClears = 0;
+    TicketTest = TicketPending = TicketQueries = PortResets = Presents = 0;
 }
 
 ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
@@ -154,11 +261,11 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
     if (WriteCount < MAXW)
         Writes[WriteCount] = value;
     WriteCount++;
-    if ((value & XHCI_PORTSC_PRC) != 0)
-        Portsc &= ~XHCI_PORTSC_PRC;
+    Portsc &= ~(value & XHCI_PORTSC_CHANGE_MASK);
     if ((value & XHCI_PORTSC_PR) != 0) {
         Portsc |= XHCI_PORTSC_PR;
         DrvReads = 2;
+        PortResets++;
     }
 }
 
@@ -241,12 +348,16 @@ ULONG XhciPortIsManaged(const XHCI_PORT_MAP *map, ULONG port)
     return port == PORT;
 }
 
-/* Inspect the sample but leave the link's next action outside this case. */
+/* Model the USB 2.0 connect decisions needed by the ticket cases. */
 ULONG XhciLinkPortFeed(PXHCI_LINK_PORT link, ULONG usb3, ULONG portsc,
                         ULONG state, PXHCI_LINK_ACTION action)
 {
-    (void)link; (void)usb3; (void)portsc; (void)state;
+    (void)link; (void)usb3;
     memset(action, 0, sizeof(*action));
+    if (TicketTest && (portsc & XHCI_PORTSC_CCS) != 0 &&
+        ((portsc & XHCI_PORTSC_CSC) != 0 || state == XHCI_ENUM_EMPTY)) {
+        return XHCI_LINK_FEED_CONNECT;
+    }
     return 0;
 }
 
@@ -429,6 +540,77 @@ static void case_suspend_after_invalidation(void)
           "link service follows the resume terminal");
 }
 
+static void root_connect(void)
+{
+    Portsc = XHCI_PORTSC_CCS | XHCI_PORTSC_CSC | HS_SPEED;
+    Core.PortChange[(PORT - 1) / 32UL] |= 1UL << ((PORT - 1) % 32UL);
+}
+
+static void case_gone_ticket(unsigned connect_pass)
+{
+    static UCHAR scratch[16];
+    PHCD_PORT p;
+    ULONG before;
+
+    Case = connect_pass == 0 ? "0114: connect after ticket completion" :
+           connect_pass == 1 ? "0114: CSC consumed while Gone" :
+           connect_pass == 2 ? "0114: connect with ticket completion" :
+                               "0114: marked removal allows root presentation";
+    reset_fake();
+    memset(&Departed, 0, sizeof(Departed));
+    memset(&Arrival, 0, sizeof(Arrival));
+    Core.Hc.Flags = XHCI_EXT_FLAG_STARTED;
+    Core.Hc.PortMap.PortCount = PORT;
+    Core.ScratchVa = scratch;
+    Core.RootHubStarted = 1;
+    Core.GoneTicketPoll = connect_pass != 3;
+    TicketTest = TicketPending = 1;
+    Portsc = 0;
+    p = root_port();
+    p->Device = &Departed;
+    p->Enum.State = XHCI_ENUM_PRESENT;
+    p->Enum.PdoExists = 1;
+    hcdDropPort(&Core, p); /* The controller already took the old slot. */
+    CHECK(!p->Device && p->Enum.State == XHCI_ENUM_GONE && p->AwaitSerial == 19,
+          "withdrawal leaves the old ticket on the root port");
+
+    before = TicketQueries;
+    if (connect_pass == 1)
+        root_connect();
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == before + Core.GoneTicketPoll,
+          "pending ticket queried once only with periodic polling enabled");
+    CHECK(p->Enum.State == XHCI_ENUM_GONE && p->AwaitSerial == 19 &&
+          !PortResets && !Presents, "pending withdrawal blocks enumeration");
+    if (connect_pass == 1) {
+        CHECK(!(Portsc & XHCI_PORTSC_CSC) && !Core.PortChange[0],
+              "the early connect leaves no CSC or software mark");
+    }
+
+    TicketPending = 0;
+    before = TicketQueries;
+    if (connect_pass >= 2)
+        root_connect();
+    if (connect_pass == 3)
+        Core.PortPdoRemoved[(PORT - 1) / 32UL] = 1UL << ((PORT - 1) % 32UL);
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == before + 1 && !p->AwaitSerial,
+          "completion pass retires the ticket");
+    if (connect_pass == 0) {
+        CHECK(p->Enum.State == XHCI_ENUM_EMPTY && !PortResets && !Presents,
+              "completion on a disconnected port leaves it Empty");
+        root_connect();
+        HcdEnumService(&Core, 1);
+    }
+    CHECK(PortResets == 1 && Presents == 1 && p->Device == &Arrival &&
+          p->Enum.State == XHCI_ENUM_PRESENT && p->Enum.PdoExists,
+          "connected port resets once and presents a fresh device");
+    before = TicketQueries;
+    HcdEnumService(&Core, 1);
+    CHECK(TicketQueries == before && PortResets <= 1 && Presents <= 1,
+          "idle work neither queries a retired ticket nor repeats enumeration");
+}
+
 int main(void)
 {
     case_running_reset();
@@ -437,6 +619,10 @@ int main(void)
     case_hold_unreadable();
     case_start_marks();
     case_suspend_after_invalidation();
+    case_gone_ticket(0);
+    case_gone_ticket(1);
+    case_gone_ticket(2);
+    case_gone_ticket(3);
     Case = "stray";
     CHECK(RestStrayCalls == 0, "no call the suite does not drive");
     if (RestStrayCalls != 0)

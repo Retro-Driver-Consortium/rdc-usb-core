@@ -51,6 +51,36 @@
 #include <string.h>
 #include "usbnt.h"
 #include "fakehost.h"
+#include "qfake_ohci.h"
+
+static QFAKE_OHCI QueueModel;
+static RDCU_U32 QueueTailAtOrder;
+static unsigned QueueOrders;
+static int QueueReadyAtOrder;
+
+static void QueueOrder(void)
+{
+    if (QueueModel.Ed != NULL) {
+        volatile RDCU_U32 *td;
+
+        QueueTailAtOrder = QueueModel.Ed[1];
+        td = QueueModel.Map(QueueModel.Context, QueueTailAtOrder);
+        QueueReadyAtOrder = td != NULL && td[2] != 0 && (td[0] >> 28) >= 0xE;
+        QueueOrders++;
+    }
+    HsOrder();
+}
+
+static int MeasureStartDma;
+static void *MeasureDmaAlloc(USB_HC *hc, ULONG size, ULONG *phys)
+{
+    void *block = HsDmaAlloc(hc, size, phys);
+
+    if (block != NULL && MeasureStartDma)
+        FhRecordStartWork(size, 0);
+    return block;
+}
+#define HsDmaAlloc(hc, size, phys) MeasureDmaAlloc((hc), (size), (phys))
 
 static unsigned DmaFrees;
 static int ReleaseFreeKeptDone; /* kept end notices at the first private DMA free */
@@ -60,8 +90,11 @@ static void (*BeforeWakeDevices)(void);
 static void WakeDevices(USB_HC *Hc);
 
 #define UsbCtlWakeDevices WakeDevices
+#define HsOrder QueueOrder
 #include "../../src/ohci/hcohci.c"
+#undef HsOrder
 #undef UsbCtlWakeDevices
+#undef HsDmaAlloc
 
 /* Run the competing halt before the shared layer clears the sleep marks. */
 static void WakeDevices(USB_HC *Hc)
@@ -120,6 +153,11 @@ static struct Regs {
     int     Dead;               /* all ones read, writes ignored */
     int     DeadRevision;       /* HcRevision alone reads all ones */
     int     Reads, Writes, ControlWrites;
+    int     HcrBusyReads, HcrStuck, StartTrace;
+    RDCU_U32 OwnershipDelayUs, OwnershipStarted, OwnershipElapsed;
+    int     OwnershipPending, OwnershipSleeps;
+    ULONG   RegCostUs;
+    ULONG   PowerDescriptor;
     int     HcrStep;            /* the host's steps seen when the reset was written */
     int     OperStep;           /* when USBOPERATIONAL was written */
     int     RhStep;             /* at the first read of HcRhDescriptorA */
@@ -148,7 +186,13 @@ static RDCU_BOOL PollUeClaimed;
 /* Advance only elapsed running time; explicit register readings can be frozen. */
 static void FrameTick(void)
 {
-    ULONG now = RdcuSvcClockMs();
+    ULONG now;
+
+    if (R.StartTrace) {
+        FhAdvanceUs(R.RegCostUs);
+        return;
+    }
+    now = RdcuSvcClockMs();
     if (!R.FrameFreeze && (R.Control & CTL_HCFS_MASK) == CTL_HCFS_OPER) {
         ULONG interval = R.Reg[OR_FMINTERVAL / 4];
 
@@ -197,6 +241,12 @@ static RDCU_U32 ModelRead(volatile void *base, RDCU_U32 offset, int width)
     case OR_REVISION:
         return 0x10;
     case OR_CONTROL:
+        if (R.OwnershipPending && FhWallUs() - R.OwnershipStarted >= R.OwnershipDelayUs) {
+            R.Control &= ~CTL_IR;
+            R.OwnershipPending = 0;
+            R.OwnershipElapsed = FhWallUs() - R.OwnershipStarted;
+            R.OwnershipSleeps = Host.Sleeps - R.OwnershipSleeps;
+        }
         if (R.OnControlRead != NULL) {
             void (*f)(void) = R.OnControlRead;
             R.OnControlRead = NULL;
@@ -204,7 +254,11 @@ static RDCU_U32 ModelRead(volatile void *base, RDCU_U32 offset, int width)
         }
         return R.Control;
     case OR_CMDSTATUS:
-        return 0;                           /* a reset ends at once */
+        if (R.HcrStep && (R.HcrStuck || R.HcrBusyReads > 0)) {
+            R.HcrBusyReads--;
+            return CS_HCR;
+        }
+        return 0;
     case OR_INTSTATUS:
         if (PollUeInterrupt && FhContext() == FH_CTX_DEFERRED && !FhIrqSyncDepth) {
             RDCU_U32 snapshot = R.Status;
@@ -239,7 +293,7 @@ static RDCU_U32 ModelRead(volatile void *base, RDCU_U32 offset, int width)
             R.RhStep = Host.StepCount;
             R.RhEnable = R.Enable;
         }
-        return 0x00000202UL;                /* two ports, no power switching */
+        return R.PowerDescriptor;
     case 0x54:
     case 0x58:
         return R.Reg[off / 4] | RH_PPS;    /* powered */
@@ -255,6 +309,8 @@ static void ModelWrite(volatile void *base, RDCU_U32 offset, int width, RDCU_U32
 
     (void)width;
     FrameTick();
+    if (off == OR_CMDSTATUS && QueueModel.Ed != NULL)
+        QfakeOhciCommand(&QueueModel, value);
     R.Writes++;
     if (R.Dead) {
         return;
@@ -305,7 +361,11 @@ static void ModelWrite(volatile void *base, RDCU_U32 offset, int width, RDCU_U32
             R.Enable = 0;
             R.Status = 0;
         }
-        if ((value & CS_OCR) && R.Smm) {
+        if ((value & CS_OCR) && R.OwnershipDelayUs) {
+            R.OwnershipPending = 1;
+            R.OwnershipStarted = FhWallUs();
+            R.OwnershipSleeps = Host.Sleeps;
+        } else if ((value & CS_OCR) && R.Smm) {
             R.Control ^= CTL_IR;            /* taken from the firmware, or given back */
         }
         break;
@@ -432,6 +492,7 @@ static void Fresh(const char *name)
     FhReset();
     memset(&R, 0, sizeof(R));
     R.Reg[OR_FMINTERVAL / 4] = 0x27782EDFUL;
+    R.PowerDescriptor = 0x00000202UL;     /* two ports, no power switching */
     FhHostInit(&Host);
     Host.PciIntxReserved = RDCU_TRUE;
     Host.WaitHook = Hook;
@@ -441,6 +502,7 @@ static void Fresh(const char *name)
     FhStallHook = NULL;
     FhXchgHook = NULL;
     Run = 0;
+    MeasureStartDma = 0;
     FillStart();
     FhSetContext(FH_CTX_WORK);
     memset(&id, 0, sizeof(id));
@@ -508,7 +570,7 @@ static void OpenEp0(void)
 
 static const UCHAR EpBulkIn[7] = { 7, 5, 0x81, 2, 64, 0, 0 };
 
-#define CO_MAX 4
+#define CO_MAX (OHCI_QUEUE_TDS + 2)
 
 static USB_XFER Cox[CO_MAX];
 static int CoDone[CO_MAX];
@@ -534,12 +596,12 @@ static void CoComplete(USB_XFER *X)
     }
 }
 
-static int CoSubmit(int I, USB_PIPE *P)
+static int CoSubmitWithZlp(int I, USB_PIPE *P, ULONG length, UCHAR zlp)
 {
     memset(&CoReq[I], 0, sizeof(CoReq[I]));
     CoReq[I].Pipe = (RDCU_PIPE *)(void *)P;
     CoReq[I].Buffer = CoBuf[I];
-    CoReq[I].Length = 64;
+    CoReq[I].Length = length;
     CoReq[I].Direction = P->DirIn ? RDCU_DIR_IN : RDCU_DIR_OUT;
     CoDone[I] = 0;
     CoStatus[I] = 0;
@@ -548,11 +610,22 @@ static int CoSubmit(int I, USB_PIPE *P)
     Cox[I].Pipe = P;
     Cox[I].Buf = CoBuf[I];
     Cox[I].Phys = 0x00120000UL + (ULONG)I * 0x1000UL;
-    Cox[I].Length = 64;
+    Cox[I].Length = length;
     Cox[I].DirIn = P->DirIn;
+    Cox[I].ZeroPacket = zlp;
     Cox[I].Complete = CoComplete;
     Cox[I].Req = &CoReq[I];
     return UsbSubmit(&Cox[I]);
+}
+
+static int CoSubmitSized(int I, USB_PIPE *P, ULONG length)
+{
+    return CoSubmitWithZlp(I, P, length, 0);
+}
+
+static int CoSubmit(int I, USB_PIPE *P)
+{
+    return CoSubmitSized(I, P, 64);
 }
 
 /* one deferred run, as the host's tick */
@@ -579,7 +652,7 @@ static void CoRetire(OED *qb)
         CoDeferred();
         return;
     }
-    k = qb->Order[0];
+    k = qb->Chain[0];
     qb->Td[k][0] &= ~0xF0000000UL;  /* CC_NOERROR */
     qb->Td[k][1] = 0;               /* the whole TD transferred */
     qb->Td[k][TD_OWN] = 0;          /* returned from the done queue */
@@ -1243,13 +1316,13 @@ static void TestCancelOne(void)
     CoCancelFrom = -1;
     CoCancelOf = -1;
     CHECK(CoSubmit(0, &pb) == USB_OK, "one in flight");
-    CHECK(qb->Used == 1 && (qb->Td[qb->Order[0]][0] >> 28) == 0xF, "its TD the controller's");
+    CHECK(qb->Used == 1 && (qb->Td[qb->Chain[0]][0] >> 28) == 0xF, "its TD the controller's");
     wakes = Host.Wakes;
     kicks = Host.Kicks;
     CHECK(UsbDlXferCancelOne((RDCU_PIPE *)(void *)&pb, &CoReq[0]) == RDCU_TRUE, "marked");
     CHECK(pb.Gate == 1 && Hc->AskHead == &pb && Host.Wakes == wakes + 1 && Host.Kicks == kicks,
           "the gate closed, the hardware part owed to the work entry, a deferred run asked, not made");
-    CHECK(qb->Used == 1 && (qb->Td[qb->Order[0]][0] >> 28) == 0xF, "the core not asked yet: its TD still active");
+    CHECK(qb->Used == 1 && (qb->Td[qb->Chain[0]][0] >> 28) == 0xF, "the core not asked yet: its TD still active");
     CHECK(CoSubmit(1, &pb) == USB_OK && CoSubmit(2, &pb) == USB_OK, "two more accepted behind the gate");
     CHECK(pb.HeldHead != NULL && pb.HeldHead->Req == &CoReq[1] && !pb.HeldHead->Marked &&
           pb.HeldTail != NULL && pb.HeldTail->Req == &CoReq[2] && !pb.HeldTail->Marked,
@@ -1266,8 +1339,8 @@ static void TestCancelOne(void)
     }
     CHECK(CoDone[0] == 0, "the marked one's callback a deferred run's, not made yet");
     CHECK(pb.Gate == 0 && Hc->AskHead == NULL && pb.Cur != NULL && pb.Cur->Req == &CoReq[1] &&
-          pb.HeldHead != NULL && pb.HeldHead->Req == &CoReq[2],
-          "the gate open, the first held one given, the last still held");
+          pb.HeldHead == NULL && pb.Tail != NULL && pb.Tail->Req == &CoReq[2],
+          "the gate open and both held transfers given in order");
     CoDeferred();
     CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED && CoOrder[0] == 1,
           "the marked one called back once, cancelled");
@@ -2632,7 +2705,7 @@ static void TestPowerDone(int mode)
     R.Reg[OR_FMNUMBER / 4] = (b.IsoFrame + 1) & 0xFFFF;
     first = b.Hc[1];
     second = pending.Hc[1];
-    k = q->Order[0];
+    k = q->Chain[0];
     q->Td[k][0] &= ~0xF0000000UL;
     q->Td[k][1] = 0;
     q->Td[k][2] = 0;
@@ -2965,6 +3038,7 @@ static void TestPowerDrainLimit(int mode)
         OED *q = &ed[POWER_DRAIN_IDLE + i / OHCI_MAX_TDS];
         int slot = i % OHCI_MAX_TDS;
 
+        q->NTd = OHCI_MAX_TDS;
         q->Td[slot] = td[i];
         q->TdPhys[slot] = first + stride * i;
         td[i][TD_OWN] = 1;
@@ -3042,6 +3116,7 @@ static void TestPowerDrainDeadline(int handoff)
     Fresh(handoff ? "0110 OHCI done handoff at late wake" : "0110 OHCI done deadline at late wake");
     CHECK(DoStart() == RDCU_OK, "started");
     o = OHCP(Hc);
+    ed.NTd = 1;
     ed.Td[0] = td;
     ed.TdPhys[0] = 0x200000;
     td[TD_OWN] = 1;
@@ -3101,6 +3176,7 @@ static void TestPowerDrainCoarseClock(void)
     FhClockStep = 16;
     CHECK(DoStart() == RDCU_OK, "started");
     o = OHCP(Hc);
+    ed.NTd = 1;
     ed.Td[0] = td;
     ed.TdPhys[0] = 0x200000;
     td[TD_OWN] = 1;
@@ -3779,8 +3855,1013 @@ static void TestPowerFitProof(void)
     NoViolation();
 }
 
+
+/* Work context, while the fake's raw clock and service trace are enabled. */
+static void TestStartResetWindow(int stuck)
+{
+    const FH_SERVICE_CALL *call;
+    RDCU_U32 clearAt = 0, timeUs = 0, resetStall = 0;
+    unsigned i, allocations = 0;
+    int hcr = 0, clear = 0, oper = 0, onlyMmio = 1, parkedHcr = 0;
+
+    Fresh(stuck ? "0116 OHCI HCR timeout" : "0116 OHCI HCR window");
+    Host.PumpPeriodMs = Host.WakeLateMs = 10;
+    R.HcrBusyReads = 1;
+    R.HcrStuck = stuck;
+    R.StartTrace = 1;
+    R.RegCostUs = 2;
+    MeasureStartDma = 1;
+    FhTraceStart();
+    CHECK(DoStart() == (stuck ? RDCU_E_IO : RDCU_OK), "OHCI HCR outcome");
+    for (i = 0; (call = FhTraceAt(i)) != NULL; i++) {
+        if (call->Service == FH_SVC_REG_WRITE32 &&
+            (volatile UCHAR *)call->Base + call->Offset == Space + OR_CMDSTATUS &&
+            call->Value == CS_HCR) {
+            hcr = 1;
+            continue;
+        }
+        if (!hcr && call->Service == FH_SVC_DMA_ALLOC)
+            allocations++;
+        if (hcr && !clear && !oper) {
+            if (call->Service == FH_SVC_STALL)
+                resetStall += OHCI_HCR_STALL_US;
+            if (call->Service == FH_SVC_SLEEP)
+                parkedHcr = 1;
+            if (call->Service == FH_SVC_REG_READ32 &&
+                (volatile UCHAR *)call->Base + call->Offset == Space + OR_CMDSTATUS &&
+                !(call->Value & CS_HCR)) {
+                clearAt = call->TimeUs;
+                clear = 1;
+                continue;
+            }
+        }
+        if (clear && !oper) {
+            if (call->Service == FH_SVC_REG_WRITE32 &&
+                (volatile UCHAR *)call->Base + call->Offset == Space + OR_CONTROL &&
+                (call->Value & CTL_HCFS_MASK) == CTL_HCFS_OPER) {
+                timeUs = call->TimeUs - clearAt;
+                oper = 1;
+            }
+            if (call->Service != FH_SVC_REG_READ32 && call->Service != FH_SVC_REG_WRITE32)
+                onlyMmio = 0;
+        }
+    }
+    CHECK(FhTraceDropped() == 0, "OHCI reset trace is complete");
+    if (stuck) {
+        CHECK(!clear && !oper && FhStartPeak.StallUs == OHCI_HCR_WAIT_US &&
+              Host.Parks == 0, "OHCI HCR timeout uses exactly its stall budget");
+        CHECK(R.HaltWrite && !Hc->DmaKept, "OHCI HCR timeout cleanup proves reset");
+    } else {
+        CHECK(!parkedHcr && resetStall == OHCI_HCR_STALL_US, "OHCI HCR poll never parks");
+        CHECK(allocations == 2 && onlyMmio && oper && timeUs > 0 && timeUs <= 2000,
+              "OHCI HCR allocations precede reset and its operational window is register only");
+        CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US &&
+              FhStartPeak.BytesZeroed == OHCI_HCCA_SIZE +
+                  (OHCI_HEAD_EDS + USB_SCHED_NODES) * OHCI_ED_SIZE &&
+              FhStartPeak.BytesZeroed <= RDCU_ZERO_PIECE_PAGES * USB_PAGE_SIZE &&
+              FhStartPeak.MetadataOps == 5 &&
+              FhStartPeak.StallUs + FhStartPeak.MetadataOps +
+                  FhStartPeak.BytesZeroed / 32 <= 2000,
+              "OHCI admitted start fits the segment caps");
+        CHECK(Stop(), "OHCI window case stops");
+    }
+    Finish();
+    CHECK(FhDmaLive == 0, "OHCI reset case releases all DMA");
+    Destroy();
+    NoViolation();
+}
+
+/* The two ownership polls use the same register with opposite senses.
+   Use an exact clock first so changing either end by one poll is visible. */
+static void TestStartOwnership(int offered, int late, int cancel)
+{
+    const FH_SERVICE_CALL *call;
+    RDCU_U32 begin = 0, end = 0, cap;
+    unsigned i;
+    int requested = 0, masked = 0, writesSafe = 1, sawLog = 0, startedReset = 0;
+    int sleeps = 0;
+
+    Fresh(offered ? "0116 OHCI firmware request" : "0116 OHCI SMM handoff");
+    Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+    Host.PumpPeriodMs = 10;
+    Host.WakeLateMs = late ? 10 : 0;
+    FhClockStep = late ? 4 : 1;
+    Start.ClockResolutionMs = FhClockStep;
+    Hc->Bios.Offered = (UCHAR)offered;
+    R.Control = offered ? CTL_HCFS_OPER : CTL_IR;
+    R.PowerDescriptor = 0xff000002UL;
+    Host.CancelAtSleep = cancel ? 2 : 0;
+    R.StartTrace = 1;
+    FhTraceStart();
+    CHECK(DoStart() == (cancel ? RDCU_E_CANCELLED : RDCU_OK),
+          offered && !late && !cancel ? "OHCI firmware timeout continues" :
+          "OHCI ownership timeout continues and cancellation aborts");
+    for (i = 0; (call = FhTraceAt(i)) != NULL; i++) {
+        if (call->Service == FH_SVC_LOG_LINE && requested && !startedReset)
+            sawLog = 1;
+        if (call->Service == FH_SVC_SLEEP)
+            sleeps++;
+        if (cancel && sleeps >= 2 &&
+            (call->Service == FH_SVC_CTL_STEP || call->Service == FH_SVC_DMA_ALLOC))
+            writesSafe = 0;
+        if (call->Service != FH_SVC_REG_WRITE32)
+            continue;
+        if ((volatile UCHAR *)call->Base + call->Offset == Space + OR_CMDSTATUS &&
+            call->Value == CS_OCR && !requested) {
+            begin = call->TimeUs;
+            requested = 1;
+            continue;
+        }
+        if (!requested)
+            continue;
+        if ((volatile UCHAR *)call->Base + call->Offset == Space + OR_CMDSTATUS &&
+            call->Value == CS_HCR)
+            startedReset = 1;
+        if ((volatile UCHAR *)call->Base + call->Offset == Space + OR_INTDISABLE && !masked) {
+            end = call->TimeUs;
+            masked = 1;
+        }
+        if (cancel &&
+            !(((volatile UCHAR *)call->Base + call->Offset == Space + OR_INTDISABLE &&
+               call->Value == INT_MIE) ||
+              ((volatile UCHAR *)call->Base + call->Offset == Space + OR_CONTROL &&
+               call->Value == CTL_HCFS_RESET)))
+            writesSafe = 0;
+    }
+    CHECK(FhTraceDropped() == 0 && requested && masked, "OHCI ownership trace is complete");
+    if (cancel) {
+        CHECK(Host.Parks == 1 && end - begin == 1000 && writesSafe && R.HcrStep == 0 &&
+              FhStalls == 0, offered ? "OHCI firmware cancel permits only cleanup writes" :
+                        "OHCI SMM cancel permits only cleanup writes");
+    } else {
+        cap = offered ? OHCI_FIRMWARE_WAIT_MS : OHCI_SMM_WAIT_MS;
+        CHECK(end - begin >= cap * 1000 &&
+              end - begin <= (cap + (late ? Start.ClockResolutionMs + 1 + Host.WakeLateMs : 0)) * 1000,
+              late ? "OHCI ownership deadline permits a late wake" :
+              offered ? "OHCI firmware request reaches its declared deadline" :
+                        "OHCI SMM handoff reaches its declared deadline");
+        if (offered && !late)
+            CHECK(Host.Parks >= cap && FhStartPeak.StallUs == 0,
+                  "OHCI firmware request parks between reads");
+        else
+            CHECK(Host.Parks >= cap / (1 + Host.WakeLateMs) && FhStartPeak.StallUs == 0,
+                  "OHCI ownership poll parks between reads");
+        CHECK(sawLog, "OHCI ownership timeout reports a log");
+        cap += (offered ? OHCI_RESET_SLEEP_MS : 0) + OHCI_OPER_SLEEP_MS +
+               (R.PowerDescriptor >> 24) * OHCI_POWER_UNIT_MS;
+        cap += (late ? Start.ClockResolutionMs + 1 + Host.WakeLateMs * (offered ? 4 : 3) : 0);
+        CHECK(RdcuSvcClockMs() <= cap, "OHCI start fits the combined wait budget");
+        CHECK(Stop(), "OHCI ownership case stops");
+    }
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
+static void TestWindowsOwnership(void)
+{
+    RDCU_U32 total;
+
+    Fresh("OHCI healthy start ownership timing");
+    Start.Caps = RDCU_CAP_WORK_THREAD | RDCU_CAP_INTX_OWNED;
+    Start.ClockResolutionMs = FhClockStep = Host.SleepGuardMs = 10;
+    R.Control = CTL_IR;
+    R.OwnershipDelayUs = 1000;
+    Start.Size = sizeof(Start) - 4;
+    CHECK(DoStart() == RDCU_E_PARAM && FhStalls == 0 && Host.Sleeps == 0,
+          "OHCI rejects a short start before waiting");
+    Start.Size = sizeof(Start);
+    CHECK(DoStart() == RDCU_OK, "healthy OHCI starts");
+    total = FhWallUs();
+    printf("OHCI ownership %lu/%d, total %lu/%d\n",
+           R.OwnershipElapsed, R.OwnershipSleeps, total, Host.Sleeps);
+    CHECK(R.OwnershipElapsed == 1000 && R.OwnershipSleeps == 0,
+          "OHCI Windows handoff uses the bounded stall before sleeping");
+    CHECK(total == 20000 && Host.Sleeps == 1, "OHCI start accounts for every sleep");
+    R.OwnershipDelayUs = 0;
+    CHECK(Stop(), "healthy start stops");
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
+/* Work context, on the first HCR stall. */
+static void CancelStartHcr(RDCU_U32 us, void *context)
+{
+    (void)us;
+    (void)context;
+    Host.Cancel = RDCU_CANCEL_STOPPING;
+    R.HaltNever = 1;   /* the cleanup cannot prove the halt */
+}
+
+static void TestStartCleanup(void)
+{
+    const FH_SERVICE_CALL *call;
+    unsigned i;
+    int cancelled = 0, masked = 0, readback = 0, writesSafe = 1;
+
+    Fresh("0116 OHCI cancelled HCR with an unproved halt");
+    R.StartTrace = 1;
+    R.HcrBusyReads = 1;
+    Host.PumpPeriodMs = 10;
+    FhStallHook = CancelStartHcr;
+    FhTraceStart();
+    CHECK(DoStart() == RDCU_E_CANCELLED, "OHCI HCR honors cancel during the stall poll");
+    for (i = 0; (call = FhTraceAt(i)) != NULL; i++) {
+        if (call->Service == FH_SVC_STALL)
+            cancelled = 1;
+        if (!cancelled)
+            continue;
+        if (call->Service == FH_SVC_REG_WRITE32) {
+            if ((volatile UCHAR *)call->Base + call->Offset == Space + OR_INTDISABLE &&
+                call->Value == INT_MIE)
+                masked = 1;
+            else if ((volatile UCHAR *)call->Base + call->Offset != Space + OR_CONTROL ||
+                     call->Value != CTL_HCFS_RESET)
+                writesSafe = 0;
+        }
+        if (masked && call->Service == FH_SVC_REG_READ32 &&
+            (volatile UCHAR *)call->Base + call->Offset == Space + OR_INTENABLE)
+            readback = 1;
+    }
+    CHECK(FhTraceDropped() == 0 && masked && readback && writesSafe,
+          "OHCI failed start masks and reads back before the halt");
+    CHECK(Host.Parks == 0 && Host.Sleeps == 0 &&
+          FhStartPeak.StallUs == OHCI_HCR_STALL_US + 50000UL,
+          "OHCI failed start cleanup uses the bounded stop stalls");
+    CHECK(Hc->DmaKept && Host.DmaKept == 1,
+          "OHCI failed start retention reaches the DMA owner");
+    Finish();
+    CHECK(FhDmaLive == 2 && Host.DmaKept == 1, "OHCI failed halt retains both DMA pages");
+    Destroy();
+    NoViolation();
+}
+
+/* The non-polling sleeps are the USBRESET bus delay, operational settle
+   and port power. Exercise the maximum power delay and each cancel site. */
+static void TestStartFixedSleeps(int cancelAt)
+{
+    const FH_SERVICE_CALL *call;
+    RDCU_U32 delay[3], ms;
+    unsigned i;
+    int sleeps = 0, safe = 1;
+
+    Fresh("0116 OHCI fixed start sleeps");
+    R.StartTrace = 1;
+    R.Control = CTL_HCFS_OPER;
+    R.PowerDescriptor = 0xFF000002UL;
+    Host.PumpPeriodMs = Host.WakeLateMs = 10;
+    Host.CancelAtSleep = cancelAt;
+    delay[0] = OHCI_RESET_SLEEP_MS;
+    delay[1] = OHCI_OPER_SLEEP_MS;
+    delay[2] = 255 * OHCI_POWER_UNIT_MS;
+    FhTraceStart();
+    CHECK(DoStart() == (cancelAt ? RDCU_E_CANCELLED : RDCU_OK), "OHCI fixed sleep outcome");
+    for (i = 0; (call = FhTraceAt(i)) != NULL; i++) {
+        if (call->Service == FH_SVC_SLEEP)
+            sleeps++;
+        if (cancelAt && sleeps >= cancelAt && call->Service == FH_SVC_REG_WRITE32 &&
+            !(((volatile UCHAR *)call->Base + call->Offset == Space + OR_INTDISABLE &&
+               call->Value == INT_MIE) ||
+              ((volatile UCHAR *)call->Base + call->Offset == Space + OR_CONTROL &&
+               call->Value == CTL_HCFS_RESET)))
+            safe = 0;
+    }
+    CHECK(FhTraceDropped() == 0 && safe, "OHCI fixed-sleep cancel permits only cleanup writes");
+    CHECK(sleeps == (cancelAt ? cancelAt : 3), "OHCI fixed sleeps occur in order");
+    ms = 0;
+    for (i = 0; i < (unsigned)(cancelAt ? cancelAt - 1 : 3); i++)
+        ms += delay[i] + Host.WakeLateMs;
+    CHECK(RdcuSvcClockMs() == ms, "OHCI fixed sleeps consume the declared budget and wake delay");
+    if (!cancelAt)
+        CHECK(Stop(), "OHCI fixed sleep case stops");
+    Finish();
+    CHECK(FhDmaLive == 0, "OHCI fixed sleep case releases DMA");
+    Destroy();
+    NoViolation();
+}
+
+static void TestDmaNeed(void)
+{
+    RDCU_DMA_NEED need;
+    unsigned shortBy;
+    int reads;
+
+    for (shortBy = 0; shortBy <= 1; shortBy++) {
+        Fresh(shortBy ? "0116 OHCI undersized DMA range" : "0116 OHCI exact DMA range");
+        CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && !need.Exact &&
+              need.Base == 2 && need.PerDevice == 33 && need.PerBulkPipe == 1 &&
+              need.PerIntPipe == 1 && need.Align == 0x10000UL &&
+              need.Boundary == 0x10000UL && need.Margin == 2 && R.Reads == 0 && R.Writes == 0,
+              "OHCI before start publishes its two DMA page classes");
+        FhDmaFailAt = (int)(need.Base + 1 - shortBy);
+        CHECK(DoStart() == (shortBy ? RDCU_E_NOMEM : RDCU_OK), "OHCI Base admits exactly the start");
+        if (!shortBy) {
+            CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && need.Exact,
+                  "OHCI after start publishes exact DMA need");
+            R.DeadRevision = 1;
+            CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_E_GONE,
+                  "OHCI DMA query detects a disappeared controller");
+            reads = R.Reads;
+            CTL_HC(Ctl)->Sleeping = USB_SLEEP_KEPT;
+            CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && need.Exact && R.Reads == reads,
+                  "OHCI DMA sizing skips MMIO during retained sleep");
+            CTL_HC(Ctl)->Sleeping = 0;
+            R.DeadRevision = 0;
+            CHECK(Stop(), "OHCI DMA sizing case stops");
+            reads = R.Reads;
+            R.DeadRevision = 1;
+            CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && R.Reads == reads,
+                  "OHCI DMA sizing skips MMIO after stop");
+            R.DeadRevision = 0;
+        } else {
+            CHECK(R.HcrStep == 0, "OHCI allocation failure precedes HCR");
+        }
+        Finish();
+        CHECK(FhDmaLive == 0, "OHCI DMA sizing case releases allocated pages");
+        Destroy();
+        NoViolation();
+    }
+}
+
+
+/* Populate both directions of every nonzero endpoint on one full-speed
+   device. The fake's table has fewer slots than a full controller with
+   one control page per device and its descriptor pages present. */
+static void TestDmaPipeBudget(void)
+{
+    enum { PipeCount = 30 };
+    static USB_PIPE pipes[PipeCount];
+    static RDCU_HOST other;
+    RDCU_DMA_NEED need = { 0 };
+    RDCU_DEVADDR phys;
+    void *kept, *hole, *device, *config;
+    RDCU_U32 base, budget;
+    unsigned i;
+
+    Fresh("0116 OHCI DMA device and pipe budget");
+    FhHostInit(&other);
+    hole = RdcuSvcDmaAlloc(&other, USB_PAGE_SIZE, USB_PAGE_SIZE, USB_PAGE_SIZE, &phys);
+    kept = RdcuSvcDmaAlloc(&other, USB_PAGE_SIZE, USB_PAGE_SIZE, USB_PAGE_SIZE, &phys);
+    CHECK(hole != NULL && kept != NULL, "OHCI budget fixture seeds foreign DMA");
+    if (hole != NULL)
+        RdcuSvcDmaFree(&other, hole, USB_PAGE_SIZE);
+    RdcuSvcDmaKeep(&other);
+    base = FhDmaNext;
+    CHECK(DoStart() == RDCU_OK && RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK,
+          "OHCI budget fixture starts with a foreign kept run");
+    device = RdcuSvcDmaAlloc(&Host, USB_PAGE_SIZE, USB_PAGE_SIZE, USB_PAGE_SIZE, &phys);
+    config = RdcuSvcDmaAlloc(&Host, OHCI_MAX_XFER, need.Align, need.Boundary, &phys);
+    CHECK(device != NULL && config != NULL, "OHCI budget covers device and long configuration runs");
+    OpenEp0();
+    memset(pipes, 0, sizeof(pipes));
+    for (i = 0; i < PipeCount; i++) {
+        pipes[i].Dev = &Dev;
+        pipes[i].Endpoint = (UCHAR)(i / 2 + 1);
+        pipes[i].DirIn = (UCHAR)(i % 2);
+        pipes[i].Type = i % 2 ? USB_EP_INTERRUPT : USB_EP_BULK;
+        pipes[i].MaxPacket = 64;
+        pipes[i].Interval = 32;
+        CHECK(Hc->Ops->PipeOpen(&pipes[i]) == USB_OK, "OHCI budget covers the pipe's descriptors");
+        if (pipes[i].HcPriv != NULL)
+            CHECK(((OED *)pipes[i].HcPriv)->NTd == OHCI_QUEUE_TDS,
+                  "bulk and interrupt allocation use the published pool size");
+    }
+    CHECK(need.PerBulkPipe == OHCI_PIPE_DMA_PAGES(OHCI_QUEUE_TDS) &&
+          need.PerIntPipe == OHCI_PIPE_DMA_PAGES(OHCI_QUEUE_TDS),
+          "DMA need uses the queue pool for bulk and interrupt");
+    budget = need.Base + need.PerDevice + (PipeCount / 2) *
+             (need.PerBulkPipe + need.PerIntPipe) + need.Margin;
+    CHECK(FhDmaNext - base <= budget * USB_PAGE_SIZE,
+          "OHCI device and pipe set fits the published budget");
+    CHECK(Stop(), "OHCI budget case stops");
+    for (i = 0; i < PipeCount; i++)
+        Hc->Ops->PipeClose(&pipes[i]);
+    Hc->Ops->PipeClose(&Dev.Ep0);
+    if (config != NULL)
+        RdcuSvcDmaFree(&Host, config, OHCI_MAX_XFER);
+    if (device != NULL)
+        RdcuSvcDmaFree(&Host, device, USB_PAGE_SIZE);
+    Finish();
+    CHECK(FhDmaLive == 1 && other.DmaKept == 1, "OHCI release leaves the foreign run alone");
+    Destroy();
+    NoViolation();
+}
+
+static volatile RDCU_U32 *QueueMap(void *context, RDCU_U32 address)
+{
+    OED *q = context;
+    int k = EdTdAt(q, address);
+
+    return k >= 0 ? q->Td[k] : NULL;
+}
+
+static void QueueDone(void)
+{
+    OHCP(Hc)->Hcca[33] = QfakeOhciDone(&QueueModel);
+    R.Status |= INT_WDH;
+    CoDeferred();
+}
+
+static unsigned QueuePass(unsigned steps)
+{
+    if (((OED *)QueueModel.Context)->Kind == 0)
+        return QfakeOhciEdPass(&QueueModel, steps);
+    return QfakeOhciPass(&QueueModel, steps);
+}
+
+static void QueueSecondFrame(RDCU_HOST *host, void *context)
+{
+    (void)context;
+    if (!(OHCP(Hc)->Hcca[33])) {
+        CHECK(!Cox[2].HwOff && Cox[2].Marked && Cox[2].Busy,
+              "late mark needs a second hardware pass");
+        host->WaitHook = NULL;
+    }
+}
+
+/* The frame wait precedes removal. The done wait follows it while the
+ * surviving transfers are still present and the ED remains skipped. */
+static void QueueLateMark(RDCU_HOST *host, void *context)
+{
+    USB_PIPE *pipe = context;
+
+    if (!Cox[0].HwOff)
+        return;
+    host->WaitHook = QueueSecondFrame;
+    CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)pipe, &CoReq[2]) == RDCU_TRUE,
+          "a second mark arrives after descriptor removal");
+    OHCP(Hc)->Hcca[33] = QfakeOhciDone(&QueueModel);
+    R.Status |= INT_WDH;
+}
+
+static void TestQueue(int kind, int mode)
+{
+    USB_PIPE pipe;
+    UCHAR ep[7];
+    OED *q;
+    RDCU_U32 next = 0;
+    volatile ULONG *survivor;
+    int a, b, c;
+    ULONG tail;
+    unsigned orders;
+
+    Fresh("OHCI queued transfers");
+    if (mode == 22)
+        Start.Caps = RDCU_CAP_WORK_THREAD | RDCU_CAP_INTX_OWNED;
+    CHECK(DoStart() == RDCU_OK, "queue controller started");
+    memset(&Dev, 0, sizeof(Dev));
+    Dev.Hc = Hc;
+    Dev.Speed = USB_SPEED_FULL;
+    Dev.Address = 1;
+    memcpy(ep, EpBulkIn, sizeof(ep));
+    if (kind == 0) {
+        ep[3] = USB_EP_INTERRUPT;
+        ep[6] = 1;
+    } else if (kind == 1) {
+        ep[2] &= 0x7f;
+    }
+    if (UsbOpenPipe(&Dev, &pipe, ep) != USB_OK) {
+        CHECK(0, "queue pipe opened");
+        Finish();
+        Destroy();
+        return;
+    }
+    q = pipe.HcPriv;
+    memset(&QueueModel, 0, sizeof(QueueModel));
+    QueueModel.Ed = q->Ed;
+    QueueModel.Map = QueueMap;
+    QueueModel.Context = q;
+    CoOrderN = 0;
+    CoCancelFrom = -1;
+    CHECK(Hc->QueueOk, "OHCI advertises queue support");
+    if (mode == 9) {
+        static OED saved;
+        static ULONG words[OHCI_QUEUE_TDS][TD_SIZE / sizeof(ULONG)];
+        ULONG ed[4];
+        int i, filled = 0;
+        const int capacity = OHCI_QUEUE_TDS - 1;
+
+        for (i = 0; i < capacity; i++) {
+            if (CoSubmit(i, &pipe) != USB_OK)
+                break;
+            filled++;
+        }
+        CHECK(q->Peak == filled && q->Used <= q->NTd - 1, "peak and descriptor count match the pool");
+        CHECK(filled == capacity, "queue reaches capacity with a dummy reserved");
+        if (filled != capacity)
+            goto close;
+        saved = *q;
+        memcpy(ed, q->Ed, sizeof(ed));
+        for (i = 0; i < OHCI_QUEUE_TDS; i++)
+            memcpy(words[i], q->Td[i], sizeof(words[i]));
+        a = CoSubmit(capacity, &pipe);
+        CHECK(a == USB_ERR_BUSY && !CoDone[capacity], "full queue refuses with no callback");
+        if (a != USB_ERR_BUSY)
+            goto close;
+        CHECK(!memcmp(ed, q->Ed, sizeof(ed)) && !memcmp(&saved, q, sizeof(saved)),
+              "refusal leaves ED and software state unchanged");
+        for (i = 0; i < OHCI_QUEUE_TDS; i++)
+            CHECK(!memcmp(words[i], q->Td[i], sizeof(words[i])), "refusal leaves every TD unchanged");
+        pipe.Gate++;
+        CHECK(CoSubmit(capacity, &pipe) == USB_OK && pipe.HeldHead == &Cox[capacity], "gate holds a request behind a full ED");
+        pipe.Gate--;
+        {
+            OS_IRQL lock = HsLock(Hc);
+            (void)UsbDlFeed(&pipe);
+            HsUnlock(Hc, lock);
+        }
+        CHECK(pipe.HeldHead == &Cox[capacity] && !CoDone[capacity], "full ED re-holds the gated request");
+        CHECK(QueuePass(1) == 1, "first TD frees one slot");
+        QueueDone();
+        CHECK(pipe.HeldHead == NULL && !CoDone[capacity], "retirement feeds the gated request");
+        CHECK(QueuePass(OHCI_QUEUE_TDS) == (unsigned)capacity, "refilled ED serves the whole queue");
+        QueueDone();
+        CHECK(CoDone[capacity] == 1 && CoOrder[capacity - 1] < CoOrder[capacity], "gated request ends after its predecessors");
+        goto close;
+    }
+    if (mode == 24) {
+        Host.WaitHook = NULL;
+        CHECK(CoSubmit(0, &pipe) == USB_OK && CoSubmit(1, &pipe) == USB_OK,
+              "two requests queue before the delayed handoff");
+        CHECK(QueuePass(1) == 1 && QueueModel.DoneHead != 0 && !CoDone[0],
+              "A retires without a done handoff");
+        QueueModel.Condition = CC_STALL;
+        CHECK(QueuePass(1) == 1 && (q->Ed[2] & ED_HALTED) && !CoDone[1],
+              "B stalls before its done handoff");
+        CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[1]) == RDCU_TRUE,
+              "mark B while both done TDs await handoff");
+        (void)RdcuCtlWork(Ctl, &next);
+        CoDeferred();
+        CHECK(CoDone[1] == 1 && CoStatus[1] == USB_ERR_ABORTED && !CoDone[0] &&
+              q->Used == 1 && q->Stopped && (q->Ed[0] & ED_SKIP) && (q->Ed[2] & ED_HALTED),
+              "cancelling B leaves only A on the stopped ED");
+        QueueDone();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK && Cox[0].Actual == 64 &&
+              CoDone[1] == 1, "handoff completes A without completing B again");
+        CHECK(!q->Used && !q->Stopped && !(q->Ed[0] & ED_SKIP) &&
+              q->Ed[2] == (q->Ed[1] | ED_CARRY),
+              "last stopped handoff leaves an idle ED with carry preserved");
+        CHECK(CoSubmit(2, &pipe) == USB_OK && QueuePass(1) == 1,
+              "fresh submit runs after the stopped queue drains");
+        QueueDone();
+        CHECK(CoDone[2] == 1 && CoStatus[2] == USB_OK && Cox[2].Actual == 64,
+              "fresh request completes normally");
+        goto close;
+    }
+    if (mode == 27) {
+        Host.WaitHook = NULL;
+        CHECK(CoSubmit(0, &pipe) == USB_OK && CoSubmit(1, &pipe) == USB_OK &&
+              CoSubmit(2, &pipe) == USB_OK, "three requests queue before the boundary halt");
+        CHECK(QueuePass(1) == 1 && QueueModel.DoneHead != 0 &&
+              (q->Ed[2] & ~0xFUL) == q->TdPhys[q->Chain[Cox[1].Hc[4]]],
+              "predecessor awaits done handoff at the next request's first TD");
+        q->Ed[2] |= ED_HALTED;
+        CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[1]) == RDCU_TRUE,
+              "mark the request at the halted boundary");
+        (void)RdcuCtlWork(Ctl, &next);
+        CoDeferred();
+        CHECK(CoDone[1] == 1 && CoStatus[1] == USB_ERR_ABORTED &&
+              !CoDone[0] && (q->Ed[2] & ED_HALTED),
+              "cancel preserves the boundary halt while the predecessor awaits handoff");
+        QueueDone();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_IO,
+              "predecessor's boundary halt without a condition code fails with I/O error");
+        CHECK(q->Stopped && !QueuePass(1) && !CoDone[2],
+              "boundary halt leaves the remaining successor stopped");
+        goto close;
+    }
+    if (mode == 25) {
+        CHECK(CoSubmit(0, &pipe) == USB_OK && CoSubmit(1, &pipe) == USB_OK,
+              "two requests queue before the code-less halt");
+        q->Ed[2] |= ED_HALTED;
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_IO && !Cox[0].Actual,
+              "halt without a condition code ends the first request with I/O error");
+        CHECK(q->Stopped && (q->Ed[2] & ED_HALTED) && !QueuePass(1) && !CoDone[1],
+              "halt without a code leaves the successor stopped");
+        goto close;
+    }
+    if (mode == 26) {
+        const int filled = OHCI_QUEUE_TDS - 2;
+
+        for (a = 0; a < filled; a++)
+            CHECK(CoSubmit(a, &pipe) == USB_OK, "fill the ED to the ZLP room boundary");
+        CHECK(CoSubmitWithZlp(filled, &pipe, 64, 1) == USB_ERR_BUSY &&
+              q->Used == filled && !CoDone[filled],
+              "one free work slot cannot hold data and a ZLP");
+        CHECK(QueuePass(1) == 1, "one retirement makes exactly two work slots available");
+        QueueDone();
+        a = CoSubmitWithZlp(filled, &pipe, 64, 1);
+        CHECK(a == USB_OK && q->Used == OHCI_QUEUE_TDS - 1 && Cox[filled].Hc[5] == 2,
+              "exact room admits data and a ZLP with a dummy reserved");
+        if (a != USB_OK)
+            goto close;
+        CHECK(QueuePass(OHCI_QUEUE_TDS - 2) == OHCI_QUEUE_TDS - 2,
+              "the data and all predecessors retire before the ZLP");
+        QueueDone();
+        CHECK(!CoDone[filled] && QueuePass(1) == 1, "the request still owes its ZLP");
+        QueueDone();
+        CHECK(CoDone[filled] == 1 && CoStatus[filled] == USB_OK && Cox[filled].Actual == 64,
+              "ZLP completes the request without adding bytes");
+        goto close;
+    }
+    if (mode == 21) {
+        OHCP(Hc)->OutPackets = 3;
+        CHECK(CoSubmit(0, &pipe) == USB_OK && QueuePass(1) == 1,
+              "OUT predecessor retires before its done handoff");
+        a = CoSubmitSized(1, &pipe, 256);
+        CHECK(a == USB_ERR_BUSY, "parts-needing OUT waits for a nonempty queue");
+        QueueDone();
+        if (a != USB_ERR_BUSY)
+            goto close;
+        CHECK(CoDone[0] == 1 && CoSubmitSized(1, &pipe, 256) == USB_OK && q->Solo,
+              "parts-needing OUT is admitted once the queue empties");
+        goto close;
+    }
+    if (mode == 15) {
+        OHCP(Hc)->OutPackets = 3;
+        CHECK(CoSubmitSized(0, &pipe, 256) == USB_OK && q->Solo,
+              "oversized OUT budget starts a solo transfer");
+        CHECK(CoSubmit(1, &pipe) == USB_ERR_BUSY, "subsequent request waits for solo parts");
+        CHECK(QueuePass(3) == 3, "first part uses the ED packet budget");
+        a = CoSubmit(1, &pipe);
+        CHECK(a == USB_ERR_BUSY, "retired solo part still bars a successor before handoff");
+        QueueDone();
+        if (a != USB_ERR_BUSY)
+            goto close;
+        CHECK(!CoDone[0] && QueuePass(3) == 1, "last part takes its remaining packet");
+        QueueDone();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK && Cox[0].Actual == 256 &&
+              !q->Solo, "solo transfer completes after both parts");
+        CHECK(CoSubmit(1, &pipe) == USB_OK && QueuePass(1) == 1,
+              "next request runs after the solo transfer");
+        QueueDone();
+        goto close;
+    }
+    if (mode == 6)
+        OHCP(Hc)->OutPackets = 3;
+    if (mode == 22) {
+        /* Windows admission keeps one public request active per pipe and
+           delivers completions in deferred context. */
+        Host.WaitHook = NULL;
+        CHECK(PowerPublicSubmit(&pipe, 0, NULL) == RDCU_OK, "single public request submitted");
+        QueueModel.Condition = CC_STALL;
+        CHECK(QueuePass(1) == 1, "single public request stalls before handoff");
+        CHECK(RdcuXferCancelOne(CoReq[0].Pipe, &CoReq[0]) == RDCU_TRUE,
+              "single public request marked for cancel");
+        (void)RdcuCtlWork(Ctl, &next);
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoReq[0].Status == RDCU_E_CANCELLED &&
+              !q->Stopped && !(q->Ed[2] & ED_HALTED),
+              "single cancel reports cancellation and leaves the ED idle");
+        QueueDone();
+        CHECK(PowerPublicSubmit(&pipe, 1, NULL) == RDCU_OK && QueuePass(1) == 1,
+              "next single public request runs after cancellation");
+        QueueDone();
+        CHECK(CoDone[0] == 1 && CoDone[1] == 1 && CoReq[1].Status == RDCU_OK &&
+              CoReq[1].Actual == 64, "single public requests complete once in deferred context");
+        goto close;
+    }
+    a = CoSubmitSized(0, &pipe,
+                      mode == 1 || mode == 7 || mode == 10 || mode == 11 ||
+                      mode == 16 || mode == 17 || mode == 20 ? 20000 :
+                      mode == 6 || mode == 8 ? 128 : 64);
+    if (mode == 14) {
+        QueueModel.Condition = CC_NORESPONSE;
+        CHECK(a == USB_OK && QueuePass(1) == 1, "single transfer faults");
+        QueueDone();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_IO &&
+              !q->Stopped && !(q->Ed[2] & ED_HALTED), "single error leaves the ED idle");
+        CHECK(CoSubmit(1, &pipe) == USB_OK && QueuePass(1) == 1,
+              "next transfer runs after a single error");
+        QueueDone();
+        CHECK(CoDone[1] == 1 && CoStatus[1] == USB_OK, "next transfer ends normally");
+        goto close;
+    }
+    tail = q->Ed[1];
+    orders = QueueOrders;
+    b = CoSubmitSized(1, &pipe, mode == 6 || mode == 12 ? 128 : 64);
+    if (b == USB_OK)
+        CHECK(QueueOrders == orders + 1 && QueueReadyAtOrder &&
+              QueueTailAtOrder == tail && q->Ed[1] != tail,
+              "append orders descriptors before publishing TailP");
+    c = mode == 6 ? USB_OK : CoSubmit(2, &pipe);
+    if (mode == 6) {
+        CHECK(a == USB_OK && b == USB_ERR_BUSY, "OUT budget applies across the ED");
+    } else {
+        CHECK(a == USB_OK && b == USB_OK && c == USB_OK, "three requests accepted while first active");
+        if (a != USB_OK || b != USB_OK || c != USB_OK)
+            goto close;
+        CHECK(q->Peak == 3 && q->Used < q->NTd, "peak records the accepted queue depth");
+        if ((mode >= 17 && mode <= 19) || mode == 23) {
+            int index = mode >= 19 ? 1 : 0;
+
+            Host.WaitHook = NULL;
+            if (mode == 23)
+                CHECK(QueuePass(1) == 1, "predecessor retires before a middle request stalls");
+            QueueModel.Condition = CC_STALL;
+            CHECK(QueuePass(1) == 1 && QueueModel.DoneHead != 0 &&
+                  (q->Ed[2] & ED_HALTED), "stall retires before its done handoff");
+            CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[index]) == RDCU_TRUE,
+                  "mark one request while a stalled TD awaits handoff");
+            (void)RdcuCtlWork(Ctl, &next);
+            CoDeferred();
+            CHECK((q->Ed[2] & ED_HALTED) && CoDone[index] == 1 &&
+                  CoStatus[index] == USB_ERR_ABORTED, "cancel repair preserves the hardware halt");
+            if (mode != 19)
+                CHECK(q->Stopped && (q->Ed[0] & ED_SKIP), "cancelled stall leaves survivors stopped and skipped");
+            QueueDone();
+            if (mode == 19)
+                CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_STALL && q->Stopped,
+                      "cancel behind a stall preserves the predecessor's pending status");
+            if (mode == 23)
+                CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK && Cox[0].Actual == 64,
+                      "stopped queue still harvests a retired predecessor");
+            CHECK(!CoDone[2] && (index == 1 || !CoDone[1]) && !QueuePass(3),
+                  "survivors stay queued and unrun after a cancelled stall");
+            UsbResetPipeToggle(&pipe);
+            CoDeferred();
+            CHECK(CoDone[2] == 1 && CoStatus[2] == USB_ERR_ABORTED &&
+                  CoDone[1] == 1 && CoStatus[1] == USB_ERR_ABORTED,
+                  "reset aborts survivors of the cancelled stall");
+        } else if (mode == 20) {
+            CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[1]) == RDCU_TRUE,
+                  "mark the middle request before the predecessor's short");
+            (void)RdcuCtlWork(Ctl, &next);
+            CoDeferred();
+            QueueModel.Condition = CC_DATAUNDERRUN;
+            QueueModel.Remaining = 128;
+            survivor = QueueMap(q, q->Ed[2] & ~0xFUL);
+            tail = q->TdPhys[q->Chain[Cox[2].Hc[4]]];
+            CHECK(QueuePass(1) == 1 && (q->Ed[2] & (ED_HALTED | ED_CARRY)) ==
+                  (ED_HALTED | ED_CARRY), "short retires with DATA1 carry");
+            QueueDone();
+            CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK && Cox[0].Actual == 8064 &&
+                  (q->Ed[2] & ~0xFUL) == tail, "short skips the cancelled middle request");
+            CHECK(q->Ed[2] & ED_CARRY, "short repair preserves the ED toggle carry");
+            CHECK(survivor != NULL && !survivor[TD_OWN] && QueuePass(2) == 1,
+                  "only the remaining successor runs after the short");
+            QueueDone();
+            CHECK(CoDone[2] == 1 && CoStatus[2] == USB_OK && Cox[2].Actual == 64,
+                  "successor of the cancelled middle request completes");
+        } else if (mode == 16) {
+            ULONG start = RdcuSvcClockMs();
+            ULONG elapsed;
+
+            Host.WaitHook = NULL;
+            CHECK(QueuePass(1) == 1 && QueueModel.DoneHead != 0, "retired TD handoff is delayed");
+            survivor = QueueMap(q, QueueModel.DoneHead);
+            CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[0]) == RDCU_TRUE,
+                  "request with a deferred done handoff marked");
+            (void)RdcuCtlWork(Ctl, &next);
+            elapsed = RdcuSvcClockMs() - start;
+            CoDeferred();
+            CHECK(elapsed >= 12 && elapsed <= 14 && CoDone[0] == 1 &&
+                  survivor != NULL && survivor[TD_OWN],
+                  "done wait expires within its clock bound and preserves the late TD");
+            CHECK(QueuePass(3) == 2, "survivors run after the done wait expires");
+            QueueDone();
+            CHECK(survivor != NULL && !survivor[TD_OWN], "late handoff releases the retired TD");
+        } else if (mode == 11) {
+            int sleeps = Host.Sleeps;
+
+            CHECK(QueuePass(1) == 1 && QueueModel.DoneHead != 0, "first TD waits on the done queue");
+            Host.WaitHook = QueueLateMark;
+            Host.WaitHookContext = &pipe;
+            CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[0]) == RDCU_TRUE,
+                  "partially retired request marked");
+            (void)RdcuCtlWork(Ctl, &next);
+            CoDeferred();
+            CHECK(Host.WaitHook == NULL && Host.Sleeps == sleeps + 3 && CoDone[0] == 1,
+                  "done wait returns retired TDs before the second frame wait");
+            Host.WaitHook = NULL;
+            CHECK(CoDone[2] == 1 && CoStatus[2] == USB_ERR_ABORTED && QueuePass(3) == 1,
+                  "second pass removes the late mark and leaves the unmarked request");
+        } else if (mode == 0) {
+            CHECK(QueuePass(2) == 2, "one pass retires A and B before polling");
+            survivor = QueueMap(q, QueueModel.DoneHead);
+            CoDeferred();
+            CHECK(!CoDone[0] && !CoDone[1] && q->Used == 3 &&
+                  survivor != NULL && survivor[TD_OWN],
+                  "poll waits for ownership to return through the done queue");
+            QueueDone();
+            CHECK(CoDone[0] == 1 && CoDone[1] == 1 && !CoDone[2] &&
+                  CoOrder[0] < CoOrder[1] && CoStatus[0] == USB_OK && CoStatus[1] == USB_OK &&
+                  Cox[0].Actual == 64 && Cox[1].Actual == 64,
+                  "poll takes crossed boundaries in order");
+            CHECK(QueuePass(2) == 1, "C runs after the poll");
+        } else if (mode == 1 || mode == 7 || mode == 10) {
+            if (mode == 10)
+                CHECK(QueuePass(1) == 1, "first TD completes before a middle short");
+            if (mode == 7)
+                CHECK(QueuePass(2) == 2, "first two TDs complete before rounded short");
+            QueueModel.Condition = CC_DATAUNDERRUN;
+            QueueModel.Remaining = 8;
+            CHECK(QueuePass(1) == 1, "device sends a short packet");
+            if (mode != 7)
+                CHECK(!QueuePass(1) && !QueueModel.BulkFilled, "halt drains the bulk latch");
+            QueueDone();
+            CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK &&
+                  Cox[0].Actual == (mode == 1 ? 8184UL : mode == 10 ? 16376UL : 19992UL), "short returns the bytes received");
+            survivor = QueueMap(q, Cox[1].Hc[0]);
+            CHECK(survivor != NULL && survivor[TD_OWN], "short preserves ownership of later TDs");
+            CHECK(QueuePass(3) == 2, "bulk list continues after the short");
+        } else if (mode == 2 || mode == 3 || mode == 8 || mode == 12 || mode == 13) {
+            int index = mode == 13 ? 2 : mode == 2 || mode == 12 ? 1 : 0;
+            if (mode == 12) {
+                Host.WaitHook = NULL; /* leave A for the cancel's done walk */
+                CHECK(QueuePass(2) == 2, "HeadP reaches the middle transfer while A awaits its handoff");
+                OHCP(Hc)->Hcca[33] = QfakeOhciDone(&QueueModel);
+                R.Status |= INT_WDH;
+            }
+            if (mode == 8)
+                CHECK(QueuePass(1) == 1, "oldest OUT TD makes one packet of progress");
+            QueueModel.BulkFilled = 0;
+            CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[index]) == RDCU_TRUE,
+                  "queued request marked alone");
+            (void)RdcuCtlWork(Ctl, &next);
+            CoDeferred();
+            CHECK(CoDone[index] == 1 && CoStatus[index] == USB_ERR_ABORTED &&
+                  (mode == 12 || index == 0 || !CoDone[0]) &&
+                  (index == 1 || !CoDone[1]) && (index == 2 || !CoDone[2]),
+                  "cancel ends only its marked request");
+            if (mode == 8 || mode == 12)
+                CHECK((q->Ed[2] & ED_CARRY) == (mode == 8 ? (ULONG)ED_CARRY : 0UL),
+                      "cancel preserves the part-done TD toggle");
+            CHECK(QueuePass(3) == (mode == 12 ? 1U : 2U), "bulk list resumes across cancel repair");
+        } else {
+            QueueModel.Condition = mode == 4 ? CC_STALL : CC_NORESPONSE;
+            CHECK(QueuePass(1) == 1, "oldest request faults");
+            QueueDone();
+            CHECK(CoDone[0] == 1 && CoStatus[0] == (mode == 4 ? USB_ERR_STALL : USB_ERR_IO),
+                  "oldest ends with its hardware status");
+            if (mode == 4) {
+                CHECK(!QueuePass(4) && !CoDone[1] && !CoDone[2], "fault leaves successors halted");
+                CHECK(CoSubmit(3, &pipe) == USB_OK && !QueuePass(4) && !CoDone[3],
+                      "a request appended behind a stall remains unrun");
+                UsbResetPipeToggle(&pipe);
+                CoDeferred();
+                CHECK(CoDone[1] == 1 && CoDone[2] == 1 && CoDone[3] == 1 &&
+                      CoStatus[1] == USB_ERR_ABORTED && CoStatus[2] == USB_ERR_ABORTED &&
+                      CoStatus[3] == USB_ERR_ABORTED, "reset aborts the remaining queue");
+                CHECK(!(q->Ed[2] & ED_CARRY) && CoSubmit(3, &pipe) == USB_OK &&
+                      QueuePass(1) == 1 && (q->Ed[2] & ED_CARRY),
+                      "the first packet after reset starts at DATA0");
+            } else {
+                CHECK(CoSubmit(3, &pipe) == USB_OK, "stopped queue accepts a new request");
+                CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[2]) == RDCU_TRUE,
+                      "mark a stopped successor");
+                (void)RdcuCtlWork(Ctl, &next);
+                CoDeferred();
+                CHECK(CoDone[2] == 1 && q->Stopped && !QueuePass(4) && !CoDone[1] && !CoDone[3],
+                      "partial cancel leaves the queue stopped");
+                for (a = 1; a <= 3; a += 2)
+                    CHECK(RdcuXferCancelOne((RDCU_PIPE *)(void *)&pipe, &CoReq[a]) == RDCU_TRUE,
+                          "mark the rest of the stopped queue");
+                (void)RdcuCtlWork(Ctl, &next);
+                CoDeferred();
+                CHECK(CoDone[1] == 1 && CoDone[3] == 1 && !(q->Ed[2] & ED_HALTED),
+                      "empty cancel leaves an idle ED");
+                CHECK(CoSubmit(1, &pipe) == USB_OK && QueuePass(1) == 1,
+                      "empty cancel permits the next transfer");
+            }
+        }
+        QueueDone();
+        if (mode == 1 || mode == 7 || mode == 10)
+            CHECK(CoDone[1] == 1 && CoStatus[1] == USB_OK && Cox[1].Actual == 64 &&
+                  CoOrder[0] < CoOrder[1] && CoOrder[1] < CoOrder[2],
+                  "both successors finish in order after the short");
+        if (mode < 4 || mode == 7 || mode == 8 || mode == 10 || mode == 12 || mode == 16)
+            CHECK(CoDone[2] == 1 && CoStatus[2] == USB_OK && Cox[2].Actual == 64,
+                  "last successor completes once with its bytes");
+    }
+close:
+    QueueModel.Ed = NULL;
+    UsbCancelPipe(&pipe);
+    CoDeferred();
+    UsbClosePipe(&pipe);
+    CHECK(Stop(), "queue controller stopped");
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
+static void TestQueuePower(int stop)
+{
+    USB_DEV *dev;
+    USB_PIPE pipe;
+    OED *q;
+
+    Fresh(stop ? "OHCI queued stop" : "OHCI queued suspend and resume");
+    CHECK(DoStart() == RDCU_OK, "controller started");
+    dev = HsDev(Hc, 0);
+    dev->Hc = Hc;
+    dev->InUse = 1;
+    dev->Ep0.Dev = dev;
+    dev->Speed = USB_SPEED_FULL;
+    CHECK(UsbOpenPipe(dev, &pipe, EpBulkIn) == USB_OK, "bulk pipe open");
+    q = pipe.HcPriv;
+    memset(&QueueModel, 0, sizeof(QueueModel));
+    QueueModel.Ed = q->Ed;
+    QueueModel.Map = QueueMap;
+    QueueModel.Context = q;
+    CoOrderN = 0;
+    CHECK(PowerPublicSubmit(&pipe, 0, NULL) == RDCU_OK &&
+          PowerPublicSubmit(&pipe, 1, NULL) == RDCU_OK, "requests on hardware before power change");
+    if (stop) {
+        int sleeps = Host.Sleeps;
+        int writes;
+
+        CHECK(PowerPublicSubmit(&pipe, 2, NULL) == RDCU_OK, "third request reaches hardware");
+        writes = R.Writes;
+        Host.Cancel = RDCU_CANCEL_STOPPING;
+        CHECK(RdcuXferCancel(CoReq[0].Pipe) == RDCU_E_CANCELLED &&
+              Host.Sleeps == sleeps && R.Writes == writes && q->Used == 3,
+              "cancel word leaves the ED untouched and performs no wait");
+        QueueModel.Ed = NULL;
+        CHECK(Stop(), "stop halts the queued ED");
+        Finish();
+        CHECK(CoDone[0] == 1 && CoDone[1] == 1 && CoDone[2] == 1 && !Host.KeptCount,
+              "stop completes each queued request once");
+    } else {
+        CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "suspend preserves live requests");
+        CHECK(PowerPublicSubmit(&pipe, 2, NULL) == RDCU_OK && pipe.HeldHead != NULL &&
+              pipe.HeldHead->Req == &CoReq[2] && q->Used == 2,
+              "request accepted in sleep is held");
+        CHECK(RdcuXferCancelOne(CoReq[1].Pipe, &CoReq[1]) == RDCU_TRUE,
+              "cancel raced the suspended queue");
+        CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resume reopens admission");
+        {
+            RDCU_U32 next = 0;
+            (void)RdcuCtlWork(Ctl, &next);
+        }
+        CoDeferred();
+        CHECK(CoDone[1] == 1 && CoReq[1].Status == RDCU_E_CANCELLED &&
+              !CoDone[0] && !CoDone[2], "cancel leaves the running and held requests");
+        CHECK(QueuePass(3) == 2, "resume gives held requests after the live queue");
+        QueueDone();
+        CHECK(CoDone[0] == 1 && CoDone[2] == 1 && CoOrder[0] < CoOrder[2],
+              "resume completes survivors in order");
+        QueueModel.Ed = NULL;
+        UsbClosePipe(&pipe);
+        CHECK(Stop(), "queue controller stopped");
+        Finish();
+    }
+    Destroy();
+    NoViolation();
+}
+
 int main(void)
 {
+    TestQueue(2, 0);
+    TestQueue(1, 0);
+    TestQueue(0, 0);
+    TestQueue(2, 1);
+    TestQueue(2, 2);
+    TestQueue(2, 3);
+    TestQueue(2, 4);
+    TestQueue(2, 5);
+    TestQueue(1, 6);
+    TestQueue(2, 7);
+    TestQueue(1, 8);
+    TestQueue(2, 9);
+    TestQueue(2, 10);
+    TestQueue(2, 11);
+    TestQueue(1, 12);
+    TestQueue(2, 13);
+    TestQueue(2, 14);
+    TestQueue(1, 15);
+    TestQueue(2, 16);
+    TestQueue(2, 17);
+    TestQueue(2, 18);
+    TestQueue(2, 19);
+    TestQueue(2, 20);
+    TestQueue(1, 21);
+    TestQueue(2, 22);
+    TestQueue(2, 23);
+    TestQueue(2, 24);
+    TestQueue(2, 25);
+    TestQueue(1, 26);
+    TestQueue(2, 27);
+    TestQueuePower(0);
+    TestQueuePower(1);
+    TestStartResetWindow(0);
+    TestStartResetWindow(1);
+    TestWindowsOwnership();
+    TestStartOwnership(1, 0, 0);
+    TestStartOwnership(0, 0, 0);
+    TestStartOwnership(1, 1, 0);
+    TestStartOwnership(0, 1, 0);
+    TestStartOwnership(1, 0, 1);
+    TestStartOwnership(0, 0, 1);
+    TestStartCleanup();
+    TestStartFixedSleeps(0);
+    TestStartFixedSleeps(1);
+    TestStartFixedSleeps(2);
+    TestStartFixedSleeps(3);
+    TestDmaNeed();
+    TestDmaPipeBudget();
     TestIntxCommand();
     TestIntxBiosRetry();
     TestPolledBiosCommand();

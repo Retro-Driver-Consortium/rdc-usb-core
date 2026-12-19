@@ -1,0 +1,56 @@
+{
+  "file": "src/uhci/hcuhci.c",
+  "record": "0117, section 4",
+  "post_arrival": [
+    {
+      "regions": [
+        "UHCI_QUEUE_TDS",
+        "UQH",
+        "QhFree",
+        "UhciPipeOpen",
+        "UhciCtlDmaNeed"
+      ],
+      "reason": "Bound bulk and interrupt pools with the same sizes used to publish DMA needs and allocate descriptor slots."
+    },
+    {
+      "regions": [
+        "FillTd",
+        "QueueControl",
+        "QueueLink",
+        "FirstActive",
+        "QueueRestart",
+        "UhciSubmit"
+      ],
+      "reason": "Build and publish queued TDs in order, with last-TD SPD clear, one periodic transaction per visit and restart after a cached terminate."
+    },
+    {
+      "regions": [
+        "CheckControl",
+        "QueueReturn",
+        "QueueRetoggle",
+        "CheckQueue",
+        "CheckQh"
+      ],
+      "reason": "Retire completed transfers oldest first and preserve controller element writeback, including retoggling after a short or error."
+    },
+    {
+      "regions": [
+        "QhLinkLocked",
+        "QhLink",
+        "UnlinkedFail",
+        "CancelQueue",
+        "UhciCancel",
+        "UhciCancelMarked"
+      ],
+      "reason": "Stop using schedule unlink and repair links, toggles and the element before relinking; identify each detached mark; end the transfers of a queue head unlinked when the controller failed, and leave it unlinked."
+    },
+    {
+      "regions": [
+        "UhciRetire",
+        "UhciOps",
+        "UhciCtlCreate"
+      ],
+      "reason": "Retire pooled TDs after a proven halt and advertise the UHCI queue through its contract capability and cancel operation."
+    }
+  ]
+}

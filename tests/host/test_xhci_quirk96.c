@@ -59,6 +59,14 @@ void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
     (void)token;
 }
 
+/* This model exercises the non-start path. */
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
+    return RDCU_WAIT_ELAPSED;
+}
+
 RDCU_U32 RdcuSvcClockMs(void)
 {
     return 0;
@@ -513,7 +521,7 @@ static ULONG runReset(ULONG vendorDevice, ULONG usbsts, ULONG belowPassive)
     noteCount = 0;
     noteNameHits = 0;
     noteLastValue = 0;
-    return xhciReset(&gExt, NULL);
+    return xhciReset(&gExt, NULL, 0);
 }
 
 static void test_renesas_line(void)

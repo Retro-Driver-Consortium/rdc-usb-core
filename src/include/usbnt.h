@@ -265,6 +265,7 @@ struct _USB_XFER {
        placed it gives that back. Appended, so that no member moves */
     ULONG           IsoPolicy;
     ULONG           IsoStart;
+    UCHAR           HwOff;          /* CancelMarked detached this transfer, under HsLock */
 };
 
 /* USB_XFER.IsoPolicy (design record 0063, section 4.4): the values of the
@@ -589,6 +590,14 @@ typedef struct _HCD_OPS {
        the device layer answers its two entries and an explicit start frame
        RDCU_E_NOT_SUPPLIED */
     BOOLEAN (*FrameRead)(USB_HC *Hc, ULONG *Raw, ULONG *Mask, ULONG *Uf);
+    /* Work context, no lock on entry. The shared layer can call this on
+       any pipe type when QueueOk is set, including control and isochronous.
+       Stop the pipe and harvest completed transfers before detaching the
+       marked ones. For every marked transfer detached for the shared layer
+       to end, check Marked and set HwOff in the same lock hold that removes
+       its descriptors. Leave surviving transfers in order, stopped if the
+       pipe was Stopped. Optional (record 0117). */
+    void (*CancelMarked)(USB_PIPE *Pipe);
 } HCD_OPS;
 
 /* HCD_OPS.FrameRead's microframe where the controller counts none, and
@@ -750,7 +759,7 @@ struct _USB_HC {
     ULONG           MmioLen;
     ULONG           MaxXfer;        /* largest single transfer segment */
     ULONG           SgMax;          /* largest page list transfer, 0 = none */
-    UCHAR           QueueOk;        /* several transfers may be queued per pipe */
+    UCHAR           QueueOk;        /* bulk and interrupt pipes accept ordered queues */
     UCHAR           MaxStreams;     /* bulk streams supported, 0 = none */
     UCHAR           IsoOk;          /* isochronous transfers implemented */
     UCHAR           Hot;            /* found after the start (PCIe hot plug: Thunderbolt / USB4 dock) */
@@ -836,6 +845,8 @@ struct _USB_HC {
     /* step 5c: RDCU_START.IrqMode, latched at each start with the windows
        (Mmio, IoBase from Windows[0]); the cores' RdcUsbUseInterrupts */
     RDCU_U32        IrqMode;
+    /* Stall allowance per register poll, valid only in Ops->Start. */
+    RDCU_U32        StartPollStallUs;
     /* step 5c: RdcuSvcDmaKeep made, by RdcuSvcAtomicXchg, by UsbCtlTell or
        by a core's halt entry, which takes no lock; never cleared, since a
        controller kept stays kept for the run and no start is accepted */
@@ -1499,8 +1510,10 @@ int     UsbDlGive(USB_XFER *X);
    UsbCancelPipe). Work or deferred context, no lock held */
 void    UsbDlEndHeld(USB_PIPE *Pipe);
 /* The held requests of Pipe given to the core in the order accepted, when
-   nothing holds them: on a pipe of one transfer the next only when none is
-   given, on an isochronous pipe each. TRUE when one ended at once (refused
+   nothing holds them. A control pipe or a bulk or interrupt pipe without
+   QueueOk gives one at a time. A queued bulk or interrupt pipe leaves a
+   BUSY request at the head of the held list while a transfer is still in
+   the core. Isochronous pipes give each. TRUE when one ended at once (refused
    by the core, or its device or controller gone), its callback then owed
    to a deferred run. The lock held; never waits */
 BOOLEAN UsbDlFeed(USB_PIPE *Pipe);

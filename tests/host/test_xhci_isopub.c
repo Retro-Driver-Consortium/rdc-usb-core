@@ -85,6 +85,14 @@ RDCU_U32 RdcuSvcAtomicAdd(volatile RDCU_U32 *p, RDCU_I32 delta)
 
 /* The frame axis's two host services: the clock beside it, and the MFINDEX
  * register the model drives. */
+/* This model exercises the non-start path. */
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
+    return RDCU_WAIT_ELAPSED;
+}
+
 RDCU_U32 RdcuSvcClockMs(void)
 {
     return (RDCU_U32)ClockMs;

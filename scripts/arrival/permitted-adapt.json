@@ -6238,6 +6238,446 @@
       "count": 1,
       "reason": "The wait's stand-in answers the modelled register's value, which the restore now checks for the halt.",
       "record": "record 0113"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "        /* The machine waits in Gone for that PDO's deletion (AwaitSerial,\n         * checked when PortPdoRemoved says to look), and for a departed\n         * hub's subtree (AwaitHub), unless both went at once. */\n",
+      "arrived": "        /* The machine waits in Gone for that PDO's deletion (AwaitSerial,\n         * checked on PortPdoRemoved or by the Gone-ticket sweep) and for\n         * a departed hub's subtree (AwaitHub), unless both went at once. */\n",
+      "count": 1,
+      "reason": "Document both triggers that check a pending withdrawal after unplug.",
+      "record": "record 0114"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "/* A port to be looked at on the next pass: a root port's change bit, or\n * its live hub's Changed bit. */\nstatic VOID hcdMarkChanged(PHCD_PORT p, PULONG changed)\n",
+      "arrived": "/* A port to be looked at during port inspection: a root port's change bit,\n * or its live hub's Changed bit.\n * Context: serialized enumeration work, no contract lock held. */\nstatic VOID hcdMarkChanged(PHCD_PORT p, PULONG changed)\n",
+      "count": 1,
+      "reason": "State the marking context and describe the pending port inspection.",
+      "record": "record 0114"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "/* ----------------------------------------------------------------------- */\n/* A device leaving, and the subtree below a hub                            */\n/* ----------------------------------------------------------------------- */\n",
+      "arrived": "/* The connect change may have been acknowledged while the port was Gone.\n * Inspect it again when its withdrawal settles. Departed subtrees are\n * reached through AwaitHub by hcdSettleGone and hcdHubQuiet.\n * Context: serialized, powered enumeration work with a started root hub,\n * scratch available and the controller running. The host's power gate is\n * held in normal work. No contract lock is held on entry or across the\n * ticket completion query. */\nstatic VOID hcdPollGoneTickets(PXHCI_CORE hc, PULONG changed)\n{\n    PHCD_HUB hub;\n    PHCD_PORT p;\n    ULONG i;\n    ULONG n;\n\n    for (i = 0; i < XHCI_MAX_ROOT_PORTS; i++) {\n        p = &hc->Ports[i];\n        if ((p->AwaitSerial != 0 || p->AwaitHub != NULL) &&\n            hcdSettleGone(hc, p)) {\n            hcdMarkChanged(p, changed);\n        }\n    }\n    for (i = 0; i < HCD_MAX_HUBS; i++) {\n        hub = &hc->Hubs[i];\n        if (!hub->Used || hub->Draining || hub->Device == NULL) {\n            continue;\n        }\n        for (n = 1; n <= hub->Ports; n++) {\n            p = HcdHubPort(hc, hub, n);\n            if ((p->AwaitSerial != 0 || p->AwaitHub != NULL) &&\n                hcdSettleGone(hc, p)) {\n                hcdMarkChanged(p, changed);\n            }\n        }\n    }\n}\n\n/* ----------------------------------------------------------------------- */\n/* A device leaving, and the subtree below a hub                            */\n/* ----------------------------------------------------------------------- */\n",
+      "count": 1,
+      "reason": "Settle Gone ports with outstanding waits and re-mark ports whose withdrawal completed.",
+      "record": "record 0114"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "VOID HcdEnumService(PXHCI_CORE hc, ULONG powered)\n",
+      "arrived": "/* Context: serialized enumeration work with the host's power gate held\n * in normal work and no contract lock held on entry. */\nVOID HcdEnumService(PXHCI_CORE hc, ULONG powered)\n",
+      "count": 1,
+      "reason": "State the enumeration service context for periodic ticket polling.",
+      "record": "record 0114"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "         * does the same through the invalidation. */\n        return;\n    }\n    now = hc->Usb2FlapGuard ? HcdTolNow(hc->Host) : 0;\n",
+      "arrived": "         * does the same through the invalidation. */\n        return;\n    }\n    if (hc->GoneTicketPoll) {\n        hcdPollGoneTickets(hc, changed);\n    }\n    now = hc->Usb2FlapGuard ? HcdTolNow(hc->Host) : 0;\n",
+      "count": 1,
+      "reason": "Re-poll only for hosts without removal indications, on running passes before port inspection.",
+      "record": "record 0114"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG RootHubStarted;           /* enumeration creates PDOs only then */\n",
+      "arrived": "    /* host never sets PortPdoRemoved: sweep Gone tickets each running pass\n     * (record 0114); written by the start */\n    ULONG GoneTicketPoll;\n    ULONG RootHubStarted;           /* enumeration creates PDOs only then */\n",
+      "count": 1,
+      "reason": "Hold the host's removal indication policy for enumeration work.",
+      "record": "record 0114"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG PA;\n} XHCI_COMMAND_KEY;\n\ntypedef struct _XHCI_EXTENSION {\n    ULONG Signature;\n\n",
+      "arrived": "    ULONG PA;\n} XHCI_COMMAND_KEY;\n\n/* The exclusive lifecycle caller requests a whole halt wait. The port\n * pass runs before the quiesce activates the request. */\n#define XHCI_STOP_HALT_NONE      0\n#define XHCI_STOP_HALT_REQUESTED 1\n#define XHCI_STOP_HALT_ACTIVE    2\n\ntypedef struct _XHCI_EXTENSION {\n    ULONG Signature;\n\n",
+      "count": 1,
+      "reason": "Represent the lifecycle stop halt request and the active wait in the extension.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "     * re-runs the sequence on hardware that has not been re-enumerated since.\n     */\n    ULONG InitBelowPassive;\n\n    /*\n     * RdcUsbDmaStaging as the HCD's start read it: non-zero, every transfer is\n",
+      "arrived": "     * re-runs the sequence on hardware that has not been re-enumerated since.\n     */\n    ULONG InitBelowPassive;\n    ULONG StopHaltWait;\n\n    /*\n     * RdcUsbDmaStaging as the HCD's start read it: non-zero, every transfer is\n",
+      "count": 1,
+      "reason": "Represent the lifecycle stop halt request and the active wait in the extension.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "#define XHCI_HALT_DELAY_US          1500UL\n#define XHCI_RESET_TIMEOUT_MS       1000UL\n\nstatic ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs);\n#define XHCI_HANDOFF_TIMEOUT_MS     1000UL\n#define XHCI_RUN_TIMEOUT_MS         XHCI_HALT_TIMEOUT_MS\n\n",
+      "arrived": "#define XHCI_HALT_DELAY_US          1500UL\n#define XHCI_RESET_TIMEOUT_MS       1000UL\n\nstatic ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs,\n                               ULONG wholeHalt);\n#define XHCI_HANDOFF_TIMEOUT_MS     1000UL\n#define XHCI_RUN_TIMEOUT_MS         XHCI_HALT_TIMEOUT_MS\n\n",
+      "count": 1,
+      "reason": "Give only the first lifecycle stop halt wait the reserved cancelled-sleep fallback.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    if (!xhciQuiesceBounded(ext,\n                            XhciQuirkOn(&ext->Quirk, XHCI_QK_HALT_TIMEOUT)\n                                ? XHCI_HALT_SLOW_TIMEOUT_MS\n                                : XHCI_HALT_TIMEOUT_MS)) {\n        /*\n         * The controller would neither halt nor give up bus mastering. It is\n         * about to be powered down while capable of DMA, and there is nothing\n",
+      "arrived": "    if (!xhciQuiesceBounded(ext,\n                            XhciQuirkOn(&ext->Quirk, XHCI_QK_HALT_TIMEOUT)\n                                ? XHCI_HALT_SLOW_TIMEOUT_MS\n                                : XHCI_HALT_TIMEOUT_MS, 0)) {\n        /*\n         * The controller would neither halt nor give up bus mastering. It is\n         * about to be powered down while capable of DMA, and there is nothing\n",
+      "count": 1,
+      "reason": "Give only the first lifecycle stop halt wait the reserved cancelled-sleep fallback.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * stall-only path. The declaration in xhci_hw.h has the full contract. */\nULONG XhciQuiesceController(PXHCI_EXTENSION ext)\n{\n    return xhciQuiesceBounded(ext, XHCI_HALT_TIMEOUT_MS);\n}\n\n/* The quiesce with the halt bound named: XHCI_HALT_TIMEOUT_MS everywhere but\n * the suspend of a controller RdcUsbXhciSuspendHaltTimeout applies to. Same\n * IRQL contract as XhciQuiesceController. */\nstatic ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs)\n{\n    ULONG usbcmd;\n    ULONG usbsts;\n",
+      "arrived": " * stall-only path. The declaration in xhci_hw.h has the full contract. */\nULONG XhciQuiesceController(PXHCI_EXTENSION ext)\n{\n    return xhciQuiesceBounded(ext, XHCI_HALT_TIMEOUT_MS, 0);\n}\n\n/* The quiesce with the halt bound named: XHCI_HALT_TIMEOUT_MS everywhere but\n * the suspend of a controller RdcUsbXhciSuspendHaltTimeout applies to. Same\n * IRQL contract as XhciQuiesceController. */\nstatic ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs,\n                               ULONG wholeHalt)\n{\n    ULONG usbcmd;\n    ULONG usbsts;\n",
+      "count": 1,
+      "reason": "Give only the first lifecycle stop halt wait the reserved cancelled-sleep fallback.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);\n    xhciWriteUsbCmdFrom(ext, usbcmd, 0);\n\n    halted = XhciWaitForBits(ext,\n                             ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,\n                             XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,\n                             XHCI_HALT_TIMEOUT_MS, &usbsts);\n    /* RdcUsbXhciSuspendHaltTimeout: the suspend's halt alone waits on, to\n     * 640 ms in all; the wait ends at HCH, so a healthy controller pays\n     * nothing, and a halt that needed it is counted. */\n",
+      "arrived": "    (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);\n    xhciWriteUsbCmdFrom(ext, usbcmd, 0);\n\n    /* Only the lifecycle stop reserves the full halt delay under cancel. */\n    if (wholeHalt)\n        ext->StopHaltWait = XHCI_STOP_HALT_ACTIVE;\n    halted = XhciWaitForBits(ext,\n                             ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,\n                             XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,\n                             XHCI_HALT_TIMEOUT_MS, &usbsts);\n    if (wholeHalt)\n        ext->StopHaltWait = XHCI_STOP_HALT_NONE;\n    /* RdcUsbXhciSuspendHaltTimeout: the suspend's halt alone waits on, to\n     * 640 ms in all; the wait ends at HCH, so a healthy controller pays\n     * nothing, and a halt that needed it is counted. */\n",
+      "count": 1,
+      "reason": "Give only the first lifecycle stop halt wait the reserved cancelled-sleep fallback.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * stall-only path. The declaration in xhci_hw.h has the full contract. */\nULONG XhciStopController(PXHCI_EXTENSION ext)\n{\n    if (ext == NULL) {\n        return 1;\n    }\n\n    ext->TeardownCount++;\n\n    /*\n",
+      "arrived": " * stall-only path. The declaration in xhci_hw.h has the full contract. */\nULONG XhciStopController(PXHCI_EXTENSION ext)\n{\n    ULONG wholeHalt;\n\n    if (ext == NULL) {\n        return 1;\n    }\n\n    wholeHalt = (ext->StopHaltWait == XHCI_STOP_HALT_REQUESTED);\n    ext->StopHaltWait = XHCI_STOP_HALT_NONE;\n    ext->TeardownCount++;\n\n    /*\n",
+      "count": 1,
+      "reason": "Give only the first lifecycle stop halt wait the reserved cancelled-sleep fallback.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "        ULONG quiesced;\n        XHCI_LOCK_WORD oldIrql;\n\n        quiesced = XhciQuiesceController(ext);\n\n        /*\n         * The devices go with the controller. **After the quiesce,\n",
+      "arrived": "        ULONG quiesced;\n        XHCI_LOCK_WORD oldIrql;\n\n        quiesced = xhciQuiesceBounded(ext, XHCI_HALT_TIMEOUT_MS, wholeHalt);\n\n        /*\n         * The devices go with the controller. **After the quiesce,\n",
+      "count": 1,
+      "reason": "Give only the first lifecycle stop halt wait the reserved cancelled-sleep fallback.",
+      "record": "record 0115, section 7.9"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "     * re-runs the sequence on hardware that has not been re-enumerated since.\n     */\n    ULONG InitBelowPassive;\n    ULONG StopHaltWait;\n\n    /*",
+      "arrived": "     * re-runs the sequence on hardware that has not been re-enumerated since.\n     */\n    ULONG InitBelowPassive;\n    LONG InitStartCancel; /* start wait cancellation, through cleanup */\n    ULONG FreshCommonZeroed;     /* consumed by the first init of the block */\n    ULONG SegmentCommonZero;     /* start may park between zeroing pieces */\n    ULONG StartPollStallUs;       /* start register wait budget before sleep */\n    ULONG StopHaltWait;\n\n    /*",
+      "count": 1,
+      "reason": "Start cancellation, fresh DMA and the start poll stall budget.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "#include \"hcd_svc.h\"\n#include \"xhci_testctl.h\"\n#include \"rdcuhost.h\"\n#include \"xhci_stage.h\"\n#include \"xhci_frameax.h\"\n",
+      "arrived": "#include \"hcd_svc.h\"\n#include \"xhci_testctl.h\"\n#include \"rdcuhost.h\"\n#include \"usbhsvc.h\"\n#include \"xhci_stage.h\"\n#include \"xhci_frameax.h\"\n",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "#define XHCI_HALT_SLOW_TIMEOUT_MS   640UL\n#define XHCI_HALT_DELAY_US          1500UL\n#define XHCI_RESET_TIMEOUT_MS       1000UL\n\nstatic ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs,\n                               ULONG wholeHalt);",
+      "arrived": "#define XHCI_HALT_SLOW_TIMEOUT_MS   640UL\n#define XHCI_HALT_DELAY_US          1500UL\n#define XHCI_RESET_TIMEOUT_MS       1000UL\n#define XHCI_RESET_FLOOR_MS         2UL\n\nstatic ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs,\n                               ULONG wholeHalt);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    }\n}\n\n/* Same context as XhciWaitForBits. Use the wait's accounting, including\n * the immediate-read case and the stall-only recovery path. */\nstatic ULONG xhciInitWait(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,\n                          ULONG offset, ULONG mask, ULONG want,\n                          ULONG timeoutMs, ULONG *lastValue, ULONG index)\n{\n    ULONG result;\n    ULONG waitedUs;\n\n    if (evidence == NULL) {\n        return XhciWaitForBits(ext, offset, mask, want, timeoutMs, lastValue);\n    }\n    result = XhciWaitForBitsTimed(ext, offset, mask, want, timeoutMs,\n                                  lastValue, &waitedUs);\n    xhciInitDelayEvidence(evidence, waitedUs);\n    xhciInitWord(evidence, index, *lastValue);\n    return result;",
+      "arrived": "    }\n}\n\ntypedef struct XhciStartPoll {\n    PXHCI_EXTENSION Ext;\n    ULONG Last;\n    ULONG Mask;\n    ULONG Want;\n} XHCI_START_POLL;\n\n/* Work context, no lock. A lost window ends the poll immediately. */\nstatic ULONG xhciStartPollRead(void *context, ULONG offset)\n{\n    XHCI_START_POLL *poll = (XHCI_START_POLL *)context;\n\n    poll->Last = XhciRead32(poll->Ext, offset);\n#if defined(XHCI_FLAVOUR_QEMU)\n    if (offset == poll->Ext->HcInfo.OperationalOffset + XHCI_OP_USBCMD ||\n        offset == poll->Ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS) {\n        poll->Last = XhciTestResetAnswer(poll->Ext,\n            offset - poll->Ext->HcInfo.OperationalOffset, poll->Last);\n    }\n#endif\n    return poll->Last == 0xFFFFFFFFUL ||\n           (poll->Last & poll->Mask) == poll->Want;\n}\n\n/* Work context, no lock. Preserve the cancel reason through the cleanup. */\nstatic ULONG xhciStartSleep(PXHCI_EXTENSION ext, ULONG ms)\n{\n    RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n\n    if (!HsCancelled(RdcuSvcSleep(host, ms))) {\n        return 1;\n    }\n    ext->InitStartCancel = HsAbandonOn(host);\n    return 0;\n}\n\n/* Same context as XhciWaitForBits. Use the wait's accounting, including\n * the immediate-read case and the stall-only recovery path. */\nstatic ULONG xhciInitWait(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,\n                          ULONG offset, ULONG mask, ULONG want,\n                          ULONG timeoutMs, ULONG *lastValue, ULONG index,\n                          ULONG startWait)\n{\n    ULONG result;\n    ULONG waitedUs;\n\n    if (startWait) {\n        XHCI_START_POLL poll;\n        RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n        RDCU_U32 start = OsTimeMs();\n        RDCU_STATUS status;\n\n        poll.Ext = ext;\n        poll.Mask = mask;\n        poll.Want = want;\n        poll.Last = 0xFFFFFFFFUL;\n        status = HsPollRegOn(host, xhciStartPollRead, &poll, offset,\n                             1, 1, timeoutMs, ext->StartPollStallUs);\n        if (status == RDCU_E_CANCELLED || status == RDCU_E_GONE) {\n            ext->InitStartCancel = status;\n        }\n        waitedUs = (OsTimeMs() - start) * 1000UL;\n        *lastValue = poll.Last;\n        result = status == RDCU_OK && poll.Last != 0xFFFFFFFFUL;\n    } else {\n        result = XhciWaitForBitsTimed(ext, offset, mask, want, timeoutMs,\n                                     lastValue, &waitedUs);\n    }\n    xhciInitDelayEvidence(evidence, waitedUs);\n    xhciInitWord(evidence, index, *lastValue);\n    return result;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "/* Same context as XhciWaitForBits. */\nstatic ULONG xhciInitWaitOp(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,\n                            ULONG reg, ULONG mask, ULONG want,\n                            ULONG timeoutMs, ULONG *lastValue, ULONG condition)\n{\n    xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, condition);\n    return xhciInitWait(ext, evidence, ext->HcInfo.OperationalOffset + reg,\n                        mask, want, timeoutMs, lastValue,\n                        reg == XHCI_OP_USBCMD ? XHCI_INIT_WAIT_USBCMD\n                                             : XHCI_INIT_WAIT_USBSTS);\n}\n\n/*",
+      "arrived": "/* Same context as XhciWaitForBits. */\nstatic ULONG xhciInitWaitOp(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,\n                            ULONG reg, ULONG mask, ULONG want,\n                            ULONG timeoutMs, ULONG *lastValue, ULONG condition,\n                            ULONG startWait)\n{\n    xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, condition);\n    return xhciInitWait(ext, evidence, ext->HcInfo.OperationalOffset + reg,\n                        mask, want, timeoutMs, lastValue,\n                        reg == XHCI_OP_USBCMD ? XHCI_INIT_WAIT_USBCMD\n                                             : XHCI_INIT_WAIT_USBSTS, startWait);\n}\n\n/*",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * ntoskrnl import depending on build flags, and this driver's import list is a\n * decision, not a side effect.\n */\nstatic VOID xhciZeroCommonBuffer(PXHCI_EXTENSION ext, ULONG bytes)\n{\n    volatile ULONG *words;\n    ULONG i;\n    ULONG count;\n\n    words = XhciCommonAt(ext, 0);\n    count = bytes / sizeof(ULONG);\n    for (i = 0; i < count; i++) {\n        words[i] = 0;\n    }\n}\n\n/*",
+      "arrived": " * ntoskrnl import depending on build flags, and this driver's import list is a\n * decision, not a side effect.\n */\nstatic ULONG xhciZeroCommonBuffer(PXHCI_EXTENSION ext, ULONG bytes,\n                                   ULONG startWait)\n{\n    volatile ULONG *words = XhciCommonAt(ext, 0);\n    ULONG piece, i;\n\n    while (bytes != 0) {\n        piece = bytes;\n        if (startWait && piece > RDCU_ZERO_PIECE_PAGES * XHCI_PAGE_SIZE) {\n            piece = RDCU_ZERO_PIECE_PAGES * XHCI_PAGE_SIZE;\n        }\n        for (i = 0; i < piece / sizeof(ULONG); i++) {\n            words[i] = 0;\n        }\n        words += piece / sizeof(ULONG);\n        bytes -= piece;\n        if (startWait && bytes != 0 && !xhciStartSleep(ext, 1)) {\n            return 0;\n        }\n    }\n    return 1;\n}\n\n/*",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * IRQL: PASSIVE_LEVEL (the semaphore wait), or DISPATCH_LEVEL with\n * `ext->InitBelowPassive` set, where the wait takes its stall-only path.\n */\nstatic ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)\n{\n    ULONG status;\n    ULONG offset;",
+      "arrived": " * IRQL: PASSIVE_LEVEL (the semaphore wait), or DISPATCH_LEVEL with\n * `ext->InitBelowPassive` set, where the wait takes its stall-only path.\n */\nstatic ULONG xhciBiosHandoff(PXHCI_EXTENSION ext, ULONG startWait)\n{\n    ULONG status;\n    ULONG offset;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "\n        if (!xhciInitWait(ext, evidence, offset, XHCI_USBLEGSUP_BIOS_OWNED,\n                           0, XHCI_HANDOFF_TIMEOUT_MS, &dw0,\n                           XHCI_INIT_HANDOFF_LEGSUP_AFTER)) {\n            XHCI_DBG_VALUE(\"handoff: BIOS never released, USBLEGSUP\", dw0);\n            /*\n             * **This is the one handoff outcome worth",
+      "arrived": "\n        if (!xhciInitWait(ext, evidence, offset, XHCI_USBLEGSUP_BIOS_OWNED,\n                           0, XHCI_HANDOFF_TIMEOUT_MS, &dw0,\n                           XHCI_INIT_HANDOFF_LEGSUP_AFTER, startWait)) {\n            if (startWait && ext->InitStartCancel != RDCU_OK) {\n                return XHCI_CAPS_NOT_DECODING;\n            }\n            XHCI_DBG_VALUE(\"handoff: BIOS never released, USBLEGSUP\", dw0);\n            /*\n             * **This is the one handoff outcome worth",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * a controller inherited from firmware in an arbitrary state is exactly what\n * this driver starts from.\n */\nstatic ULONG xhciHalt(PXHCI_EXTENSION ext)\n{\n    ULONG usbsts;\n    ULONG halted;",
+      "arrived": " * a controller inherited from firmware in an arbitrary state is exactly what\n * this driver starts from.\n */\nstatic ULONG xhciHalt(PXHCI_EXTENSION ext, ULONG startWait)\n{\n    ULONG usbsts;\n    ULONG halted;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    halted = xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS,\n                            XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,\n                            XHCI_HALT_TIMEOUT_MS, &usbsts,\n                            XHCI_INIT_WAIT_HCH_SET);\n    if (halted) {\n        /*\n         * Retired only on proof, not on the write. Together the two bits mean",
+      "arrived": "    halted = xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS,\n                            XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,\n                            XHCI_HALT_TIMEOUT_MS, &usbsts,\n                            XHCI_INIT_WAIT_HCH_SET, startWait);\n    if (halted) {\n        /*\n         * Retired only on proof, not on the write. Together the two bits mean",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "               ? 1UL : 0UL;\n}\n\nstatic ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence)\n{\n    ULONG value;\n    ULONG usbsts;",
+      "arrived": "               ? 1UL : 0UL;\n}\n\nstatic ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,\n                       ULONG startWait)\n{\n    ULONG value;\n    ULONG usbsts;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     */\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_CNR_CLEAR)) {\n        XHCI_DBG_VALUE(\"reset: CNR still set before HCRST, USBSTS\", value);\n        /*\n         * A Renesas uPD720201 or uPD720202 whose Controller Not Ready never",
+      "arrived": "     */\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_CNR_CLEAR, startWait)) {\n        XHCI_DBG_VALUE(\"reset: CNR still set before HCRST, USBSTS\", value);\n        /*\n         * A Renesas uPD720201 or uPD720202 whose Controller Not Ready never",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     */\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_HCRST_CLEAR)) {\n        XHCI_DBG_VALUE(\"reset: a previous HCRST has not cleared, USBCMD\", value);\n        return 0;\n    }",
+      "arrived": "     */\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_HCRST_CLEAR, startWait)) {\n        XHCI_DBG_VALUE(\"reset: a previous HCRST has not cleared, USBCMD\", value);\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     * No register access for 1 ms after the HCRST write. Intel controllers -\n     * the whole measured fleet - carry the erratum Linux handles as\n     * XHCI_INTEL_HOST: any register access within 1 ms of HCRST \"may result in\n     * a system hang very rarely\". A stall rather than XhciDelayMs, because\n     * the bound is a hard floor and this runs from the recovery DPC too.\n     */\n    RdcuSvcStall(1000);\n    xhciInitDelayEvidence(evidence, 1000);\n\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_HCRST_CLEAR)) {\n        XHCI_DBG_VALUE(\"reset: HCRST never cleared, USBCMD\", value);\n        return 0;\n    }",
+      "arrived": "     * No register access for 1 ms after the HCRST write. Intel controllers -\n     * the whole measured fleet - carry the erratum Linux handles as\n     * XHCI_INTEL_HOST: any register access within 1 ms of HCRST \"may result in\n     * a system hang very rarely\". Start can sleep through the floor.\n     * Recovery can run from a DPC and must stall for the full interval.\n     */\n    if (startWait) {\n        if (!xhciStartSleep(ext, XHCI_RESET_FLOOR_MS)) {\n            /* A cancelled sleep may end immediately. The host's clock can\n             * be too coarse to count any part of the interrupted sleep. */\n            RdcuSvcStall(1000);\n            xhciInitDelayEvidence(evidence, 1000);\n            return 0;\n        }\n        xhciInitDelayEvidence(evidence, XHCI_RESET_FLOOR_MS * 1000UL);\n    } else {\n        RdcuSvcStall(1000);\n        xhciInitDelayEvidence(evidence, 1000);\n    }\n\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_HCRST_CLEAR, startWait)) {\n        XHCI_DBG_VALUE(\"reset: HCRST never cleared, USBCMD\", value);\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     */\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_CNR_CLEAR)) {\n        XHCI_DBG_VALUE(\"reset: CNR never cleared, USBSTS\", value);\n        return 0;\n    }",
+      "arrived": "     */\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,\n                       XHCI_RESET_TIMEOUT_MS, &value,\n                       XHCI_INIT_WAIT_CNR_CLEAR, startWait)) {\n        XHCI_DBG_VALUE(\"reset: CNR never cleared, USBSTS\", value);\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * where the wait takes its stall-only path.\n */\nstatic ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,\n                               XHCI_INIT_EVIDENCE *evidence)\n{\n    ULONG usbsts;\n    ULONG previous;",
+      "arrived": " * where the wait takes its stall-only path.\n */\nstatic ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,\n                               XHCI_INIT_EVIDENCE *evidence, ULONG startWait)\n{\n    ULONG usbsts;\n    ULONG previous;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    }\n\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_HCH, 0,\n                       XHCI_RUN_TIMEOUT_MS, &usbsts, XHCI_INIT_WAIT_HCH_CLEAR)) {\n        XHCI_DBG_VALUE(\"run: HCHalted never cleared, USBSTS\", usbsts);\n        *usbstsOut = usbsts;\n        return 0;",
+      "arrived": "    }\n\n    if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_HCH, 0,\n                       XHCI_RUN_TIMEOUT_MS, &usbsts, XHCI_INIT_WAIT_HCH_CLEAR, startWait)) {\n        XHCI_DBG_VALUE(\"run: HCHalted never cleared, USBSTS\", usbsts);\n        *usbstsOut = usbsts;\n        return 0;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,\n                                 ULONG want,\n                                 ULONG phase,\n                                 ULONG minimumMs)\n{\n    const XHCI_PORT_MAP *map;\n    ULONG waited;",
+      "arrived": "static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,\n                                 ULONG want,\n                                 ULONG phase,\n                                 ULONG minimumMs, ULONG startWait)\n{\n    const XHCI_PORT_MAP *map;\n    ULONG waited;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ULONG portsc;\n    ULONG reached;\n    ULONG pending;\n\n    map = &ext->PortMap;\n\n    if (minimumMs > 0) {\n        XhciDelayMs(ext, minimumMs);\n    }\n\n    waited = 0;\n    for (;;) {\n        reached = 0;",
+      "arrived": "    ULONG portsc;\n    ULONG reached;\n    ULONG pending;\n    ULONG start;\n\n    map = &ext->PortMap;\n\n    if (minimumMs > 0) {\n        if (startWait) {\n            if (!xhciStartSleep(ext, minimumMs)) return 0;\n        } else {\n            XhciDelayMs(ext, minimumMs);\n        }\n    }\n\n    start = startWait ? OsTimeMs() : 0;\n    waited = 0;\n    for (;;) {\n        reached = 0;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "        if (pending == 0 || waited >= XHCI_PORT_POWER_SETTLE_MS) {\n            break;\n        }\n        XhciDelayMs(ext, XHCI_PORT_POWER_POLL_MS);\n        waited += XHCI_PORT_POWER_POLL_MS;\n    }\n\n    return reached;\n}\n\nstatic VOID xhciPowerPorts(PXHCI_EXTENSION ext)\n{\n    const XHCI_PORT_MAP *map;\n    ULONG port;",
+      "arrived": "        if (pending == 0 || waited >= XHCI_PORT_POWER_SETTLE_MS) {\n            break;\n        }\n        if (startWait) {\n            if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS)) return reached;\n            waited = OsTimeMs() - start;\n        } else {\n            XhciDelayMs(ext, XHCI_PORT_POWER_POLL_MS);\n            waited += XHCI_PORT_POWER_POLL_MS;\n        }\n    }\n\n    return reached;\n}\n\nstatic VOID xhciPowerPorts(PXHCI_EXTENSION ext, ULONG startWait)\n{\n    const XHCI_PORT_MAP *map;\n    ULONG port;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     */\n    ext->PortsPowered =\n        xhciSettlePortPower(ext, XHCI_PP_WANT_ON, XHCI_PP_PHASE_START,\n                            asserted > 0 ? XHCI_PORT_POWER_SETTLE_MS : 0);\n\n    for (port = 1; port <= map->PortCount; port++) {\n        if (xhciWantPortPowerExt(ext, port, XHCI_PP_PHASE_START) ==",
+      "arrived": "     */\n    ext->PortsPowered =\n        xhciSettlePortPower(ext, XHCI_PP_WANT_ON, XHCI_PP_PHASE_START,\n                            asserted > 0 ? XHCI_PORT_POWER_SETTLE_MS : 0,\n                            startWait);\n    if (startWait && ext->InitStartCancel != RDCU_OK) {\n        return;\n    }\n\n    for (port = 1; port <= map->PortCount; port++) {\n        if (xhciWantPortPowerExt(ext, port, XHCI_PP_PHASE_START) ==",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "        }\n    }\n    ext->PortsUnpowered =\n        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_START, 0);\n\n    ext->PortPowerFailures = (managed - ext->PortsPowered) +\n                             (heldOff - ext->PortsUnpowered);",
+      "arrived": "        }\n    }\n    ext->PortsUnpowered =\n        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_START, 0, startWait);\n\n    ext->PortPowerFailures = (managed - ext->PortsPowered) +\n                             (heldOff - ext->PortsUnpowered);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     * transition and nothing is owed to this one.\n     */\n    ext->PortsUnpoweredAtStop =\n        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_TEARDOWN, 0);\n    ext->PortTeardownFailures = wanted - ext->PortsUnpoweredAtStop;\n\n    XHCI_DBG_VALUE(\"teardown: ports unpowered\", ext->PortsUnpoweredAtStop);",
+      "arrived": "     * transition and nothing is owed to this one.\n     */\n    ext->PortsUnpoweredAtStop =\n        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_TEARDOWN, 0, 0);\n    ext->PortTeardownFailures = wanted - ext->PortsUnpoweredAtStop;\n\n    XHCI_DBG_VALUE(\"teardown: ports unpowered\", ext->PortsUnpoweredAtStop);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "{\n    RDCU_HOST *host;\n    ULONG slept;\n    ULONG usbcmd;\n    ULONG usbsts;\n    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;",
+      "arrived": "{\n    RDCU_HOST *host;\n    ULONG slept;\n    ULONG start;\n    ULONG usbcmd;\n    ULONG usbsts;\n    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, XHCI_INIT_WAIT_FW_SETTLE);\n    xhciInitDelayEvidence(evidence, 0);\n    host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n    for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS;\n         slept += XHCI_FW_HALT_STEP_MS) {\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n            (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n            XhciLogNote(ext, \"fwwait.cancelled\", slept);\n            return 0;\n        }\n        XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);\n        xhciInitDelayEvidence(evidence, XHCI_FW_HALT_STEP_MS * 1000UL);\n    }\n    if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n        (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n        XhciLogNote(ext, \"fwwait.cancelled\", slept);\n        return 0;\n    }",
+      "arrived": "    xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, XHCI_INIT_WAIT_FW_SETTLE);\n    xhciInitDelayEvidence(evidence, 0);\n    host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n    start = OsTimeMs();\n    for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS; slept = OsTimeMs() - start) {\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n            (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n            ext->InitStartCancel = HsAbandonOn(host);\n            XhciLogNote(ext, \"fwwait.cancelled\", slept);\n            return 0;\n        }\n        XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);\n    }\n    xhciInitDelayEvidence(evidence, slept * 1000UL);\n    if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n        (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n        ext->InitStartCancel = HsAbandonOn(host);\n        XhciLogNote(ext, \"fwwait.cancelled\", slept);\n        return 0;\n    }",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "             * refuseRun controller is what checks it.\n             */\n            usbsts = 0;\n            if (!xhciRunController(ext, &usbsts, NULL)) {\n                XHCI_DBG_VALUE(\"ResumeController: restored but would not run, \"\n                               \"USBSTS\", usbsts);\n                restored = 0;",
+      "arrived": "             * refuseRun controller is what checks it.\n             */\n            usbsts = 0;\n            if (!xhciRunController(ext, &usbsts, NULL, 0)) {\n                XHCI_DBG_VALUE(\"ResumeController: restored but would not run, \"\n                               \"USBSTS\", usbsts);\n                restored = 0;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    if (!XhciTolHaltProven(usbsts)) {\n        return XHCI_QK_WHY_NOT_HALTED;\n    }\n    if (!xhciReset(ext, NULL)) {\n        return XHCI_QK_WHY_RESET_REFUSED;\n    }\n    ext->SavedStateValid = 0;",
+      "arrived": "    if (!XhciTolHaltProven(usbsts)) {\n        return XHCI_QK_WHY_NOT_HALTED;\n    }\n    if (!xhciReset(ext, NULL, 0)) {\n        return XHCI_QK_WHY_RESET_REFUSED;\n    }\n    ext->SavedStateValid = 0;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     * the zero usbport writes over it.\n     */\n    (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RH_CLOSED);\n    xhciUnpowerPorts(ext);\n    {\n        ULONG quiesced;\n        XHCI_LOCK_WORD oldIrql;",
+      "arrived": "     * the zero usbport writes over it.\n     */\n    (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RH_CLOSED);\n    if (ext->InitStartCancel == RDCU_OK) {\n        xhciUnpowerPorts(ext);\n    }\n    {\n        ULONG quiesced;\n        XHCI_LOCK_WORD oldIrql;",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ULONG status;\n    ULONG usbcmd;\n    ULONG iman;\n\n    static const XHCI_INIT_EVIDENCE emptyEvidence = {0};\n\n    *failStatus = 0;\n    ext->InitEvidence = emptyEvidence;\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_RESOURCES);\n    ext->QuietDecoded = 0;\n    ext->HcInfoStatus = XHCI_HC_BAD_PARAM;\n    if (ext->ResourceBase == 0 ||\n        ext->IoSpaceLength < XHCI_CAP_REGISTERS_BYTES) {",
+      "arrived": "    ULONG status;\n    ULONG usbcmd;\n    ULONG iman;\n    RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n\n    static const XHCI_INIT_EVIDENCE emptyEvidence = {0};\n\n    *failStatus = 0;\n    ext->InitStartCancel = RDCU_OK;\n    ext->InitEvidence = emptyEvidence;\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_RESOURCES);\n    ext->QuietDecoded = 0;\n    if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n        ext->InitStartCancel = HsAbandonOn(host);\n        *failStatus = (ULONG)ext->InitStartCancel;\n        return XHCI_INIT_STEP_RESOURCES;\n    }\n    ext->HcInfoStatus = XHCI_HC_BAD_PARAM;\n    if (ext->ResourceBase == 0 ||\n        ext->IoSpaceLength < XHCI_CAP_REGISTERS_BYTES) {",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    }\n    ext->QuietDecoded = 1;\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);\n    status = xhciBiosHandoff(ext);\n    if (status != XHCI_CAPS_OK) {\n        *failStatus = status;\n        return XHCI_INIT_STEP_HANDOFF;\n    }\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_INTERRUPT);",
+      "arrived": "    }\n    ext->QuietDecoded = 1;\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);\n    status = xhciBiosHandoff(ext, 1);\n    if (status != XHCI_CAPS_OK) {\n        *failStatus = ext->InitStartCancel != RDCU_OK\n                          ? (ULONG)ext->InitStartCancel : status;\n        return XHCI_INIT_STEP_HANDOFF;\n    }\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_INTERRUPT);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ULONG value;\n    ULONG pageSizeMask;\n    ULONG commonBytes;\n    UCHAR interruptPin;\n    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;\n    static const XHCI_INIT_EVIDENCE emptyEvidence = {0};",
+      "arrived": "    ULONG value;\n    ULONG pageSizeMask;\n    ULONG commonBytes;\n    ULONG startWait = resources != NULL && !ext->InitBelowPassive;\n    ULONG freshZeroed = ext->FreshCommonZeroed;\n    UCHAR interruptPin;\n    XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;\n    static const XHCI_INIT_EVIDENCE emptyEvidence = {0};",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "        *evidence = emptyEvidence;\n    }\n    commonBytes = ext->Layout.TotalBytes;\n\n    /* Logged at the bus-master gate on a path where the config-space read can\n     * refuse before writing it. */",
+      "arrived": "        *evidence = emptyEvidence;\n    }\n    commonBytes = ext->Layout.TotalBytes;\n    ext->FreshCommonZeroed = 0;\n    ext->InitStartCancel = RDCU_OK;\n\n    /* Logged at the bus-master gate on a path where the config-space read can\n     * refuse before writing it. */",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ext->HcInfoStatus = XHCI_HC_BAD_PARAM;\n    ext->PortMapStatus = XHCI_CAPS_BAD_PARAM;\n    (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_INITIALIZED, 0);\n\n    /* The frame number is a delta against a running MFINDEX, and HCRST restarts\n     * that counter from zero. Dropping the sync here rather than trusting the",
+      "arrived": "    ext->HcInfoStatus = XHCI_HC_BAD_PARAM;\n    ext->PortMapStatus = XHCI_CAPS_BAD_PARAM;\n    (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_INITIALIZED, 0);\n    if (startWait) {\n        RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n            ext->InitStartCancel = HsAbandonOn(host);\n            return xhciInitFailed(ext, XHCI_INIT_STEP_RESOURCES,\n                                  (ULONG)ext->InitStartCancel, MP_STATUS_HW_ERROR);\n        }\n    }\n\n    /* The frame number is a delta against a running MFINDEX, and HCRST restarts\n     * that counter from zero. Dropping the sync here rather than trusting the",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "\n    /* Step 1. Only a malformed chain refuses here - see xhciBiosHandoff. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);\n    status = xhciBiosHandoff(ext);\n    if (status != XHCI_CAPS_OK) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_HANDOFF, status,\n                              MP_STATUS_HW_ERROR);",
+      "arrived": "\n    /* Step 1. Only a malformed chain refuses here - see xhciBiosHandoff. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);\n    status = xhciBiosHandoff(ext, startWait);\n    if (status != XHCI_CAPS_OK) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_HANDOFF, status,\n                              MP_STATUS_HW_ERROR);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "\n    /* Step 2. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_HALT);\n    if (!xhciHalt(ext)) {\n        value = xhciInitStatusAfter(ext, evidence);\n        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,\n                              MP_STATUS_HW_ERROR);",
+      "arrived": "\n    /* Step 2. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_HALT);\n    if (!xhciHalt(ext, startWait)) {\n        value = xhciInitStatusAfter(ext, evidence);\n        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,\n                              MP_STATUS_HW_ERROR);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "\n    /* The firmware's time after the halt, on a start alone (design record\n     * 0071, section 5): a resume or a recovery passes no resources. */\n    if (resources != NULL && !xhciFirmwareWait(ext)) {\n        value = xhciInitStatusAfter(ext, evidence);\n        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,\n                              MP_STATUS_HW_ERROR);",
+      "arrived": "\n    /* The firmware's time after the halt, on a start alone (design record\n     * 0071, section 5): a resume or a recovery passes no resources. */\n    if (startWait && !xhciFirmwareWait(ext)) {\n        value = xhciInitStatusAfter(ext, evidence);\n        return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,\n                              MP_STATUS_HW_ERROR);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "\n    /* Step 3. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_RESET);\n    if (!xhciReset(ext, evidence)) {\n        value = xhciInitStatusAfter(ext, evidence);\n        return xhciInitFailed(ext, XHCI_INIT_STEP_RESET, value,\n                              MP_STATUS_HW_ERROR);",
+      "arrived": "\n    /* Step 3. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_RESET);\n    if (!xhciReset(ext, evidence, startWait)) {\n        value = xhciInitStatusAfter(ext, evidence);\n        return xhciInitFailed(ext, XHCI_INIT_STEP_RESET, value,\n                              MP_STATUS_HW_ERROR);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    XHCI_DBG_VALUE(\"MaxSlotsEn\", ext->Layout.MaxSlotsEn);\n    XHCI_DBG_VALUE(\"layout total bytes\", ext->Layout.TotalBytes);\n\n    xhciZeroCommonBuffer(ext, ext->Layout.TotalBytes);\n\n    /* Steps 6-8, the writes. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_DCBAA);",
+      "arrived": "    XHCI_DBG_VALUE(\"MaxSlotsEn\", ext->Layout.MaxSlotsEn);\n    XHCI_DBG_VALUE(\"layout total bytes\", ext->Layout.TotalBytes);\n\n    if (!(startWait && freshZeroed) &&\n        !xhciZeroCommonBuffer(ext, ext->Layout.TotalBytes,\n                              startWait && ext->SegmentCommonZero)) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_LAYOUT,\n                              (ULONG)ext->InitStartCancel, MP_STATUS_HW_ERROR);\n    }\n\n    /* Steps 6-8, the writes. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_DCBAA);",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "\n    /* Step 15. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_RUN);\n    if (!xhciRunController(ext, &value, evidence)) {\n        /*\n         * Undo the half-start rather than leaving it: R/S may be set on a\n         * controller whose start is about to be reported as failed, and usbport",
+      "arrived": "\n    /* Step 15. */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_RUN);\n    if (!xhciRunController(ext, &value, evidence, startWait)) {\n        /*\n         * Undo the half-start rather than leaving it: R/S may be set on a\n         * controller whose start is about to be reported as failed, and usbport",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     * all.\n     */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_PORT_POWER);\n    xhciPowerPorts(ext);\n\n    /*\n     * Step 17: the root hub usbport is about to build a PDO for, and the first",
+      "arrived": "     * all.\n     */\n    xhciInitBeginStep(ext, XHCI_INIT_STEP_PORT_POWER);\n    xhciPowerPorts(ext, startWait);\n    if (startWait && ext->InitStartCancel != RDCU_OK) {\n        return xhciInitFailed(ext, XHCI_INIT_STEP_PORT_POWER,\n                              (ULONG)ext->InitStartCancel, MP_STATUS_HW_ERROR);\n    }\n\n    /*\n     * Step 17: the root hub usbport is about to build a PDO for, and the first",
+      "count": 1,
+      "reason": "Start waits and bounded common buffer zeroing.",
+      "record": "record 0116, section 3"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "source": "}\n\nstatic RDCU_U32 hwClockMs;     /* the host's clock, 0 but in test_frame_axis */\n\nRDCU_U32 RdcuSvcClockMs(void)\n{",
+      "arrived": "}\n\nstatic RDCU_U32 hwClockMs;     /* the host's clock, 0 but in test_frame_axis */\n\n/* This model exercises the non-start path. */\nRDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)\n{\n    (void)host;\n    (void)ms;\n    return RDCU_WAIT_ELAPSED;\n}\n\nRDCU_U32 RdcuSvcClockMs(void)\n{",
+      "count": 1,
+      "reason": "Shared sleep service fixture.",
+      "record": "record 0116, section 3"
     }
   ]
 }

@@ -20,3 +20,10 @@ void rdcv_com_putc(char c)
         outb(rdcv_com_port, (u8)c);
     }
 }
+
+/* Serialized qualified startup, either IF state, no lock or IRQ depth.
+   The startup allowance covers this bounded direct sink. */
+void rdcv_startup_log(const char *message)
+{
+    while (*message) outb(0xE9, (u8)*message++);
+}

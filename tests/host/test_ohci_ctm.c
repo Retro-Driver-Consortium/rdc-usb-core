@@ -861,8 +861,8 @@ static void Done(USB_XFER *x)
 static void TestReleaseQueued(void)
 {
     static USB_PIPE pb, pi;
-    static USB_XFER xb, xi;
-    static UCHAR buf[128];
+    static USB_XFER xb, xbNext, xi;
+    static UCHAR buf[136];
     static const UCHAR epBulk[7] = { 7, 5, 0x81, 2, 64, 0, 0 };
     static const UCHAR epInt[7] = { 7, 5, 0x82, 3, 8, 0, 8 };
     USB_DEV *d;
@@ -889,15 +889,19 @@ static void TestReleaseQueued(void)
     xb.Length = 64;
     xb.DirIn = 1;
     xb.Complete = Done;
+    xbNext = xb;
+    xbNext.Buf = buf + 64;
+    xbNext.Phys = 0x9040;
     memset(&xi, 0, sizeof(xi));
     xi.Pipe = &pi;
-    xi.Buf = buf + 64;
-    xi.Phys = 0x9040;
+    xi.Buf = buf + 128;
+    xi.Phys = 0x9080;
     xi.Length = 8;
     xi.DirIn = 1;
     xi.Complete = Done;
     Calls = CallsBad = 0;
-    CHECK(UsbSubmit(&xb) == USB_OK && UsbSubmit(&xi) == USB_OK, "both submitted");
+    CHECK(UsbSubmit(&xb) == USB_OK && UsbSubmit(&xbNext) == USB_OK &&
+          UsbSubmit(&xi) == USB_OK, "two bulk transfers and one interrupt transfer submitted");
     if (qb == NULL || qi == NULL) {
         Finish();
         return;
@@ -911,15 +915,15 @@ static void TestReleaseQueued(void)
     CHECK(Calls == 0, "nothing called back yet");
     CHECK(DoStop() == RDCU_TRUE, "stopped, proven");
     callsAtStop = Calls;
-    CHECK(!xb.Busy && !xi.Busy, "both ended");
-    CHECK(xi.Status == USB_ERR_ABORTED && xb.Status == USB_ERR_ABORTED,
-          "both ended as aborted, the bulk one too: the retirement walks no done queue (section 5.5)");
+    CHECK(!xb.Busy && !xbNext.Busy && !xi.Busy, "all stopped requests ended");
+    CHECK(xi.Status == USB_ERR_ABORTED && xb.Status == USB_ERR_ABORTED && xbNext.Status == USB_ERR_ABORTED,
+          "all ended as aborted, including the retired bulk request");
     FhSetContext(FH_CTX_WORK);
     UsbClosePipe(&pb);
     UsbClosePipe(&pi);
     Finish();
-    CHECK(Calls == 2 && CallsBad == 0, "each called back once, ended");
-    CHECK(callsAtStop == 0, "both at the release, none at the stop");
+    CHECK(Calls == 3 && CallsBad == 0, "each called back once, ended");
+    CHECK(callsAtStop == 0, "callbacks run at release");
     CHECK(FhMemLive == 0 && FhDmaLive == 0, "every block back");
     NoViolation();
 }

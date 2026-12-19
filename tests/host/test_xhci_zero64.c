@@ -77,6 +77,14 @@ void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
     (void)token;
 }
 
+/* These cases do not enter a parking start wait. */
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
+    return RDCU_WAIT_ELAPSED;
+}
+
 RDCU_U32 RdcuSvcClockMs(void)
 {
     return 0;

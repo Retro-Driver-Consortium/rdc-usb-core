@@ -1062,6 +1062,7 @@ int UsbSubmit(USB_XFER *Xfer)
     }
     Xfer->Owner = hc;
     Xfer->Busy = 1;
+    Xfer->HwOff = 0;
     Xfer->Status = USB_ERR_BUSY;
     Xfer->Actual = 0;
     Xfer->QNext = NULL;

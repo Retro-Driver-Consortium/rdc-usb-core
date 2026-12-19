@@ -12,7 +12,7 @@
    scripts/arrival/vxdhost-ranges.json (design record 0035, section 2). Open Watcom
    inline code (#pragma aux), as WINUSB 1.2's src/core/core.h writes its own;
    rdc-usb-windows's record 0003, section 9, covers it as that host's own
-   assembly, and it comes here unchanged.
+   assembly. That inline code was unchanged in the original move.
 
    The only file of hostlib/vxd that reaches the processor directly. The host tests
    (tests/host/vxdfake/rdcvcpu.h) give the same names on a model, with the same
@@ -55,7 +55,19 @@ u32 cpu_id_flip(void);
     "push ecx" "popfd" "xor eax,ecx" value [eax] modify exact [eax ecx];
 u32 cpu_id1_edx(void);
 #pragma aux cpu_id1_edx = "push ebx" "mov eax,1" 0x0f 0xa2 "pop ebx" value [edx] modify exact [eax ecx edx];
+/* Any IF or lock state after the caller verifies the TSC feature bit. */
 void cpu_tsc(u32 *t);
 #pragma aux cpu_tsc = 0x0f 0x31 "mov [ebx],eax" "mov [ebx+4],edx" parm [ebx] modify exact [eax edx];
+
+
+#ifdef RDCV_WIN3
+#define RDCV_CPU_CLOCK_CPUID
+/* IF-enabled control after the EFLAGS.ID probe and the relevant leaf-limit
+   check and before taking a contract lock. Use subleaf zero. The helper
+   compares the observed values with its recorded configuration table. */
+void cpu_clock_cpuid(u32 leaf, u32 *regs);
+#pragma aux cpu_clock_cpuid = "xor ecx,ecx" 0x0f 0xa2 "mov [esi],eax" "mov [esi+4],ebx" \
+    "mov [esi+8],ecx" "mov [esi+12],edx" parm [eax] [esi] modify exact [eax ebx ecx edx];
+#endif
 
 #endif

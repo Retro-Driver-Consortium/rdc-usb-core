@@ -118,6 +118,7 @@
  */
 
 #include "xhci_adapt.h"
+#include "usbhsvc.h"
 #include "xhci_botctl.h"
 #include "xhci_hw.h"
 #include "xhci_enumctl.h"
@@ -1813,9 +1814,11 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     obj->PassOwed = 0;
     obj->Closed = 0;
     obj->RootPortsAtStart = 0;
+    obj->RemovalNotSignalled = 0;
     HcdEnumInit(core);
     HcdEnumLeaveClear(core, HCD_LEAVE_STOP);
     HcdCtlStartSettings((struct _HCD_CONTROLLER *)(PVOID)obj->Host, start);
+    core->GoneTicketPoll = obj->RemovalNotSignalled;
     ext->EventDelivery = (start->IrqMode == RDCU_IRQ_NONE)
                              ? XHCI_POLL_DELIVERY_POLL
                          : (start->IrqMode == RDCU_IRQ_LINE)
@@ -1897,6 +1900,9 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
             : (XhciResourcesRequired & ~(ULONG)USBPORT_RESOURCES_INTERRUPT);
     ext->ResourceBase = (ULONG_PTR)start->Windows[0].Base;
     ext->IoSpaceLength = (ULONG)start->Windows[0].Length;
+    ext->FreshCommonZeroed = (start->Caps & RDCU_CAP_DMA_ZEROED) != 0;
+    ext->SegmentCommonZero = (start->Caps & RDCU_CAP_SEGMENT_BOUNDED) != 0;
+    ext->StartPollStallUs = HsStartPollStallUs(start->Caps);
     ext->StartVA = (ULONG_PTR)obj->Common;
     ext->StartPA = (ULONG)obj->CommonPa;
     p = (PUCHAR)&res;
@@ -2226,6 +2232,62 @@ static RDCU_STATUS xhciAdaptPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
  * part, record 0060's step 2c; the isochronous slice, record 0063's step
  * 2x; the one-transfer cancel, record 0065's; the firmware's record,
  * record 0073's. */
+/* Work context, serialized with start and stop. The common and scratch
+ * runs may have to skip the tail before a 2 GiB boundary. The slabs
+ * are the first allocations, all the same size, so at most one can
+ * skip a partial slab before that boundary.
+ */
+static ULONG xhciDmaPages(ULONG bytes)
+{
+    return (bytes + XHCI_PAGE_SIZE - 1) / XHCI_PAGE_SIZE;
+}
+
+static RDCU_STATUS xhciAdaptCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
+{
+    PXHCI_ADAPT_CTL obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
+    PXHCI_CORE core = obj->Core;
+    ULONG commonPages, scratchPages, slabs, slabPages, configPages;
+    ULONG streamBytes, streamPages, streamStagePages, pipePages;
+
+    if (obj->Gone || core->PswGone || core->Hc.RemovedLatch ||
+        (obj->Mapped && obj->Started && !obj->Suspended &&
+         RdcuSvcRegRead32((volatile void *)core->Hc.ResourceBase,
+                        XHCI_CAP_HCSPARAMS2) == 0xFFFFFFFFUL)) {
+        return RDCU_E_GONE;
+    }
+    need->Exact = obj->Started != 0;
+    commonPages = xhciDmaPages(need->Exact ? obj->CommonBytes :
+        XHCI_HC_BYTES_FOR_SCRATCHPADS(XHCI_MAX_SCRATCHPAD));
+    scratchPages = xhciDmaPages(HCD_SCRATCH_BYTES);
+    slabs = need->Exact ? core->StageSlabCount + (core->StageCtlVa != NULL) :
+                           XHCI_STAGE_POOL_KIB_MAX * 1024UL / XHCI_STAGE_SLAB + 1;
+    slabPages = xhciDmaPages(XHCI_STAGE_SLAB);
+    configPages = xhciDmaPages(HCD_CONFIG_DMA_BYTES);
+    /* One array alignment allowance, the usable streams and the pad ring. */
+    streamBytes = XHCI_STREAM_BIG_ALIGN +
+        XHCI_STREAM_MAX_ENTRIES * XHCI_STREAM_BIG_RING_TRBS * XHCI_TRB_BYTES;
+    streamPages = xhciDmaPages(streamBytes);
+    streamStagePages = xhciDmaPages((XHCI_STREAM_MAX_ENTRIES - 1) *
+        (XHCI_STAGE_PAGE + HCD_STREAM_XFERS * XHCI_STAGE_SMALL));
+    pipePages = xhciDmaPages(XHCI_STAGE_PAGE + HCD_PIPE_XFERS * XHCI_STAGE_SMALL);
+
+    need->Base = 2 * (commonPages + scratchPages) - 1 +
+                 slabs * slabPages + (slabs ? slabPages - 1 : 0);
+    /* The ordinary device contexts and endpoint rings are carved from
+     * Common. Configuration can require its own aligned 64 KiB block.
+     * A wide bulk endpoint can also request a stream array and rings.
+     */
+    need->PerDevice = 2 * configPages - 1;
+    need->PerIntPipe = 2 * pipePages - 1;
+    need->PerBulkPipe = need->PerIntPipe + (2 * slabPages - 1) +
+                       (2 * streamPages - 1) + (2 * streamStagePages - 1);
+    need->Align = HCD_CONFIG_DMA_BYTES;
+    need->Boundary = XHCI_ADAPT_DMA_BOUNDARY;
+    need->Margin = commonPages + scratchPages + slabs * slabPages +
+                   configPages + streamPages + streamStagePages + slabPages + pipePages;
+    return RDCU_OK;
+}
+
 const RDCU_CORE RdcuCoreXhci = {
     RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_XHCI,
     xhciAdaptCtlCreate, xhciAdaptCtlStart, xhciAdaptCtlInterrupt,
@@ -2243,7 +2305,7 @@ const RDCU_CORE RdcuCoreXhci = {
     xhciAdaptCtlFrame, xhciAdaptPipeIsoInfo,
     xhciAdaptXferCancelOne,
     XhciAdaptDevSelectConfig,
-    xhciAdaptCtlBiosRecord
+    xhciAdaptCtlBiosRecord, xhciAdaptCtlDmaNeed
 };
 
 /* Serialized work, no contract lock held (record 0107). */
@@ -2380,12 +2442,21 @@ VOID HcdTscStamp(PXHCI_XSTAT_STAMP s)
     }
 }
 
-/* A wait of the given milliseconds on the controller's host; ended early
- * by the cancel word, as the contract's sleep is. Context: work. */
+/* Work context, with no contract lock. The stop halt reserves the
+ * full delay even if the host's stop word cancels sleep. */
 VOID HcdSvcWaitMs(PXHCI_EXTENSION ext, ULONG milliseconds)
 {
-    (VOID)RdcuSvcSleep((RDCU_HOST *)XhciCoreFromExt(ext)->Host,
-                       (RDCU_U32)milliseconds);
+    RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
+    unsigned int piece;
+
+    if (RdcuSvcSleep(host, (RDCU_U32)milliseconds) == RDCU_WAIT_CANCELLED &&
+        ext->StopHaltWait == XHCI_STOP_HALT_ACTIVE) {
+        while (milliseconds != 0) {
+            for (piece = 0; piece < 10; piece++)
+                RdcuSvcStall(100);
+            milliseconds--;
+        }
+    }
 }
 
 

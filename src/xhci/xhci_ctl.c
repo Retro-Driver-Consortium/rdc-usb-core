@@ -986,6 +986,7 @@ ULONG XhciCtlStop(PXHCI_CORE hc, ULONG gone)
     proven = 1;
     if (HcdCtlWindowsMapped(xhciCtlHost(hc)) && ext->ResourceBase != 0) {
         XhciDisableInterrupts(ext);
+        ext->StopHaltWait = XHCI_STOP_HALT_REQUESTED;
         if (!XhciStopController(ext)) {
             proven = 0;
             XhciFailClosedDma(ext);
@@ -1234,13 +1235,17 @@ RDCU_STATUS XhciCtlStart(PXHCI_CORE hc, PUSBPORT_RESOURCES res)
     XhciTimerMuteWatchdog(&hc->Timers, 0);
 #endif
     XhciCommandInit(ext);
+    ext->InitStartCancel = RDCU_OK;
     mp = XhciInitController(ext, res);
     if (mp != MP_STATUS_SUCCESS) {
         XhciLogNote(ext, "start.refused.step", ext->InitStep);
         XhciLogNote(ext, "start.refused.status", ext->InitStatus);
-        return xhciCtlStartFail(hc, hc->PswStartStatus == RDCU_OK,
-                               hc->PswStartStatus == RDCU_OK
-                                   ? RDCU_E_FAILED : hc->PswStartStatus);
+        status = hc->PswStartStatus;
+        if (status == RDCU_OK) {
+            status = ext->InitStartCancel != RDCU_OK
+                         ? ext->InitStartCancel : RDCU_E_FAILED;
+        }
+        return xhciCtlStartFail(hc, hc->PswStartStatus == RDCU_OK, status);
     }
     /* The tolerance, firmware, quirk and stream values, the lists matched
      * against the identity just read, and the ASMedia write before

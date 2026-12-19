@@ -238,6 +238,8 @@ typedef struct _XHCI_ADAPT_CTL {
      * its root hub through HcdEnumAttach, leaves it clear. Written by the
      * start alone. */
     ULONG               RootPortsAtStart;
+    /* Record 0114: the host never sets PortPdoRemoved; written by the start. */
+    ULONG               RemovalNotSignalled;
 } XHCI_ADAPT_CTL, *PXHCI_ADAPT_CTL;
 
 /*

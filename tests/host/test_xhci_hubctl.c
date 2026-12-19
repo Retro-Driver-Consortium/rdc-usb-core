@@ -2038,6 +2038,36 @@ static void testFrozenClock(void)
     Frozen = 0;
 }
 
+/* Context: host test thread, serialized hub work with the lock released. */
+static void testHubSlotReuse(void)
+{
+    PHCD_HUB hub;
+    PHCD_PORT port;
+    ULONG n;
+
+    resetAll("0114: hub slot reuse clears withdrawal waits");
+    hub = setHub(0, 4);
+    HcdHubForget(&Core, hub);
+    /* Seed every backing port, including those beyond the old hub's count. */
+    for (n = 1; n <= HCD_HUB_MAX_PORTS; n++) {
+        port = HcdHubPort(&Core, hub, n);
+        port->AwaitSerial = n;
+        port->AwaitHub = &Core.Hubs[1];
+    }
+    HcdHubFree(&Core, hub);
+    CHECK(!hub->Used, "the freed hub slot is available");
+    for (n = 1; n <= HCD_HUB_MAX_PORTS; n++) {
+        port = HcdHubPort(&Core, hub, n);
+        CHECK(!port->AwaitSerial && !port->AwaitHub,
+              "free clears both waits on every backing port");
+    }
+
+    setHubDev(&HubDev2, 3, 1, XHCI_PSIV_HS, CfgSingle, sizeof(CfgSingle), 1);
+    setHubDesc(4, 50);
+    CHECK(HcdHubStart(&Core, &Core.Ports[0], &HubDev2) == 1 && HubDev2.Hub == hub,
+          "the next hub starts in the freed slot");
+}
+
 int main(void)
 {
     testFake();
@@ -2076,6 +2106,7 @@ int main(void)
     testRearm();
     testClearTt();
     testRetired();
+    testHubSlotReuse();
     CHECK(WrongHost == 0, "every host call of the case with the host's handle");
     Case = "the calls no case reaches";
     CHECK(Stray == 0, "no stray call of what the moved files call beyond the cases");

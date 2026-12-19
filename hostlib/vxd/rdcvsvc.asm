@@ -108,7 +108,6 @@ _vmm_page_alloc:
         pop ebp
         ret
 
-%ifdef RDCV_WIN3
 ; void vmm_page_free(u32 handle): _PageFree
 global _vmm_page_free
 _vmm_page_free:
@@ -126,7 +125,6 @@ _vmm_page_free:
         pop ebx
         pop ebp
         ret
-%endif
 
 ; u32 vmm_map_phys(u32 phys, u32 len)
 global _vmm_map_phys

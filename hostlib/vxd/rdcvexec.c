@@ -13,17 +13,19 @@
      SHA-256 ccd75071ea26b1e7c923b4a063c758968403997f12b46460c74872be5bdcf198
      Git blob e25fa57b7d6a65d395af3baf7cca99dda2879276
 
-   Moved from rdc-usb-windows's src/vxd/rdcuvxd.c and rdcuos.c (record 0035 snapshot), every line placed in
-   scripts/arrival/vxdhost-ranges.json with each edit and its reason: the core's
+   The record 0035 move from rdc-usb-windows's src/vxd/rdcuvxd.c and rdcuos.c is
+   recorded in scripts/arrival/vxdhost-ranges.json with the edits made at that move: the core's
    calls become the host's callbacks, the figures of the period, the pass, the
    budget and the stack the host's, the names rdcv_. Written new from record 0035:
    the pump's guard and owed work, the synchronous entry, the active count, the
-   deadline slots and the stop's drain.
+   deadline slots and the stop's drain. The service-clock changes under
+   record 0115 were written in this repository after the move.
 
    The shape is rdc-usb-windows's record 0003, section 6.3, and rdc-usb-core record
    0007, sections 4.4 to 4.7, the VxD row: a time-out schedules a global event, and
    the work resumes on its own stack there, never inside the time-out. */
-#include "rdcvlib.h"
+#include "rdcvtime.h"
+#include "rdcvheap.h"
 #include "rdcvcpu.h"
 
 RDCV_STATS rdcv_stats;
@@ -36,18 +38,56 @@ const RDCV_HOST *rdcv_host;
    event, is excluded too; it returns EFLAGS as they were, and the unlock puts IF
    back. A park is never made with it held (the waits check). */
 static u32 lock_depth;
+static volatile u32 running;
+static u32 set_lock_us, set_if_off_us, heartbeat_us, stop_segment_us, defer_slot_us;
+static int lock_measured, service_started;
+static RDCV_ELAPSED lock_start;
 
+/* Either IF state and lock state. The live bound may latch a fault. A
+   caller already on the admitted unwind can use the reserved stop bound. */
+static int span_over(const RDCV_ELAPSED *start, u32 limit)
+{
+    u32 lower[2], upper[2];
+    int result = running ? rdcv_clock_bounds(start, lower, upper) :
+                           rdcv_clock_stop_bounds(start, lower, upper);
+    return result != RDCV_OK ||
+           upper[1] != 0 || upper[0] > limit;
+}
+
+/* Any IF, lock or interrupt depth. This fallible host lock admits only live work. */
 u32 rdcv_lock(void)
 {
-    u32 f = cpu_save_cli();
+    u32 f;
+    RDCV_ELAPSED start;
+    int measure = !lock_depth && service_started;
+    if (rdcv_clock_opted_in() && (!service_started || !running)) return RDCV_LOCK_REFUSED;
+    if (measure && rdcv_clock_stamp(&start) != RDCV_OK) return RDCV_LOCK_REFUSED;
+    f = cpu_save_cli();
+    if (!lock_depth && service_started) {
+        u32 limit = set_lock_us < set_if_off_us ? set_lock_us : set_if_off_us;
+        if (!measure || !running || rdcv_clock_window(limit) != RDCV_OK) {
+            cpu_restore(f);
+            return RDCV_LOCK_REFUSED;
+        }
+        lock_start = start;
+        lock_measured = 1;
+    }
     lock_depth++;
     if (lock_depth > rdcv_stats.lock_max) rdcv_stats.lock_max = lock_depth;
     return f;
 }
 
+/* Any context, on the stack that took the corresponding lock. */
 void rdcv_unlock(u32 Irql)
 {
-    if (lock_depth) lock_depth--;
+    if (Irql == RDCV_LOCK_REFUSED) return;
+    if (lock_depth && --lock_depth == 0 && lock_measured) {
+        u32 limit = set_lock_us < set_if_off_us ? set_lock_us : set_if_off_us;
+        lock_measured = 0;
+        /* Leave the qualified dispatch allowance for checking and restoring IF. */
+        if (limit <= rdcv_host->boundary_us ||
+            span_over(&lock_start, limit - rdcv_host->boundary_us)) rdcv_clock_span_fault();
+    }
     cpu_restore(Irql);
 }
 
@@ -261,12 +301,151 @@ static u32 span_park_end(const SPAN *s, u32 ms)
     return s->last + left + more;
 }
 
+/* Any wait context. Convert the full u32 millisecond request to split us. */
+static void wait_target(u32 ms, u32 due[2])
+{
+    u32 lo = (ms & 0xFFFFUL) * 1000UL;
+    u32 hi = (ms >> 16) * 1000UL + (lo >> 16);
+    due[0] = (hi << 16) | (lo & 0xFFFFUL);
+    due[1] = hi >> 16;
+}
+
+/* Any wait context, with a proved lower bound from the original entry. */
+static int elapsed_reached(u32 elapsed_lower_us, u32 due_us)
+{
+    return elapsed_lower_us >= due_us;
+}
+
+typedef struct {
+    RDCV_ELAPSED stamp;
+    u32 credit[2];             /* proved lower bounds of completed intervals */
+} WAIT_SPAN;
+
+/* Any IF state, at zero interrupt and lock depth. Keep the requested minimum
+   across clock anchors and
+   checkpoint before a single reference interval outgrows its proof range. */
+static int wait_lower(WAIT_SPAN *span, u32 total[2])
+{
+    u32 lower[2], upper[2];
+    int result = RDCV_ERR_CLOCK;
+    if (!rdcv_clock_closing())
+        result = rdcv_clock_bounds(&span->stamp, lower, upper);
+    if (result != RDCV_OK && rdcv_clock_closing())
+        result = rdcv_clock_stop_bounds(&span->stamp, lower, upper);
+    if (result != RDCV_OK) return result;
+    total[0] = span->credit[0] + lower[0];
+    total[1] = span->credit[1] + lower[1] + (total[0] < lower[0]);
+    if (lower[1] || lower[0] >= 0x40000000UL) {
+        /* The new stamp is at or after the read that earned this credit. */
+        result = rdcv_clock_closing() ? rdcv_clock_stop_stamp(&span->stamp) :
+                                        rdcv_clock_stamp(&span->stamp);
+        if (result != RDCV_OK) return result;
+        span->credit[0] = total[0];
+        span->credit[1] = total[1];
+    }
+    return RDCV_OK;
+}
+
+/* Any wait context. Compare the complete proved interval to the unchanged due. */
+static int wait_minimum(WAIT_SPAN *span, const u32 due[2])
+{
+    u32 lower[2];
+    if (wait_lower(span, lower) != RDCV_OK) return RDCV_WAIT_FAULT;
+    return lower[1] > due[1] ||
+           (lower[1] == due[1] && elapsed_reached(lower[0], due[0]));
+}
+
+#define WAIT_PENDING 3
+
+/* Work stack at zero interrupt and lock depth. Exclude interrupts while
+   checking the cancel word, event and clock proof.
+   Only a caller identifying a synchronization event consumes its signal. */
+static int wait_outcome(WAIT_SPAN *span, const u32 due[2], RDCV_EVENT *ev,
+                        const volatile u32 *cancel, int consume)
+{
+    u32 lo[2], remaining;
+    int result;
+    u32 f = cpu_save_cli();
+    if (cancel && *cancel) result = RDCV_WAIT_CANCELLED;
+    else if (rdcv_signalled(ev)) {
+        if (consume) rdcv_event_reset(ev);
+        result = RDCV_WAIT_SIGNALED;
+    } else if (wait_lower(span, lo) != RDCV_OK) result = RDCV_WAIT_FAULT;
+    else if (lo[1] > due[1] || (lo[1] == due[1] && elapsed_reached(lo[0], due[0])))
+        result = RDCV_WAIT_ELAPSED;
+    else {
+        remaining = due[0] - lo[0];
+        result = WAIT_PENDING;
+        if (rdcv_clock_closing() &&
+            (due[1] - lo[1] - (due[0] < lo[0]) ||
+             rdcv_clock_stop_window(remaining) != RDCV_OK))
+            result = RDCV_WAIT_FAULT;
+    }
+    cpu_restore(f);
+    return result;
+}
+
+/* Any wait context. Round the park hint up and reprove the minimum at wake.
+   Use a short hint when the remaining wait cannot fit one signed comparison. */
+static u32 wait_hint(WAIT_SPAN *span, const u32 due[2])
+{
+    RDCV_ELAPSED now;
+    u32 lo[2], remaining, hint = 1;
+    if (rdcv_elapsed_read(&now) != RDCV_OK) return rdcv_ms();
+    if (wait_lower(span, lo) == RDCV_OK) {
+        if (due[1] > lo[1]) hint = 1000;
+        else if (due[1] == lo[1] && due[0] > lo[0]) {
+            remaining = due[0] - lo[0];
+            hint = remaining / 1000 + (remaining % 1000 != 0);
+        }
+    }
+    return now.ClockMs + hint + 1;
+}
+
+/* Work stack, unlocked. The cancellation word remains live across the park. */
+static void park_wait(u32 not_before, void *ev, const volatile u32 *cancel);
+
+/* Qualified work stack with IF enabled, no lock or interrupt depth.
+   The request and its original TSC stamp survive every park. */
+int rdcv_wait_ex(RDCV_EVENT *ev, u32 ms, const volatile u32 *cancel, int consume)
+{
+    WAIT_SPAN span;
+    u32 due[2], f;
+    int result, parked = 0;
+    if (!rdcv_clock_opted_in()) return RDCV_WAIT_FAULT;
+    if (!rdcv_on_work_stack() || !rdcv_clock_work_context()) {
+        rdcv_clock_fault(RDCV_CLOCK_UNRESERVED);
+        return RDCV_WAIT_FAULT;
+    }
+    f = cpu_save_cli();
+    if (cancel && *cancel) result = RDCV_WAIT_CANCELLED;
+    else if (rdcv_signalled(ev)) {
+        if (consume) rdcv_event_reset(ev);
+        result = RDCV_WAIT_SIGNALED;
+    } else {
+        result = rdcv_clock_closing() ? rdcv_clock_stop_stamp(&span.stamp) :
+                                        rdcv_clock_stamp(&span.stamp);
+        result = result == RDCV_OK ? WAIT_PENDING : RDCV_WAIT_FAULT;
+    }
+    cpu_restore(f);
+    if (result != WAIT_PENDING) return result;
+    span.credit[0] = span.credit[1] = 0;
+    wait_target(ms, due);
+    for (;;) {
+        result = wait_outcome(&span, due, ev, cancel, consume);
+        if (result != WAIT_PENDING) return result;
+        if (!parked) rdcv_stats.parks++;
+        parked = 1;
+        park_wait(rdcv_clock_closing() ? 0 : wait_hint(&span, due), ev, cancel);
+    }
+}
+
+/* Any wait context, on the caller's or work stack. */
 static int wait_until(u32 ms, RDCV_EVENT *ev)
 {
     int parkable = rdcv_on_work_stack() && lock_depth == 0;
     int parked = 0;
     SPAN s;
-    span_start(&s);
     if (!parkable) {
         rdcv_stats.breaches++;
         if (!breach_logged) {
@@ -275,6 +454,8 @@ static int wait_until(u32 ms, RDCV_EVENT *ev)
                                 : "vxd: a wait off the work stack: served inline\n");
         }
     }
+    if (rdcv_clock_opted_in()) return rdcv_wait_ex(ev, ms, NULL, 0) == RDCV_WAIT_SIGNALED;
+    span_start(&s);
     for (;;) {
         if (ev != NULL && ev->signaled) return 1;
         if (span_read(&s) >= ms && span_confirmed(&s, ms)) break;
@@ -298,11 +479,16 @@ static int wait_until(u32 ms, RDCV_EVENT *ev)
     return 0;
 }
 
+/* Work or inline context as described by wait_until. The legacy void
+   entry cannot convey clock fault. Qualified DOS uses rdcv_wait_ex. */
 void rdcv_sleep(u32 Ms)
 {
     wait_until(Ms, NULL);
 }
 
+/* Work or inline context as described by wait_until. The legacy scalar
+   entry reports signal only. Qualified DOS uses rdcv_wait_ex and maps a
+   clock fault to cancellation. */
 int rdcv_wait(RDCV_EVENT *Ev, u32 TimeoutMs)
 {
     return wait_until(TimeoutMs, REV(Ev));
@@ -324,17 +510,23 @@ static struct {
     u32 core_sp;                /* the pump side's ESP while the work runs */
     u32 not_before;             /* the parked wait's end, ms */
     void *ev;                   /* the parked wait's event, or NULL */
+    const volatile u32 *cancel; /* the parked wait's caller cancellation */
     u32 call_t0;                /* the fine count at the outermost pump's entry */
     u32 run_t0;                 /* the fine count when the work was last resumed */
     u32 run_max;                /* the longest stretch from a resume to a park or yield */
     u32 starts, resumes, parks, yields, early, passes;
+    RDCV_ELAPSED call_start;
     u32 canary_bad;
     u32 last_pass;              /* ms */
 } w;
 
 static volatile u32 rdcv_work_wake;
 static u32 ready, in_poll, polls, poll_max, last_poll_ms;
-static u32 timer_handle, event_handle, running, events, ev_gap_max, ev_last, if_seen, if_off;
+static u32 timer_handle, event_handle, events, ev_gap_max, ev_last, if_seen, if_off;
+static RDCV_ELAPSED heartbeat_start;
+static int heartbeat_seen, slice_active, startup_registering, startup_consumed;
+static u32 slice_us, pump_tail_us;
+static u32 dma_scrub_tail;
 static u32 budget_fine;
 
 /* the pump's guard (section 3.8): one pump at a time; work asked of a nested entry
@@ -346,10 +538,15 @@ static u32 busy, owed, sync_held, active;
 #define SLOT_PENDING        1           /* a request, due at due */
 #define SLOT_CLOSED         2           /* closed: requests refused */
 static struct {
-    u32 state;
-    u32 due;                    /* ms */
+    volatile u32 state;
+    u32 due;                    /* legacy absolute ms */
+    u32 due_count[2];
+    u32 minimum[2];             /* relative minimum, split us */
+    RDCV_ELAPSED stamp;
+    int relative, proved;
 } slot[RDCV_DEFER_SLOTS];
-static u32 defer_handle, defer_for;
+static u32 defer_handle, defer_for, defer_dropped;
+static int defer_owed;
 
 static void canary(void)
 {
@@ -369,8 +566,13 @@ int rdcv_on_work_stack(void)
            here < (u32)(rdcv_host->stack + rdcv_host->stack_dwords);
 }
 
+/* Pump/work. Reserve enough budget for the next indivisible admitted step. */
 int rdcv_budget_spent(void)
 {
+    if (rdcv_clock_opted_in()) {
+        return !slice_active || span_over(&w.call_start,
+             slice_us - rdcv_host->callback_us - rdcv_host->boundary_us);
+    }
     return rdcv_fine() - w.call_t0 >= budget_fine;
 }
 
@@ -380,17 +582,24 @@ static void run_end(void)
     if (t > w.run_max) w.run_max = t;
 }
 
-/* the park: back to the pump's stack; returns in a later pump */
-void rdcv_park(u32 not_before, void *ev)
+/* Unlocked work stack. Return on the same stack in a later pump. */
+static void park_wait(u32 not_before, void *ev, const volatile u32 *cancel)
 {
     w.not_before = not_before;
     w.ev = ev;
+    w.cancel = cancel;
     w.state = W_PARKED;
     w.parks++;
     run_end();
     canary();
     rdcv_switch(&w.sp, w.core_sp);
     canary();
+}
+
+/* Unlocked work stack, a park without a caller cancellation word. */
+void rdcv_park(u32 not_before, void *ev)
+{
+    park_wait(not_before, ev, NULL);
 }
 
 /* the end of a pass: idle until woken or due */
@@ -403,16 +612,59 @@ void rdcv_yield(void)
 }
 
 static void defer_due(void);
+/* Caller has interrupts excluded, on the pump stack or in the heartbeat. */
+static void defer_arm(void);
+/* Pump or standalone inline entry. Acquire/release the common guard. */
+static int pump_enter(void);
+static void pump_leave(int qualified_slice);
 
-/* the deferred run inside a wait, never nested in a deferred run; the deadlines
-   that are due run here too, in place of a pump (section 3.9) */
+/* Pump with IF enabled, no contract lock, at InterruptDepth zero.
+   The caller ends this reservation when the callback returns or parks. */
+static int callback_start(RDCV_RESERVATION *reservation)
+{
+    if (!running || rdcv_budget_spent() ||
+        rdcv_reserve_set(RDCV_RESERVE_SYNC, rdcv_host->callback_us, reservation) != RDCV_OK)
+        return 0;
+    if (!rdcv_budget_spent() && running) return 1;
+    rdcv_reserve_end(reservation);
+    return 0;
+}
+
+/* Inline poll on either stack. Qualified calls require IF enabled and
+   zero contract lock and interrupt depth. Off the pump, use a temporary slice. */
 void rdcv_inline_poll(void)
 {
-    if (in_poll) return;
-    in_poll = 1;
-    if (rdcv_host->inline_poll != NULL) rdcv_host->inline_poll();
-    in_poll = 0;
+    int qualified = rdcv_clock_opted_in(), own = qualified && !slice_active, tail = 0;
+    RDCV_RESERVATION reservation;
+    u32 f;
+    if (in_poll || (qualified && (!running || !rdcv_clock_work_context()))) return;
+    if (own) {
+        f = cpu_save_cli();
+        if (!pump_enter()) {
+            cpu_restore(f);
+            return;
+        }
+        active++;
+        cpu_restore(f);
+        slice_active = 1;
+        if (rdcv_clock_stamp(&w.call_start) != RDCV_OK) goto release;
+        tail = 1;
+    }
+    if (rdcv_host->inline_poll != NULL && (!qualified || callback_start(&reservation))) {
+        in_poll = 1;
+        rdcv_host->inline_poll();
+        in_poll = 0;
+        if (qualified) rdcv_reserve_end(&reservation);
+    }
     defer_due();
+    if (!own) return;
+    if (span_over(&w.call_start, slice_us)) rdcv_clock_span_fault();
+release:
+    slice_active = 0;
+    pump_leave(tail);
+    f = cpu_save_cli();
+    active--;
+    cpu_restore(f);
 }
 
 void rdcv_figures(const char *when)
@@ -446,11 +698,14 @@ u32 rdcv_pass_end(void)
     return ++w.passes;
 }
 
-/* the worker has nothing to run (the host's start found no controller): dead,
-   parked for good */
+/* Work stack, IF enabled and no contract lock or interrupt depth.
+   A wake cannot revive a worker that has ended. */
 void rdcv_work_end(void)
 {
+    u32 f = cpu_save_cli();
     w.state = W_DEAD;
+    rdcv_work_wake = 0;
+    cpu_restore(f);
     run_end();
     for (;;) rdcv_switch(&w.sp, w.core_sp);
 }
@@ -460,9 +715,12 @@ u32 rdcv_worker_state(void)
     return w.state;
 }
 
+/* Any IF, contract lock or interrupt state. A wake only records work. */
 void rdcv_wake(void)
 {
-    rdcv_work_wake = 1;
+    u32 f = cpu_save_cli();
+    if (w.state != W_DEAD) rdcv_work_wake = 1;
+    cpu_restore(f);
 }
 
 void rdcv_deferred_ready(int on)
@@ -477,8 +735,8 @@ void __cdecl rdcv_work_entry(void)
     rdcv_host->work_body();
 }
 
-/* a fresh work stack: the frame rdcv_switch pops (EFLAGS, EDI, ESI, EBX, EBP) and the
-   thunk as its return address. EFLAGS: IF as the pump has it, DF clear. */
+/* Caller stack, pump guard held, IF enabled for a qualified worker.
+   Build the frame rdcv_switch pops, with IF as the pump has it and DF clear. */
 static void work_fresh(void)
 {
     u32 *p = rdcv_host->stack + rdcv_host->stack_dwords;
@@ -494,6 +752,8 @@ static void work_fresh(void)
     w.sp = (u32)p;
 }
 
+/* Caller stack, pump guard held. Qualified work has a reservation and
+   enters with IF enabled at zero interrupt and contract-lock depth. */
 static void work_run(void)
 {
     if (w.state == W_NEW) {
@@ -512,81 +772,233 @@ static void work_run(void)
 
 /* ---- the time-out and the global event (rdc-usb-windows's record 0003, section 6.3) ---- */
 
-/* The time-out runs inside the timer's interrupt: it only schedules the event and
-   arms itself again, both services VMM allows there, as WINUSB's does. Its handle
-   is cleared at entry with interrupts off (section 3.8), and the active count held
-   until its last access. */
+/* IF clear, any interrupt or lock depth. The qualified caller brackets
+   the complete exclusion, including registration. */
+static void schedule_delivery(void)
+{
+    if (!running || event_handle) return;
+    event_handle = vmm_global_event((void *)thk_event, 0);
+    if (service_started && !event_handle) rdcv_clock_fault(RDCV_CLOCK_NO_TIMER_PROOF);
+}
+
+/* VMM time-out, any IF state, interrupt depth or lock state. Save flags.
+   Clear the consumed handle before any fault can cancel delivery. A refused
+   exclusion loses the watchdog, so close through the counted fault path. */
 void __cdecl vxd_timer(u32 vm, void *crs)
 {
-    u32 f;
+    u32 origin[2], f = cpu_save_cli();
+    int measured;
+    rdcv_clock_exclusion_origin(origin);
+    measured = 0;
     (void)vm;
     (void)crs;
-    f = cpu_save_cli();
-    timer_handle = 0;
     active++;
+    rdcv_clock_entry_begin();
     if (running) {
-        if (!event_handle) event_handle = vmm_global_event((void *)thk_event, 0);
-        timer_handle = vmm_set_timeout(rdcv_host->period_ms, (void *)thk_timer, 0);
+        timer_handle = 0;
+        if (service_started) {
+            measured = rdcv_clock_exclusion_admit_from(&f, rdcv_host->boundary_us, origin) == RDCV_OK;
+            if (!measured) {
+                if (running) rdcv_clock_fault(RDCV_CLOCK_NO_TIMER_PROOF);
+                goto leave;
+            }
+            if (!running) goto leave;
+            if (running && heartbeat_seen && span_over(&heartbeat_start, heartbeat_us))
+                rdcv_clock_span_fault();
+            if (running) rdcv_clock_callout();
+            if (running) defer_arm();
+        }
+        schedule_delivery();
+        if (running) {
+            timer_handle = vmm_set_timeout(rdcv_host->period_ms, (void *)thk_timer, 0);
+            if (service_started && !timer_handle) rdcv_clock_fault(RDCV_CLOCK_NO_TIMER_PROOF);
+        }
+    } else if (startup_registering) {
+        startup_consumed = 1;
+        timer_handle = 0;
     }
+leave:
     active--;
+    if (measured) rdcv_clock_exclusion_end();
     cpu_restore(f);
+    rdcv_clock_entry_end();
 }
 
-/* the deadline's one-shot time-out (section 3.9): it schedules the event and
-   nothing else */
+/* VMM one-shot, any IF, interrupt or lock state. Only the pump runs the slot. */
 void __cdecl vxd_defer(u32 vm, void *crs)
 {
-    u32 f;
+    u32 origin[2], f = cpu_save_cli();
+    int measured;
+    rdcv_clock_exclusion_origin(origin);
+    measured = 0;
     (void)vm;
     (void)crs;
-    f = cpu_save_cli();
-    defer_handle = 0;
     active++;
-    if (running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);
+    rdcv_clock_entry_begin();
+    if (running) {
+        defer_handle = 0;
+        defer_owed = 1;
+        if (service_started) {
+            measured = rdcv_clock_exclusion_admit_from(&f, rdcv_host->boundary_us, origin) == RDCV_OK;
+            if (!measured || !running) goto leave;
+        }
+        schedule_delivery();
+    }
+leave:
     active--;
+    if (measured) rdcv_clock_exclusion_end();
     cpu_restore(f);
+    rdcv_clock_entry_end();
 }
 
-/* the event scheduled now: from an interrupt handler, a forwarded request, or work
-   that wants a pump; nothing once admission is closed */
+/* Any IF, interrupt or lock state. While closing, mark the requested work owed. */
 void rdcv_kick(void)
 {
-    u32 f = cpu_save_cli();
-    if (running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);
+    u32 origin[2], f = cpu_save_cli();
+    int measured;
+    rdcv_clock_exclusion_origin(origin);
+    measured = 0;
+    if (running && !event_handle) {
+        if (!service_started) schedule_delivery();
+        else {
+            measured = rdcv_clock_exclusion_admit_from(&f, rdcv_host->boundary_us, origin) == RDCV_OK;
+            if (measured && running) schedule_delivery();
+        }
+    }
+    if (!running && rdcv_clock_closing()) owed = 1;
+    if (measured) rdcv_clock_exclusion_end();
     cpu_restore(f);
 }
 
-/* each slot whose deadline has come: consumed with interrupts off, then its run;
-   never nested in a deferred run, never after admission is closed */
+/* IF clear. Legacy millisecond deadlines use signed modular ordering. */
+static int deadline_reached(u32 now, u32 due)
+{
+    return (s32)(now - due) >= 0;
+}
+
+/* Interrupts excluded, any interrupt or lock depth. Compare TSC counts modulo 2^64. */
+static int due_before(const u32 a[2], const u32 b[2])
+{
+    return ((a[1] - b[1] - (a[0] < b[0])) & 0x80000000UL) != 0;
+}
+
+/* Interrupts excluded, including on the stop path, no contract lock.
+   Return the remaining minimum in us, or zero when the interval proves it. */
+static int defer_remaining(u32 i, int stopping, u32 remaining[2])
+{
+    u32 lo[2], hi[2];
+    int result;
+    if (!slot[i].relative || !slot[i].proved) return RDCV_ERR_CLOCK;
+    result = stopping ? rdcv_clock_stop_bounds(&slot[i].stamp, lo, hi) :
+                        rdcv_clock_bounds(&slot[i].stamp, lo, hi);
+    if (result != RDCV_OK) return result;
+    if (lo[1] > slot[i].minimum[1] ||
+        (lo[1] == slot[i].minimum[1] && elapsed_reached(lo[0], slot[i].minimum[0]))) {
+        remaining[0] = remaining[1] = 0;
+    } else {
+        remaining[0] = slot[i].minimum[0] - lo[0];
+        remaining[1] = slot[i].minimum[1] - lo[1] - (slot[i].minimum[0] < lo[0]);
+    }
+    return RDCV_OK;
+}
+
+/* Interrupts excluded, any interrupt or lock depth. Round the VMM timer hint up. */
+static u32 defer_delay(const u32 us[2])
+{
+    u32 q = 0, rem = us[1], bit;
+    if (rem >= 500) return 0x7FFFFFFFUL;
+    for (bit = 32; bit != 0; bit--) {
+        rem = (rem << 1) | ((us[0] >> (bit - 1)) & 1);
+        q <<= 1;
+        if (rem >= 1000) {
+            rem -= 1000;
+            q |= 1;
+        }
+    }
+    return q >= 0x7FFFFFFFUL ? 0x7FFFFFFFUL : q + (rem != 0);
+}
+
+/* Pump with IF enabled and no contract lock or interrupt depth. Admit a
+   qualified scan and its possible dispatch before touching the slot. */
 static void defer_due(void)
 {
-    u32 i, f, now;
+    u32 i, f, now = 0, remaining[2], origin[2];
+    int qualified = rdcv_clock_opted_in(), due;
+    RDCV_RESERVATION reservation;
+
     if (in_poll || rdcv_host->defer_run == NULL) return;
     in_poll = 1;
-    now = rdcv_ms();
-    for (i = 0; i < RDCV_DEFER_SLOTS; i++) {
+    if (!qualified) now = rdcv_ms();
+    for (i = 0; i < RDCV_DEFER_SLOTS && running; i++) {
+        if (slot[i].state != SLOT_PENDING) continue;
+        if (qualified && rdcv_budget_spent()) break;
         f = cpu_save_cli();
-        if (!running || slot[i].state != SLOT_PENDING || (s32)(now - slot[i].due) < 0) {
+        rdcv_clock_exclusion_origin(origin);
+        if (!qualified) {
+            due = slot[i].state == SLOT_PENDING && deadline_reached(now, slot[i].due);
+            if (due) {
+                slot[i].state = SLOT_OPEN;
+                defer_owed = 1;
+            }
             cpu_restore(f);
+            if (due) rdcv_host->defer_run(i);
             continue;
         }
-        slot[i].state = SLOT_OPEN;
+        /* A deadline slot does not identify an Inventory Controller. */
+        if (rdcv_clock_scan_begin_from(&f, RDCV_RESERVE_SYNC, rdcv_host->callback_us,
+                                       NULL, origin) != RDCV_OK) {
+            cpu_restore(f);
+            break;
+        }
+        due = slot[i].state == SLOT_PENDING &&
+              defer_remaining(i, 0, remaining) == RDCV_OK && !remaining[0] && !remaining[1] &&
+              !rdcv_budget_spent() && running;
+        reservation.Slot = 0;
+        if (due) {
+            rdcv_clock_scan_reserve(RDCV_RESERVE_SYNC, rdcv_host->callback_us, &reservation);
+            slot[i].state = SLOT_OPEN;
+            defer_owed = 1;
+        }
+        if (rdcv_clock_exclusion_end() != RDCV_OK && due) {
+            slot[i].state = SLOT_PENDING;
+            due = 0;
+        }
         cpu_restore(f);
-        rdcv_host->defer_run(i);
+        if (due) rdcv_host->defer_run(i);
+        if (reservation.Slot) rdcv_reserve_end(&reservation);
     }
     in_poll = 0;
 }
 
-/* at the pump's end, on its caller's stack, with interrupts off from before this
-   scan until the pump's guard is given back, so that a request accepted while the
-   guard is held (which arms nothing itself) is always seen here: the one-shot
-   time-out armed for the earliest outstanding slot, re-armed when that changed,
-   cancelled when none is left; a slot already due gets the event at once. Never
-   from the work stack. */
+/* IF clear on the pump caller's stack or in the heartbeat callback.
+   Pump callers have zero interrupt and lock depth. Arming is serialized
+   with recording and with the closing latch. The enclosing tail includes
+   one scan, at most one interval bound and hint conversion per slot, and
+   timeout replacement. The complete tail is charged to BoundaryUs. */
 static void defer_arm(void)
 {
-    u32 i, now, best = 0, have = 0;
+    u32 i, now, best = 0, have = 0, delay, remaining[2];
     if (!running) return;
+    if (service_started) {
+        if (!defer_owed) return;
+        defer_owed = 0;
+        for (i = 0; i < RDCV_DEFER_SLOTS && running; i++) {
+            if (slot[i].state != SLOT_PENDING || defer_remaining(i, 0, remaining) != RDCV_OK)
+                continue;
+            delay = defer_delay(remaining);
+            if (!have || delay < best) best = delay;
+            have = 1;
+        }
+        if (!running) return;
+        if (defer_handle) vmm_cancel_timeout(defer_handle);
+        defer_handle = 0;
+        if (have) {
+            /* A due slot can still be owed when this pass ran out of budget. */
+            defer_handle = vmm_set_timeout(best ? best : 1, (void *)thk_defer, 0);
+            if (!defer_handle) rdcv_clock_fault(RDCV_CLOCK_NO_TIMER_PROOF);
+        }
+        return;
+    }
     for (i = 0; i < RDCV_DEFER_SLOTS; i++)
         if (slot[i].state == SLOT_PENDING && (!have || (s32)(slot[i].due - best) < 0)) {
             best = slot[i].due;
@@ -599,9 +1011,8 @@ static void defer_arm(void)
         if (defer_handle) vmm_cancel_timeout(defer_handle);
         defer_handle = 0;
         now = rdcv_ms();
-        if ((s32)(best - now) <= 0) {
-            if (!event_handle) event_handle = vmm_global_event((void *)thk_event, 0);
-        } else {
+        if (deadline_reached(now, best)) schedule_delivery();
+        else {
             /* the time-out fires no sooner than best - now milliseconds after a
                time no earlier than now, so the run is never early */
             defer_for = best;
@@ -610,44 +1021,259 @@ static void defer_arm(void)
     }
 }
 
+/* Any IF, interrupt or contract lock state. Record under saved flags;
+   the pump tail and heartbeat own delivery registration. */
+void rdcv_defer_record(u32 i, u32 ms)
+{
+    RDCV_ELAPSED stamp;
+    u32 f, count[2];
+    int proved, status;
+    rdcv_clock_entry_begin();
+    f = cpu_save_cli();
+    if (rdcv_clock_opted_in() && i < RDCV_DEFER_SLOTS) {
+        if (slot[i].state == SLOT_CLOSED) defer_dropped++;
+        else if (slot[i].state != SLOT_PENDING || !slot[i].relative || slot[i].proved) {
+            if (rdcv_clock_closing()) {
+                status = rdcv_clock_stop_stamp(&stamp);
+            } else {
+                status = rdcv_clock_stamp(&stamp);
+                /* The live stamp can latch closing at the reserve threshold. */
+                if (status == RDCV_ERR_CLOCK && rdcv_clock_closing())
+                    status = rdcv_clock_stop_stamp(&stamp);
+            }
+            proved = status == RDCV_OK &&
+                     rdcv_clock_deadline(&stamp, ms, count) == RDCV_OK;
+            if (slot[i].state != SLOT_PENDING || !slot[i].relative ||
+                (proved && due_before(count, slot[i].due_count))) {
+                slot[i].state = SLOT_PENDING;
+                slot[i].relative = 1;
+                slot[i].proved = proved;
+                if (proved) {
+                    slot[i].stamp = stamp;
+                    slot[i].due_count[0] = count[0];
+                    slot[i].due_count[1] = count[1];
+                    wait_target(ms, slot[i].minimum);
+                }
+                defer_owed = 1;
+            }
+        }
+    }
+    cpu_restore(f);
+    rdcv_clock_entry_end();
+}
+
+/* Stop caller, IF enabled, no lock or interrupt depth. Guard is shared
+   with live delivery and held until the caller leaves the stop entry. */
+static int stop_enter(void)
+{
+    int result = RDCV_OK;
+    int work_context = rdcv_clock_work_context();
+    u32 f = cpu_save_cli();
+    if (busy) result = RDCV_ERR_BUSY;
+    else if (!work_context || !rdcv_clock_closing()) result = RDCV_ERR_STATE;
+    else {
+        busy = 1;
+        active++;
+    }
+    cpu_restore(f);
+    return result;
+}
+
+/* Stop caller, guard held, IF enabled, no lock or interrupt depth. */
+static int stop_leave(int result)
+{
+    u32 f = cpu_save_cli();
+    active--;
+    busy = 0;
+    cpu_restore(f);
+    return result;
+}
+
+/* Stop caller with guard held, any IF, no contract lock or interrupt depth. */
+static int stop_scan_charge(const RDCV_ELAPSED *start, u32 allowance, u32 *budget)
+{
+    u32 lower[2], upper[2];
+    if (rdcv_clock_stop_bounds(start, lower, upper) != RDCV_OK || upper[1])
+        return RDCV_ERR_CLOCK;
+    if (upper[0] > allowance) allowance = upper[0];
+    if (allowance > *budget) return RDCV_ERR_CLOCK;
+    *budget -= allowance;
+    return RDCV_OK;
+}
+
+/* Stop caller, guard held, IF enabled, no lock or interrupt depth. */
+static int stop_defer(u32 budget_us)
+{
+    u32 i, f, us[2], origin[2], allowance, retry_budget;
+    const u32 boundary = rdcv_host->boundary_us;
+    const u32 charge = rdcv_host->callback_us + boundary;
+    int eligible, attempted, admitted, fallback, due, result, dispatch, runs = 0;
+    RDCV_RESERVATION reservation;
+    RDCV_ELAPSED start;
+
+    if (rdcv_host->defer_run == NULL) return 0;
+    for (i = 0; i < RDCV_DEFER_SLOTS && budget_us >= defer_slot_us; i++) {
+        f = cpu_save_cli();
+        rdcv_clock_exclusion_origin(origin);
+        if (rdcv_clock_stop_stamp(&start) != RDCV_OK) {
+            cpu_restore(f);
+            return runs ? runs : RDCV_ERR_CLOCK;
+        }
+        eligible = slot[i].state == SLOT_PENDING && slot[i].relative &&
+                   slot[i].proved && budget_us >= charge;
+        attempted = eligible && rdcv_clock_stop_window(charge) == RDCV_OK;
+        /* The closing scan also admits the largest inventory allowance. */
+        admitted = attempted &&
+            rdcv_clock_stop_scan_begin_from(&f, rdcv_host->callback_us, origin,
+                                            budget_us - charge, &fallback) == RDCV_OK;
+        /* Keep the original CLI edge for bookkeeping in the same exclusion.
+           Charge the failed joint attempt against the caller's wall budget. */
+        if (attempted && !admitted) {
+            if (!fallback ||
+                stop_scan_charge(&start, defer_slot_us, &budget_us) != RDCV_OK ||
+                budget_us < defer_slot_us ||
+                rdcv_clock_stop_stamp(&start) != RDCV_OK) {
+                cpu_restore(f);
+                return runs ? runs : RDCV_ERR_CLOCK;
+            }
+        }
+        if (!admitted) {
+            retry_budget = !attempted && budget_us > boundary ? budget_us - boundary : 0;
+            result = rdcv_clock_stop_exclusion_admit_from(&f, boundary, origin, retry_budget);
+            if (result == RDCV_OK && rdcv_clock_stop_window(defer_slot_us) != RDCV_OK) {
+                rdcv_clock_exclusion_end();
+                result = RDCV_ERR_CLOCK;
+            }
+            if (result != RDCV_OK) {
+                cpu_restore(f);
+                return runs ? runs : RDCV_ERR_CLOCK;
+            }
+        }
+        due = slot[i].state == SLOT_PENDING && slot[i].relative &&
+              defer_remaining(i, 1, us) == RDCV_OK && !us[0] && !us[1];
+        allowance = due && admitted ? boundary : defer_slot_us;
+        result = stop_scan_charge(&start, allowance, &budget_us);
+        dispatch = 0;
+        if (result == RDCV_OK && due && admitted && budget_us >= rdcv_host->callback_us) {
+            result = rdcv_clock_stop_window(rdcv_host->callback_us);
+            if (result == RDCV_OK) {
+                rdcv_clock_scan_reserve(RDCV_RESERVE_STOP, rdcv_host->callback_us, &reservation);
+                slot[i].state = SLOT_OPEN;
+                budget_us -= rdcv_host->callback_us;
+                dispatch = 1;
+            }
+        }
+        if (rdcv_clock_exclusion_end() != RDCV_OK) {
+            if (dispatch) slot[i].state = SLOT_PENDING;
+            result = RDCV_ERR_CLOCK;
+        }
+        cpu_restore(f);
+        if (dispatch) {
+            if (result == RDCV_OK) {
+                rdcv_host->defer_run(i);
+                runs++;
+            }
+            rdcv_reserve_end(&reservation);
+        }
+        if (result != RDCV_OK || (due && !admitted && eligible))
+            return runs ? runs : RDCV_ERR_CLOCK;
+        if (due && !dispatch) break;
+    }
+    return runs;
+}
+
+/* While closing, IF enabled, InterruptDepth zero, no lock, outside the pump. */
+int rdcv_defer_service(u32 budget_us)
+{
+    int result = stop_enter();
+    if (result != RDCV_OK) return result;
+    return stop_leave(stop_defer(budget_us));
+}
+
+/* While closing, IF enabled, InterruptDepth zero, no lock, outside the pump. */
+int rdcv_stop_unwind(void)
+{
+    u32 budget_us = 0xFFFFFFFFUL;
+    int result = stop_enter();
+    RDCV_RESERVATION reservation;
+    if (result != RDCV_OK) return result;
+    if (w.state == W_PARKED || ((w.state == W_IDLE || w.state == W_NEW) && rdcv_work_wake)) {
+        if (rdcv_reserve_stop_set(stop_segment_us, &budget_us, &reservation) != RDCV_OK)
+            return stop_leave(RDCV_ERR_CLOCK);
+        work_run();
+        rdcv_reserve_end(&reservation);
+    }
+    if (w.state != W_DEAD && (w.state == W_PARKED || rdcv_work_wake))
+        result = RDCV_ERR_ACTIVE;
+    return stop_leave(result);
+}
+
+/* While closing, IF enabled, InterruptDepth zero, no lock, outside the pump. */
+int rdcv_stop_pump(u32 budget_us)
+{
+    u32 charge;
+    int result = stop_enter();
+    int ran = 0;
+    RDCV_RESERVATION reservation;
+    if (result != RDCV_OK) return result;
+    charge = rdcv_host->callback_us + rdcv_host->boundary_us;
+    if (budget_us < charge ||
+        rdcv_reserve_stop_set(rdcv_host->callback_us, &budget_us, &reservation) != RDCV_OK)
+        return stop_leave(RDCV_ERR_CLOCK);
+    if (ready && rdcv_host->deferred != NULL) {
+        rdcv_host->deferred();
+        ran = 1;
+        budget_us -= charge;
+    }
+    rdcv_reserve_end(&reservation);
+    result = stop_defer(budget_us);
+    return stop_leave(ran && result == RDCV_ERR_CLOCK ? 0 : result);
+}
+
+/* Any IF, interrupt or lock state. Legacy hosts use absolute deadlines. */
 int rdcv_defer_at(u32 s, u32 ms)
 {
     u32 f;
     int r;
     if (s >= RDCV_DEFER_SLOTS) return -1;
     f = cpu_save_cli();
-    if (slot[s].state == SLOT_CLOSED) r = -1;
+    if (slot[s].state == SLOT_CLOSED || rdcv_clock_opted_in()) r = -1;
     else if (slot[s].state == SLOT_PENDING && (s32)(ms - slot[s].due) >= 0) r = 0;
     else {
         slot[s].state = SLOT_PENDING;
         slot[s].due = ms;
+        slot[s].relative = 0;
+        defer_owed = 1;
         r = 1;
         /* outside a pump, a pump is asked for, whose end arms the time-out; inside
            one, its own end does */
-        if (!busy && running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);
+        if (!busy) schedule_delivery();
     }
     cpu_restore(f);
     return r;
 }
 
+/* Any IF, interrupt or lock state, including stop. */
 void rdcv_defer_close(u32 s)
 {
     u32 f;
     if (s >= RDCV_DEFER_SLOTS) return;
     f = cpu_save_cli();
     slot[s].state = SLOT_CLOSED;
+    defer_owed = 1;
     cpu_restore(f);
 }
 
 /* ---- the pump (section 3.8) ---- */
 
-/* the work of one pass at the time now: the deferred run at most once a
-   millisecond and never while the worker runs, the deadlines due, then the worker
-   by its state */
+/* Pump with IF enabled and no contract lock or interrupt depth. Run
+   deferred work at most once a millisecond, then deadlines and the worker. */
 static void pump_work(u32 now)
 {
     u32 t;
-    if (ready && now != last_poll_ms) {
+    int qualified = rdcv_clock_opted_in();
+    RDCV_RESERVATION reservation;
+    if (ready && now != last_poll_ms && (!qualified || callback_start(&reservation))) {
         last_poll_ms = now;
         in_poll = 1;
         t = rdcv_fine();
@@ -656,31 +1282,69 @@ static void pump_work(u32 now)
         in_poll = 0;
         polls++;
         if (t > poll_max) poll_max = t;
+        if (qualified) rdcv_reserve_end(&reservation);
     }
     defer_due();
-    switch (w.state) {
-    case W_NEW:
-        work_run();
-        break;
-    case W_PARKED:
-        if ((s32)(now - w.not_before) >= 0 || rdcv_signalled(w.ev)) work_run();
-        else w.early++;
-        break;
-    case W_IDLE:
-        if (rdcv_work_wake || (s32)(rdcv_ms() - w.last_pass - rdcv_host->pass_ms) >= 0) work_run();
-        break;
+    if (w.state == W_PARKED && (s32)(now - w.not_before) < 0 &&
+        !rdcv_signalled(w.ev) && !(w.cancel && *w.cancel)) {
+        w.early++;
+        return;
     }
+    if (w.state != W_NEW && w.state != W_PARKED &&
+        !(w.state == W_IDLE &&
+          (rdcv_work_wake || (s32)(rdcv_ms() - w.last_pass - rdcv_host->pass_ms) >= 0)))
+        return;
+    if (qualified && !callback_start(&reservation)) return;
+    work_run();
+    if (qualified) rdcv_reserve_end(&reservation);
 }
 
-/* one outermost pass: its figures and its budget's start, the work, the owed work
-   while the budget allows, the host's after_event */
-static void pump_pass(void)
+/* Clock closing latch or stop, with IF clear at any interrupt/lock depth. */
+void rdcv_close_delivery(void)
 {
-    u32 now;
+    running = 0;
+    if (timer_handle) vmm_cancel_timeout(timer_handle);
+    if (defer_handle) vmm_cancel_timeout(defer_handle);
+    if (event_handle) vmm_cancel_event(event_handle);
+    timer_handle = event_handle = defer_handle = 0;
+}
+
+/* Pump caller stack, guard held. Qualified entry requires IF enabled and
+   no contract lock or interrupt depth. The tail remains part of the slice. */
+static int pump_pass(int (*done)(void *ctx), void *ctx, int *complete,
+                     const RDCV_ELAPSED *entry)
+{
+    u32 now, f;
+    RDCV_RESERVATION reservation;
+    int qualified = rdcv_clock_opted_in();
+    dma_scrub_tail = 0;
     events++;
     if (if_seen < 1000) {
         if_seen++;
         if (!(cpu_flags() & 0x200)) if_off++;
+    }
+    if (qualified) {
+        if (!rdcv_clock_work_context()) {
+            rdcv_clock_span_fault();
+            return 0;
+        }
+        if (entry != NULL) w.call_start = *entry;
+        else if (rdcv_clock_stamp(&w.call_start) != RDCV_OK) goto fault;
+        if (heartbeat_seen && span_over(&heartbeat_start, heartbeat_us)) {
+            rdcv_clock_span_fault();
+            goto fault;
+        }
+        f = cpu_save_cli();
+        heartbeat_start = w.call_start;
+        heartbeat_seen = 1;
+        cpu_restore(f);
+        slice_active = 1;
+        if (rdcv_clock_check_live() != RDCV_OK ||
+            rdcv_clock_window(rdcv_host->boundary_us) != RDCV_OK) goto fault;
+        if (span_over(&w.call_start, rdcv_host->boundary_us)) {
+            rdcv_clock_span_fault();
+            goto fault;
+        }
     }
     w.call_t0 = rdcv_fine();
     now = rdcv_ms();
@@ -688,10 +1352,47 @@ static void pump_pass(void)
     ev_last = now;
     pump_work(now);
     while (owed && running && !rdcv_budget_spent()) {
+        if (qualified && rdcv_clock_window(rdcv_host->boundary_us) != RDCV_OK) break;
         owed = 0;
         pump_work(rdcv_ms());
     }
-    if (rdcv_host->after_event != NULL) rdcv_host->after_event();
+    if (done != NULL && (!qualified || callback_start(&reservation))) {
+        *complete = done(ctx);
+        if (qualified) rdcv_reserve_end(&reservation);
+    }
+    if (qualified && rdcv_clock_window(rdcv_host->boundary_us) != RDCV_OK) goto fault;
+    if (rdcv_host->after_event != NULL) {
+        if (!qualified) rdcv_host->after_event();
+        else {
+            u32 need = rdcv_host->boundary_us + pump_tail_us;
+            if (need <= slice_us && !span_over(&w.call_start, slice_us - need)) {
+                if (rdcv_reserve_set(RDCV_RESERVE_SYNC, rdcv_host->boundary_us,
+                                     &reservation) != RDCV_OK) {
+                    rdcv_clock_span_fault();
+                    goto fault;
+                }
+                if (!span_over(&w.call_start, slice_us - need) && running)
+                    rdcv_host->after_event();
+                rdcv_reserve_end(&reservation);
+                if (!running) goto fault;
+            }
+        }
+    }
+    if (qualified && running && rdcv_dma_needs_scrub() &&
+        pump_tail_us <= slice_us && !span_over(&w.call_start, slice_us - pump_tail_us)) {
+        rdcv_dma_scrub_tail(&dma_scrub_tail);
+        if (!running) goto fault;
+    }
+    if (qualified && span_over(&w.call_start, slice_us)) {
+        rdcv_clock_span_fault();
+        goto fault;
+    }
+    slice_active = 0;
+    return qualified;
+
+fault:
+    slice_active = 0;
+    return 0;
 }
 
 /* the guard taken with interrupts off, or the work owed to the pump that holds it */
@@ -712,43 +1413,81 @@ static int pump_enter(void)
     return 1;
 }
 
-/* the guard given back: the deadline's time-out armed, and work still owed left to
-   an event (unless admission is closed), in one section with interrupts off */
-static void pump_leave(void)
+/* IF clear on the caller stack with the pump guard held. No lock or
+   interrupt depth on the qualified path. Keep arming in the slice. */
+static void pump_tail(int qualified_slice)
 {
-    u32 f;
-    f = cpu_save_cli();
-    defer_arm();
-    if (owed && running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);
-    owed = 0;
-    busy = 0;
-    cpu_restore(f);
+    if (service_started && running) {
+        u32 remaining_tail = pump_tail_us;
+        remaining_tail -= dma_scrub_tail;
+        if (qualified_slice && running &&
+            (span_over(&w.call_start, slice_us - remaining_tail) ||
+             rdcv_clock_window(rdcv_host->boundary_us) != RDCV_OK))
+            rdcv_clock_span_fault();
+        defer_arm();
+        if (owed) schedule_delivery();
+        if (qualified_slice && running && span_over(&w.call_start, slice_us))
+            rdcv_clock_span_fault();
+    } else {
+        defer_arm();
+        if (owed) schedule_delivery();
+    }
 }
 
-/* The global event: VMM runs one at a time, never inside an interrupt, and the
-   helpers never block in it. One pump an event; a nested one owes its work. */
+/* Caller stack, guard held, no lock or interrupt depth when qualified. */
+static void pump_leave(int qualified_slice)
+{
+    u32 f, origin[2];
+    int measured = 0;
+    rdcv_clock_entry_begin();
+    f = cpu_save_cli();
+    rdcv_clock_exclusion_origin(origin);
+    if (service_started && running)
+        measured = rdcv_clock_exclusion_admit_from(&f, rdcv_host->boundary_us, origin) == RDCV_OK;
+    if (!service_started || measured) pump_tail(qualified_slice);
+    owed = 0;
+    busy = dma_scrub_tail = 0;
+    if (measured) rdcv_clock_exclusion_end();
+    cpu_restore(f);
+    rdcv_clock_entry_end();
+}
+
+/* Global event on the caller stack. Qualified work requires IF enabled,
+   with no contract lock or interrupt depth. A nested event marks work owed. */
 void __cdecl vxd_event(u32 vm, void *crs)
 {
     u32 f;
+    RDCV_ELAPSED entry;
+    const RDCV_ELAPSED *start = NULL;
+    int work_context = rdcv_clock_work_context();
     (void)vm;
     (void)crs;
     f = cpu_save_cli();
-    event_handle = 0;
     active++;
-    cpu_restore(f);
-    if (pump_enter()) {
-        pump_pass();
-        pump_leave();
+    rdcv_clock_entry_begin();
+    if (running) event_handle = 0;
+    if (service_started && running && !busy) {
+        if (!work_context) rdcv_clock_span_fault();
+        else if (rdcv_clock_stamp(&entry) == RDCV_OK) start = &entry;
     }
+    cpu_restore(f);
+    if (work_context && pump_enter()) pump_leave(pump_pass(NULL, NULL, NULL, start));
     f = cpu_save_cli();
     active--;
     cpu_restore(f);
+    rdcv_clock_entry_end();
 }
 
+/* Qualified IF-enabled host entry, no contract lock or interrupt depth. Owns the pump
+   guard and an active reference until rdcv_pump_until or rdcv_sync_end.
+   The host pairs a SYNC reservation around each direct core call. */
 int rdcv_sync_begin(void)
 {
+    int work_context = rdcv_clock_work_context();
     u32 f = cpu_save_cli();
-    if (!running || busy) {
+    if (!running || busy || (rdcv_clock_opted_in() &&
+        (!work_context ||
+         rdcv_clock_window(rdcv_host->callback_us + rdcv_host->boundary_us) != RDCV_OK))) {
         cpu_restore(f);
         return RDCV_ERR_BUSY;
     }
@@ -759,72 +1498,271 @@ int rdcv_sync_begin(void)
     return RDCV_OK;
 }
 
-int rdcv_pump_until(int (*done)(void *ctx), void (*expire)(void *ctx), void *ctx, u32 ms)
+/* Synchronous caller stack, IF clear, no lock or interrupt depth. */
+static int sync_release(void)
 {
-    u32 f;
-    int r;
-    SPAN s;
-    if (!sync_held) return RDCV_ERR_STATE;
-    span_start(&s);
-    for (;;) {
-        pump_pass();
-        if (done(ctx)) {
-            r = 1;
-            break;
-        }
-        if ((span_read(&s) >= ms && span_confirmed(&s, ms)) || !running) {
-            /* cancelled while the guard is still held, so that no later pump
-               completes it into the caller's buffer */
-            if (expire != NULL) expire(ctx);
-            r = 0;
-            break;
-        }
-        span_step(&s);
-    }
-    f = cpu_save_cli();
-    defer_arm();
-    if (owed && running && !event_handle) event_handle = vmm_global_event((void *)thk_event, 0);
+    if (!sync_held || rdcv_sync_reserved()) return RDCV_ERR_STATE;
     owed = 0;
     busy = 0;
     sync_held = 0;
     active--;
+    return RDCV_OK;
+}
+
+/* Synchronous caller context, IF enabled, no lock or interrupt depth.
+   Release ownership without dispatching any work. */
+int rdcv_sync_end(void)
+{
+    u32 f;
+    int result;
+
+    if (!rdcv_clock_work_context()) return RDCV_ERR_STATE;
+    f = cpu_save_cli();
+    result = sync_release();
+    cpu_restore(f);
+    return result;
+}
+
+/* Synchronous caller stack with the guard from rdcv_sync_begin. Qualified
+   entry requires IF enabled and no contract lock or interrupt depth. */
+int rdcv_pump_until(int (*done)(void *ctx), void (*expire)(void *ctx), void *ctx, u32 ms)
+{
+    u32 f, origin[2], excluded;
+    int r, qualified, complete, tail, measured, retry;
+    SPAN s;
+    WAIT_SPAN span;
+    RDCV_RESERVATION reservation;
+    u32 due[2];
+    if (!sync_held || rdcv_sync_reserved() || !rdcv_clock_work_context())
+        return RDCV_ERR_STATE;
+    qualified = rdcv_clock_opted_in();
+    if (qualified) {
+        if (!running) {
+            r = RDCV_ERR_STATE;
+            goto release;
+        }
+        wait_target(ms, due);
+        span.credit[0] = span.credit[1] = 0;
+        if (rdcv_clock_stamp(&span.stamp) != RDCV_OK) goto cancelled;
+    } else span_start(&s);
+    for (;;) {
+        complete = 0;
+        tail = pump_pass(qualified ? done : NULL, ctx, &complete, NULL);
+        if (qualified) {
+            retry = 0;
+            for (;;) {
+                rdcv_clock_entry_begin();
+                f = cpu_save_cli();
+                rdcv_clock_exclusion_origin(origin);
+                /* The synchronous gap check owns the retry and latches
+                   exhaustion before it restores IF. */
+                excluded = 0;
+                measured = running &&
+                    rdcv_clock_exclusion_admit_from(&excluded, rdcv_host->boundary_us,
+                                                   origin) == RDCV_OK;
+                if (measured) {
+                    pump_tail(tail);
+                    rdcv_clock_exclusion_end();
+                }
+                cpu_restore(f);
+                rdcv_clock_entry_end();
+                if (!running) goto cancelled;
+                if (measured) break;
+                if (retry || rdcv_clock_gap() != RDCV_OK) goto cancelled;
+                retry = 1;
+            }
+        }
+        if (!qualified) complete = done(ctx);
+        if (complete) {
+            r = 1;
+            break;
+        }
+        if (!running) {
+            if (qualified) goto cancelled;
+            goto expired;
+        }
+        if (qualified) {
+            r = wait_minimum(&span, due);
+            if (r == RDCV_WAIT_FAULT) goto cancelled;
+            /* The admitted tail needs an IRQ0 opportunity even when
+               the request minimum is already proved. */
+            if (rdcv_clock_gap() != RDCV_OK || !running) goto cancelled;
+            if (r) goto expired;
+            r = wait_minimum(&span, due);
+            if (r == RDCV_WAIT_FAULT) goto cancelled;
+            if (r) goto expired;
+        } else {
+            if (span_read(&s) >= ms && span_confirmed(&s, ms)) goto expired;
+            span_step(&s);
+        }
+    }
+    goto release;
+
+expired:
+    /* A live expiry cancels before releasing the guard. Once closing,
+       the host's stop owns cancellation. */
+    if (expire != NULL) {
+        if (!qualified) expire(ctx);
+        else if (running &&
+                 rdcv_reserve_set(RDCV_RESERVE_SYNC, rdcv_host->callback_us, &reservation) == RDCV_OK) {
+            expire(ctx);
+            rdcv_reserve_end(&reservation);
+        }
+    }
+cancelled:
+    r = 0;
+release:
+    f = cpu_save_cli();
+    if (!qualified) pump_tail(0);
+    (void)sync_release();
     cpu_restore(f);
     return r;
 }
 
 /* ---- the start and the stop (rdcvvmm.c calls these) ---- */
 
+/* Serialized host control after all delivery has stopped, no lock or IRQ depth. */
 void rdcv_exec_init(const RDCV_HOST *host)
 {
+    u32 i;
     rdcv_host = host;
+    w.state = W_NEW;
+    rdcv_work_wake = 0;
+    service_started = 0;
+    ready = owed = 0;
+    last_poll_ms = 0;
+    defer_owed = 0;
+    for (i = 0; i < RDCV_DEFER_SLOTS; i++) slot[i].state = SLOT_OPEN;
 }
 
-/* the time-out armed and the pump admitted, as rdc-usb-windows's usb_start did */
-void rdcv_exec_arm(void)
+/* Startup control before timer registration, no lock or interrupt depth.
+   The qualified period is PIT reload over PeriodDen Hz. */
+static u32 heartbeat_limit(const RDCV_CLOCK_LIMITS *limits)
+{
+    u32 period = limits->PeriodNum * 2000UL;
+    return 10000UL + (period / limits->PeriodDen) * 1000UL +
+                     (period % limits->PeriodDen) * 1000UL / limits->PeriodDen;
+}
+
+/* Serialized qualified setup, IRQ depth zero and no contract lock. */
+static int startup_config(const RDCV_CLOCK_LIMITS *limits, u32 slice_us, u32 heartbeat_us)
+{
+    u32 period_ms = rdcv_host->period_ms;
+    if (!limits->ArmSetupUs || !rdcv_host->callback_us || !rdcv_host->boundary_us ||
+        rdcv_host->callback_us != limits->CallbackUs ||
+        rdcv_host->boundary_us != limits->BoundaryUs ||
+        rdcv_host->callback_us >= slice_us ||
+        rdcv_host->boundary_us >= slice_us - rdcv_host->callback_us ||
+        rdcv_host->boundary_us >= limits->SetLockUs ||
+        rdcv_host->boundary_us >= limits->SetIfOffUs ||
+        !period_ms || period_ms > heartbeat_us / 1000 ||
+        heartbeat_us - period_ms * 1000UL < slice_us ||
+        limits->StopReserveUs <= slice_us ||
+        period_ms > (limits->StopReserveUs - slice_us) / 1000) return 0;
+    return (!limits->DetectUs ||
+            (limits->DetectUs > limits->TimeoutLateUs &&
+             limits->DetectUs - limits->TimeoutLateUs == period_ms * 1000UL));
+}
+
+/* Qualified setup, IF enabled before mappings or excluded at timer setup,
+   with no contract lock or interrupt depth. Charge the first delivery. */
+int rdcv_startup_window(u32 mappings, int register_timer)
+{
+    RDCV_CLOCK_LIMITS limits;
+    u32 span, steps[5], i, dispatch = 0, limit;
+    limits.Version = RDCV_CLOCK_VERSION;
+    limits.Size = sizeof(limits);
+    if (rdcv_clock_get_limits(&limits) != RDCV_OK || !limits.PeriodDen) return RDCV_ERR_CLOCK;
+    limit = heartbeat_limit(&limits);
+    if (!startup_config(&limits, rdcv_host->budget_ms >= 2 ? 2000 :
+                        rdcv_host->budget_ms * 1000UL, limit)) return RDCV_ERR_CLOCK;
+    if (mappings && (!limits.MapUs || mappings > 0xFFFFFFFFUL / limits.MapUs))
+        return RDCV_ERR_CLOCK;
+    span = mappings * limits.MapUs;
+    steps[0] = register_timer ? limits.ArmSetupUs : 0;
+    steps[1] = limits.DetectUs;
+    steps[2] = limits.DispatchUs;
+    steps[3] = rdcv_host->callback_us;
+    steps[4] = rdcv_host->boundary_us;
+    for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        if (steps[i] > 0xFFFFFFFFUL - span) return RDCV_ERR_CLOCK;
+        span += steps[i];
+        if (i < 3) {
+            if (steps[i] > limit - dispatch) return RDCV_ERR_CLOCK;
+            dispatch += steps[i];
+        }
+    }
+    return rdcv_clock_window(span);
+}
+
+/* Serialized arm, no lock or interrupt depth. Production callers keep IF
+   excluded through publication of the host's armed state and generation. */
+int rdcv_exec_arm(void)
 {
     u32 f;
+    int qualified = rdcv_clock_opted_in(), attempt;
+    RDCV_CLOCK_LIMITS limits;
+    heartbeat_seen = lock_measured = 0;
+    limits.Version = RDCV_CLOCK_VERSION;
+    limits.Size = sizeof(limits);
+    if (qualified) {
+        if (rdcv_clock_get_limits(&limits) != RDCV_OK || !limits.PeriodDen ||
+            (limits.Status.State != RDCV_CLOCK_LIVE &&
+             limits.Status.State != RDCV_CLOCK_BRIDGING)) return RDCV_ERR_CLOCK;
+        set_lock_us = limits.SetLockUs;
+        set_if_off_us = limits.SetIfOffUs;
+        stop_segment_us = limits.StopSegmentUs;
+        defer_slot_us = limits.TailSlotUs;
+        pump_tail_us = limits.BoundaryUs;
+        if (limits.PumpTailUs && limits.PumpTailUs < pump_tail_us) pump_tail_us = limits.PumpTailUs;
+        heartbeat_us = heartbeat_limit(&limits);
+        slice_us = rdcv_host->budget_ms >= 2 ? 2000 : rdcv_host->budget_ms * 1000UL;
+        if (rdcv_clock_stamp(&heartbeat_start) != RDCV_OK) return RDCV_ERR_CLOCK;
+        heartbeat_seen = 1;
+    }
     budget_fine = rdcv_host->budget_ms * rdcv_fine_per_ms();
     f = cpu_save_cli();
+    if (qualified) {
+        for (attempt = 0; attempt < 2; attempt++) {
+            if (rdcv_startup_window(0, 1) != RDCV_OK) break;
+            startup_registering = 1;
+            startup_consumed = 0;
+            if (rdcv_clock_exclusion_try_begin(rdcv_host->boundary_us) != RDCV_OK) {
+                startup_registering = 0;
+                break;
+            }
+            timer_handle = vmm_set_timeout(rdcv_host->period_ms, (void *)thk_timer, 0);
+            rdcv_clock_exclusion_end();
+            if (startup_consumed) timer_handle = 0;
+            if (timer_handle && rdcv_clock_stamp(&heartbeat_start) == RDCV_OK &&
+                rdcv_startup_window(0, 0) == RDCV_OK && !startup_consumed) {
+                startup_registering = 0;
+                break;
+            }
+            startup_registering = 0;
+            if (startup_consumed) continue;
+            rdcv_close_delivery();
+            break;
+        }
+        if (!timer_handle) {
+            cpu_restore(f);
+            return RDCV_ERR_CLOCK;
+        }
+    } else timer_handle = vmm_set_timeout(rdcv_host->period_ms, (void *)thk_timer, 0);
+    service_started = qualified;
     running = 1;
-    timer_handle = vmm_set_timeout(rdcv_host->period_ms, (void *)thk_timer, 0);
     cpu_restore(f);
+    return RDCV_OK;
 }
 
-/* (1) admission closed, so that nothing is scheduled or armed from here on, by any
-   path; (2) each handle still set cancelled, its callback not yet called, since
-   each callback clears its handle at entry with interrupts off; (3) the active
-   count read: no callback of the helpers blocks, so it is zero here unless the
-   caller is itself inside one */
+/* IF-enabled host control, no contract lock or interrupt depth.
+   Close delivery while keeping active callback state observable. */
 int rdcv_exec_stop(void)
 {
-    u32 f, a;
-    f = cpu_save_cli();
-    running = 0;
-    if (timer_handle) vmm_cancel_timeout(timer_handle);
-    if (defer_handle) vmm_cancel_timeout(defer_handle);
-    if (event_handle) vmm_cancel_event(event_handle);
-    timer_handle = event_handle = defer_handle = 0;
-    a = active;
+    u32 f = cpu_save_cli();
+    int result;
+    rdcv_close_delivery();
+    result = active ? RDCV_ERR_ACTIVE : RDCV_OK;
     cpu_restore(f);
-    return a == 0 ? RDCV_OK : RDCV_ERR_ACTIVE;
+    return result;
 }

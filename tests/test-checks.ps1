@@ -224,6 +224,10 @@ try {
     $r = Invoke-Tree $t "scripts\check-lists.ps1" @("-Root", $t, "-Lint", "-Strict")
     Report "with -Strict the same finding fails" ($r.Code -eq 1) $r.Text
 
+    $r = Invoke-Tree $repo "scripts\test-usb.ps1" @("-Suite", "test_heap_mutations",
+        "-Out", (Join-Path $runDir "heap-mutations"))
+    Report "split-pool allocator rejects altered copies" ($r.Code -eq 0) $r.Text
+
     # The reuse of a test program (scripts\testcache.ps1): its cases, on files of their own and
     # a stand-in toolchain (scripts\test-testcache.ps1), run with RDCU_REBUILD=1 in their
     # environment, as a caller may have it, which the cases set for themselves.

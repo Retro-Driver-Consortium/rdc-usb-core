@@ -257,7 +257,9 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
     HsUnlock(Hc, irql);
     (void)RdcuSvcAtomicXchg(&Hc->Closed, 0);
 
+    Hc->StartPollStallUs = HsStartPollStallUs(Start->Caps);
     r = Hc->Ops->Start(Hc);
+    Hc->StartPollStallUs = 0;
     irql = HsLock(Hc);
     if (r != USB_OK) {
         Hc->Running = 0;

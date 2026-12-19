@@ -164,6 +164,7 @@ void HcdSuspDelay(RDCU_HOST *host, RDCU_U32 ms)
 
 static ULONG TestHostPart;
 static ULONG SettingsRootBefore;
+static ULONG SettingsRemovalBefore;
 static ULONG SettingsPollClosed;
 static ULONG SettingsPollPreserved;
 extern ULONG LifeRootAtInit;
@@ -180,6 +181,7 @@ VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
     PXHCI_ADAPT_CTL obj = XhciAdaptFind((RDCU_HOST *)(PVOID)hc);
 
     SettingsRootBefore = obj->RootPortsAtStart;
+    SettingsRemovalBefore = obj->RemovalNotSignalled;
     SettingsPollClosed = obj->Core->Poll.State == XHCI_POLL_S_CLOSED;
     SettingsPollPreserved = obj->Core->Poll.WatchPairs;
     XoffCtlStartSettings(hc, start);
@@ -187,6 +189,7 @@ VOID HcdCtlStartSettings(struct _HCD_CONTROLLER *hc, const RDCU_START *start)
     /* This models a host whose settings do not write the word. */
     if (TestHostPart) {
         obj->RootPortsAtStart = 0;
+        obj->RemovalNotSignalled = SettingsRemovalBefore;
     }
 }
 
@@ -251,7 +254,7 @@ static void caseStart(const char *name)
     fflush(stdout);
 #endif
     TestHostPart = 0;
-    SettingsRootBefore = 0;
+    SettingsRootBefore = SettingsRemovalBefore = 0;
     RestStrayCalls = 0;
     XaUndecodedNotes = 0;
     step2Reset();
@@ -637,6 +640,7 @@ static void testWay1(void)
     FhSetClock(500);
     HcdSvcWaitMs(&obj->Core->Hc, 20);
     CHECK(RdcuSvcClockMs() >= 520, "the wait took its time");
+    CHECK(HostA.Sleeps == 1, "uncancelled controller wait uses host sleep");
     RdcuCtlDestroy(ctl);
     caseEnd();
 
@@ -786,6 +790,27 @@ static void testWay1(void)
     HcdDevicePdoDormantAll((struct _HCD_CONTROLLER *)(PVOID)&HostB);
     CHECK(HostB.DormantAlls == 1, "no controller: the host told, nothing more");
     XhciMemFree(other);
+    XhciMemFree(dev);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+}
+
+static void testZeroWithdrawalTicket(void)
+{
+    RDCU_CTL *ctl;
+    PHCD_USB_DEVICE dev;
+    struct _HCD_CONTROLLER *hc;
+
+    caseStart("0114: synchronous withdrawal");
+    ctl = create(&HostA);
+    dev = devNew(&HostA);
+    hc = (struct _HCD_CONTROLLER *)(PVOID)&HostA;
+    HostA.AbsentTicket = 0;
+    CHECK(HcdDevicePdoCreate(hc, dev) == 0 && dev->Presented &&
+          HcdDevicePdoGone(hc, dev) == 0 && HostA.Absents == 1,
+          "a presented device withdraws without a ticket");
+    CHECK(HcdDevicePdoExists(hc, 0) == 0 && HostA.AbsentDoneQueries == 0,
+          "zero never queries completion");
     XhciMemFree(dev);
     RdcuCtlDestroy(ctl);
     caseEnd();
@@ -3961,6 +3986,53 @@ static void testBmeGrant(void)
     caseEnd();
 }
 
+static void ticketWorkPasses(RDCU_CTL *ctl)
+{
+    RDCU_U32 nb;
+    unsigned pass;
+    ULONG services, timerSequence;
+    PXHCI_CORE core;
+    int wakes, defers;
+
+    core = RdcuXhciCore(ctl);
+    timerSequence = core->Timers.Sequence;
+    services = LifeEnumServices;
+    wakes = HostA.Wakes;
+    defers = HostA.DeferAsks;
+    for (pass = 1; pass <= 3; pass++) {
+        FhSetClock(RdcuSvcClockMs() + LStarted.WorkPeriodMs);
+        nb = 0;
+        CHECK(RdcuCtlWork(ctl, &nb) == RDCU_WORK_IDLE &&
+              LifeEnumServices == services + pass && LifeEnumPowered == 1,
+              "0114: each advertised periodic deadline admits powered enumeration");
+    }
+    CHECK(LStarted.WorkPeriodMs == 100 && HostA.Wakes == wakes &&
+          HostA.DeferAsks == defers && core->Timers.Sequence == timerSequence,
+          "0114: IDLE work needs only the 100 ms period");
+}
+
+/* Serialized work. The standalone storage VxD uses the off provider. */
+static void testMsbvGoneTicketPoll(void)
+{
+    RDCU_CTL *ctl;
+    PXHCI_CORE core;
+
+    caseStart("0114: RDCUMSBV.VXD standalone withdrawal tickets");
+    ctl = create(&HostA);
+    core = RdcuXhciCore(ctl);
+    lifeStartInit(RDCU_IRQ_NONE);
+    LStart.Caps = 0;
+    LStart.TickMs = 1;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "standalone start succeeds");
+    CHECK(core->GoneTicketPoll == 1, "RDCUMSBV.VXD polls Gone withdrawal tickets");
+    ticketWorkPasses(ctl);
+    RdcuCtlStop(ctl, RDCU_FALSE);
+    RdcuCtlClose(ctl);
+    RdcuCtlRelease(ctl);
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+}
+
 static void testRootPortsStart(void)
 {
     RDCU_CTL *ctl;
@@ -3979,8 +4051,11 @@ static void testRootPortsStart(void)
         core = obj->Core;
         lifeStartInit(RDCU_IRQ_LINE);
         core->SettleAsked = 13;
+        CHECK(!obj->RemovalNotSignalled && !core->GoneTicketPoll,
+              "0114: new adapter and core start with polling disabled");
         /* A stale request must be cleared before the host's settings. */
         obj->RootPortsAtStart = 1;
+        obj->RemovalNotSignalled = 1;
         wakes = HostA.Wakes;
         core->Poll.WatchPairs = 17;
         core->PollValues.Found = 1;
@@ -4000,6 +4075,9 @@ static void testRootPortsStart(void)
               core->Counters.TmrDesired == 10000,
               "0076: off provider replaces stale settings");
         CHECK(SettingsRootBefore == 0, "request cleared before settings");
+        CHECK(SettingsRemovalBefore == 0, "0114: removal policy cleared before settings");
+        CHECK(obj->RemovalNotSignalled == mode && core->GoneTicketPoll == mode,
+              "0114: removal policy reaches the core only for the contract host");
         CHECK(LifeRootAtInit == 0, "no mark before controller initialization");
         CHECK(obj->Started == 1 &&
               (core->Hc.Flags & XHCI_EXT_FLAG_STARTED) != 0,
@@ -4015,7 +4093,14 @@ static void testRootPortsStart(void)
         } else {
             CHECK(HostA.Wakes - wakes == ordinaryWakes + 1,
                   "one extra wake by the controller host");
+            ticketWorkPasses(ctl);
             CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stop proven");
+            {
+                ULONG services = LifeEnumServices;
+                CHECK(RdcuCtlWork(ctl, RDCU_NULL) == RDCU_WORK_IDLE &&
+                      LifeEnumServices == services,
+                      "0114: stopped work never reaches enumeration");
+            }
             RdcuCtlRelease(ctl);
             for (i = 0; i < HCD_PORT_WORDS; i++) {
                 core->PortChange[i] = 0;
@@ -4028,6 +4113,9 @@ static void testRootPortsStart(void)
             CHECK(core->SettleAsked == 13, "restart asks no settle");
             CHECK(HostA.Wakes == wakes + ordinaryWakes + 1, "restart wakes once");
             CHECK(FhCtlHeld() == 0, "restart releases lock");
+            CHECK(SettingsRemovalBefore == 0 && obj->RemovalNotSignalled &&
+                  core->GoneTicketPoll, "0114: restart reapplies the removal policy");
+            ticketWorkPasses(ctl);
         }
         RdcuCtlStop(ctl, 0);
         RdcuCtlRelease(ctl);
@@ -7165,8 +7253,310 @@ static void testPswLifecycle(void)
     caseEnd();
 }
 
+/* Work context inside the fake stall service, no controller lock held. */
+static void countHaltStalls(RDCU_U32 us, void *context)
+{
+    unsigned int *counts = (unsigned int *)context;
+
+    if (us == 20) counts[0]++;
+    else if (us == 100) counts[1]++;
+    else counts[2]++;
+}
+
+/* Serialized reset-settle work with no controller lock. */
+static VOID cancelledResetRead(PVOID context, PULONG cmd, PULONG sts)
+{
+    (void)context;
+    *cmd = XHCI_USBCMD_HCRST;
+    *sts = XHCI_USBSTS_CNR;
+}
+
+/* Serialized reset-settle work with no controller lock. */
+static VOID cancelledResetSleep(PVOID context, ULONG ms)
+{
+    HcdSvcWaitMs((PXHCI_EXTENSION)context, ms);
+}
+
+/* Serialized work with no controller lock. Exercise the reset settling
+ * loop and the delay service used by the port-power path. */
+static void testCancelledNonHaltWaits(void)
+{
+    RDCU_CTL *ctl;
+    RDCU_U32 start;
+    XHCI_TOL_RESET_IO io;
+    ULONG waited, cmd, sts, result;
+    int sleeps;
+    unsigned int counts[3] = {0, 0, 0};
+
+    caseStart("non-halt waits with the host cancel word set");
+    ctl = powerStart(RDCU_IRQ_LINE);
+    io.Context = &RdcuXhciCore(ctl)->Hc;
+    io.Read = cancelledResetRead;
+    io.Sleep = cancelledResetSleep;
+    HostA.Cancel = RDCU_CANCEL_STOPPING;
+    sleeps = HostA.Sleeps;
+    start = RdcuSvcClockMs();
+    FhStallHook = countHaltStalls;
+    FhStallHookContext = counts;
+    result = XhciTolResetSettle(&io, XHCI_TOL_RESET_SETTLE_MS,
+                               XHCI_TOL_RESET_STEP_MS, &waited, &cmd, &sts);
+    CHECK(result != XHCI_TOL_SETTLE_DONE && cmd == XHCI_USBCMD_HCRST &&
+          sts == XHCI_USBSTS_CNR && HostA.Sleeps > sleeps &&
+          RdcuSvcClockMs() == start && !counts[0] && !counts[1] && !counts[2],
+          "cancelled reset settle reads the busy registers without stalling");
+    counts[0] = counts[1] = counts[2] = 0;
+    sleeps = HostA.Sleeps;
+    start = RdcuSvcClockMs();
+    HcdSvcWaitMs((PXHCI_EXTENSION)io.Context, 5);
+    CHECK(HostA.Sleeps == sleeps + 1 && RdcuSvcClockMs() == start &&
+          !counts[0] && !counts[1] && !counts[2],
+          "cancelled port delay returns without stalling");
+    FhStallHook = NULL;
+    FhStallHookContext = NULL;
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    (void)RdcuCtlStop(ctl, RDCU_FALSE);
+    powerEnd(ctl);
+    caseEnd();
+}
+
+/* Serialized work with no controller lock, as for the real halt path. */
+static void testCancelledStopWait(int halts, int portPass)
+{
+    extern ULONG LifeTimedStop, LifeHaltDelay, LifePortPassDelay, LifeStopHaltCleared;
+    RDCU_CTL *ctl;
+    PXHCI_EXTENSION ext;
+    RDCU_BOOL proved;
+    RDCU_U32 start;
+    int sleeps;
+    unsigned int counts[3] = {0, 0, 0};
+
+    caseStart("stop with the host cancel word set");
+    ctl = powerStart(RDCU_IRQ_LINE);
+    ext = &RdcuXhciCore(ctl)->Hc;
+    ext->Flags |= XHCI_EXT_FLAG_RUNNING;
+    LifeHaltOnClear = 0;
+    LifeTimedStop = 1;
+    LifeHaltDelay = halts ? 12 : 0;
+    LifePortPassDelay = portPass != 0;
+    if (portPass) {
+        ext->PortMap.PortCount = 1;
+        ext->PortMap.Class[0] = XHCI_PORT_CLASS_USB2_ONLY;
+    }
+    LifeUsbCmd = XHCI_USBCMD_RS;
+    LifeUsbSts = 0;
+    HostA.Cancel = RDCU_CANCEL_STOPPING;
+    sleeps = HostA.Sleeps;
+    FhSetClock(100);
+    start = RdcuSvcClockMs();
+    FhStallHook = countHaltStalls;
+    FhStallHookContext = counts;
+    proved = RdcuCtlStop(ctl, RDCU_FALSE);
+    FhStallHook = NULL;
+    FhStallHookContext = NULL;
+    CHECK(ext->TeardownCount == 1 && !(LifeUsbCmd & XHCI_USBCMD_RS),
+          "cancelled stop quiesces the modeled controller through the real teardown");
+    CHECK(LifeStopHaltCleared && ext->StopHaltWait == XHCI_STOP_HALT_NONE,
+          "stop halt marker is clear when slot teardown runs");
+    CHECK(counts[0] == 500 && counts[1] == (halts ? 100U : 300U) && !counts[2],
+          "cancelled halt uses one hundred microsecond pieces after the short polls");
+    if (portPass) {
+        CHECK(proved && RdcuSvcClockMs() - start == 20 &&
+              HostA.Sleeps - sleeps == 2 && counts[1] == 100 &&
+              ext->PortsUnpoweredAtStop == 1 && !ext->PortTeardownFailures,
+              "cancelled stop port pass adds one sleep and no stalls");
+    } else if (halts) {
+        CHECK(proved && LifeUsbSts == XHCI_USBSTS_HCH &&
+              RdcuSvcClockMs() - start == 20 && HostA.Sleeps - sleeps == 1 &&
+              !HostA.DmaKept,
+              "cancelled halt sleep is made whole before the next successful poll");
+    } else {
+        CHECK(!proved && RdcuSvcClockMs() - start == 40 &&
+              HostA.Sleeps - sleeps == 3 && HostA.DmaKept == 1,
+              "cancelled halt spends the rounded forty milliseconds and keeps DMA");
+    }
+    LifeTimedStop = 0;
+    LifePortPassDelay = 0;
+    HostA.Cancel = RDCU_CANCEL_NONE;
+    powerEnd(ctl);
+    caseEnd();
+}
+
+/* Serialized work with no controller lock, using the WDM stop cancel rule. */
+static void testWdmStopWait(RDCU_BOOL gone, int allOnes)
+{
+    extern ULONG LifeTimedStop, LifeHaltDelay, LifeStopHaltCleared;
+    RDCU_CTL *ctl;
+    PXHCI_EXTENSION ext;
+    RDCU_U32 start;
+    int sleeps;
+    unsigned int counts[3] = {0, 0, 0};
+
+    caseStart(!gone ? "WDM orderly stop halt" :
+              allOnes ? "WDM surprise removal with lost decode" :
+                        "WDM surprise removal with live decode");
+    TestHostPart = 1;
+    ctl = create(&HostA);
+    lifeStartInit(RDCU_IRQ_LINE);
+    LStart.Caps = RDCU_CAP_WORK_THREAD | RDCU_CAP_PASS_AT_ONCE;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "WDM start succeeds");
+    ext = &RdcuXhciCore(ctl)->Hc;
+    ext->Flags |= XHCI_EXT_FLAG_RUNNING;
+    LifeHaltOnClear = 0;
+    LifeTimedStop = 1;
+    LifeHaltDelay = 0;
+    LifeUsbCmd = XHCI_USBCMD_RS;
+    LifeUsbSts = 0;
+    LifeAllOnes = allOnes;
+    HostA.Cancel = gone ? RDCU_CANCEL_GONE : RDCU_CANCEL_STOPPING;
+    HostA.StopWaits = RDCU_TRUE;
+    start = RdcuSvcClockMs();
+    sleeps = HostA.Sleeps;
+    FhStallHook = countHaltStalls;
+    FhStallHookContext = counts;
+    (void)RdcuCtlStop(ctl, gone);
+    CHECK(ext->TeardownCount == 1 && LifeStopHaltCleared &&
+          ext->StopHaltWait == XHCI_STOP_HALT_NONE, "WDM stop clears the halt marker");
+    if (!gone) {
+        CHECK(RdcuSvcClockMs() - start == 40 &&
+              HostA.Sleeps - sleeps == 3 && counts[0] == 500 &&
+              counts[1] == 0 && counts[2] == 0 && !(LifeUsbCmd & XHCI_USBCMD_RS),
+              "WDM orderly stop preserves the halt sleeps");
+    } else if (allOnes) {
+        CHECK(HostA.Sleeps == sleeps && !counts[0] && !counts[1] && !counts[2],
+              "WDM stop on all ones skips the halt wait");
+    } else {
+        CHECK(HostA.Sleeps - sleeps == 3 && counts[0] == 500 &&
+              counts[1] == 300 && counts[2] == 0 && !(LifeUsbCmd & XHCI_USBCMD_RS),
+              "WDM surprise removal makes exactly three cancelled halt sleeps whole");
+    }
+
+    if (gone && !allOnes) {
+        /* Re-arm only the register model to exercise the subsequent core call. */
+        HostA.StopWaits = RDCU_FALSE;
+        ext->HcInfoStatus = XHCI_HC_OK;
+        ext->Flags |= XHCI_EXT_FLAG_RUNNING;
+        LifeUsbCmd = XHCI_USBCMD_RS;
+        LifeUsbSts = 0;
+        sleeps = HostA.Sleeps;
+        counts[0] = counts[1] = counts[2] = 0;
+        XhciSuspendController(ext);
+        CHECK(ext->SuspendCount == 1 && !(LifeUsbCmd & XHCI_USBCMD_RS) &&
+              HostA.Sleeps - sleeps == 3 && counts[0] == 500 &&
+              !counts[1] && !counts[2] && ext->StopHaltWait == XHCI_STOP_HALT_NONE,
+              "WDM suspend under GONE adds no whole-sleep stalls");
+    }
+    FhStallHook = NULL;
+    FhStallHookContext = NULL;
+    HostA.StopWaits = RDCU_FALSE;
+    LifeTimedStop = 0;
+    LifeAllOnes = 0;
+    powerEnd(ctl);
+    caseEnd();
+}
+
+/* Serialized work with no controller lock. Exercise start failure and
+ * the production suspend's halt call with the host cancel word set. */
+static void testCancelledOtherHalt(int suspend)
+{
+    extern ULONG LifeTimedStop, LifeHaltDelay;
+    RDCU_CTL *ctl;
+    RDCU_U32 start;
+    int sleeps;
+    unsigned int counts[3] = {0, 0, 0};
+
+    caseStart(suspend ? "suspend with a cancelled halt sleep" :
+                        "start failure with a cancelled halt sleep");
+    if (suspend) {
+        ctl = powerStart(RDCU_IRQ_LINE);
+    } else {
+        ctl = create(&HostA);
+        lifeStartInit(RDCU_IRQ_LINE);
+        LifeInitAnswer = MP_STATUS_FAILURE;
+    }
+    LifeTimedStop = 1;
+    LifeHaltDelay = 0;
+    LifeHaltOnClear = 0;
+    HostA.Cancel = RDCU_CANCEL_STOPPING;
+    FhSetClock(100);
+    start = RdcuSvcClockMs();
+    sleeps = HostA.Sleeps;
+    FhStallHook = countHaltStalls;
+    FhStallHookContext = counts;
+    if (suspend) {
+        PXHCI_EXTENSION ext = &RdcuXhciCore(ctl)->Hc;
+        ext->Flags |= XHCI_EXT_FLAG_RUNNING;
+        LifeUsbCmd = XHCI_USBCMD_RS;
+        LifeUsbSts = 0;
+        CHECK(RdcuCtlSuspend(ctl) == RDCU_OK && LifeSuspends == 1 &&
+              ext->SuspendCount == 1 && ext->SuspendFailures == 1 &&
+              !(LifeUsbCmd & XHCI_USBCMD_RS),
+              "cancelled suspend reaches the production quiesce");
+    } else {
+        PXHCI_EXTENSION ext = &RdcuXhciCore(ctl)->Hc;
+        CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_FAILED &&
+              LifeStops == 1 && ext->TeardownCount == 1 &&
+              !(LifeUsbCmd & XHCI_USBCMD_RS) && !(LifeUsbSts & XHCI_USBSTS_HCH),
+              "cancelled start failure reaches the production quiesce");
+    }
+    FhStallHook = NULL;
+    FhStallHookContext = NULL;
+    CHECK(counts[0] == 500 && !counts[1] && !counts[2] &&
+          RdcuSvcClockMs() - start == 10 && HostA.Sleeps - sleeps == 3,
+          "cancelled halt sleeps outside controller stop add no stalls");
+    LifeTimedStop = 0;
+    powerEnd(ctl);
+    caseEnd();
+}
+
+/* Work context, with the controller lifecycle serialized. */
+static void testDmaNeed(void)
+{
+    RDCU_CTL *ctl;
+    RDCU_DMA_NEED worst, exact, after;
+    RDCU_U32 next, first;
+
+    caseStart("controller DMA sizing");
+    ctl = create(&HostA);
+    lifeStartInit(RDCU_IRQ_LINE);
+    first = FhDmaNext = 0x80000000UL - RDCU_PAGE_SIZE;
+    CHECK(RdcuCtlDmaNeed(ctl, &worst) == RDCU_OK && !worst.Exact &&
+          worst.Base >= XHCI_MAX_SCRATCHPAD,
+          "xHCI DMA sizing before mapping covers the maximum scratchpads");
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK,
+          "controller with no scratchpads starts");
+    next = FhDmaNext;
+    CHECK(RdcuCtlDmaNeed(ctl, &exact) == RDCU_OK && exact.Exact &&
+          exact.Base < worst.Base && exact.PerDevice && exact.PerBulkPipe &&
+          exact.PerIntPipe && exact.Margin && FhDmaNext == next,
+          "xHCI DMA sizing after start reflects the mapped controller");
+    CHECK(next - first <= exact.Base * RDCU_PAGE_SIZE,
+          "xHCI DMA Base covers a start across a physical boundary");
+    LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlDmaNeed(ctl, &after) == RDCU_E_GONE,
+          "xHCI DMA sizing rejects an all-ones capability read");
+    LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0;
+    CHECK(RdcuCtlSuspend(ctl) == RDCU_OK, "DMA sizing controller enters retained sleep");
+    LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlDmaNeed(ctl, &after) == RDCU_OK && after.Exact && after.Base == exact.Base,
+          "xHCI DMA sizing skips MMIO during retained sleep");
+    LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0;
+    CHECK(RdcuCtlResume(ctl) == RDCU_OK, "DMA sizing controller resumes");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE), "DMA sizing controller stops");
+    LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0xFFFFFFFFUL;
+    CHECK(RdcuCtlDmaNeed(ctl, &after) == RDCU_OK && !after.Exact && after.Base == worst.Base,
+          "xHCI DMA sizing skips MMIO after stop");
+    LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0;
+    (void)RdcuCtlStop(ctl, RDCU_TRUE);
+    CHECK(RdcuCtlDmaNeed(ctl, &after) == RDCU_E_GONE,
+          "xHCI DMA sizing refuses a gone controller");
+    powerEnd(ctl);
+    caseEnd();
+}
+
+/* Host-test control, serialized and unlocked. */
 int main(void)
 {
+    testDmaNeed();
     testTickInput();
     testPollInput();
 
@@ -7203,9 +7593,20 @@ int main(void)
     testBmeGrant();
     testBmeResume();
     testRootPortsStart();
+    testMsbvGoneTicketPoll();
+    testZeroWithdrawalTicket();
     testStageLife();
     testScratchpadDma();
     testLife();
+    testCancelledNonHaltWaits();
+    testCancelledStopWait(0, 0);
+    testCancelledStopWait(1, 0);
+    testCancelledStopWait(1, 1);
+    testWdmStopWait(RDCU_FALSE, 0);
+    testWdmStopWait(RDCU_TRUE, 0);
+    testWdmStopWait(RDCU_TRUE, 1);
+    testCancelledOtherHalt(0);
+    testCancelledOtherHalt(1);
     testPublicPswBindGuards();
     testPublicPswBind();
     testPswLifecycle();

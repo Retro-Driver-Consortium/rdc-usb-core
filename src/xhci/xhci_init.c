@@ -48,6 +48,7 @@
 #include "hcd_svc.h"
 #include "xhci_testctl.h"
 #include "rdcuhost.h"
+#include "usbhsvc.h"
 #include "xhci_stage.h"
 #include "xhci_frameax.h"
 
@@ -80,8 +81,10 @@
 #define XHCI_HALT_SLOW_TIMEOUT_MS   640UL
 #define XHCI_HALT_DELAY_US          1500UL
 #define XHCI_RESET_TIMEOUT_MS       1000UL
+#define XHCI_RESET_FLOOR_MS         2UL
 
-static ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs);
+static ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs,
+                               ULONG wholeHalt);
 #define XHCI_HANDOFF_TIMEOUT_MS     1000UL
 #define XHCI_RUN_TIMEOUT_MS         XHCI_HALT_TIMEOUT_MS
 
@@ -118,20 +121,74 @@ static VOID xhciInitDelayEvidence(XHCI_INIT_EVIDENCE *evidence, ULONG us)
     }
 }
 
+typedef struct XhciStartPoll {
+    PXHCI_EXTENSION Ext;
+    ULONG Last;
+    ULONG Mask;
+    ULONG Want;
+} XHCI_START_POLL;
+
+/* Work context, no lock. A lost window ends the poll immediately. */
+static ULONG xhciStartPollRead(void *context, ULONG offset)
+{
+    XHCI_START_POLL *poll = (XHCI_START_POLL *)context;
+
+    poll->Last = XhciRead32(poll->Ext, offset);
+#if defined(XHCI_FLAVOUR_QEMU)
+    if (offset == poll->Ext->HcInfo.OperationalOffset + XHCI_OP_USBCMD ||
+        offset == poll->Ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS) {
+        poll->Last = XhciTestResetAnswer(poll->Ext,
+            offset - poll->Ext->HcInfo.OperationalOffset, poll->Last);
+    }
+#endif
+    return poll->Last == 0xFFFFFFFFUL ||
+           (poll->Last & poll->Mask) == poll->Want;
+}
+
+/* Work context, no lock. Preserve the cancel reason through the cleanup. */
+static ULONG xhciStartSleep(PXHCI_EXTENSION ext, ULONG ms)
+{
+    RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
+
+    if (!HsCancelled(RdcuSvcSleep(host, ms))) {
+        return 1;
+    }
+    ext->InitStartCancel = HsAbandonOn(host);
+    return 0;
+}
+
 /* Same context as XhciWaitForBits. Use the wait's accounting, including
  * the immediate-read case and the stall-only recovery path. */
 static ULONG xhciInitWait(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
                           ULONG offset, ULONG mask, ULONG want,
-                          ULONG timeoutMs, ULONG *lastValue, ULONG index)
+                          ULONG timeoutMs, ULONG *lastValue, ULONG index,
+                          ULONG startWait)
 {
     ULONG result;
     ULONG waitedUs;
 
-    if (evidence == NULL) {
-        return XhciWaitForBits(ext, offset, mask, want, timeoutMs, lastValue);
+    if (startWait) {
+        XHCI_START_POLL poll;
+        RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
+        RDCU_U32 start = OsTimeMs();
+        RDCU_STATUS status;
+
+        poll.Ext = ext;
+        poll.Mask = mask;
+        poll.Want = want;
+        poll.Last = 0xFFFFFFFFUL;
+        status = HsPollRegOn(host, xhciStartPollRead, &poll, offset,
+                             1, 1, timeoutMs, ext->StartPollStallUs);
+        if (status == RDCU_E_CANCELLED || status == RDCU_E_GONE) {
+            ext->InitStartCancel = status;
+        }
+        waitedUs = (OsTimeMs() - start) * 1000UL;
+        *lastValue = poll.Last;
+        result = status == RDCU_OK && poll.Last != 0xFFFFFFFFUL;
+    } else {
+        result = XhciWaitForBitsTimed(ext, offset, mask, want, timeoutMs,
+                                     lastValue, &waitedUs);
     }
-    result = XhciWaitForBitsTimed(ext, offset, mask, want, timeoutMs,
-                                  lastValue, &waitedUs);
     xhciInitDelayEvidence(evidence, waitedUs);
     xhciInitWord(evidence, index, *lastValue);
     return result;
@@ -140,13 +197,14 @@ static ULONG xhciInitWait(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
 /* Same context as XhciWaitForBits. */
 static ULONG xhciInitWaitOp(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
                             ULONG reg, ULONG mask, ULONG want,
-                            ULONG timeoutMs, ULONG *lastValue, ULONG condition)
+                            ULONG timeoutMs, ULONG *lastValue, ULONG condition,
+                            ULONG startWait)
 {
     xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, condition);
     return xhciInitWait(ext, evidence, ext->HcInfo.OperationalOffset + reg,
                         mask, want, timeoutMs, lastValue,
                         reg == XHCI_OP_USBCMD ? XHCI_INIT_WAIT_USBCMD
-                                             : XHCI_INIT_WAIT_USBSTS);
+                                             : XHCI_INIT_WAIT_USBSTS, startWait);
 }
 
 /*
@@ -242,17 +300,27 @@ ULONG XhciCommonPA(PXHCI_EXTENSION ext, ULONG offset)
  * ntoskrnl import depending on build flags, and this driver's import list is a
  * decision, not a side effect.
  */
-static VOID xhciZeroCommonBuffer(PXHCI_EXTENSION ext, ULONG bytes)
+static ULONG xhciZeroCommonBuffer(PXHCI_EXTENSION ext, ULONG bytes,
+                                   ULONG startWait)
 {
-    volatile ULONG *words;
-    ULONG i;
-    ULONG count;
+    volatile ULONG *words = XhciCommonAt(ext, 0);
+    ULONG piece, i;
 
-    words = XhciCommonAt(ext, 0);
-    count = bytes / sizeof(ULONG);
-    for (i = 0; i < count; i++) {
-        words[i] = 0;
+    while (bytes != 0) {
+        piece = bytes;
+        if (startWait && piece > RDCU_ZERO_PIECE_PAGES * XHCI_PAGE_SIZE) {
+            piece = RDCU_ZERO_PIECE_PAGES * XHCI_PAGE_SIZE;
+        }
+        for (i = 0; i < piece / sizeof(ULONG); i++) {
+            words[i] = 0;
+        }
+        words += piece / sizeof(ULONG);
+        bytes -= piece;
+        if (startWait && bytes != 0 && !xhciStartSleep(ext, 1)) {
+            return 0;
+        }
     }
+    return 1;
 }
 
 /*
@@ -724,7 +792,7 @@ ULONG XhciDeriveControllerInfo(PXHCI_EXTENSION ext, PXHCI_HC_INFO info)
  * IRQL: PASSIVE_LEVEL (the semaphore wait), or DISPATCH_LEVEL with
  * `ext->InitBelowPassive` set, where the wait takes its stall-only path.
  */
-static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)
+static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext, ULONG startWait)
 {
     ULONG status;
     ULONG offset;
@@ -787,7 +855,10 @@ static ULONG xhciBiosHandoff(PXHCI_EXTENSION ext)
 
         if (!xhciInitWait(ext, evidence, offset, XHCI_USBLEGSUP_BIOS_OWNED,
                            0, XHCI_HANDOFF_TIMEOUT_MS, &dw0,
-                           XHCI_INIT_HANDOFF_LEGSUP_AFTER)) {
+                           XHCI_INIT_HANDOFF_LEGSUP_AFTER, startWait)) {
+            if (startWait && ext->InitStartCancel != RDCU_OK) {
+                return XHCI_CAPS_NOT_DECODING;
+            }
             XHCI_DBG_VALUE("handoff: BIOS never released, USBLEGSUP", dw0);
             /*
              * **This is the one handoff outcome worth
@@ -1084,7 +1155,7 @@ static ULONG xhciBuildPortMap(PXHCI_EXTENSION ext, ULONG afterReset)
  * a controller inherited from firmware in an arbitrary state is exactly what
  * this driver starts from.
  */
-static ULONG xhciHalt(PXHCI_EXTENSION ext)
+static ULONG xhciHalt(PXHCI_EXTENSION ext, ULONG startWait)
 {
     ULONG usbsts;
     ULONG halted;
@@ -1125,7 +1196,7 @@ static ULONG xhciHalt(PXHCI_EXTENSION ext)
     halted = xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS,
                             XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,
                             XHCI_HALT_TIMEOUT_MS, &usbsts,
-                            XHCI_INIT_WAIT_HCH_SET);
+                            XHCI_INIT_WAIT_HCH_SET, startWait);
     if (halted) {
         /*
          * Retired only on proof, not on the write. Together the two bits mean
@@ -1160,7 +1231,8 @@ static ULONG xhciRenesasNoRomId(ULONG vendorDevice)
                ? 1UL : 0UL;
 }
 
-static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence)
+static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
+                       ULONG startWait)
 {
     ULONG value;
     ULONG usbsts;
@@ -1224,7 +1296,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence)
      */
     if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,
                        XHCI_RESET_TIMEOUT_MS, &value,
-                       XHCI_INIT_WAIT_CNR_CLEAR)) {
+                       XHCI_INIT_WAIT_CNR_CLEAR, startWait)) {
         XHCI_DBG_VALUE("reset: CNR still set before HCRST, USBSTS", value);
         /*
          * A Renesas uPD720201 or uPD720202 whose Controller Not Ready never
@@ -1250,7 +1322,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence)
      */
     if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,
                        XHCI_RESET_TIMEOUT_MS, &value,
-                       XHCI_INIT_WAIT_HCRST_CLEAR)) {
+                       XHCI_INIT_WAIT_HCRST_CLEAR, startWait)) {
         XHCI_DBG_VALUE("reset: a previous HCRST has not cleared, USBCMD", value);
         return 0;
     }
@@ -1276,15 +1348,26 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence)
      * No register access for 1 ms after the HCRST write. Intel controllers -
      * the whole measured fleet - carry the erratum Linux handles as
      * XHCI_INTEL_HOST: any register access within 1 ms of HCRST "may result in
-     * a system hang very rarely". A stall rather than XhciDelayMs, because
-     * the bound is a hard floor and this runs from the recovery DPC too.
+     * a system hang very rarely". Start can sleep through the floor.
+     * Recovery can run from a DPC and must stall for the full interval.
      */
-    RdcuSvcStall(1000);
-    xhciInitDelayEvidence(evidence, 1000);
+    if (startWait) {
+        if (!xhciStartSleep(ext, XHCI_RESET_FLOOR_MS)) {
+            /* A cancelled sleep may end immediately. The host's clock can
+             * be too coarse to count any part of the interrupted sleep. */
+            RdcuSvcStall(1000);
+            xhciInitDelayEvidence(evidence, 1000);
+            return 0;
+        }
+        xhciInitDelayEvidence(evidence, XHCI_RESET_FLOOR_MS * 1000UL);
+    } else {
+        RdcuSvcStall(1000);
+        xhciInitDelayEvidence(evidence, 1000);
+    }
 
     if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBCMD, XHCI_USBCMD_HCRST, 0,
                        XHCI_RESET_TIMEOUT_MS, &value,
-                       XHCI_INIT_WAIT_HCRST_CLEAR)) {
+                       XHCI_INIT_WAIT_HCRST_CLEAR, startWait)) {
         XHCI_DBG_VALUE("reset: HCRST never cleared, USBCMD", value);
         return 0;
     }
@@ -1298,7 +1381,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence)
      */
     if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_CNR, 0,
                        XHCI_RESET_TIMEOUT_MS, &value,
-                       XHCI_INIT_WAIT_CNR_CLEAR)) {
+                       XHCI_INIT_WAIT_CNR_CLEAR, startWait)) {
         XHCI_DBG_VALUE("reset: CNR never cleared, USBSTS", value);
         return 0;
     }
@@ -1589,7 +1672,7 @@ ULONG XhciImodIntervalChoose(ULONG status, ULONG requested)
  * where the wait takes its stall-only path.
  */
 static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,
-                               XHCI_INIT_EVIDENCE *evidence)
+                               XHCI_INIT_EVIDENCE *evidence, ULONG startWait)
 {
     ULONG usbsts;
     ULONG previous;
@@ -1685,7 +1768,7 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,
     }
 
     if (!xhciInitWaitOp(ext, evidence, XHCI_OP_USBSTS, XHCI_USBSTS_HCH, 0,
-                       XHCI_RUN_TIMEOUT_MS, &usbsts, XHCI_INIT_WAIT_HCH_CLEAR)) {
+                       XHCI_RUN_TIMEOUT_MS, &usbsts, XHCI_INIT_WAIT_HCH_CLEAR, startWait)) {
         XHCI_DBG_VALUE("run: HCHalted never cleared, USBSTS", usbsts);
         *usbstsOut = usbsts;
         return 0;
@@ -2458,7 +2541,7 @@ static ULONG xhciCountPortsWanting(PXHCI_EXTENSION ext,
 static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
                                  ULONG want,
                                  ULONG phase,
-                                 ULONG minimumMs)
+                                 ULONG minimumMs, ULONG startWait)
 {
     const XHCI_PORT_MAP *map;
     ULONG waited;
@@ -2466,13 +2549,19 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
     ULONG portsc;
     ULONG reached;
     ULONG pending;
+    ULONG start;
 
     map = &ext->PortMap;
 
     if (minimumMs > 0) {
-        XhciDelayMs(ext, minimumMs);
+        if (startWait) {
+            if (!xhciStartSleep(ext, minimumMs)) return 0;
+        } else {
+            XhciDelayMs(ext, minimumMs);
+        }
     }
 
+    start = startWait ? OsTimeMs() : 0;
     waited = 0;
     for (;;) {
         reached = 0;
@@ -2495,14 +2584,19 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
         if (pending == 0 || waited >= XHCI_PORT_POWER_SETTLE_MS) {
             break;
         }
-        XhciDelayMs(ext, XHCI_PORT_POWER_POLL_MS);
-        waited += XHCI_PORT_POWER_POLL_MS;
+        if (startWait) {
+            if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS)) return reached;
+            waited = OsTimeMs() - start;
+        } else {
+            XhciDelayMs(ext, XHCI_PORT_POWER_POLL_MS);
+            waited += XHCI_PORT_POWER_POLL_MS;
+        }
     }
 
     return reached;
 }
 
-static VOID xhciPowerPorts(PXHCI_EXTENSION ext)
+static VOID xhciPowerPorts(PXHCI_EXTENSION ext, ULONG startWait)
 {
     const XHCI_PORT_MAP *map;
     ULONG port;
@@ -2539,7 +2633,11 @@ static VOID xhciPowerPorts(PXHCI_EXTENSION ext)
      */
     ext->PortsPowered =
         xhciSettlePortPower(ext, XHCI_PP_WANT_ON, XHCI_PP_PHASE_START,
-                            asserted > 0 ? XHCI_PORT_POWER_SETTLE_MS : 0);
+                            asserted > 0 ? XHCI_PORT_POWER_SETTLE_MS : 0,
+                            startWait);
+    if (startWait && ext->InitStartCancel != RDCU_OK) {
+        return;
+    }
 
     for (port = 1; port <= map->PortCount; port++) {
         if (xhciWantPortPowerExt(ext, port, XHCI_PP_PHASE_START) ==
@@ -2548,7 +2646,7 @@ static VOID xhciPowerPorts(PXHCI_EXTENSION ext)
         }
     }
     ext->PortsUnpowered =
-        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_START, 0);
+        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_START, 0, startWait);
 
     ext->PortPowerFailures = (managed - ext->PortsPowered) +
                              (heldOff - ext->PortsUnpowered);
@@ -2672,7 +2770,7 @@ static VOID xhciUnpowerPorts(PXHCI_EXTENSION ext)
      * transition and nothing is owed to this one.
      */
     ext->PortsUnpoweredAtStop =
-        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_TEARDOWN, 0);
+        xhciSettlePortPower(ext, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_TEARDOWN, 0, 0);
     ext->PortTeardownFailures = wanted - ext->PortsUnpoweredAtStop;
 
     XHCI_DBG_VALUE("teardown: ports unpowered", ext->PortsUnpoweredAtStop);
@@ -2848,6 +2946,7 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
 {
     RDCU_HOST *host;
     ULONG slept;
+    ULONG start;
     ULONG usbcmd;
     ULONG usbsts;
     XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
@@ -2855,18 +2954,20 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
     xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, XHCI_INIT_WAIT_FW_SETTLE);
     xhciInitDelayEvidence(evidence, 0);
     host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
-    for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS;
-         slept += XHCI_FW_HALT_STEP_MS) {
+    start = OsTimeMs();
+    for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS; slept = OsTimeMs() - start) {
         if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
             (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);
+            ext->InitStartCancel = HsAbandonOn(host);
             XhciLogNote(ext, "fwwait.cancelled", slept);
             return 0;
         }
         XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);
-        xhciInitDelayEvidence(evidence, XHCI_FW_HALT_STEP_MS * 1000UL);
     }
+    xhciInitDelayEvidence(evidence, slept * 1000UL);
     if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
         (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);
+        ext->InitStartCancel = HsAbandonOn(host);
         XhciLogNote(ext, "fwwait.cancelled", slept);
         return 0;
     }
@@ -4187,7 +4288,7 @@ VOID XhciSuspendController(PXHCI_EXTENSION ext)
     if (!xhciQuiesceBounded(ext,
                             XhciQuirkOn(&ext->Quirk, XHCI_QK_HALT_TIMEOUT)
                                 ? XHCI_HALT_SLOW_TIMEOUT_MS
-                                : XHCI_HALT_TIMEOUT_MS)) {
+                                : XHCI_HALT_TIMEOUT_MS, 0)) {
         /*
          * The controller would neither halt nor give up bus mastering. It is
          * about to be powered down while capable of DMA, and there is nothing
@@ -4299,7 +4400,7 @@ MPSTATUS XhciResumeController(PXHCI_EXTENSION ext)
              * refuseRun controller is what checks it.
              */
             usbsts = 0;
-            if (!xhciRunController(ext, &usbsts, NULL)) {
+            if (!xhciRunController(ext, &usbsts, NULL, 0)) {
                 XHCI_DBG_VALUE("ResumeController: restored but would not run, "
                                "USBSTS", usbsts);
                 restored = 0;
@@ -4831,7 +4932,7 @@ ULONG XhciShutdownReset(PXHCI_EXTENSION ext)
     if (!XhciTolHaltProven(usbsts)) {
         return XHCI_QK_WHY_NOT_HALTED;
     }
-    if (!xhciReset(ext, NULL)) {
+    if (!xhciReset(ext, NULL, 0)) {
         return XHCI_QK_WHY_RESET_REFUSED;
     }
     ext->SavedStateValid = 0;
@@ -4876,13 +4977,14 @@ ULONG XhciShutdownReset(PXHCI_EXTENSION ext)
  * stall-only path. The declaration in xhci_hw.h has the full contract. */
 ULONG XhciQuiesceController(PXHCI_EXTENSION ext)
 {
-    return xhciQuiesceBounded(ext, XHCI_HALT_TIMEOUT_MS);
+    return xhciQuiesceBounded(ext, XHCI_HALT_TIMEOUT_MS, 0);
 }
 
 /* The quiesce with the halt bound named: XHCI_HALT_TIMEOUT_MS everywhere but
  * the suspend of a controller RdcUsbXhciSuspendHaltTimeout applies to. Same
  * IRQL contract as XhciQuiesceController. */
-static ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs)
+static ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs,
+                               ULONG wholeHalt)
 {
     ULONG usbcmd;
     ULONG usbsts;
@@ -4952,10 +5054,15 @@ static ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs)
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
     xhciWriteUsbCmdFrom(ext, usbcmd, 0);
 
+    /* Only the lifecycle stop reserves the full halt delay under cancel. */
+    if (wholeHalt)
+        ext->StopHaltWait = XHCI_STOP_HALT_ACTIVE;
     halted = XhciWaitForBits(ext,
                              ext->HcInfo.OperationalOffset + XHCI_OP_USBSTS,
                              XHCI_USBSTS_HCH, XHCI_USBSTS_HCH,
                              XHCI_HALT_TIMEOUT_MS, &usbsts);
+    if (wholeHalt)
+        ext->StopHaltWait = XHCI_STOP_HALT_NONE;
     /* RdcUsbXhciSuspendHaltTimeout: the suspend's halt alone waits on, to
      * 640 ms in all; the wait ends at HCH, so a healthy controller pays
      * nothing, and a halt that needed it is counted. */
@@ -5067,10 +5174,14 @@ static ULONG xhciQuiesceBounded(PXHCI_EXTENSION ext, ULONG haltMs)
  * stall-only path. The declaration in xhci_hw.h has the full contract. */
 ULONG XhciStopController(PXHCI_EXTENSION ext)
 {
+    ULONG wholeHalt;
+
     if (ext == NULL) {
         return 1;
     }
 
+    wholeHalt = (ext->StopHaltWait == XHCI_STOP_HALT_REQUESTED);
+    ext->StopHaltWait = XHCI_STOP_HALT_NONE;
     ext->TeardownCount++;
 
     /*
@@ -5106,12 +5217,14 @@ ULONG XhciStopController(PXHCI_EXTENSION ext)
      * the zero usbport writes over it.
      */
     (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RH_CLOSED);
-    xhciUnpowerPorts(ext);
+    if (ext->InitStartCancel == RDCU_OK) {
+        xhciUnpowerPorts(ext);
+    }
     {
         ULONG quiesced;
         XHCI_LOCK_WORD oldIrql;
 
-        quiesced = XhciQuiesceController(ext);
+        quiesced = xhciQuiesceBounded(ext, XHCI_HALT_TIMEOUT_MS, wholeHalt);
 
         /*
          * The devices go with the controller. **After the quiesce,
@@ -5222,13 +5335,20 @@ ULONG XhciQuietController(PXHCI_EXTENSION ext, PULONG failStatus)
     ULONG status;
     ULONG usbcmd;
     ULONG iman;
+    RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
 
     static const XHCI_INIT_EVIDENCE emptyEvidence = {0};
 
     *failStatus = 0;
+    ext->InitStartCancel = RDCU_OK;
     ext->InitEvidence = emptyEvidence;
     xhciInitBeginStep(ext, XHCI_INIT_STEP_RESOURCES);
     ext->QuietDecoded = 0;
+    if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
+        ext->InitStartCancel = HsAbandonOn(host);
+        *failStatus = (ULONG)ext->InitStartCancel;
+        return XHCI_INIT_STEP_RESOURCES;
+    }
     ext->HcInfoStatus = XHCI_HC_BAD_PARAM;
     if (ext->ResourceBase == 0 ||
         ext->IoSpaceLength < XHCI_CAP_REGISTERS_BYTES) {
@@ -5242,9 +5362,10 @@ ULONG XhciQuietController(PXHCI_EXTENSION ext, PULONG failStatus)
     }
     ext->QuietDecoded = 1;
     xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);
-    status = xhciBiosHandoff(ext);
+    status = xhciBiosHandoff(ext, 1);
     if (status != XHCI_CAPS_OK) {
-        *failStatus = status;
+        *failStatus = ext->InitStartCancel != RDCU_OK
+                          ? (ULONG)ext->InitStartCancel : status;
         return XHCI_INIT_STEP_HANDOFF;
     }
     xhciInitBeginStep(ext, XHCI_INIT_STEP_INTERRUPT);
@@ -5340,6 +5461,8 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     ULONG value;
     ULONG pageSizeMask;
     ULONG commonBytes;
+    ULONG startWait = resources != NULL && !ext->InitBelowPassive;
+    ULONG freshZeroed = ext->FreshCommonZeroed;
     UCHAR interruptPin;
     XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
     static const XHCI_INIT_EVIDENCE emptyEvidence = {0};
@@ -5350,6 +5473,8 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
         *evidence = emptyEvidence;
     }
     commonBytes = ext->Layout.TotalBytes;
+    ext->FreshCommonZeroed = 0;
+    ext->InitStartCancel = RDCU_OK;
 
     /* Logged at the bus-master gate on a path where the config-space read can
      * refuse before writing it. */
@@ -5359,6 +5484,15 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     ext->HcInfoStatus = XHCI_HC_BAD_PARAM;
     ext->PortMapStatus = XHCI_CAPS_BAD_PARAM;
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_INITIALIZED, 0);
+    if (startWait) {
+        RDCU_HOST *host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
+
+        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
+            ext->InitStartCancel = HsAbandonOn(host);
+            return xhciInitFailed(ext, XHCI_INIT_STEP_RESOURCES,
+                                  (ULONG)ext->InitStartCancel, MP_STATUS_HW_ERROR);
+        }
+    }
 
     /* The frame number is a delta against a running MFINDEX, and HCRST restarts
      * that counter from zero. Dropping the sync here rather than trusting the
@@ -5596,7 +5730,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 
     /* Step 1. Only a malformed chain refuses here - see xhciBiosHandoff. */
     xhciInitBeginStep(ext, XHCI_INIT_STEP_HANDOFF);
-    status = xhciBiosHandoff(ext);
+    status = xhciBiosHandoff(ext, startWait);
     if (status != XHCI_CAPS_OK) {
         return xhciInitFailed(ext, XHCI_INIT_STEP_HANDOFF, status,
                               MP_STATUS_HW_ERROR);
@@ -5617,7 +5751,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 
     /* Step 2. */
     xhciInitBeginStep(ext, XHCI_INIT_STEP_HALT);
-    if (!xhciHalt(ext)) {
+    if (!xhciHalt(ext, startWait)) {
         value = xhciInitStatusAfter(ext, evidence);
         return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,
                               MP_STATUS_HW_ERROR);
@@ -5625,7 +5759,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 
     /* The firmware's time after the halt, on a start alone (design record
      * 0071, section 5): a resume or a recovery passes no resources. */
-    if (resources != NULL && !xhciFirmwareWait(ext)) {
+    if (startWait && !xhciFirmwareWait(ext)) {
         value = xhciInitStatusAfter(ext, evidence);
         return xhciInitFailed(ext, XHCI_INIT_STEP_HALT, value,
                               MP_STATUS_HW_ERROR);
@@ -5669,7 +5803,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 
     /* Step 3. */
     xhciInitBeginStep(ext, XHCI_INIT_STEP_RESET);
-    if (!xhciReset(ext, evidence)) {
+    if (!xhciReset(ext, evidence, startWait)) {
         value = xhciInitStatusAfter(ext, evidence);
         return xhciInitFailed(ext, XHCI_INIT_STEP_RESET, value,
                               MP_STATUS_HW_ERROR);
@@ -5858,7 +5992,12 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     XHCI_DBG_VALUE("MaxSlotsEn", ext->Layout.MaxSlotsEn);
     XHCI_DBG_VALUE("layout total bytes", ext->Layout.TotalBytes);
 
-    xhciZeroCommonBuffer(ext, ext->Layout.TotalBytes);
+    if (!(startWait && freshZeroed) &&
+        !xhciZeroCommonBuffer(ext, ext->Layout.TotalBytes,
+                              startWait && ext->SegmentCommonZero)) {
+        return xhciInitFailed(ext, XHCI_INIT_STEP_LAYOUT,
+                              (ULONG)ext->InitStartCancel, MP_STATUS_HW_ERROR);
+    }
 
     /* Steps 6-8, the writes. */
     xhciInitBeginStep(ext, XHCI_INIT_STEP_DCBAA);
@@ -5949,7 +6088,7 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
 
     /* Step 15. */
     xhciInitBeginStep(ext, XHCI_INIT_STEP_RUN);
-    if (!xhciRunController(ext, &value, evidence)) {
+    if (!xhciRunController(ext, &value, evidence, startWait)) {
         /*
          * Undo the half-start rather than leaving it: R/S may be set on a
          * controller whose start is about to be reported as failed, and usbport
@@ -6002,7 +6141,11 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
      * all.
      */
     xhciInitBeginStep(ext, XHCI_INIT_STEP_PORT_POWER);
-    xhciPowerPorts(ext);
+    xhciPowerPorts(ext, startWait);
+    if (startWait && ext->InitStartCancel != RDCU_OK) {
+        return xhciInitFailed(ext, XHCI_INIT_STEP_PORT_POWER,
+                              (ULONG)ext->InitStartCancel, MP_STATUS_HW_ERROR);
+    }
 
     /*
      * Step 17: the root hub usbport is about to build a PDO for, and the first

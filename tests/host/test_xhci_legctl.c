@@ -36,6 +36,14 @@ void RdcuSvcCtlUnlock(RDCU_HOST *host, RDCU_TOKEN token)
     (void)token;
 }
 
+/* These cases do not enter a parking start wait. */
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    (void)ms;
+    return RDCU_WAIT_ELAPSED;
+}
+
 RDCU_U32 RdcuSvcClockMs(void)
 {
     return 0;
@@ -312,7 +320,7 @@ int main(void)
             leg[1] |= enable ? 0x00002000UL : 0;
             changeEnable = (int)change;
             writes = ownershipWrites = supportReads = controlReads = 0;
-            CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_OK, "take-over succeeds");
+            CHECK(xhciBiosHandoff(&core.Hc, 0) == XHCI_CAPS_OK, "take-over succeeds");
             CHECK(ownershipWrites == 1 && writes == 1, "ownership then one control write");
             CHECK((beforeWrite & 0x2000UL) == ((enable ^ change) ? 0x2000UL : 0),
                   "fresh read after the ownership SMI's enable change");
@@ -337,7 +345,7 @@ int main(void)
     leg[0] = 0x01000001UL;
     leg[1] = 0;
     writes = ownershipWrites = supportReads = controlReads = 0;
-    CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_OK, "already owned");
+    CHECK(xhciBiosHandoff(&core.Hc, 0) == XHCI_CAPS_OK, "already owned");
     CHECK(ownershipWrites == 0, "no ownership write");
     CHECK(supportReads == 2 + traceReads, "already-owned support read count");
     CHECK(controlReads == 3 + traceReads, "already-owned control read count");
@@ -348,7 +356,7 @@ int main(void)
     leg[0] = 0x01000101UL;
     leg[1] = 0x00000002UL; /* NEXT names a Supported Protocol header. */
     writes = ownershipWrites = supportReads = controlReads = 0;
-    CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_OUT_OF_RANGE,
+    CHECK(xhciBiosHandoff(&core.Hc, 0) == XHCI_CAPS_OUT_OF_RANGE,
           "handoff refuses legacy control overlapping the next header");
     CHECK(writes == 0 && leg[1] == 0x00000002UL,
           "the neighbouring header is never written");
@@ -360,7 +368,7 @@ int main(void)
     writes = ownershipWrites = supportReads = controlReads = 0;
     loseControlDecode = 1;
     xhciInitBeginStep(&core.Hc, XHCI_INIT_STEP_HANDOFF);
-    CHECK(xhciBiosHandoff(&core.Hc) == XHCI_CAPS_NOT_DECODING,
+    CHECK(xhciBiosHandoff(&core.Hc, 0) == XHCI_CAPS_NOT_DECODING,
           "the second control read stops decoding");
     CHECK(writes == 0 && ownershipWrites == 0 && controlReads == 2,
           "handoff stops on the failed read without a write");

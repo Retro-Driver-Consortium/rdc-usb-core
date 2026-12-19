@@ -384,6 +384,9 @@ typedef struct _XHCI_CORE {
     volatile ULONG CommonBufferPinned;
     ULONG StopPreserve;             /* an orderly PnP STOP is under way: the
                                      * drop keeps stopped PDOs dormant    */
+    /* host never sets PortPdoRemoved: sweep Gone tickets each running pass
+     * (record 0114); written by the start */
+    ULONG GoneTicketPoll;
     ULONG RootHubStarted;           /* enumeration creates PDOs only then */
     /* HcdEnumDetach reads this under the controller lock. If a worker exists,
      * the host joins it before clearing this under that lock (record 0050). */

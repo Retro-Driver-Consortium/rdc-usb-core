@@ -61,6 +61,7 @@ static const char *Case = "";
 typedef void (*HOOK)(USB_PIPE *p);
 
 static struct Model {
+    int         QueueLimit;
     int         Submits, Cancels, PipeOpens, PipeCloses, PipeResets, Polls;
     int         Plugged, Change;
     int         Hold;               /* bulk and isochronous left in flight */
@@ -239,6 +240,9 @@ static int MSubmit(USB_XFER *x)
     int i;
 
     M.Submits++;
+    if (M.QueueLimit && M.FlightCount >= M.QueueLimit) {
+        return USB_ERR_BUSY;
+    }
     /* a core with the frame axis (record 0063, step 2): what it is asked,
        its own refusal, its late packets and the frame it writes */
     if (x->Pipe->Type == USB_EP_ISOCH && M.Frame) {
@@ -589,7 +593,7 @@ static HCD_OPS ModelOps = {
     "model", MStart, MStop, MPortStatus, MPortClearChange, MPortReset, MPortDisable,
     MDevInit, NULL, NULL, MDevFree, MPipeOpen, MPipeClose, MSubmit, MCancel,
     MPipeReset, MPoll, NULL, NULL, MRelease, NULL, NULL, NULL, NULL, NULL, NULL,
-    MRetire, NULL
+    MRetire, NULL, NULL
 };
 
 /* ---- The runner and the set-up -------------------------------------- */
@@ -3583,6 +3587,217 @@ static void TestLargeNullControl(void)
     NoViolation();
 }
 
+static void QueueCancelDuringSleep(RDCU_HOST *h, void *context)
+{
+    RDCU_PIPE *pipe = context;
+
+    h->WaitHook = NULL;
+    CHECK(UsbDlXferCancelOne(pipe, &Own[2].X) == RDCU_TRUE, "second cancel from sleep");
+}
+
+static int MarkedStops;
+
+static void MCancelMarked(USB_PIPE *p)
+{
+    OS_IRQL t;
+    int i, keep = 0;
+
+    CHECK(FhUnlinkUnlocked(), "unlink is outside host locks");
+    MarkedStops++;
+    t = HsLock(Hc);
+    for (i = 0; i < M.FlightCount; ++i) {
+        USB_XFER *x = M.Flight[i];
+        if (x->Pipe == p && x->Marked) {
+            x->HwOff = 1;
+        } else {
+            M.Flight[keep++] = x;
+        }
+    }
+    M.FlightCount = keep;
+    HsUnlock(Hc, t);
+    if (MarkedStops == 1) {
+        Host.WaitHook = QueueCancelDuringSleep;
+        Host.WaitHookContext = (RDCU_PIPE *)(void *)p;
+        HsSleep(Hc, 1);
+        Host.WaitHook = Hook;
+        Host.WaitHookContext = NULL;
+    }
+}
+
+static void TestQueueCancel(void)
+{
+    RDCU_PIPE *in;
+
+    if (!Fresh("cancel one on a queued pipe")) {
+        return;
+    }
+    in = Open(EP_IN);
+    Hc->QueueOk = 1;
+    ModelOps.CancelMarked = MCancelMarked;
+    MarkedStops = 0;
+    M.Hold = 1;
+    CHECK(UsbDlXferSubmit(in, Make(0, in, RDCU_DIR_IN, 64)) == RDCU_OK &&
+          UsbDlXferSubmit(in, Make(1, in, RDCU_DIR_IN, 64)) == RDCU_OK &&
+          UsbDlXferSubmit(in, Make(2, in, RDCU_DIR_IN, 64)) == RDCU_OK, "three given");
+    CHECK(UsbDlXferCancelOne(in, &Own[1].X) == RDCU_TRUE, "middle transfer marked");
+    UsbDlWork(Hc);
+    CHECK(MarkedStops == 2 && M.Cancels == 0, "late mark requires a second hardware pass");
+    CHECK(M.FlightCount == 1 && M.Flight[0]->Req == &Own[0].X, "oldest transfer survives");
+    M.Hold = 0;
+    Tick();
+    CHECK(Own[0].Calls == 1 && Own[0].Status == RDCU_OK &&
+          Own[1].Calls == 1 && Own[1].Status == RDCU_E_CANCELLED &&
+          Own[2].Calls == 1 && Own[2].Status == RDCU_E_CANCELLED, "one end per transfer");
+    M.Hold = 1;
+    CHECK(UsbDlXferSubmit(in, Make(3, in, RDCU_DIR_IN, 64)) == RDCU_OK &&
+          UsbDlXferSubmit(in, Make(4, in, RDCU_DIR_IN, 64)) == RDCU_OK, "two given before stop");
+    Host.Cancel = RDCU_CANCEL_STOPPING;
+    CHECK(UsbDlXferCancel(in) == RDCU_E_CANCELLED && MarkedStops == 2 &&
+          M.FlightCount == 2, "stop owns the queue with the cancel word set");
+    ModelOps.CancelMarked = NULL;
+    Finish();
+    CHECK(Own[3].Calls == 1 && Own[3].Status == RDCU_E_CANCELLED &&
+          Own[4].Calls == 1 && Own[4].Status == RDCU_E_CANCELLED, "stop ends both once");
+    NoViolation();
+}
+
+/* Work context. The hardware has no outstanding ownership of the request. */
+static void TestQueueCancelWithoutCore(int stopped)
+{
+    RDCU_PIPE *in;
+    USB_PIPE *p;
+    void *priv;
+
+    if (!Fresh(stopped ? "queued cancel after halt" : "queued cancel without pipe state")) {
+        return;
+    }
+    in = Open(EP_IN);
+    p = (USB_PIPE *)(void *)in;
+    Hc->QueueOk = 1;
+    ModelOps.CancelMarked = MCancelMarked;
+    MarkedStops = 0;
+    M.Hold = 1;
+    CHECK(UsbDlXferSubmit(in, Make(0, in, RDCU_DIR_IN, 64)) == RDCU_OK &&
+          M.FlightCount == 1 && p->Cur && !p->Cur->HwOff, "request given and unmarked");
+    M.FlightCount = 0;
+    priv = p->HcPriv;
+    if (stopped) {
+        Hc->Running = 0;
+    } else {
+        p->HcPriv = NULL;
+    }
+    /* A failed drain must return to the assertion instead of hanging. */
+    CancelArm = 2;
+    CHECK(UsbDlXferCancel(in) == RDCU_OK && Host.Cancel == RDCU_CANCEL_NONE &&
+          MarkedStops == 0 && M.Cancels == 0 && p->Cur == NULL &&
+          Own[0].Calls == 1 && Own[0].Status == RDCU_E_CANCELLED,
+          "queued cancel without hardware ends the marked request");
+    CancelArm = 0;
+    Host.Cancel = RDCU_CANCEL_NONE;
+    Hc->Running = 1;
+    p->HcPriv = priv;
+    ModelOps.CancelMarked = NULL;
+    Finish();
+    NoViolation();
+}
+
+static void TestQueueFeed(void)
+{
+    RDCU_PIPE *in;
+    USB_PIPE *p;
+
+    if (!Fresh("queued feed and back-pressure")) {
+        return;
+    }
+    in = Open(EP_IN);
+    p = (USB_PIPE *)(void *)in;
+    Hc->QueueOk = 1;
+    M.Hold = 1;
+    M.QueueLimit = 2;
+    CHECK(UsbDlXferSubmit(in, Make(0, in, RDCU_DIR_IN, 64)) == RDCU_OK, "first given");
+    p->TtHold = USB_TT_HELD;
+    CHECK(UsbDlXferSubmit(in, Make(1, in, RDCU_DIR_IN, 64)) == RDCU_OK &&
+          UsbDlXferSubmit(in, Make(2, in, RDCU_DIR_IN, 64)) == RDCU_OK &&
+          UsbDlXferSubmit(in, Make(3, in, RDCU_DIR_IN, 64)) == RDCU_OK, "three held");
+    p->TtHold = 0;
+    Tick();
+    CHECK(M.FlightCount == 2 && M.Flight[1]->Req == &Own[1].X, "held request given beside first");
+    CHECK(p->HeldHead && p->HeldHead->Req == &Own[2].X &&
+          p->HeldTail->Req == &Own[3].X && p->Fed && Own[2].Calls == 0,
+          "BUSY request stays at the head of the held list");
+    M.Hold = 0;
+    Tick();
+    CHECK(M.FlightCount == 2 && M.Flight[0]->Req == &Own[2].X &&
+          M.Flight[1]->Req == &Own[3].X, "held requests retried in order");
+    Tick();
+    CHECK(Own[2].Calls == 1 && Own[2].Status == RDCU_OK &&
+          Own[3].Calls == 1 && Own[3].Status == RDCU_OK, "retried requests end once");
+
+    CHECK(UsbDlXferSubmit(in, Make(4, in, RDCU_DIR_IN, 64)) == RDCU_OK &&
+          UsbDlXferSubmit(in, Make(5, in, RDCU_DIR_IN, 64)) == RDCU_OK, "pool full");
+    CHECK(UsbDlXferSubmit(in, Make(6, in, RDCU_DIR_IN, 64)) == RDCU_E_BUSY &&
+          M.FlightCount == 2 && p->HeldHead == NULL && Own[6].Calls == 0, "fresh BUSY owes no end");
+    Tick();
+    CHECK(UsbDlXferSubmit(in, &Own[6].X) == RDCU_OK, "fresh retry accepted after retire");
+    Tick();
+    CHECK(Own[6].Calls == 1 && Own[6].Status == RDCU_OK, "fresh retry ends once");
+    Finish();
+    NoViolation();
+}
+
+static void TestQueueRehold(void)
+{
+    RDCU_PIPE *in;
+    USB_PIPE *p;
+
+    if (!Fresh("BUSY with one held request")) {
+        return;
+    }
+    in = Open(EP_IN);
+    p = (USB_PIPE *)(void *)in;
+    Hc->QueueOk = 1;
+    M.Hold = 1;
+    M.QueueLimit = 1;
+    CHECK(UsbDlXferSubmit(in, Make(0, in, RDCU_DIR_IN, 64)) == RDCU_OK, "pool full");
+    p->TtHold = USB_TT_HELD;
+    CHECK(UsbDlXferSubmit(in, Make(1, in, RDCU_DIR_IN, 64)) == RDCU_OK, "one held");
+    p->TtHold = 0;
+    Tick();
+    CHECK(UsbDlXferSubmit(in, Make(2, in, RDCU_DIR_IN, 64)) == RDCU_OK, "another held");
+    CHECK(p->HeldHead != NULL && p->HeldHead->Req == &Own[1].X &&
+          p->HeldHead->QNext == p->HeldTail &&
+          p->HeldTail != NULL && p->HeldTail->Req == &Own[2].X,
+          "a later hold follows the sole BUSY request");
+    CHECK(UsbDlXferCancelOne(in, &Own[1].X) == RDCU_TRUE &&
+          p->Gate == 0 && Hc->AskHead == NULL,
+          "cancel of a BUSY re-held request needs no hardware pass");
+    Tick();
+    CHECK(Own[1].Calls == 1 && Own[1].Status == RDCU_E_CANCELLED &&
+          M.FlightCount == 1 && M.Flight[0]->Req == &Own[0].X &&
+          Own[2].Calls == 0, "only the re-held request ends");
+    Finish();
+    NoViolation();
+}
+
+static void TestSubmitHwOff(void)
+{
+    USB_XFER x;
+
+    if (!Fresh("submitting a transfer with a stale detach flag")) {
+        return;
+    }
+    UsbMemSet(&x, 0, sizeof(x));
+    x.Pipe = (USB_PIPE *)(void *)Open(EP_IN);
+    x.HwOff = 1;
+    CHECK(UsbSubmit(&x) == USB_OK && M.FlightCount == 1 &&
+          M.Flight[0] == &x && !x.HwOff,
+          "submit clears the previous hardware detach flag");
+    Tick();
+    CHECK(!x.Busy && x.Status == USB_OK, "the submitted transfer retires");
+    Finish();
+    NoViolation();
+}
+
 int main(void)
 {
     TestAlternateConfig(0, USB_OK, 8192);
@@ -3617,6 +3832,12 @@ int main(void)
     TestSlotBusy();
     TestTtHold();
     TestHeldTurns();
+    TestQueueFeed();
+    TestQueueRehold();
+    TestSubmitHwOff();
+    TestQueueCancel();
+    TestQueueCancelWithoutCore(1);
+    TestQueueCancelWithoutCore(0);
     TestTurnRecovery();
     TestIso();
     TestIsoWire();

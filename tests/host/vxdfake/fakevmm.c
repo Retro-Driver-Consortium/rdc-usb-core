@@ -66,6 +66,25 @@ static u32 fake_wrap_us, fake_wrap_t0;  /* while held back, VTD's count going ba
                                            wrapping with its interrupt held */
 static u32 fake_vpicd_calls;
 
+/* Record 0115 model, enabled only by the service-clock fixtures. */
+static u32 fake_service_reload, fake_service_missed, fake_service_generation;
+static u32 fake_service_flags, fake_service_skew;
+static u32 fake_service_sys_offset, fake_service_rt_offset;
+static u32 fake_service_carry_num, fake_service_carry_den;
+static int fake_service_proof, fake_service_continuity;
+static void (*fake_irq0_service)(void);
+static double fake_timer_service;       /* IRQ0 pass that last dispatched time-outs */
+
+#define fake_rate_step(rate) do {                                         \
+    double new_rate = (rate);                                             \
+    fake_tsc_base += fake_reference_us() * (fake_tsc_per_us - new_rate);    \
+    fake_tsc_per_us = new_rate;                                            \
+} while (0)
+
+#define fake_period_us() ((double)fake_service_reload * 1000000.0 / 1193182.0)
+#define fake_mod32(n) ((u32)((n) - (double)(u32)((n) / 4294967296.0) * 4294967296.0))
+
+
 /* the time the clocks answer: behind by fake_held_us until the request is served,
    which needs interrupts on: once fake_serve_at has passed, at the first read made
    with IF set */
@@ -75,10 +94,32 @@ static u32 fake_clock_us(void)
     return fake_us - fake_held_us;
 }
 
-/* IF back on: a request due is served there, as the interrupt would be taken */
+/* Fake only, any context. Use both words of the same serviced counter that
+   the evidence callback reports. The doubles hold whole ticks exactly over
+   the range covered by the fixtures. */
+static double fake_serviced_ticks(void)
+{
+    double ticks = fake_reference_us() / fake_period_us();
+    u32 high = (u32)(ticks / 4294967296.0);
+    return high * 4294967296.0 + fake_mod32(ticks) - fake_service_missed;
+}
+
+/* Fake only, any context. Update through the last eligible service. */
+static void fake_service_system_time(void)
+{
+    double ticks = fake_serviced_ticks();
+    u32 carry = fake_mod32(ticks * fake_service_carry_num / fake_service_carry_den);
+    fake_sys_last = fake_service_sys_offset + fake_mod32(ticks) + carry;
+}
+
+/* Fake with IF enabled. Deliver pending IRQ0 before the next dispatch. */
 static void fake_serve_now(void)
 {
+    if (!(fake_eflags & 0x200)) return;
     (void)fake_clock_us();
+    if (fake_service_reload) fake_service_system_time();
+    if (fake_irq0_service != NULL && !fake_irq0_req && !(fake_pic_mask & 1))
+        fake_irq0_service();
 }
 
 u32 __cdecl vpicd_irq_status(u32 irq)
@@ -101,7 +142,13 @@ u32 __cdecl vtd_real_time(void)
         fake_rt_val += fake_rt_step;
         return v;
     }
-    fake_us += fake_read_us;
+    fake_advance(fake_read_us);
+    if (fake_service_reload) {
+        double now;
+        (void)fake_clock_us();
+        now = fake_reference_us() - fake_held_us;
+        return fake_service_rt_offset + fake_mod32(now * 1.193182);
+    }
     {
         u32 c = fake_clock_us();
         if (fake_held_us != 0 && fake_wrap_us != 0) c = fake_wrap_t0 + (c - fake_wrap_t0) % fake_wrap_us;
@@ -114,7 +161,11 @@ u32 __cdecl vmm_system_time(void)
     fake_sys_reads++;
     if (fake_sys_fn != NULL) return fake_sys_fn();
     if (fake_sys_frozen) return fake_sys_hold;
-    fake_us += fake_read_us;
+    fake_advance(fake_read_us);
+    if (fake_service_reload) {
+        if (fake_eflags & 0x200) fake_service_system_time();
+        return fake_sys_last;
+    }
     /* interrupts off: the count stands still, at what the last interrupt taken
        before they went off left it (brought up once if IF was on since the last
        read) */
@@ -132,7 +183,7 @@ static u32 fake_page_allocs, fake_page_frees, fake_freed;
 static u32 fake_pool_handle = 0x5000;
 static unsigned char *fake_pool;
 static int fake_map_fixed;              /* answer fake_map_answer, else an address of its own */
-static u32 fake_map_answer;
+static u32 fake_map_answer, fake_map_cost;
 static u32 fake_maps;
 static u32 fake_page_flags, fake_page_maxphys;
 
@@ -162,9 +213,11 @@ void __cdecl vmm_page_free(u32 handle)
     fake_freed = handle;
 }
 
+/* Fake host control, with the caller's IF state and no lock or interrupt depth. */
 u32 __cdecl vmm_map_phys(u32 phys, u32 len)
 {
     fake_maps++;
+    fake_advance(fake_map_cost);
     (void)len;
     if (fake_map_fixed) return fake_map_answer;
     return 0xC0000000UL + (phys & 0x0FFFFFFFUL);
@@ -180,20 +233,41 @@ void __cdecl thk_defer(void) { }
 static struct {
     u32 handle;
     void *func;
-    u32 due;                    /* virtual microseconds */
+    double due;                 /* extended virtual microseconds */
 } fake_tmr[FAKE_TIMERS];
 static u32 fake_ev[FAKE_EVENTS];        /* handles, in order */
 static u32 fake_nev;
 static u32 fake_next = 0x100;
 static u32 fake_sets, fake_set_defer, fake_set_defer_ms, fake_cancel_t, fake_schedules, fake_cancel_e;
+static u32 fake_timeout_cost, fake_timeout_refusals, fake_event_refusals;
+#ifdef VXD_FAKE_EXCLUSION_END
+static u32 fake_callout_prefix_us;
+static void (*fake_gap_interrupt)(void);
+static void (*fake_exclusion_observe)(u32 guard, u32 pending);
+static void (*fake_scan_admitted)(void);
+static void (*fake_stop_scan_refused)(const u32 origin[2]);
+#endif
+static u32 fake_consume_timer, fake_timer_maps, fake_timer_sets_enabled;
 static u32 fake_bad_cancel;             /* a cancel of a handle not outstanding */
 static u32 fake_ev_max;                 /* the most events queued at once */
 
+/* Fake VMM registration with IF excluded by the executor, at any interrupt
+   and lock depth. Tests can inject a callback during registration. */
 u32 __cdecl vmm_set_timeout(u32 ms, void *func, u32 ref)
 {
     int i;
+    u32 handle;
     (void)ref;
     fake_sets++;
+    if (func == (void *)thk_timer) {
+        fake_timer_maps = fake_maps;
+        if (cpu_flags() & 0x200) fake_timer_sets_enabled++;
+    }
+    fake_advance(fake_timeout_cost);
+    if (fake_timeout_refusals) {
+        fake_timeout_refusals--;
+        return 0;
+    }
     if (func == (void *)thk_defer) {
         fake_set_defer++;
         fake_set_defer_ms = ms;
@@ -202,8 +276,14 @@ u32 __cdecl vmm_set_timeout(u32 ms, void *func, u32 ref)
         if (fake_tmr[i].handle == 0) {
             fake_tmr[i].handle = fake_next++;
             fake_tmr[i].func = func;
-            fake_tmr[i].due = fake_us + ms * 1000;
-            return fake_tmr[i].handle;
+            fake_tmr[i].due = fake_reference_us() + (double)ms * 1000.0;
+            handle = fake_tmr[i].handle;
+            if (func == (void *)thk_timer && fake_consume_timer) {
+                fake_consume_timer--;
+                fake_tmr[i].handle = 0;
+                vxd_timer(0, NULL);
+            }
+            return handle;
         }
     printf("FAIL fakevmm: no time-out free\n");
     fails++;
@@ -233,11 +313,16 @@ void __cdecl vmm_cancel_timeout(u32 h)
     fake_bad_cancel++;
 }
 
+/* Fake VMM, either IF state, with the executor's registration exclusion. */
 u32 __cdecl vmm_global_event(void *func, u32 ref)
 {
     (void)ref;
     (void)func;
     fake_schedules++;
+    if (fake_event_refusals) {
+        fake_event_refusals--;
+        return 0;
+    }
     if (fake_nev >= FAKE_EVENTS) {
         printf("FAIL fakevmm: event queue full\n");
         fails++;
@@ -272,12 +357,21 @@ static void fake_run_events(void)
     }
 }
 
+/* Fake scheduler, outside VMM callbacks and with no contract lock. */
 static void fake_fire_timers(void)
 {
     int i;
     void *func;
+    fake_serve_now();
+    if (fake_service_reload) {
+        double serviced = fake_serviced_ticks();
+        /* VMM time-outs on this path run as part of an IRQ0 pass. */
+        if (!(fake_eflags & 0x200) || fake_irq0_req || (fake_pic_mask & 1) ||
+            serviced == fake_timer_service) return;
+        fake_timer_service = serviced;
+    }
     for (i = 0; i < FAKE_TIMERS; i++)
-        if (fake_tmr[i].handle != 0 && (s32)(fake_us - fake_tmr[i].due) >= 0) {
+        if (fake_tmr[i].handle != 0 && fake_reference_us() >= fake_tmr[i].due) {
             func = fake_tmr[i].func;
             fake_tmr[i].handle = 0;
             if (func == (void *)thk_timer) vxd_timer(0, NULL);
@@ -289,7 +383,7 @@ static void fake_fire_timers(void)
 static void fake_run_ms(u32 ms)
 {
     while (ms--) {
-        fake_us += 1000;
+        fake_advance(1000);
         fake_fire_timers();
         fake_run_events();
     }
@@ -299,6 +393,14 @@ static void fake_run_ms(u32 ms)
 #define T_STACK_DWORDS  8192
 static u32 t_stack[T_STACK_DWORDS];
 static RDCV_HOST th;
+
+/* IF-enabled fixture setup. Give the modeled callbacks and associated scan
+   room under the aggregate IRQ exclusion bound, using a separate PIT leg. */
+#define FAKE_ROOMY_CLOCK(p) do {                                      \
+    th.period_ms = 3;                                                \
+    (p)->PitReload = fake_service_reload = 3579;                      \
+    (p)->SetIfOffUs = 2600;                                           \
+} while (0)
 static char t_log[16384];
 static u32 t_log_len, t_log_lines;
 static void (*t_log_hook)(void);
@@ -333,9 +435,11 @@ static void t_nothing(void)
 {
 }
 
+/* IF-enabled test control, with no lock or interrupt depth. */
 static void t_host(void (*body)(void))
 {
     memset(&th, 0, sizeof(th));
+    th.host_size = sizeof(th);
     th.work_body = body;
     th.deferred = t_nothing;
     th.inline_poll = t_nothing;
@@ -346,6 +450,8 @@ static void t_host(void (*body)(void))
     th.period_ms = 10;
     th.pass_ms = 100;
     th.budget_ms = 2;
+    th.callback_us = 1700;
+    th.boundary_us = 100;
     th.heap_part = 64UL * 1024;
     th.ladder[0] = 128;
     th.ladder[1] = 64;
@@ -354,14 +460,30 @@ static void t_host(void (*body)(void))
     th.clock = RDCV_CLOCK_VTD;
 }
 
-/* the fake's own state back to its start (the helpers' is vxdfake/reset.h's) */
+/* Serialized fake reset, with no outstanding callbacks, locks or interrupt depth. */
 static void fake_reset(void)
 {
     memset(fake_tmr, 0, sizeof(fake_tmr));
     fake_nev = 0;
     fake_sets = fake_set_defer = fake_set_defer_ms = fake_cancel_t = fake_schedules = fake_cancel_e = 0;
     fake_bad_cancel = fake_ev_max = 0;
+    fake_timeout_cost = fake_timeout_refusals = fake_event_refusals = 0;
+#ifdef VXD_FAKE_EXCLUSION_END
+    fake_callout_prefix_us = 0;
+    fake_gap_interrupt = NULL;
+    fake_exclusion_observe = NULL;
+    fake_scan_admitted = NULL;
+    fake_stop_scan_refused = NULL;
+#endif
+    fake_consume_timer = fake_timer_maps = fake_timer_sets_enabled = 0;
     fake_rt_reads = fake_sys_reads = 0;
+    fake_reference_base = 0;
+    fake_service_reload = fake_service_missed = fake_service_generation = 0;
+    fake_service_flags = fake_service_skew = 0;
+    fake_service_sys_offset = fake_service_rt_offset = 0;
+    fake_service_carry_num = 0;
+    fake_service_carry_den = 1;
+    fake_service_proof = fake_service_continuity = 0;
     fake_sys_last = fake_us / 1000;
     fake_sys_add = 0;
     fake_rt_manual = 0;
@@ -383,7 +505,7 @@ static void fake_reset(void)
     fake_version_calls = fake_page_allocs = fake_page_frees = fake_freed = fake_maps = 0;
     fake_refuse_rungs = 0;
     fake_map_fixed = 0;
-    fake_map_answer = 0;
+    fake_map_answer = fake_map_cost = 0;
     fake_ver = 0x0400;
     fake_sys_frozen = 0;
     fake_sys_gran = 1;
@@ -391,6 +513,9 @@ static void fake_reset(void)
     fake_eflags = 0x202;
     fake_irq_hook = NULL;
     fake_serve_hook = fake_serve_now;
+    fake_before_cli = NULL;
+    fake_irq0_service = NULL;
+    fake_timer_service = 0;
     fake_e9_len = fake_com_len = 0;
     fake_e9[0] = fake_com[0] = 0;
     fake_com_polls = 0;

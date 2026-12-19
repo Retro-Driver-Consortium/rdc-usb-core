@@ -255,6 +255,7 @@ struct RdcuHost {
     RDCU_STATUS     PresentAnswer;
     RDCU_U32        AbsentTicket;
     RDCU_BOOL       AbsentDoneAnswer;
+    unsigned        AbsentDoneQueries;
     RDCU_BOOL       RequestsIdleAnswer;
     RDCU_DEV       *ClientStateDevice;
     RDCU_U32        ClientStateAnswer;
@@ -293,9 +294,18 @@ struct RdcuHost {
        0) at the call of RdcuSvcSleep that brings it to 0, before that sleep
        waits, so that the Nth sleep from then is the first the word ends.
        Appended so no earlier field moves. */
+    RDCU_U32        SleepGuardMs;      /* guard added to the clock advance for a passive sleep */
     int             Sleeps;
     int             CancelAtSleep;
     RDCU_U32        CancelAtSleepReason;
+    /* The WDM stop and release ignore STOPPING in their own sleeps. */
+    RDCU_BOOL       StopWaits;
+
+    /* A positive pump period models a qualified worker park on a legal
+       nonzero sleep. The wake can be late by up to that period. */
+    RDCU_U32        PumpPeriodMs;
+    RDCU_U32        WakeLateMs;
+    unsigned        Parks;
 };
 
 /* Every field zeroed, then: the magic, PciSize 256, every optional route
@@ -312,6 +322,36 @@ void FhRestart(RDCU_HOST *host);
 
 /* Virtual time. */
 void FhSetClock(RDCU_U32 ms);
+RDCU_U32 FhWallUs(void);              /* raw virtual time modulo 2^32 */
+void FhAdvanceUs(RDCU_U32 us);          /* advances without calling a service or hook */
+
+/* Per-work-segment accounting. A park seals Last and clears Current.
+   Peak is the component-wise maximum, including the current segment.
+   DMA allocation and free count each run slot examined and each slot
+   updated. Models can report further work at their observation points.
+   Fresh allocation in the fake models prezeroed DMA. */
+typedef struct FhStartSegment {
+    RDCU_U32 StallUs;
+    RDCU_U32 BytesZeroed;
+    RDCU_U32 MetadataOps;
+} FH_START_SEGMENT;
+extern unsigned FhStalls;
+extern FH_START_SEGMENT FhStartCurrent, FhStartLast, FhStartPeak;
+void FhRecordStartWork(RDCU_U32 bytes_zeroed, RDCU_U32 metadata_ops);
+int FhUnlinkUnlocked(void);            /* assert at the unlocked unlink entry */
+
+/* Opt-in service trace. TimeUs is the raw clock modulo 2^32. Service
+   identifies the accessor and its width for register calls. */
+typedef struct FhServiceCall {
+    int Service;
+    RDCU_U32 TimeUs;
+    volatile void *Base;
+    RDCU_U32 Offset;
+    RDCU_U32 Value;
+} FH_SERVICE_CALL;
+void FhTraceStart(void);               /* discard earlier entries and enable tracing */
+const FH_SERVICE_CALL *FhTraceAt(unsigned index);
+unsigned FhTraceDropped(void);
 extern RDCU_U32 FhFineRate;             /* RdcuSvcClockFine counts per ms; 0 none */
 extern RDCU_U32 FhFineAdd;              /* added to the low word, so that a test places its wrap */
 extern RDCU_U32 FhFineCpu;              /* the processor RdcuSvcClockFine answers */
@@ -349,6 +389,19 @@ extern void *FhStallHookContext;
 typedef void (*FH_XCHG_HOOK)(volatile RDCU_U32 *p, RDCU_U32 value, void *context);
 extern FH_XCHG_HOOK FhXchgHook;
 extern void *FhXchgHookContext;
+
+/* Arm as the exchange hook when exercising a descriptor publication.
+   Copies a caller-supplied span of controller-visible words at each
+   exchange and counts observations. A test can inspect the snapshot or
+   wrap this callback to advance its model at the same point. */
+typedef struct {
+    const volatile RDCU_U32 *Words;
+    RDCU_U32 *Before;
+    unsigned Count;
+    unsigned Hits;
+} FH_ORDER_SNAPSHOT;
+
+void FhOrderSnapshot(volatile RDCU_U32 *word, RDCU_U32 value, void *context);
 
 /* Run by RdcuSvcCtlUnlock once the controller lock is free (no level of
    it held), with the host it was given: another context that waited for

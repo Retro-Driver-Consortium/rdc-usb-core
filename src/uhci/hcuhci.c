@@ -73,6 +73,21 @@
 #define PID_OUT         0xE1
 
 #define UHCI_MAX_XFER   4096
+#define UHCI_QH_SIZE    32
+#define UHCI_ASYNC_QHS  2
+#define UHCI_FRAME_BYTES USB_PAGE_SIZE
+#define UHCI_CONTROL_TDS ((USB_DEV_DATA_MAX + 7) / 8 + 2)
+#define UHCI_QUEUE_TDS 128
+#define UHCI_INT_TDS   8
+#define UHCI_BULK_MIN_PACKET 8
+#define UHCI_PACKET_TDS(mp) (UHCI_MAX_XFER / (mp) + 1)
+#define UHCI_BULK_TDS(mp) (UHCI_PACKET_TDS(mp) > UHCI_QUEUE_TDS ? \
+                           UHCI_PACKET_TDS(mp) : UHCI_QUEUE_TDS)
+
+#define UHCI_BEFORE_RESET_MS 2
+#define UHCI_GLOBAL_RESET_MS 20
+#define UHCI_RESET_WAIT_MS   100
+#define UHCI_RUN_SETTLE_MS   2
 
 /* Host_Delay of USB 2.0, section 5.11.3, the time the controller takes
    beyond the bus protocol for each transaction. UHCI 1.1 gives no figure;
@@ -89,7 +104,14 @@ typedef struct _UQH {
     ULONG      *TdPhys;
     USHORT     *TdLen;
     ULONG       NTd;
-    ULONG       Used;
+    ULONG       Used;           /* control batch size or number of slots in Chain */
+    USHORT     *Chain;
+    USHORT     *Free;
+    ULONG       FreeN;
+    ULONG       Depth;
+    ULONG       Peak;
+    ULONG       TogQ;
+    UCHAR       Stopped;
     ULONG       StatusTd;       /* control: index of status TD */
     UCHAR       Linked;
     UCHAR       Kind;           /* 0 int, 1 control, 2 bulk */
@@ -124,7 +146,7 @@ typedef struct _UHC {
     ULONG       Io;
     ULONG      *Frames;
     ULONG       FramesPhys;
-    UQH         Skel[3];        /* interrupt, control, bulk; Skel[0] has no QH, only the list of interrupt QHs by Next */
+    UQH         Skel[1 + UHCI_ASYNC_QHS];        /* interrupt, control, bulk; Skel[0] has no QH, only the list of interrupt QHs by Next */
     ULONG      *Tree[USB_SCHED_NODES];     /* the tree's QHs (record 0021) */
     ULONG       TreePhys[USB_SCHED_NODES];
     UQH        *TreeFirst[USB_SCHED_NODES];    /* the interrupt QHs under each node, by NodeNext */
@@ -170,21 +192,26 @@ typedef struct _UHC {
 static int TdStatus(ULONG ctl);
 
 static USHORT Rd16(UHC *u, ULONG r) { return OsIn16(u->Io + r); }
+
+/* One I/O read in the start's work context, with no lock held. */
+static ULONG UhciReadPollReg(void *context, ULONG reg)
+{
+    return Rd16((UHC *)context, reg);
+}
 static void Wr16(UHC *u, ULONG r, USHORT v) { OsOut16(u->Io + r, v); }
 
 /* ------------------------------------------------------------------ */
 /* Skeleton                                                             */
 /* ------------------------------------------------------------------ */
 
-static void QhLink(UHC *u, UQH *q)
+/* Controller lock held. */
+static void QhLinkLocked(UHC *u, UQH *q)
 {
     UQH *skel = &u->Skel[q->Kind];
-    OS_IRQL irql;
 
     if (q->Linked) {
         return;
     }
-    irql = HsLock(u->Hc);
     if (q->Kind == 0) {
         /* after its node of the tree (record 0021) */
         q->Qh[0] = u->Tree[q->Node][0];
@@ -198,9 +225,17 @@ static void QhLink(UHC *u, UQH *q)
     q->Next = skel->Next;
     skel->Next = q;
     q->Linked = 1;
+}
+
+/* No controller lock held. */
+static void QhLink(UHC *u, UQH *q)
+{
+    OS_IRQL irql = HsLock(u->Hc);
+    QhLinkLocked(u, q);
     HsUnlock(u->Hc, irql);
 }
 
+/* Work context, no controller lock held. Wait for fetched TDs to write back. */
 static void QhUnlink(UHC *u, UQH *q)
 {
     UQH *prev = &u->Skel[q->Kind];
@@ -289,7 +324,7 @@ static int UhciStartUp(USB_HC *Hc)
     UHC *u;
     ULONG i;
     int port;
-    ULONG start;
+    RDCU_STATUS poll;
 
     /* each start reports afresh; what is owed stays (design record 0043,
        section 3) */
@@ -409,7 +444,7 @@ static int UhciStartUp(USB_HC *Hc)
     /* the start's sleeps are of class B: the cancel word, which the host
        clears before the start, ends the start with HsAbandon's answer
        (design record 0056, section 4) */
-    HsSleepB(Hc, 2, return HsAbandon(Hc));
+    HsSleepB(Hc, UHCI_BEFORE_RESET_MS, return HsAbandon(Hc));
     /* the controller the core's and halted (its halt written, seen or
        not): bus mastering off until the reset, so that what is left of the
        firmware's schedule is not reached; cut only after the halt, since a
@@ -428,28 +463,28 @@ static int UhciStartUp(USB_HC *Hc)
        least 10 ms (UHCI 1.1, section 2.1.1), here 20 ms as WINUSB 1.2's
        uhci_start (design record 0043, section 8) */
     Wr16(u, UR_USBCMD, CMD_GRESET);
-    HsSleepB(Hc, 20, return HsAbandon(Hc));
+    HsSleepB(Hc, UHCI_GLOBAL_RESET_MS, return HsAbandon(Hc));
     Wr16(u, UR_USBCMD, 0);
     Wr16(u, UR_USBCMD, CMD_HCRESET);
-    start = OsTimeMs();
-    while (Rd16(u, UR_USBCMD) & CMD_HCRESET) {
-        if (OsTimeMs() - start > 100) {
-            UsbLog(LOG_ERR, "uhci: reset failed\n");
-            return USB_ERR_IO;
-        }
-        OsStallUs(100);
+    poll = HsPollRegOn(Hc->Host, UhciReadPollReg, u, UR_USBCMD, CMD_HCRESET, 0,
+                        UHCI_RESET_WAIT_MS, Hc->StartPollStallUs);
+    if (poll == RDCU_E_TIMEOUT) {
+        UsbLog(LOG_ERR, "uhci: reset failed\n");
+        return USB_ERR_IO;
     }
+    if (poll != RDCU_OK)
+        return (int)poll;
     /* bus mastering on only now, the controller halted and reset
        (UhciBusMaster) */
     UhciBusMaster(Hc, TRUE);
     u->BmeOn = 1;
 
-    u->Frames = (ULONG *)HsDmaAlloc(Hc, 4096, &u->FramesPhys);
+    u->Frames = (ULONG *)HsDmaAlloc(Hc, UHCI_FRAME_BYTES, &u->FramesPhys);
     if (u->Frames == NULL || u->IsoFirst == NULL) {
         return USB_ERR_NOMEM;
     }
-    for (i = 1; i < 3; i++) {
-        u->Skel[i].Qh = (ULONG *)HsDmaAlloc(Hc, 32, &u->Skel[i].QhPhys);
+    for (i = 1; i <= UHCI_ASYNC_QHS; i++) {
+        u->Skel[i].Qh = (ULONG *)HsDmaAlloc(Hc, UHCI_QH_SIZE, &u->Skel[i].QhPhys);
         if (u->Skel[i].Qh == NULL) {
             return USB_ERR_NOMEM;
         }
@@ -464,7 +499,7 @@ static int UhciStartUp(USB_HC *Hc)
        period one to the control skeleton, and frame list entry i points at
        leaf i mod 32 (record 0021, section 2, A) */
     for (i = 0; i < USB_SCHED_NODES; i++) {
-        u->Tree[i] = (ULONG *)HsDmaAlloc(Hc, 32, &u->TreePhys[i]);
+        u->Tree[i] = (ULONG *)HsDmaAlloc(Hc, UHCI_QH_SIZE, &u->TreePhys[i]);
         if (u->Tree[i] == NULL) {
             return USB_ERR_NOMEM;
         }
@@ -483,7 +518,7 @@ static int UhciStartUp(USB_HC *Hc)
     OsOut8(u->Io + UR_SOFMOD, 64);
     Wr16(u, UR_USBSTS, 0x3F);
     Wr16(u, UR_USBCMD, CMD_RS | CMD_CF | CMD_MAXP);
-    HsSleepB(Hc, 2, return HsAbandon(Hc));
+    HsSleepB(Hc, UHCI_RUN_SETTLE_MS, return HsAbandon(Hc));
     if (Rd16(u, UR_USBSTS) & STS_HALTED) {
         UsbLog(LOG_ERR, "uhci: controller did not start\n");
         return USB_ERR_IO;
@@ -987,7 +1022,10 @@ static void QhFree(USB_HC *Hc, UQH *q)
     if (q->TdLen != NULL) {
         OsFree(q->TdLen);
     }
-    HsDmaFree(Hc, q->Qh, 32);
+    if (q->Chain != NULL) {
+        OsFree(q->Chain);
+    }
+    HsDmaFree(Hc, q->Qh, UHCI_QH_SIZE);
     OsFree(q);
 }
 
@@ -1006,11 +1044,13 @@ static int UhciPipeOpen(USB_PIPE *Pipe)
         mp = 64;
     }
     switch (Pipe->Type) {
-    case USB_EP_CONTROL: n = (USB_DEV_DATA_MAX + 7) / 8 + 2; break;
-    case USB_EP_BULK:    n = UHCI_MAX_XFER / mp + 1; break;
-    /* a third TD, so that a transfer of two whole packets keeps room for
-       its zero-length packet (design record 0045, section 2.2) */
-    default:             n = 3; break;
+    case USB_EP_CONTROL: n = UHCI_CONTROL_TDS; break;
+    case USB_EP_BULK:
+        /* USB 2.0, section 5.8.3: a full-speed bulk packet is at least
+           eight bytes. Bound the allocation even for malformed endpoints. */
+        n = UHCI_BULK_TDS(mp < UHCI_BULK_MIN_PACKET ? UHCI_BULK_MIN_PACKET : mp);
+        break;
+    default:             n = UHCI_INT_TDS; break;
     }
     q = (UQH *)OsAlloc(sizeof(UQH));
     if (q == NULL) {
@@ -1018,13 +1058,24 @@ static int UhciPipeOpen(USB_PIPE *Pipe)
     }
     q->Pipe = Pipe;
     q->Kind = (UCHAR)((Pipe->Type == USB_EP_INTERRUPT) ? 0 : (Pipe->Type == USB_EP_CONTROL) ? 1 : 2);
-    q->Qh = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, 32, &q->QhPhys);
+    q->Qh = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, UHCI_QH_SIZE, &q->QhPhys);
     q->Td = (ULONG **)OsAlloc(n * sizeof(ULONG *));
     q->TdPhys = (ULONG *)OsAlloc(n * sizeof(ULONG));
     q->TdLen = (USHORT *)OsAlloc(n * sizeof(USHORT));
     if (q->Qh == NULL || q->Td == NULL || q->TdPhys == NULL || q->TdLen == NULL) {
         QhFree(Pipe->Dev->Hc, q);
         return USB_ERR_NOMEM;
+    }
+    if (q->Kind != 1) {
+        q->Chain = (USHORT *)OsAlloc(2 * n * sizeof(USHORT));
+        if (q->Chain == NULL) {
+            QhFree(Pipe->Dev->Hc, q);
+            return USB_ERR_NOMEM;
+        }
+        q->Free = q->Chain + n;
+        q->FreeN = n;
+        for (i = 0; i < n; i++)
+            q->Free[n - 1 - i] = (USHORT)i;
     }
     for (i = 0; i < n; i++) {
         q->Td[i] = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, TD_SIZE, &q->TdPhys[i]);
@@ -1095,19 +1146,18 @@ static void UhciPipeClose(USB_PIPE *Pipe)
     }
 }
 
-static void FillTd(UQH *q, USB_PIPE *p, ULONG i, UCHAR Pid, ULONG Phys, ULONG Len, ULONG Toggle, BOOLEAN Spd)
+/* Controller lock held, slot not reachable by hardware. */
+static void FillTd(UQH *q, USB_PIPE *p, ULONG i, UCHAR Pid, ULONG Phys, ULONG Len, ULONG Toggle,
+                   ULONG Link, ULONG Flags)
 {
-    ULONG *t = q->Td[i];
+    volatile ULONG *t = q->Td[i];
     USB_DEV *d = p->Dev;
-    ULONG ctl = TD_ACTIVE | TD_CERR3;
+    ULONG ctl = TD_ACTIVE | TD_CERR3 | Flags;
 
     if (d->Speed == USB_SPEED_LOW) {
         ctl |= TD_LS;
     }
-    if (Spd) {
-        ctl |= TD_SPD;
-    }
-    t[0] = LINK_T;
+    t[0] = Link;
     t[1] = ctl | 0x7FF;
     t[2] = Pid | ((ULONG)d->Address << 8) | ((ULONG)p->Endpoint << 15) | ((Toggle & 1) << 19) |
            (((Len - 1) & 0x7FF) << 21);
@@ -1132,20 +1182,21 @@ static void QueueControl(UHC *u, UQH *q, USB_XFER *X)
 
     X->Hc[2] = done;
     if (done == 0) {
-        FillTd(q, p, n++, PID_SETUP, X->SetupPhys, 8, 0, FALSE);
+        FillTd(q, p, n++, PID_SETUP, X->SetupPhys, 8, 0, LINK_T, 0);
     }
     while (done < X->Length && n + 1 < q->NTd) {
         ULONG len = X->Length - done;
         if (len > mp) {
             len = mp;
         }
-        FillTd(q, p, n++, pid, X->Phys + done, len, toggle, (BOOLEAN)X->DirIn);
+        FillTd(q, p, n++, pid, X->Phys + done, len, toggle, LINK_T,
+               X->DirIn ? TD_SPD : 0);
         toggle ^= 1;
         done += len;
     }
     X->Hc[0] = done;
     q->StatusTd = n;
-    FillTd(q, p, n, (UCHAR)((X->Length == 0 || !X->DirIn) ? PID_IN : PID_OUT), 0, 0, 1, FALSE);
+    FillTd(q, p, n, (UCHAR)((X->Length == 0 || !X->DirIn) ? PID_IN : PID_OUT), 0, 0, 1, LINK_T, 0);
     if (u->IrqBuilt) {
         q->Td[n][1] |= TD_IOC;
     }
@@ -1161,15 +1212,44 @@ static void QueueControl(UHC *u, UQH *q, USB_XFER *X)
     q->Qh[1] = q->TdPhys[0];
 }
 
+/* Controller lock held. Interrupt TDs yield to the next QH in the frame
+   (UHCI 1.1, section 3.3). */
+static ULONG QueueLink(UQH *q, ULONG slot)
+{
+    return q->TdPhys[slot] | (q->Kind == 2 ? LINK_VF : 0);
+}
+
+/* Controller lock held. The engine can have fetched terminate before append. */
+static ULONG FirstActive(UQH *q)
+{
+    ULONG i;
+
+    for (i = 0; i < q->Used; i++) {
+        ULONG slot = q->Chain[i];
+        if (*(volatile ULONG *)&q->Td[slot][1] & TD_ACTIVE)
+            return q->TdPhys[slot];
+    }
+    return LINK_T;
+}
+
+/* Controller lock held. A terminated element is idle unless we are cancelling. */
+static void QueueRestart(UQH *q)
+{
+    volatile ULONG *element = &q->Qh[1];
+
+    if (!q->Stopped && !q->Cancelling && (*element & LINK_T) && q->Used)
+        *element = FirstActive(q);
+}
+
+/* Controller lock held. */
 static int UhciSubmit(USB_XFER *X)
 {
     USB_PIPE *p = X->Pipe;
     UQH *q = (UQH *)p->HcPriv;
     UHC *u = UHCP(p->Dev->Hc);
     ULONG mp = p->MaxPacket ? p->MaxPacket : 8;
-    ULONG n = 0;
-    ULONG i;
-    ULONG toggle;
+    ULONG n, i, toggle, start, done;
+    UCHAR pid;
 
     if (q == NULL) {
         return USB_ERR_NODEV;
@@ -1182,42 +1262,55 @@ static int UhciSubmit(USB_XFER *X)
         X->Hc[1] = 0;
         QueueControl(u, q, X);
         return USB_OK;
-    } else {
-        ULONG done = 0;
-        UCHAR pid = p->DirIn ? PID_IN : PID_OUT;
-        toggle = p->Toggle;
-        do {
-            ULONG len = X->Length - done;
-            if (len > mp) {
-                len = mp;
-            }
-            if (n >= q->NTd) {
-                return USB_ERR_PARAM;
-            }
-            FillTd(q, p, n++, pid, X->Phys + done, len, toggle, (BOOLEAN)p->DirIn);
-            toggle ^= 1;
-            done += len;
-        } while (done < X->Length);
-        /* the zero-length packet asked for: one more TD of no data, its
-           MaxLen written 7FFh by FillTd (UHCI 1.1, section 3.2.3), the
-           next toggle; the links and the interrupt then fall on it as the
-           last TD (design record 0045, section 2.2) */
-        if (UsbXferZlp(X)) {
-            if (n >= q->NTd) {
-                return USB_ERR_PARAM;
-            }
-            FillTd(q, p, n++, pid, 0, 0, toggle, FALSE);
+    }
+    n = X->Length ? 1 + (X->Length - 1) / mp : 1;
+    if (UsbXferZlp(X))
+        ++n;
+    if (n > q->NTd)
+        return USB_ERR_PARAM;
+    if (n > q->FreeN)
+        return USB_ERR_BUSY;
+
+    start = q->Used;
+    toggle = start ? q->TogQ : p->Toggle;
+    pid = p->DirIn ? PID_IN : PID_OUT;
+    done = 0;
+    X->Hc[0] = start;
+    X->Hc[1] = n;
+    X->HwOff = 0;
+    for (i = 0; i < n; ++i) {
+        ULONG slot = q->Free[--q->FreeN];
+        ULONG len = X->Length - done;
+        ULONG link = LINK_T;
+        ULONG flags = 0;
+
+        if (len > mp)
+            len = mp;
+        q->Chain[start + i] = (USHORT)slot;
+        /* A short on the last TD must advance the element on its own
+           (UHCI 1.1, section 3.2.2). */
+        if (i + 1 < n) {
+            link = QueueLink(q, q->Free[q->FreeN - 1]);
+            flags = p->DirIn ? TD_SPD : 0;
+        } else if (u->IrqBuilt) {
+            flags = TD_IOC;
         }
+        FillTd(q, p, slot, pid, X->Phys + done, len, toggle, link, flags);
+        toggle ^= 1;
+        done += len;
     }
-    for (i = 0; i + 1 < n; i++) {
-        q->Td[i][0] = q->TdPhys[i + 1] | LINK_VF;
+    q->TogQ = toggle;
+    q->Used += n;
+    if (++q->Depth > q->Peak)
+        q->Peak = q->Depth;
+    HsOrder();
+    if (start) {
+        volatile ULONG *prev = q->Td[q->Chain[start - 1]];
+        prev[0] = QueueLink(q, q->Chain[start]);
     }
-    if (u->IrqBuilt) {
-        q->Td[n - 1][1] |= TD_IOC;
-    }
-    q->Used = n;
-    q->Qh[1] = q->TdPhys[0];
-    UsbLog(LOG_TRACE, "uhci submit ep%u n=%u tog=%u frnum=%u\n", p->Endpoint, n, p->Toggle, Rd16(u, UR_FRNUM));
+    QueueRestart(q);
+    UsbLog(LOG_TRACE, "uhci submit ep%u n=%u tog=%u frnum=%u\n",
+           p->Endpoint, n, p->Toggle, Rd16(u, UR_FRNUM));
     return USB_OK;
 }
 
@@ -1235,20 +1328,18 @@ static int TdStatus(ULONG ctl)
     return USB_ERR_IO;
 }
 
-static void CheckQh(UQH *q)
+/* Controller lock held, control pipe only. */
+static void CheckControl(UQH *q)
 {
     USB_PIPE *p = q->Pipe;
     USB_XFER *X = p->Cur;
-    ULONG actual = 0;
+    ULONG actual;
     ULONG i;
-    BOOLEAN control = (BOOLEAN)(p->Type == USB_EP_CONTROL);
 
     if (X == NULL || q->Used == 0) {
         return;
     }
-    if (control) {
-        actual = X->Hc[1];
-    }
+    actual = X->Hc[1];
     for (i = 0; i < q->Used; i++) {
         ULONG ctl = q->Td[i][1];
         ULONG got;
@@ -1257,38 +1348,26 @@ static void CheckQh(UQH *q)
         }
         if (ctl & TD_ERRMASK) {
             q->Qh[1] = LINK_T;
-            if (!control) {
-                p->Toggle = (UCHAR)(((q->Td[i][2] >> 19) & 1));
-            }
             UsbXferDone(X, TdStatus(ctl), actual);
             return;
         }
         got = ((ctl & 0x7FF) + 1) & 0x7FF;
-        if (!control || (i != q->StatusTd && (i != 0 || X->Hc[2] != 0))) {
+        if (i != q->StatusTd && (i != 0 || X->Hc[2] != 0)) {
             actual += got;
         }
-        if (!control) {
-            p->Toggle = (UCHAR)(((q->Td[i][2] >> 19) & 1) ^ 1);
-        }
-        if (got < q->TdLen[i] && (control ? i != q->StatusTd : i + 1 < q->Used)) {
-            if (control) {
-                X->Hc[0] = X->Length;
-                q->Used = q->StatusTd + 1;
-                if (q->Td[q->StatusTd][1] & TD_ACTIVE) {
-                    if (!q->Cancelling && (q->Qh[1] & ~0xFUL) != q->TdPhys[q->StatusTd]) {
-                        q->Qh[1] = q->TdPhys[q->StatusTd];
-                    }
-                    return;
+        if (got < q->TdLen[i] && i != q->StatusTd) {
+            X->Hc[0] = X->Length;
+            q->Used = q->StatusTd + 1;
+            if (q->Td[q->StatusTd][1] & TD_ACTIVE) {
+                if (!q->Cancelling && (q->Qh[1] & ~0xFUL) != q->TdPhys[q->StatusTd]) {
+                    q->Qh[1] = q->TdPhys[q->StatusTd];
                 }
-                i = q->StatusTd - 1;
-                continue;
+                return;
             }
-            q->Qh[1] = LINK_T;
-            UsbXferDone(X, USB_OK, actual);
-            return;
+            i = q->StatusTd - 1;
         }
     }
-    if (control && X->Hc[0] < X->Length) {
+    if (X->Hc[0] < X->Length) {
         /* Wait for the element writeback before reusing the TDs the
            controller just read (UHCI 1.1, page 29, section 3.4.1.3,
            step 9). */
@@ -1301,6 +1380,117 @@ static void CheckQh(UQH *q)
     q->Qh[1] = LINK_T;
     UsbLog(LOG_TRACE, "uhci done ep%u actual=%u ctl=%08x\n", p->Endpoint, actual, q->Td[0][1]);
     UsbXferDone(X, USB_OK, actual);
+}
+
+/* Controller lock held. Hardware cannot reach these slots. */
+static void QueueReturn(UQH *q, ULONG first, ULONG end, BOOLEAN deactivate)
+{
+    ULONG i;
+
+    for (i = first; i < end; ++i) {
+        ULONG slot = q->Chain[i];
+        if (deactivate)
+            q->Td[slot][1] &= ~TD_ACTIVE;
+        q->Free[q->FreeN++] = (USHORT)slot;
+    }
+}
+
+/* Controller lock held. The queue element is stopped or unlinked. */
+static ULONG QueueRetoggle(UQH *q, ULONG first, ULONG end, ULONG toggle)
+{
+    ULONG i;
+
+    for (i = first; i < end; ++i) {
+        ULONG *td = q->Td[q->Chain[i]];
+        td[2] = (td[2] & ~(1UL << 19)) | (toggle << 19);
+        toggle ^= 1;
+    }
+    return toggle;
+}
+
+/* Controller lock held. Harvest oldest first. A successful last TD's
+   status can be visible before its element writeback (UHCI 1.1, section
+   3.4.1.3). Leave the element to the controller in that case. */
+static void CheckQueue(UQH *q)
+{
+    USB_PIPE *p = q->Pipe;
+    USB_XFER *x = p->Cur;
+    ULONG first = 0;
+    ULONG i;
+    volatile ULONG *element = &q->Qh[1];
+
+    while (!q->Stopped && first < q->Used && x != NULL) {
+        ULONG actual = 0;
+        ULONG end;
+        int status = USB_OK;
+        BOOLEAN shorted = FALSE;
+
+        USB_XFER *next = x->QNext;
+
+        /* HwPart ends detached marks after the core drops the lock. A
+           poll in that gap must only inspect the descriptors still queued. */
+        if (x->HwOff) {
+            x = next;
+            continue;
+        }
+        end = first + x->Hc[1];
+        for (i = first; i < end; ++i) {
+            ULONG slot = q->Chain[i];
+            volatile ULONG *td = q->Td[slot];
+            ULONG ctl = td[1];
+            ULONG got;
+
+            if (ctl & TD_ACTIVE)
+                break;
+            p->Toggle = (UCHAR)((td[2] >> 19) & 1);
+            if (ctl & TD_ERRMASK) {
+                status = TdStatus(ctl);
+                break;
+            }
+            p->Toggle ^= 1;
+            got = ((ctl & 0x7FF) + 1) & 0x7FF;
+            actual += got;
+            if (got < q->TdLen[slot] && i + 1 < end) {
+                shorted = TRUE;
+                break;
+            }
+        }
+        if (i < end && !shorted && status == USB_OK)
+            break;
+        if (shorted || status != USB_OK) {
+            *element = LINK_T;
+            q->TogQ = QueueRetoggle(q, end, q->Used, p->Toggle);
+            q->Stopped = (UCHAR)(status != USB_OK && end < q->Used);
+        }
+        QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));
+        first = end;
+        --q->Depth;
+        UsbXferDone(x, status, actual);
+        x = next;
+        if (shorted)
+            break;
+    }
+    if (first) {
+        q->Used -= first;
+        for (i = 0; i < q->Used; ++i)
+            q->Chain[i] = q->Chain[first + i];
+        for (x = p->Cur; x != NULL; x = x->QNext) {
+            if (!x->HwOff)
+                x->Hc[0] -= first;
+        }
+    }
+    if (!q->Used)
+        q->Stopped = 0;
+    QueueRestart(q);
+}
+
+/* Controller lock held. */
+static void CheckQh(UQH *q)
+{
+    if (q->Kind == 1)
+        CheckControl(q);
+    else
+        CheckQueue(q);
 }
 
 /*
@@ -1543,6 +1733,90 @@ static BOOLEAN UhciInterrupt(USB_HC *Hc)
     return TRUE;
 }
 
+/* Controller lock held, the QH off the schedule. A controller that failed
+   while the QH was unlinked: UhciFail walked the skeleton without it, so
+   its transfers end here as UhciFail ends the others', and it stays off
+   the failed controller's schedule. TRUE then. */
+static BOOLEAN UnlinkedFail(UQH *q)
+{
+    if (!q->Pipe->Dev->Hc->Failed)
+        return FALSE;
+    UhciFailPipe(q->Pipe);
+    q->Cancelling = 0;
+    return TRUE;
+}
+
+/* Work context, no lock held. Unlink owns the 2 ms wait. Repair and
+   publish the element while the QH is still off the schedule. */
+static void CancelQueue(UHC *u, UQH *q, BOOLEAN marked)
+{
+    USB_HC *hc = u->Hc;
+    USB_XFER *x;
+    OS_IRQL irql;
+    ULONG kept = 0;
+    ULONG toggle = 0;
+    BOOLEAN retoggle = FALSE;
+    BOOLEAN gap = FALSE;
+
+    irql = HsLock(hc);
+    q->Cancelling = 1;
+    HsUnlock(hc, irql);
+    QhUnlink(u, q);
+    irql = HsLock(hc);
+    if (UnlinkedFail(q)) {
+        HsUnlock(hc, irql);
+        return;
+    }
+    CheckQueue(q);
+    for (x = q->Pipe->Cur; x != NULL; x = x->QNext) {
+        ULONG first = x->Hc[0];
+        ULONG end = first + x->Hc[1];
+        ULONG i;
+
+        if (x->HwOff)
+            continue;
+        if (!marked || x->Marked) {
+            if (!retoggle) {
+                /* The first still active packet was never accepted. */
+                for (i = first; i < end; ++i) {
+                    ULONG *td = q->Td[q->Chain[i]];
+                    if (td[1] & TD_ACTIVE) {
+                        toggle = (td[2] >> 19) & 1;
+                        break;
+                    }
+                }
+                retoggle = TRUE;
+            }
+            QueueReturn(q, first, end, TRUE);
+            x->HwOff = 1;
+            --q->Depth;
+            gap = TRUE;
+        } else {
+            if (gap && kept)
+                q->Td[q->Chain[kept - 1]][0] = QueueLink(q, q->Chain[first]);
+            if (retoggle)
+                toggle = QueueRetoggle(q, first, end, toggle);
+            x->Hc[0] = kept;
+            for (i = first; i < end; ++i)
+                q->Chain[kept++] = q->Chain[i];
+            gap = FALSE;
+        }
+    }
+    if (gap && kept)
+        q->Td[q->Chain[kept - 1]][0] = LINK_T;
+    if (retoggle)
+        q->TogQ = toggle;
+    q->Used = kept;
+    if (!kept)
+        q->Stopped = 0;
+    q->Qh[1] = q->Stopped ? LINK_T : FirstActive(q);
+    HsOrder();
+    QhLinkLocked(u, q);
+    q->Cancelling = 0;
+    HsUnlock(hc, irql);
+}
+
+/* Work context, no lock held. */
 static void UhciCancel(USB_PIPE *Pipe)
 {
     UQH *q = (UQH *)Pipe->HcPriv;
@@ -1559,6 +1833,10 @@ static void UhciCancel(USB_PIPE *Pipe)
         IsoCancel(UHCP(Pipe->Dev->Hc), (UISO *)Pipe->HcPriv);
         return;
     }
+    if (q->Kind != 1) {
+        CancelQueue(u, q, FALSE);
+        return;
+    }
     irql = HsLock(Pipe->Dev->Hc);
     bounced = (BOOLEAN)(Pipe->Cur == &d->CtlXfer && d->CtlBounce != NULL &&
                         d->CtlXfer.Buf == d->CtlBounce);
@@ -1573,6 +1851,10 @@ static void UhciCancel(USB_PIPE *Pipe)
         HsSleepWhole(d->Hc, 2);
     }
     irql = HsLock(d->Hc);
+    if (bounced && UnlinkedFail(q)) {
+        HsUnlock(d->Hc, irql);
+        return;
+    }
     CheckQh(q);
     q->Qh[1] = LINK_T;
     for (i = 0; i < q->Used; i++) {
@@ -1580,10 +1862,30 @@ static void UhciCancel(USB_PIPE *Pipe)
     }
     q->Used = 0;
     q->Cancelling = 0;
-    HsUnlock(d->Hc, irql);
     if (bounced) {
-        QhLink(u, q);
+        QhLinkLocked(u, q);
     }
+    HsUnlock(d->Hc, irql);
+}
+
+/* Work context, no lock held. Control and isochronous pipes retain
+   their existing whole-hardware-queue stop. */
+static void UhciCancelMarked(USB_PIPE *Pipe)
+{
+    USB_HC *hc = Pipe->Dev->Hc;
+    OS_IRQL irql;
+    USB_XFER *x;
+
+    if (Pipe->Type == USB_EP_BULK || Pipe->Type == USB_EP_INTERRUPT) {
+        if (Pipe->HcPriv != NULL)
+            CancelQueue(UHCP(hc), (UQH *)Pipe->HcPriv, TRUE);
+        return;
+    }
+    UhciCancel(Pipe);
+    irql = HsLock(hc);
+    for (x = Pipe->Cur; x != NULL; x = x->QNext)
+        x->HwOff = 1;
+    HsUnlock(hc, irql);
 }
 
 static int UhciPipeReset(USB_PIPE *Pipe)
@@ -1641,9 +1943,9 @@ static int UhciRelease(USB_HC *Hc)
     if (!(sts & STS_HALTED)) return UsbCtlKeepRelease(Hc, USB_ERR_IO);
     if (u->IsoList != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
     for (i = 0; i < 3; i++) if (u->Skel[i].Next != NULL) return UsbCtlKeepRelease(Hc, USB_ERR_BUSY);
-    for (i = 1; i < 3; i++) HsDmaFree(Hc, u->Skel[i].Qh, 32);
-    for (i = 0; i < USB_SCHED_NODES; i++) HsDmaFree(Hc, u->Tree[i], 32);
-    HsDmaFree(Hc, u->Frames, 4096);
+    for (i = 1; i <= UHCI_ASYNC_QHS; i++) HsDmaFree(Hc, u->Skel[i].Qh, UHCI_QH_SIZE);
+    for (i = 0; i < USB_SCHED_NODES; i++) HsDmaFree(Hc, u->Tree[i], UHCI_QH_SIZE);
+    HsDmaFree(Hc, u->Frames, UHCI_FRAME_BYTES);
     /* the state stays, made at the create, IsoFirst's memory with it
        (design record 0056, section 5.6): the start ended, its blocks back
        in the pool, whose pages the shared layer gives back */
@@ -1957,8 +2259,13 @@ static void UhciRetire(USB_HC *Hc, BOOLEAN Proven)
         for (q = u->Skel[k].Next; q != NULL; q = q->Next) {
             if (Proven) {
                 q->Qh[1] = LINK_T;
-                for (i = 0; i < q->Used; i++) {
-                    q->Td[i][1] &= ~TD_ACTIVE;
+                if (q->Kind == 1) {
+                    for (i = 0; i < q->Used; i++)
+                        q->Td[i][1] &= ~TD_ACTIVE;
+                } else {
+                    QueueReturn(q, 0, q->Used, TRUE);
+                    q->Depth = 0;
+                    q->Stopped = 0;
                 }
                 q->Used = 0;
             } else if (q->Pipe != NULL) {
@@ -2012,7 +2319,8 @@ const HCD_OPS UhciOps = {
     ,
     UhciRetire
     ,
-    UhciFrameRead
+    UhciFrameRead,
+    UhciCancelMarked
 };
 
 /* ------------------------------------------------------------------ */
@@ -2051,6 +2359,7 @@ static RDCU_STATUS UhciCtlCreate(RDCU_HOST *host, const RDCU_PCI_ID *id, RDCU_CT
     UsbMemSet(u->IsoFirst, 0, 1024 * sizeof(ULONG *));
     u->Hc = hc;
     hc->Priv = u;
+    hc->QueueOk = 1;
     *ctl = (RDCU_CTL *)(void *)&hc->Head;
     return RDCU_OK;
 }
@@ -2625,6 +2934,39 @@ static RDCU_STATUS UhciCtlLogPart(RDCU_CTL *ctl, RDCU_LOG_PART *part)
    and RdcuDevReset among them since step 7's rest (question 1234),
    RdcuDevSelectConfig since record 0071, section 10 */
 
+/* The pool packs same-size descriptors into page-aligned runs. The
+   shared layer's configuration read can take a 16-bit length, aligned
+   to the next power of two and contained within that boundary. */
+#define UHCI_DMA_PAGES(bytes) (((bytes) + USB_PAGE_SIZE - 1) / USB_PAGE_SIZE)
+#define UHCI_DMA_CONFIG_CAP 0x10000UL
+#define UHCI_DMA_CONFIG_PAGES UHCI_DMA_PAGES(UHCI_DMA_CONFIG_CAP)
+#define UHCI_DMA_BASE_PAGES (UHCI_DMA_PAGES(UHCI_FRAME_BYTES) + \
+    UHCI_DMA_PAGES((USB_SCHED_NODES + UHCI_ASYNC_QHS) * UHCI_QH_SIZE))
+
+/* Work context, serialized with start and stop, no lock or wait. */
+static RDCU_STATUS UhciCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
+{
+    USB_HC *hc = CTL_HC(ctl);
+    UHC *u = UHCP(hc);
+
+    if (hc->Removed || (u != NULL && hc->Running && !hc->Sleeping &&
+                        !hc->Retired && Rd16(u, UR_USBCMD) == 0xFFFF))
+        return RDCU_E_GONE;
+
+    need->Base = UHCI_DMA_BASE_PAGES;
+    /* Scratch, default QH, its TDs, and the bounce run with alignment
+       slack. For a bulk pipe size for the smallest packet the open takes. */
+    need->PerDevice = 2 + UHCI_DMA_PAGES(UHCI_CONTROL_TDS * TD_SIZE) +
+                      2 * UHCI_DMA_CONFIG_PAGES - 1;
+    need->PerBulkPipe = 1 + UHCI_DMA_PAGES(UHCI_BULK_TDS(UHCI_BULK_MIN_PACKET) * TD_SIZE);
+    need->PerIntPipe = 1 + UHCI_DMA_PAGES(UHCI_INT_TDS * TD_SIZE);
+    need->Align = UHCI_DMA_CONFIG_CAP;
+    need->Boundary = UHCI_DMA_CONFIG_CAP;
+    need->Margin = (UHCI_DMA_CONFIG_PAGES - 1) * USB_MAX_DEVICES;
+    need->Exact = u != NULL ? RDCU_TRUE : RDCU_FALSE;
+    return RDCU_OK;
+}
+
 const RDCU_CORE RdcuCoreUhci = {
     RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_UHCI,
     UhciCtlCreate, UhciCtlStart, UhciCtlInterrupt, UhciCtlDelivery, UhciCtlDeferred, UhciCtlWork,
@@ -2635,5 +2977,5 @@ const RDCU_CORE RdcuCoreUhci = {
     UsbDlPipeOpen, UsbDlDevSelectAlt, UsbDlDevReset,
     USB_LOGX_ENTRIES, UhciCtlLogPart, UsbCtlLogClear,
     UsbDlCtlFrame, UsbDlPipeIsoInfo, UsbDlXferCancelOne, UsbDlDevSelectConfig,
-    UsbCtlBiosRecord
+    UsbCtlBiosRecord, UhciCtlDmaNeed
 };

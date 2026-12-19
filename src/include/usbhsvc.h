@@ -218,6 +218,15 @@ HS_INLINE void *HsPageAllocOn(RDCU_HOST *host, ULONG size, ULONG *phys)
     return p;
 }
 
+/* Publish descriptor words before making them reachable by the controller.
+   Deferred or work context, with the controller lock held or free. */
+HS_INLINE void HsOrder(void)
+{
+    volatile RDCU_U32 word = 0;
+
+    (void)RdcuSvcAtomicXchg(&word, 0);
+}
+
 #define HsLock(hc)                      RdcuSvcCtlLock((hc)->Host)
 #define HsUnlock(hc, irql)              RdcuSvcCtlUnlock((hc)->Host, irql)
 #define HsSleep(hc, ms)                 RdcuSvcSleep((hc)->Host, (RDCU_U32)(ms))
@@ -242,8 +251,56 @@ HS_INLINE void *HsPageAllocOn(RDCU_HOST *host, ULONG size, ULONG *phys)
 #define HsPageAlloc(hc, size, phys)     HsPageAllocOn((hc)->Host, size, phys)
 #define HsPageFree(hc, p, size)         RdcuSvcDmaFree((hc)->Host, p, (RDCU_SIZE)(size))
 #define HsSleepB(hc, ms, onstop)        if (!HsCancelled(HsSleep(hc, ms))) { } else { onstop; }
-#define HsAbandon(hc)                   (RdcuSvcWaitCancelled((hc)->Host) == RDCU_CANCEL_GONE ? \
-                                         USB_ERR_NODEV : USB_ERR_ABORTED)
+/* The failed start's status after cancellation, in work context. */
+HS_INLINE RDCU_STATUS HsAbandonOn(RDCU_HOST *host)
+{
+    return RdcuSvcWaitCancelled(host) == RDCU_CANCEL_GONE ? RDCU_E_GONE : RDCU_E_CANCELLED;
+}
+
+#define HsAbandon(hc)                  HsAbandonOn((hc)->Host)
+
+typedef ULONG (*HS_POLL_READ)(void *context, ULONG reg);
+
+#define HS_START_POLL_STALL_US 1000UL
+#define HS_POLL_STEP_US          20UL
+
+/* Work context, no lock. The host supplies this statement at start. */
+HS_INLINE RDCU_U32 HsStartPollStallUs(RDCU_U32 caps)
+{
+    return (caps & RDCU_CAP_SEGMENT_BOUNDED) ? 0 : HS_START_POLL_STALL_US;
+}
+
+/* Work context, no lock. The reader performs one register read, with no
+   wait. Test once even at a zero timeout, and once after the last wake:
+   a sleep may resume after the deadline. Unsigned elapsed time handles
+   a wrap of the host's millisecond clock. Only stall before the first
+   sleep, and only with a budget granted for this start. */
+HS_INLINE RDCU_STATUS HsPollRegOn(RDCU_HOST *host, HS_POLL_READ read, void *context,
+                                   ULONG reg, ULONG mask, ULONG value,
+                                   RDCU_U32 timeout_ms, RDCU_U32 stall_us)
+{
+    RDCU_U32 start = OsTimeMs();
+
+    for (;;) {
+        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE)
+            return HsAbandonOn(host);
+        if ((read(context, reg) & mask) == value)
+            return RDCU_OK;
+        if ((RDCU_U32)(OsTimeMs() - start) >= timeout_ms)
+            return RDCU_E_TIMEOUT;
+        if (stall_us != 0) {
+            RdcuSvcStall(HS_POLL_STEP_US);
+            stall_us = stall_us > HS_POLL_STEP_US ? stall_us - HS_POLL_STEP_US : 0;
+            continue;
+        }
+        if (HsCancelled(RdcuSvcSleep(host, 1)))
+            return HsAbandonOn(host);
+    }
+}
+
+#define HsPollReg(hc, read, context, reg, mask, value, timeout_ms) \
+    HsPollRegOn((hc)->Host, read, context, reg, mask, value, timeout_ms, 0)
+
 #define HsPollAfter(hc)                 HsKick(hc)
 #define HsGetConfig(hc, index, name, def)   ((ULONG)(hc)->Set[index])
 

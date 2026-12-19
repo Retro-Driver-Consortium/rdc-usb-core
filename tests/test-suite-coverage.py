@@ -232,6 +232,34 @@ class ThisTree(unittest.TestCase):
             self.assertIn(u, units)
             self.assertTrue(reason)
 
+    def test_dos_pin_suites_are_registered(self):
+        runner = cs.read_text(os.path.join(ROOT, "scripts", "test-usb.ps1"))
+        active = cs.ps_kept_scanner(runner)
+        for script in ("test-dos-units.py", "test-vxd-pin.py"):
+            suite = script[:-3].replace("-", "_")
+            registration = f'"{suite}" = @("tests\\{script}"'
+            self.assertIn(registration, active)
+            self.assertTrue(os.path.isfile(os.path.join(HERE, script)))
+
+    def test_heap_mutations_are_registered(self):
+        runner = cs.ps_kept_scanner(cs.read_text(os.path.join(ROOT, "scripts", "test-usb.ps1")))
+        self.assertIn(r'"test_heap_mutations" = @("tests\test-heap-mutations.py")', runner)
+        checks = cs.ps_kept_scanner(cs.read_text(os.path.join(HERE, "test-checks.ps1")))
+        self.assertIn('"test_heap_mutations"', checks)
+
+    def test_queue_suites_are_registered(self):
+        runner = cs.ps_kept_scanner(cs.read_text(os.path.join(ROOT, "scripts", "test-usb.ps1")))
+        self.assertIn(r'"test_queue_shared_mutations" = @("tests\test-queue-shared-mutations.py")',
+                      runner)
+        self.assertIn(r'"test_queue_ohci_mutations" = @("tests\test-queue-ohci-mutations.py")',
+                      runner)
+        self.assertIn(r'"test_queue_ehci_mutations" = @("tests\test-queue-ehci-mutations.py")', runner)
+        self.assertIn(r'$Tests["test_ehci_ct"] = @("tests\host\test_ehci_ct.c"', runner)
+        self.assertIn(r'"test_queue_uhci_mutations" = @("tests\test-queue-uhci-mutations.py")', runner)
+        self.assertIn(r'$Tests["test_uhci_ct"] = @("tests\host\test_uhci_ct.c"', runner)
+        for suite in ("test_ctdev", "test_qfake", "test_ohci_ct", "test_ohci_ctm"):
+            self.assertIn(f'$Tests["{suite}"] = @("tests\\host\\{suite}.c"', runner)
+
     def test_the_planted_cases_pass(self):
         self.assertEqual(cs.self_test(), [])
 

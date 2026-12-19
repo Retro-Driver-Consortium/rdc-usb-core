@@ -73,6 +73,9 @@ param(
     [switch]$Rebuild,
     [string]$TestTimeout = "",
     [string[]]$Suite = @(),
+    # The DOS inventory check uses all four kits unless a targeted run selects fewer.
+    [ValidateSet("nt4", "w2k", "wdk71", "ow")]
+    [string[]]$DosKit = @("nt4", "w2k", "wdk71", "ow"),
     [switch]$WarningFixture
 )
 
@@ -350,6 +353,8 @@ $Tests["test_ohci_ct"] = @("tests\host\test_ohci_ct.c", "src\common\usblogw.c", 
     "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
     "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
     "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+# Queue hardware models and descriptor publication on the fake host.
+$Tests["test_qfake"] = @("tests\host\test_qfake.c", "tests\host\fakehost.c")
 # The device layer of src\common's contract build (design record 0056,
 # step 7): src\common\rdcudev.c over the shared layer, driven through a
 # model core on the fake host of the host contract; RDCU_ON_CONTRACT below.
@@ -670,6 +675,33 @@ $swtObj = Join-Path $Out "rdcvswt.obj"
 $bad = $false
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
+$PythonTests = [ordered]@{
+    "test_queue_shared_mutations" = @("tests\test-queue-shared-mutations.py")
+    "test_queue_ohci_mutations" = @("tests\test-queue-ohci-mutations.py")
+    "test_queue_uhci_mutations" = @("tests\test-queue-uhci-mutations.py")
+    "test_queue_ehci_mutations" = @("tests\test-queue-ehci-mutations.py")
+    "test_heap_mutations" = @("tests\test-heap-mutations.py")
+    "test_dos_units" = @("tests\test-dos-units.py", "--out", (Resolve-Path -LiteralPath $Out).Path) +
+        @($DosKit | ForEach-Object { "--kit"; $_ })
+    "test_vxd_pin" = @("tests\test-vxd-pin.py")
+}
+if (!$WarningFixture) {
+    foreach ($name in $PythonTests.Keys) {
+        if ($Suite.Count -ne 0 -and $name -notin $Suite) { continue }
+        $python = Get-Command python -ErrorAction SilentlyContinue
+        if (!$python) { throw "Python is required for $name" }
+        $pythonArgs = @($PythonTests[$name])
+        $pythonArgs[0] = Join-Path $Root $pythonArgs[0]
+        & $python.Source -B @pythonArgs
+        $rc = $LASTEXITCODE
+        Write-Host "$name exit $rc"
+        if ($rc -ne 0) { $bad = $true }
+    }
+    if ($Suite.Count -ne 0 -and @($Suite | Where-Object { $_ -notin $PythonTests.Keys }).Count -eq 0) {
+        exit [int]$bad
+    }
+}
+
 # Link the actual wait tick with the isolated controller and enumeration
 # fixtures, whose host sleeps are scripted and which do not link the adapter.
 $adaptSource = [IO.File]::ReadAllText((Join-Path $Root "src\xhci\xhci_adapt.c")).Replace("`r`n", "`n")
@@ -739,7 +771,9 @@ foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl", "test_xhci_
     $Tests[$t] += "tests\host\xhci_cmdreset_fake.c"
 }
 foreach ($name in $Suite) {
-    if (!$Tests.Contains($name)) { throw "Unknown host suite: $name" }
+    if (!$Tests.Contains($name) -and ($WarningFixture -or $name -notin $PythonTests.Keys)) {
+        throw "Unknown host suite: $name"
+    }
 }
 foreach ($c in $Compiler) {
     $dir = Join-Path $Out $c

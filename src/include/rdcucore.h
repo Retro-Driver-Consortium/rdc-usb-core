@@ -36,7 +36,8 @@
    question 1118), and XferCancelOne (0.18, below), which the front then
    answers RDCU_FALSE with nothing done, and DevSelectConfig (0.23, below),
    answered RDCU_E_NOT_SUPPLIED, and CtlBiosRecord (0.25, below),
-   answered RDCU_E_NOT_SUPPLIED. */
+   answered RDCU_E_NOT_SUPPLIED, and CtlDmaNeed (0.43, below), answered
+   with the class's worst case. */
 typedef struct RdcuLogPart RDCU_LOG_PART;
 
 struct RdcuCore {
@@ -136,6 +137,10 @@ struct RdcuCore {
        the members an initializer leaves out). Every core of this
        repository gives it. */
     RDCU_STATUS (*CtlBiosRecord)(RDCU_CTL *ctl, RDCU_BIOS_RECORD *out);
+
+    /* Optional DMA sizing query (record 0116). The front gives the class
+       worst case when the table leaves this member out. */
+    RDCU_STATUS (*CtlDmaNeed)(RDCU_CTL *ctl, RDCU_DMA_NEED *need);
 };
 
 /* One controller's ask and answer of the export (design record 0060,

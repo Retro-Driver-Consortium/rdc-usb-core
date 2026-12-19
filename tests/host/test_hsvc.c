@@ -306,12 +306,115 @@ static void TestKeptSpellings(void)
     NoViolation();
 }
 
+static ULONG ReadPollReg(void *context, ULONG reg)
+{
+    return RdcuSvcRegRead32(context, reg);
+}
+
+static void SatisfyPoll(RDCU_HOST *host, void *context)
+{
+    (void)host;
+    ((ULONG *)context)[1] = 0x103;
+}
+
+static void TestPollReg(void)
+{
+    ULONG regs[2] = { 0, 3 };
+    OS_IRQL lock;
+    RDCU_DEVADDR phys;
+    void *dma;
+    unsigned i, reads;
+    const FH_SERVICE_CALL *call;
+
+    Fresh("start poll matches the masked register");
+    CHECK(HsPollReg(&Hc[0], ReadPollReg, regs, 4, 3, 3, 0) == RDCU_OK &&
+          Host[0].Sleeps == 0, "a ready register needs no sleep");
+    regs[1] = 0;
+    Host[0].WaitHook = SatisfyPoll;
+    Host[0].WaitHookContext = regs;
+    CHECK(HsPollReg(&Hc[0], ReadPollReg, regs, 4, 3, 3, 5) == RDCU_OK &&
+          Host[0].Sleeps == 1 && Host[0].Parks == 0, "a later match needs a sleep");
+
+    Fresh("start poll deadline");
+    regs[1] = 0;
+    CHECK(HsPollReg(&Hc[0], ReadPollReg, regs, 4, 3, 3, 5) == RDCU_E_TIMEOUT &&
+          RdcuSvcClockMs() == 5 && Host[0].Sleeps == 5,
+          "wait lasts the full timeout on an exact clock");
+
+    Fresh("start poll uses elapsed clock time");
+    regs[1] = 0;
+    FhSetClock(0xFFFFFFFCUL);
+    FhTraceStart();
+    Host[0].PumpPeriodMs = 10;
+    Host[0].WakeLateMs = 12;
+    CHECK(HsPollReg(&Hc[0], ReadPollReg, regs, 4, 3, 3, 5) == RDCU_E_TIMEOUT &&
+          RdcuSvcClockMs() == 7 && Host[0].Parks == 1 && Host[0].Sleeps == 1 &&
+          FhStalls == 0, "late wake crosses deadline and clock wrap without stalls");
+    reads = 0;
+    for (i = 0; (call = FhTraceAt(i)) != NULL; i++) {
+        if (call->Service == FH_SVC_REG_READ32 && call->Base == regs &&
+            call->Offset == 4 && call->Value == 0) reads++;
+    }
+    CHECK(reads == 2 && !FhTraceDropped(), "one read before and one after the wake");
+
+    Fresh("start poll abandons on cancel");
+    Host[0].PumpPeriodMs = 10;
+    Host[0].CancelAtSleep = 1;
+    CHECK(HsPollReg(&Hc[0], ReadPollReg, regs, 4, 3, 3, 5) == USB_ERR_ABORTED &&
+          Host[0].Parks == 0, "cancelled sleep abandons without parking");
+    Host[1].Cancel = RDCU_CANCEL_GONE;
+    CHECK(HsPollReg(&Hc[1], ReadPollReg, regs, 4, 0, 0, 0) == USB_ERR_NODEV &&
+          Host[1].Sleeps == 0, "removal wins even when the register would match");
+    NoViolation();
+
+    Fresh("fake start segment accounting");
+    Host[0].PumpPeriodMs = 10;
+    FhTraceStart();
+    FhAdvanceUs(5);
+    RdcuSvcRegWrite32(regs, 4, 0x10);
+    call = FhTraceAt(0);
+    CHECK(call != NULL && call->Service == FH_SVC_REG_WRITE32 && call->Base == regs &&
+          call->Offset == 4 && call->Value == 0x10 && call->TimeUs == 5,
+          "register trace records offset, value and raw time");
+    RdcuSvcLogLine("between register accesses");
+    call = FhTraceAt(1);
+    CHECK(call != NULL && call->Service == FH_SVC_LOG_LINE, "trace includes other services");
+    RdcuSvcStall(30);
+    RdcuSvcStall(70);
+    FhRecordStartWork(4 * 4096UL, 9);
+    CHECK(RdcuSvcSleep(&Host[0], 1) == RDCU_WAIT_ELAPSED, "first park resumes");
+    RdcuSvcStall(10);
+    FhRecordStartWork(4096, 2);
+    CHECK(FhStalls == 3 && FhStartLast.StallUs == 100 &&
+          FhStartLast.BytesZeroed == 4 * 4096UL && FhStartLast.MetadataOps == 9 &&
+          FhStartCurrent.StallUs == 10 && FhStartCurrent.BytesZeroed == 4096 &&
+          FhStartCurrent.MetadataOps == 2, "a park ends one segment and starts the next");
+    CHECK(FhUnlinkUnlocked(), "unlink allowed without a lock");
+    lock = HsLock(&Hc[0]);
+    CHECK(!FhUnlinkUnlocked() && RdcuSvcSleep(&Host[0], 1) == RDCU_WAIT_CANCELLED &&
+          Host[0].Parks == 1 && FhViolations() == 1,
+          "sleep and an unlocked unlink are refused under lock");
+    HsUnlock(&Hc[0], lock);
+    CHECK(FhStartPeak.StallUs == 100 && FhStartPeak.BytesZeroed == 4 * 4096UL &&
+          FhStartPeak.MetadataOps == 9, "largest work totals survive the park");
+
+    Fresh("fake DMA metadata work");
+    dma = RdcuSvcDmaAlloc(&Host[0], 4096, 4096, 4096, &phys);
+    CHECK(dma != NULL && FhStartCurrent.MetadataOps == 2 &&
+          FhStartCurrent.BytesZeroed == 0, "fresh DMA counts one slot visit and one update");
+    if (dma != NULL)
+        RdcuSvcDmaFree(&Host[0], dma, 4096);
+    CHECK(FhStartCurrent.MetadataOps == 4, "DMA free counts one slot visit and one update");
+    NoViolation();
+}
+
 int main(void)
 {
     TestLock();
     TestHandles();
     TestPci();
     TestWaits();
+    TestPollReg();
     TestKeptSpellings();
     printf("test_hsvc: %d checks, %d failed\n", Checks, Fails);
     return Fails != 0;

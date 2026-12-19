@@ -134,14 +134,24 @@ static RDCU_STATUS DevReset##N(RDCU_DEV *d, RDCU_U32 k) { Note(N, "DevReset", d,
 #define ONE_MEMBER(N) static RDCU_BOOL CancelOne##N(RDCU_PIPE *p, RDCU_XFER *x) { Note(N, "XferCancelOne", p, (RDCU_UPTR)x, 0, 0, 0); return (RDCU_BOOL)Answer; } \
 static RDCU_STATUS SelectConfig##N(RDCU_DEV *d, const RDCU_U8 *c, RDCU_U32 l, const RDCU_U8 *s, RDCU_U32 n) { Note(N, "DevSelectConfig", d, (RDCU_UPTR)c, l, (RDCU_UPTR)s, n); return Answer; }
 
-#define WHOLE(N, VER, CLS) \
+static RDCU_STATUS DmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
+{
+    Note(1, "CtlDmaNeed", ctl, (RDCU_UPTR)need, 0, 0, 0);
+    if (Answer == RDCU_OK) {
+        need->Base = 17;
+        need->Exact = RDCU_TRUE;
+    }
+    return Answer;
+}
+
+#define WHOLE(N, VER, CLS, NEED) \
     { VER, CLS, Create##N, Start##N, Interrupt##N, Delivery##N, Deferred##N, \
       Work##N, Suspend##N, Resume##N, Stop##N, Halt##N, Close##N, Release##N, \
       Bios##N, Destroy##N, Shutdown##N, Snapshot##N, Submit##N, CancelReq##N, \
       Cancel##N, PipeClose##N, PipeReset##N, Control##N, ControlData##N, \
       DevInfo##N, DevPipe0##N, PipeOpen##N, SelectAlt##N, DevReset##N, \
       0, RDCU_NULL, RDCU_NULL, CtlFrame##N, IsoInfo##N, CancelOne##N, \
-      SelectConfig##N }
+      SelectConfig##N, RDCU_NULL, NEED }
 
 extern const RDCU_CORE ModelOhci, ModelEhci, ModelXhci, ModelOld, ModelEhci2;
 
@@ -163,10 +173,10 @@ PIPE_MEMBERS(5)
 ISO_MEMBERS(5)
 ONE_MEMBER(5)
 
-const RDCU_CORE ModelOhci = WHOLE(1, RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_OHCI);
-const RDCU_CORE ModelEhci = WHOLE(2, RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_EHCI);
-const RDCU_CORE ModelOld = WHOLE(4, RDCU_CONTRACT_VERSION - 1, RDCU_PCI_CLASS_OHCI);
-const RDCU_CORE ModelEhci2 = WHOLE(5, RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_EHCI);
+const RDCU_CORE ModelOhci = WHOLE(1, RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_OHCI, DmaNeed);
+const RDCU_CORE ModelEhci = WHOLE(2, RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_EHCI, RDCU_NULL);
+const RDCU_CORE ModelOld = WHOLE(4, RDCU_CONTRACT_VERSION - 1, RDCU_PCI_CLASS_OHCI, RDCU_NULL);
+const RDCU_CORE ModelEhci2 = WHOLE(5, RDCU_CONTRACT_VERSION, RDCU_PCI_CLASS_EHCI, RDCU_NULL);
 /* xHCI: its own members, the five of P2 to P5 RDCU_NULL, and the log's
    part (0.15), the isochronous slice's two (0.16), the one-transfer
    cancel (0.18), the configuration's selection (0.23) and the firmware's
@@ -450,6 +460,32 @@ static void CaseDestroy(void)
     CHECK(Called(3, "CtlDestroy", Xhci) && Calls == 1, "xHCI's");
 }
 
+static void CaseDmaNeed(void)
+{
+    RDCU_DMA_NEED need;
+
+    Fresh("record 0116: DMA need");
+    memset(&need, 0, sizeof(need));
+    CHECK(RdcuCoreVersion() == 43, "contract minor is 43");
+    CHECK(RdcuCtlDmaNeed(Ohci, &need) == RDCU_OK && need.Base == 17 &&
+          need.Exact && Called(1, "CtlDmaNeed", Ohci) &&
+          LastArg[0] == (RDCU_UPTR)&need, "front passes DMA query to owning core");
+    Answer = RDCU_E_GONE;
+    CHECK(RdcuCtlDmaNeed(Ohci, &need) == RDCU_E_GONE && need.Base == 17,
+          "front passes through removal");
+    CHECK(RdcuCtlDmaNeed(Ohci, RDCU_NULL) == RDCU_E_PARAM &&
+          RdcuCtlDmaNeed(RDCU_NULL, &need) == RDCU_E_PARAM && Calls == 2,
+          "null arguments never reach the hook");
+    CHECK(RdcuCtlDmaNeed(Xhci, &need) == RDCU_OK && !need.Exact &&
+          need.Base > 1023 && need.Align == 0x10000UL &&
+          need.Boundary == 0x80000000UL && Calls == 2,
+          "missing hook uses conservative xHCI need including scratchpads");
+    CHECK(RdcuCtlDmaNeed(Ehci, &need) == RDCU_OK && !need.Exact &&
+          need.Base > 0 && need.Base < 1023 && need.PerDevice >= 32 &&
+          need.Align == 0x10000UL && need.Boundary == 0x10000UL && Calls == 2,
+          "missing hook uses the legacy controller bound");
+}
+
 int main(void)
 {
     CaseCreate();
@@ -458,6 +494,7 @@ int main(void)
     CaseController(Xhci, 3);
     CaseDevicesAndPipes();
     CaseIso();
+    CaseDmaNeed();
     Fresh("record 0073: a table without CtlBiosRecord");
     CHECK(RdcuCtlBiosRecord(Xhci, RDCU_NULL) == RDCU_E_NOT_SUPPLIED,
           "the firmware record entry left out: not supplied");

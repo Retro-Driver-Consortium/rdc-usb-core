@@ -21,6 +21,7 @@
    most and IF put back; the events; rdcv_on_work_stack. Exit 0 when every check
    holds. */
 #include "vxdfake/all.h"
+#include "vxdfake/service.h"
 
 /* ---- the worker: one action a pass, then idle ---- */
 #define B_IDLE          0
@@ -28,36 +29,54 @@
 #define B_WAIT          2
 #define B_END           3
 #define B_LOCKED_SLEEP  4
+#define B_WAIT_EX       5
 
 static int b_mode;
 static u32 b_ms, b_burn;
 static RDCV_EVENT b_ev;
+static u32 b_probe, b_reserved_segments;
 static u32 b_passes, b_done, b_t0_us, b_t1_us, b_t0_ms, b_t1_ms, b_on_stack, b_parks0, b_parks1;
-static int b_ret;
+static int b_ret, b_consume;
+static const volatile u32 *b_cancel;
+static u32 service_signal_at;
+static int service_cancel;
+static volatile u32 service_cancel_word;
 
+/* IF enabled on the work stack, InterruptDepth and contract lock depth zero. */
+static void probe_reservation(void)
+{
+    u32 before = fake_us;
+    rdcv_stall_reserved(1);
+    if (fake_us - before >= 1) b_reserved_segments++;
+}
+
+/* Work stack at depth zero, unlocked, with the pump's reservation. */
 static void body(void)
 {
     u32 f;
     for (;;) {
+        if (b_probe) probe_reservation();
         rdcv_pass_begin();
         b_passes++;
         b_on_stack = (u32)rdcv_on_work_stack();
         if (b_mode != B_IDLE) {
             int mode = b_mode;
             b_mode = B_IDLE;
-            fake_us += b_burn;          /* the budget spent before the wait begins */
+            fake_advance(b_burn);       /* work done before the wait begins */
             b_burn = 0;
             b_t0_us = fake_us;
             b_t0_ms = rdcv_ms();
             b_parks0 = w.parks;
             if (mode == B_SLEEP) rdcv_sleep(b_ms);
             else if (mode == B_WAIT) b_ret = rdcv_wait(&b_ev, b_ms);
+            else if (mode == B_WAIT_EX) b_ret = rdcv_wait_ex(&b_ev, b_ms, b_cancel, b_consume);
             else if (mode == B_END) rdcv_work_end();
             else if (mode == B_LOCKED_SLEEP) {
                 f = rdcv_lock();
                 rdcv_sleep(b_ms);
                 rdcv_unlock(f);
             }
+            if (b_probe) probe_reservation();
             b_t1_us = fake_us;
             b_t1_ms = rdcv_ms();
             b_parks1 = w.parks;
@@ -70,8 +89,14 @@ static void body(void)
 
 /* ---- the callbacks ---- */
 static u32 d_calls, d_bad, d_last_ms;
+/* IF-enabled deferred pass with no contract lock or interrupt depth. */
 static void deferred(void)
 {
+    if (service_signal_at && (s32)(fake_us - service_signal_at) >= 0) {
+        rdcv_event_set(&b_ev);
+        if (service_cancel) service_cancel_word = 1;
+        service_signal_at = 0;
+    }
     d_calls++;
     d_last_ms = rdcv_ms();
     if (w.state == W_RUNNING) d_bad++;
@@ -82,11 +107,13 @@ static u32 i_calls, i_us[I_MAX], i_fine[I_MAX], i_ms[I_MAX];
 static u32 i_set_at;                    /* the call at which the inline run sets i_ev (0 never) */
 static u32 i_set_ms, i_start_ms;        /* or once i_set_ms have passed since i_start_ms */
 static RDCV_EVENT *i_ev;
+static u32 service_inline_burn;
 static u32 i_req_until, i_req_clear_us; /* IRQ 0's request standing until that call */
 
 static void inline_poll(void)
 {
     u32 n = i_calls++;
+    fake_advance(service_inline_burn);
     if (i_req_until != 0 && i_calls == i_req_until) {
         fake_irq0_req = 0;
         i_req_clear_us = fake_us;
@@ -101,7 +128,8 @@ static void inline_poll(void)
         rdcv_event_set(i_ev);
 }
 
-static void start(void)
+/* IF-enabled test control, with no interrupt or lock depth. */
+static void prepare(void)
 {
     vxd_reset();
     t_host(body);
@@ -110,15 +138,27 @@ static void start(void)
     th.clock = RDCV_CLOCK_VTD;
     rdcv_init(&th);
     b_mode = B_IDLE;
-    b_ms = 0;
+    b_probe = b_reserved_segments = 0;
+    b_ms = b_burn = 0;
     b_passes = b_done = b_on_stack = 0;
     b_ret = -1;
+    b_cancel = NULL;
+    b_consume = 1;
     rdcv_event_init(&b_ev);
     d_calls = d_bad = 0;
     i_calls = i_set_at = i_set_ms = i_start_ms = 0;
     i_req_until = i_req_clear_us = 0;
     i_ev = NULL;
+    service_signal_at = 0;
+    service_cancel = 0;
+    service_cancel_word = 0;
+    service_inline_burn = 0;
     CHECK(rdcv_prepare() == RDCV_OK, "prepared");
+}
+
+static void start(void)
+{
+    prepare();
     CHECK(rdcv_arm() == RDCV_OK, "armed");
     fake_us = (fake_us / 1000000 + 1) * 1000000;     /* a whole second: the tests' times from here */
 }
@@ -202,6 +242,7 @@ static void test_parked_sleep(void)
 static void test_park_at_once(void)
 {
     u32 t, early0, stalls0;
+    fake_us = 0;
     start();
     t = fake_us;
     pump_at(t, 0);
@@ -764,8 +805,374 @@ static void test_lock(void)
     CHECK(!rdcv_signalled(NULL), "no event: unset");
 }
 
+
+/* IF-enabled test control, unlocked at depth zero. */
+static void test_service_wait(int long_wait, int sleep)
+{
+    RDCV_CLOCK_PROFILE profile;
+    u32 us, minimum;
+    prepare();
+    service_profile(&profile, 0x030A);
+    if (!service_admit(profile) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 wait fixture: armed with verified qualification");
+        return;
+    }
+    rdcv_deferred_ready(1);
+    fake_run_ms(8);
+    fake_advance((975 + 1000 - fake_us % 1000) % 1000);
+    fake_held_us = 6050;
+    fake_held_quiet = 1;
+    fake_serve_at = fake_us + 7060;
+    fake_service_flags |= RDCV_CLOCK_CATCHUP_PENDING;
+    fake_service_generation++;
+    b_mode = sleep ? B_SLEEP : B_WAIT_EX;
+    b_ms = long_wait ? 20 : 1;
+    minimum = b_ms * 1000UL;
+    rdcv_wake();
+    for (us = 0; us < 50000 && !b_done; us += 1000) {
+        if ((s32)(fake_us - fake_serve_at) >= 0)
+            fake_service_flags &= ~RDCV_CLOCK_CATCHUP_PENDING;
+        vxd_event(0, NULL);
+        fake_advance(1000);
+    }
+    CHECK(b_done && b_on_stack && b_parks1 > b_parks0 &&
+          b_t1_us - b_t0_us >= minimum && b_t1_us - b_t0_us < minimum + 15000 &&
+          (sleep || b_ret == RDCV_WAIT_ELAPSED),
+          "0115 parked minimum: real-stack expiration survives stale entry and late catch-up");
+    if (!long_wait)
+        CHECK(b_t1_us - b_t0_us >= 1000 && b_t1_us - b_t0_us < 6000,
+              "0115 sub-tick minimum: earns the entire 1 ms");
+    CHECK(rdcv_stop() == RDCV_OK, "0115 wait: stopped");
+}
+
+/* IF-enabled test control with zero lock and interrupt depth. */
+static void test_service_signal(int cancel)
+{
+    RDCV_CLOCK_PROFILE p;
+    prepare();
+    service_profile(&p, 0x030A);
+    if (!service_admit(p) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 wait precedence fixture: armed");
+        return;
+    }
+    rdcv_deferred_ready(1);
+    b_mode = B_WAIT_EX;
+    b_ms = 1;
+    b_consume = cancel != 0;
+    b_cancel = &service_cancel_word;
+    service_cancel = cancel;
+    service_signal_at = fake_us + 1000;
+    rdcv_wake();
+    vxd_event(0, NULL);
+    fake_run_ms(4);
+    if (cancel) {
+        CHECK(!service_signal_at && b_ret == RDCV_WAIT_CANCELLED && rdcv_signalled(&b_ev) && running,
+              "0115 precedence: cancellation wins over signal and timeout");
+    } else {
+        CHECK(!service_signal_at && b_ret == RDCV_WAIT_SIGNALED && rdcv_signalled(&b_ev),
+              "0115 precedence: notification signal wins over timeout and stays set");
+        b_mode = B_WAIT_EX;
+        b_ms = 0;
+        b_consume = 1;
+        rdcv_wake();
+        vxd_event(0, NULL);
+        CHECK(b_ret == RDCV_WAIT_SIGNALED && !rdcv_signalled(&b_ev),
+              "0115 synchronization signal: consumed exactly once");
+        b_mode = B_WAIT_EX;
+        rdcv_wake();
+        vxd_event(0, NULL);
+        CHECK(b_ret == RDCV_WAIT_ELAPSED, "0115 wait outcome: zero timeout is elapsed");
+    }
+    CHECK(rdcv_stop() == RDCV_OK, "0115 wait precedence: stopped");
+}
+
+/* Test control, IF enabled. The failed span must leave IF and depth intact
+   and a fault before entry must have its own wait result. */
+static void test_service_lock(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    u32 token, flags;
+    prepare();
+    service_profile(&p, 0x030A);
+    if (rdcv_clock_qualify(&p) != RDCV_OK || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 lock fixture: armed");
+        return;
+    }
+    flags = cpu_flags();
+    token = rdcv_lock();
+    CHECK(token == flags && lock_depth == 1 && !(cpu_flags() & 0x200),
+          "0115 lock: valid token preserves entry flags");
+    fake_advance(p.SetLockUs + 50);
+    rdcv_unlock(token);
+    CHECK(rdcv_wait_ex(NULL, 0, NULL, 0) == RDCV_WAIT_FAULT,
+          "0115 wait outcome: lock overrun is a fault before entry");
+    token = rdcv_lock();
+    CHECK(token == RDCV_LOCK_REFUSED && cpu_flags() == flags && lock_depth == 0,
+          "0115 lock refusal: expired admission leaves IF and lock depth alone");
+    rdcv_unlock(token);
+    CHECK(cpu_flags() == flags, "0115 lock refusal: invalid token cannot restore flags");
+    CHECK(rdcv_stop() == RDCV_OK, "0115 lock: stopped");
+}
+
+/* Test control, IF enabled. A current reading can be valid while there is
+   too little qualified time to finish an indivisible lock hold. */
+static void test_service_lock_window(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    RDCV_ELAPSED stamp;
+    u32 token, flags;
+    prepare();
+    service_profile(&p, 0x030A);
+    if (!service_admit(p) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 lock window fixture: armed");
+        return;
+    }
+    fake_advance(p.MaxUncheckedUs - p.StopReserveUs - p.SetLockUs / 2);
+    CHECK(rdcv_clock_stamp(&stamp) == RDCV_OK, "0115 lock window fixture: current stamp is live");
+    flags = cpu_flags();
+    token = rdcv_lock();
+    CHECK(token == RDCV_LOCK_REFUSED && cpu_flags() == flags && !lock_depth,
+          "0115 lock window: refuse prospective hold despite a live stamp");
+    rdcv_unlock(token);
+    CHECK(rdcv_stop() == RDCV_OK, "0115 lock window: stopped");
+}
+
+/* Test control, IF enabled and off the work stack. */
+static void test_service_inline_span(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    prepare();
+    service_profile(&p, 0x030A);
+    if (!service_admit(p) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 inline span fixture: armed");
+        return;
+    }
+    service_inline_burn = th.callback_us + 40;
+    rdcv_inline_poll();
+    rdcv_inline_poll();
+    CHECK(i_calls == 1 && rdcv_wait_ex(NULL, 0, NULL, 0) == RDCV_WAIT_FAULT,
+          "0115 inline span: off-stack overrun faults before another poll");
+    CHECK(rdcv_stop() == RDCV_OK, "0115 inline span: stopped");
+}
+
+/* Test control models external dispatch, which owns the exclusion flags. */
+static void test_service_irq_span(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    RDCV_CLOCK_LIMITS limits;
+    RDCV_RESERVATION irq;
+    u32 f;
+    prepare();
+    service_profile(&p, 0x030A);
+    service_tsc_select(&p);
+    p.Inventory[0].IfOffUs = p.Actual[0].IfOffUs = 500;
+    if (!service_admit(p) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 IRQ span fixture: armed");
+        return;
+    }
+    f = cpu_save_cli();
+    service_interrupt_depth++;
+    if (rdcv_irq_span_begin(p.Inventory[0].Controller, &irq) == RDCV_OK) {
+        fake_advance(p.SetIfOffUs + 40);
+        rdcv_irq_span_end(p.Inventory[0].Controller, &irq);
+        CHECK(service_limits(limits) && limits.SpanOverruns == 1 &&
+              rdcv_irq_span_begin(p.Inventory[0].Controller, &irq) == RDCV_ERR_CLOCK &&
+              !reservation_depth, "0115 IRQ span: dispatch overrun counted and next span refused");
+    } else CHECK(0, "0115 IRQ span: dispatch admitted");
+    service_interrupt_depth--;
+    cpu_restore(f);
+    CHECK(rdcv_stop() == RDCV_OK, "0115 IRQ span: stopped");
+}
+
+/* Test control, IF enabled. Legal anchor renewals cover the same wait
+   across a full wrap of the reference's low word. */
+static void test_service_long_interval(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    WAIT_SPAN span;
+    u32 lower[2], i;
+    double before, measured;
+    prepare();
+    service_profile(&p, 0x030A);
+    p.MaxUncheckedUs = p.MaxSampleGapUs = 120000000UL;
+    p.TransientPpm = 1;
+    p.MeasurementPpm = 0;
+    if (!service_admit(p) || rdcv_clock_stamp(&span.stamp) != RDCV_OK) {
+        CHECK(0, "0115 long wait fixture: qualified epoch");
+        return;
+    }
+    span.credit[0] = span.credit[1] = lower[0] = lower[1] = 0;
+    before = fake_reference_us();
+    for (i = 0; i < 44; i++) {
+        fake_advance(100000000UL);
+        if (rdcv_clock_check_live() != RDCV_OK || wait_lower(&span, lower) != RDCV_OK) break;
+    }
+    measured = lower[1] * 4294967296.0 + lower[0];
+    CHECK(i == 44 && lower[1] == 1 && measured <= fake_reference_us() - before &&
+          measured >= fake_reference_us() - before - 100,
+          "0115 long wait: accumulating lower bounds survives a reference low-word wrap");
+}
+
+/* IF-enabled test control at depth zero, unlocked. */
+static void test_callback_reservations(void)
+{
+    RDCV_CLOCK_PROFILE profile;
+    unsigned i;
+    prepare();
+    service_profile(&profile, 0x030A);
+    FAKE_ROOMY_CLOCK(&profile);
+    service_tsc_select(&profile);
+    if (!service_admit(profile) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 callback reservations: fixture armed");
+        return;
+    }
+    b_probe = 1;
+    b_mode = B_WAIT_EX;
+    b_ms = 6;
+    rdcv_wake();
+    vxd_event(0, NULL);
+    CHECK(b_reserved_segments == 1 && w.state == W_PARKED,
+          "0115 callback reservations: worker enters reserved and then parks");
+    for (i = 0; i < 12 && !b_done; i++) {
+        fake_advance(1000);
+        vxd_event(0, NULL);
+    }
+    CHECK(b_reserved_segments == 2 && b_done && b_ret == RDCV_WAIT_ELAPSED,
+          "0115 callback reservations: resumed segment owns a new reservation");
+}
+
+/* IF-enabled test control, unlocked and outside the work stack. */
+static void test_unreserved_wait(void)
+{
+    RDCV_CLOCK_PROFILE profile;
+    RDCV_CLOCK_LIMITS limits;
+    u32 cfg_before;
+    prepare();
+    service_profile(&profile, 0x030A);
+    service_tsc_select(&profile);
+    fake_nfn = 1;
+    fake_fn[0].bus = 2;
+    fake_fn[0].dev = 4;
+    fake_fn[0].fn = 1;
+    fake_fn[0].cfg[0] = 0x12348086UL;
+    fake_fn[0].cfg[1] = 0xDEAD0007UL;
+    fake_fn[0].cfg[2] = 0x0C030001UL;
+    fake_fn[0].cfg[3] = 0;
+    profile.Inventory[0].PciAddress = profile.Actual[0].PciAddress = 0x221;
+    cfg_before = fake_fn[0].cfg[1];
+    if (!service_admit(profile) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "0115 unreserved wait: fixture armed");
+        return;
+    }
+    CHECK(rdcv_wait_ex(NULL, 0, NULL, 0) == RDCV_WAIT_FAULT &&
+          service_limits(limits) && limits.Status.Reason == RDCV_CLOCK_UNRESERVED && !running &&
+          fake_fn[0].cfg[1] == (cfg_before & ~4UL),
+          "0115 unreserved wait: no off-stack elapsed success");
+}
+
+/* Fake core, IF enabled and no interrupt depth, inside its direct SYNC call. */
+static void probe_sync_lock(void)
+{
+    u32 f = rdcv_lock_reserved();
+    CHECK(f & 0x200, "0115 direct core lock: reserved lock saves caller flags");
+    CHECK(!(cpu_flags() & 0x200), "0115 direct core lock: IF excluded");
+    rdcv_unlock_reserved(f);
+}
+
+/* Test control with IF enabled, no contract lock or interrupt depth except
+   during the modeled pair of IRQ dispatches. */
+static void test_sync_irq_reservation(void)
+{
+    RDCV_CLOCK_PROFILE p;
+    RDCV_RESERVATION call, irq;
+    u32 f;
+    prepare();
+    service_profile(&p, 0x030A);
+    service_tsc_select(&p);
+    p.Inventory[0].IfOffUs = p.Actual[0].IfOffUs = 400;
+    if (!service_admit(p) || rdcv_arm() != RDCV_OK ||
+        rdcv_sync_begin() != RDCV_OK) {
+        CHECK(0, "0115 direct reservation: armed with synchronous guard");
+        return;
+    }
+    fake_advance((u32)fake_period_us() + 1);
+    if (rdcv_reserve_begin(RDCV_RESERVE_SYNC, 0, p.CallbackUs, &call) == RDCV_OK) {
+        f = cpu_save_cli();
+        service_interrupt_depth++;
+        if (rdcv_irq_span_begin(p.Inventory[0].Controller, &irq) == RDCV_OK) {
+            CHECK(irq.Slot > call.Slot, "0115 direct reservation: IRQ nests over SYNC");
+            fake_advance(p.SetIfOffUs / 2);
+            rdcv_irq_span_end(p.Inventory[0].Controller, &irq);
+            CHECK(rdcv_irq_span_begin(p.Inventory[0].Controller, &irq) == RDCV_ERR_CLOCK &&
+                  reservation_depth == 1,
+                  "0115 IRQ reservations: adjacent interrupts share one exclusion ceiling");
+        } else CHECK(0, "0115 direct reservation: first nested IRQ admitted");
+        service_interrupt_depth--;
+        cpu_restore(f);
+        probe_sync_lock();
+        rdcv_reserve_end(&call);
+    } else CHECK(0, "0115 direct reservation: SYNC admitted before a direct call");
+}
+
+/* IF-enabled test control between IRQs. Starve IRQ0 or allow the modeled
+   IRQ0 service, with or without an explicit control sample. */
+static void test_irq0_between_dispatches(int observe)
+{
+    RDCV_CLOCK_PROFILE p;
+    RDCV_RESERVATION irq;
+    u32 f, pass;
+    int admitted;
+    prepare();
+    service_profile(&p, 0x030A);
+    service_tsc_select(&p);
+    p.Inventory[0].IfOffUs = p.Actual[0].IfOffUs = 400;
+    if (!service_admit(p) || rdcv_arm() != RDCV_OK) {
+        CHECK(0, "IRQ0 service fixture: armed");
+        return;
+    }
+    fake_irq0_req = observe == 0;
+    if (!observe) fake_pic_mask |= 1;
+    for (pass = 0; pass != 3; pass++) {
+        f = cpu_save_cli();
+        service_interrupt_depth++;
+        admitted = rdcv_irq_span_begin(p.Inventory[0].Controller, &irq) == RDCV_OK;
+        if (observe || pass == 0)
+            CHECK(admitted, observe == 2 ?
+                  "modeled IRQ0 service releases the merged span without a control sample" :
+                  "verified IRQ0 service between dispatches releases the merged span");
+        else CHECK(!admitted && !reservation_depth,
+                   "unobserved IRQ0 gap does not authorize another controller dispatch");
+        if (admitted) {
+            fake_advance(100);
+            rdcv_irq_span_end(p.Inventory[0].Controller, &irq);
+        }
+        service_interrupt_depth--;
+        cpu_restore(f);
+        fake_advance(1100);
+        if (observe == 1) CHECK(rdcv_clock_check_live() == RDCV_OK, "IRQ0 service fixture: clean sample");
+    }
+}
+
+/* IF-enabled test control at depth zero, unlocked. */
 int main(void)
 {
+    test_callback_reservations();
+    test_unreserved_wait();
+    test_sync_irq_reservation();
+    test_irq0_between_dispatches(0);
+    test_irq0_between_dispatches(1);
+    test_irq0_between_dispatches(2);
+    test_service_wait(0, 0);
+    test_service_wait(0, 1);
+    test_service_wait(1, 0);
+    test_service_wait(1, 1);
+    test_service_signal(0);
+    test_service_signal(1);
+    test_service_lock();
+    test_service_lock_window();
+    test_service_inline_span();
+    test_service_irq_span();
+    test_service_long_interval();
     (void)fake_run_ms;
     test_deferred();
     test_parked_sleep();
