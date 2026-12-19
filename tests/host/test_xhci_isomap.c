@@ -110,6 +110,15 @@ int main(void)
         } else {
             ISO_CHECK(status == RDCU_OK && iso->Queue->Count == 1,
                       "request reached the real ring");
+            if (iso->Queue->Count != 1) {
+                /* A record that missed the ring is in a state this
+                 * fixture's release and teardown do not model: end on the
+                 * counted failure rather than run the completion pass on
+                 * it. */
+                printf("test_xhci_isomap: %lu checks, %d failures\n",
+                       IsoChecks, Fails);
+                return 1;
+            }
             if (iso->Queue->Head != NULL) {
                 ISO_CHECK(iso->Queue->Head->TrbCount ==
                           ((reading == 0) ? 35UL : (reading == 1) ? 6UL : 4UL),
