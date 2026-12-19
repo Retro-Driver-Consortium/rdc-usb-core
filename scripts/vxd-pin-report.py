@@ -62,11 +62,61 @@ def verify_commit(root, commit, tag, require_tag):
         raise ValueError(f"tag {tag} is missing and a tag is required or the pin is not an ancestor of HEAD")
 
 
+def full_commit(root, oid, what):
+    if (not re.fullmatch(OID, oid)
+            or git(root, "rev-parse", "--verify", oid + "^{commit}").decode().strip() != oid):
+        raise ValueError(f"{what} must be a full commit ID")
+
+
+def blob(root, commit, path):
+    out = git(root, "rev-parse", "--verify", "--quiet", f"{commit}:{path}", allow_missing=True)
+    return out.decode().strip() if out else None
+
+
+# Files of a task merge that a release squash folds or rewrites (design records, fragments, notes)
+# cannot be compared with the merge; the code, tests and scripts it changed are compared.
+FOLDED = ("docs/", "fragments/")
+
+
+def carried_proof(root, task, merge, squash, commit):
+    """A task that reached the pin through an earlier core release squash."""
+    full_commit(root, squash, f"carried release squash of task {task}")
+    if squash == commit or not ancestor(root, squash, commit):
+        raise ValueError(f"task {task}: carried squash is not an ancestor of the pin")
+    parents = git(root, "rev-list", "--parents", "-n", "1", merge).decode().split()
+    if len(parents) < 2:
+        raise ValueError(f"task {task}: merge has no parent")
+    names = git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", parents[1], merge).decode().split("\n")
+    names = [name for name in names if name and not name.startswith(FOLDED)]
+    if not names:
+        raise ValueError(f"task {task}: merge changed no code file")
+    for name in names:
+        if blob(root, commit, name) == blob(root, merge, name):
+            continue
+        if git(root, "log", "-1", "--format=%H", f"{squash}..{commit}", "--", name).strip():
+            continue
+        raise ValueError(f"task {task}: {name} of the merge is not in the pin and was not changed after the carried squash")
+
+
+def release_proof(root, commit, source, tasks, carried):
+    if git(root, "rev-parse", commit + "^{tree}") != git(root, "rev-parse", source + "^{tree}"):
+        raise ValueError("pin tree differs from the release source tree")
+    if not set(carried) <= set(tasks):
+        raise ValueError("carried task is not a pin task")
+    for task, merge in tasks.items():
+        full_commit(root, merge, f"task {task} merge")
+        if task in carried:
+            carried_proof(root, task, merge, carried[task], commit)
+        elif not ancestor(root, merge, source):
+            raise ValueError(f"task {task} merge is not reachable from the release source")
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def archive_facts(root, commit, tasks):
+def archive_facts(root, commit, tasks, source=None, carried=None):
+    carried = carried or {}
     if set(tasks) != set(TASKS):
         raise ValueError("all five pin tasks need merge commits")
     with tarfile.open(fileobj=io.BytesIO(git(root, "archive", "--format=tar", commit))) as tree:
@@ -80,10 +130,15 @@ def archive_facts(root, commit, tasks):
         roadmaps = "\n".join(read(path).decode("ascii")
                              for path in ("docs/roadmap.md", "docs/roadmap-release-2.md")
                              if path in tree.getnames())
+        if source is not None:
+            full_commit(root, source, "release source")
+            release_proof(root, commit, source, tasks, carried)
+        elif carried:
+            raise ValueError("carried tasks need a release source")
         for task, merge in tasks.items():
             if not re.search(r"(?mi)^\s*-\s+\[x\]\s+" + re.escape(task) + r"\s", roadmaps):
                 raise ValueError(f"pin task {task} is open in the archived roadmap")
-            if (not re.fullmatch(OID, merge)
+            if source is None and (not re.fullmatch(OID, merge)
                     or git(root, "rev-parse", "--verify", merge + "^{commit}").decode().strip() != merge
                     or not ancestor(root, merge, commit)):
                 raise ValueError(f"task {task} merge is not a commit in the pin's history")
@@ -162,10 +217,13 @@ def main():
     parser.add_argument("--commit", help="full pin commit ID")
     parser.add_argument("--tag", help="tag to request (dos-pin-N or a core release tag vA.B.C.D; default dos-pin-1)")
     parser.add_argument("--task", action="append", default=[], metavar="TASK=MERGE_COMMIT")
+    parser.add_argument("--source", help="release branch tip the pin squashes; its tree must equal the pin's")
+    parser.add_argument("--carried", action="append", default=[], metavar="TASK=SQUASH",
+                        help="task that reached the pin through an earlier release squash on core main")
     parser.add_argument("--logs", type=Path, help="retained run folder containing results.json")
     args = parser.parse_args()
     statement = (args.statement or args.root / "docs/testing/dos-pin.md").resolve()
-    if args.check and (args.commit or args.tag or args.task):
+    if args.check and (args.commit or args.tag or args.task or args.source or args.carried):
         parser.error("--check reads commit, tag and tasks from the statement")
     if not args.check and (not args.commit or not args.logs):
         parser.error("generation requires --commit, --logs and one --task per pin task")
@@ -178,6 +236,7 @@ def main():
                 raise ValueError("no generated pin statement")
             recorded = json.loads(match[1])
             commit, tag, tasks = (recorded[key] for key in ("commit", "tag", "tasks"))
+            source, carried = recorded["source"], recorded["carried"]
             location = recorded["log_folder"]
             logs = args.logs or statement.parent / location
             for row in recorded["results"]:
@@ -188,6 +247,10 @@ def main():
             tasks = dict(item.split("=", 1) for item in args.task)
             if len(tasks) != len(args.task):
                 raise ValueError("duplicate pin task")
+            source = args.source
+            carried = dict(item.split("=", 1) for item in args.carried)
+            if len(carried) != len(args.carried):
+                raise ValueError("duplicate carried task")
             logs = args.logs.resolve()
             try:
                 location = Path(os.path.relpath(logs, statement.parent)).as_posix()
@@ -195,9 +258,9 @@ def main():
                 location = logs.as_posix()
 
         verify_commit(args.root, commit, tag, args.require_tag)
-        facts = archive_facts(args.root, commit, tasks)
+        facts = archive_facts(args.root, commit, tasks, source, carried)
         run, results = log_facts(logs, commit)
-        facts.update(commit=commit, tag=tag, tasks=tasks, log_folder=location, run=run, results=results)
+        facts.update(commit=commit, tag=tag, tasks=tasks, source=source, carried=carried, log_folder=location, run=run, results=results)
         if args.check:
             for key in facts:
                 actual = recorded.get(key)
