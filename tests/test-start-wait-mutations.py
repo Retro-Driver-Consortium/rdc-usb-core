@@ -3,16 +3,47 @@
 """Check altered copies of the shared start wait with the host-suite runner."""
 
 import argparse
+import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 WAIT = "src/include/usbhsvc.h"
 FRONT = "src/common/rdcufront.c"
+POLL_BOUND = "fixed shared poll reaches its count bound"
 MUTATIONS = (
+    (WAIT, "test_ehci_ct", POLL_BOUND,
+     "        if (--bound->Left != 0)", "        if (bound->Left != 0)"),
+    (WAIT, "test_ehci_ct", POLL_BOUND,
+     "0xFFFFFFFFUL : polls * 4UL + 64UL;",
+     "0xFFFFFFFFUL : polls * 8UL + 128UL;"),
+    (WAIT, "test_ehci_ct", "coarse poll reaches its elapsed deadline",
+     "        bound->Left = bound->Limit;\n        bound->ProbeLeft = 0;",
+     "        bound->ProbeLeft = 0;"),
+    (WAIT, "test_ehci_ct", POLL_BOUND,
+     "        bound->ProbeLeft = 16000UL / (50UL * probe_stalls);",
+     "        bound->ProbeLeft = 0;"),
+    (WAIT, "test_ehci_ct", POLL_BOUND,
+     "    for (;;) {\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE)",
+     "    for (;;) {\n"
+     "        if (bound.Left == 0 && bound.ProbeLeft == 0 &&\n"
+     '            HsWaitBoundSpent(&bound, OsTimeMs(), probe_stalls, "start.reg.poll.cap") == HS_WAIT_SPENT)\n'
+     "            return RDCU_E_TIMEOUT;\n"
+     "        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE)"),
+    ("src/ehci/hcehci.c", "test_ehci_ct", "fixed cleanup halt reaches its count bound",
+     "        if (stalls == 0) {",
+     "        if (stalls == 0 && TimeoutMs == 0) {"),
+    (WAIT, "test_ehci_ct", "qualified shared probe parks within the stall segment",
+     "        if (count == HS_WAIT_PROBE && probe_stalls == 1)",
+     "        if (count == HS_WAIT_PROBE)"),
+    ("src/ehci/hcehci.c", "test_ehci_ct", "fixed BIOS handoff reaches its count bound",
+     '                    count = HsWaitBoundSpent(&bound, now, probe_stalls, "ehci.bios.poll.cap");',
+     "                    count = HS_WAIT_PACE;"),
     ("src/common/rdcuctl.c", "test_ehci_ct", "EHCI rejects a short start before waiting",
      "Start == NULL || Start->Size < sizeof(RDCU_START) || Start->Settings == NULL",
      "Start == NULL || Start->Settings == NULL"),
@@ -59,11 +90,11 @@ MUTATIONS = (
      "        if (stall_us != 0) {",
      "        if (stall_us != 0 && timeout_ms == 0) {"),
     (WAIT, "test_hsvc", "late wake crosses deadline and clock wrap without stalls",
-     "        if ((RDCU_U32)(OsTimeMs() - start) >= timeout_ms)",
-     "        if ((RDCU_U32)(OsTimeMs() - start) >= timeout_ms + 10)"),
+     "        if ((RDCU_U32)(now - start) >= timeout_ms)",
+     "        if ((RDCU_U32)(now - start) >= timeout_ms + 10)"),
     (WAIT, "test_hsvc", "wait lasts the full timeout on an exact clock",
-     "        if ((RDCU_U32)(OsTimeMs() - start) >= timeout_ms)",
-     "        if ((RDCU_U32)(OsTimeMs() - start) + 1 >= timeout_ms)"),
+     "        if ((RDCU_U32)(now - start) >= timeout_ms)",
+     "        if ((RDCU_U32)(now - start) + 1 >= timeout_ms)"),
     (WAIT, "test_hsvc", "a later match needs a sleep",
      "        if (HsCancelled(RdcuSvcSleep(host, 1)))",
      "        RdcuSvcStall(1000);\n        if (host == RDCU_NULL)"),
@@ -324,36 +355,55 @@ MUTATIONS += (
 )
 
 
+def check_batch(tree, mutations):
+    for part in ("scripts", "src", "hostlib", "tests"):
+        shutil.copytree(ROOT / part, tree / part)
+    for index, (file, suite, assertion, old, new) in mutations:
+        path = tree / file
+        original = path.read_bytes()
+        ending = b"\r\n" if b"\r\n" in original else b"\n"
+        before = old.encode("ascii").replace(b"\n", ending)
+        after = new.encode("ascii").replace(b"\n", ending)
+        if original.count(before) != 1:
+            raise SystemExit(f"{file}: expected one alteration site for {assertion}")
+        path.write_bytes(original.replace(before, after, 1))
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+             "scripts/test-usb.ps1", "-Suite", suite, "-Rebuild",
+             "-Out", str(tree / f"out-{index}")],
+            cwd=tree, capture_output=True, text=True, check=False,
+        )
+        path.write_bytes(original)
+        outputs = re.findall(
+            rf"((?:^   [^\n]*\n)*)^(msvc6|ow) {re.escape(suite)}: exit 1, 0 build warnings$",
+            result.stdout, re.MULTILINE)
+        rejected = {kit for output, kit in outputs if assertion in output}
+        if (result.returncode != 1 or rejected != {"msvc6", "ow"} or
+                "BUILD FAILED" in result.stdout):
+            print(result.stdout + result.stderr, flush=True)
+            raise SystemExit(f"{suite}: expected assertion on both kits: {assertion}")
+        sys.stdout.write(f"PASS {suite}: {assertion}\n")
+        sys.stdout.flush()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    mutations = list(enumerate(MUTATIONS))
+    jobs = min(args.jobs, len(mutations))
+    args.work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="start-waits-", dir=args.work.resolve()) as work:
-        tree = Path(work)
-        for part in ("scripts", "src", "hostlib", "tests"):
-            shutil.copytree(ROOT / part, tree / part)
-        for index, (file, suite, assertion, old, new) in enumerate(MUTATIONS):
-            path = tree / file
-            original = path.read_bytes()
-            ending = b"\r\n" if b"\r\n" in original else b"\n"
-            before = old.encode("ascii").replace(b"\n", ending)
-            after = new.encode("ascii").replace(b"\n", ending)
-            if original.count(before) != 1:
-                raise SystemExit(f"{file}: expected one alteration site for {assertion}")
-            path.write_bytes(original.replace(before, after, 1))
-            result = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                 "scripts/test-usb.ps1", "-Suite", suite, "-Rebuild",
-                 "-Out", str(tree / f"out-{index}")],
-                cwd=tree, capture_output=True, text=True, check=False,
-            )
-            path.write_bytes(original)
-            if (result.returncode != 1 or result.stdout.count(assertion) != 2 or
-                    "BUILD FAILED" in result.stdout):
-                print(result.stdout + result.stderr)
-                raise SystemExit(f"{suite}: expected assertion on both kits: {assertion}")
-            print(f"PASS {suite}: {assertion}")
-
+        with ThreadPoolExecutor(max_workers=jobs) as executor:
+            batches = [executor.submit(check_batch, Path(work) / str(index),
+                                       mutations[index::jobs])
+                       for index in range(jobs)]
+            for batch in batches:
+                batch.result()
+    print(f"start wait mutations: {len(mutations) * 2} variants, 0 failures")
 
 if __name__ == "__main__":
     main()

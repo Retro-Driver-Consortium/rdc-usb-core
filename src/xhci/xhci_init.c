@@ -2535,8 +2535,9 @@ static ULONG xhciCountPortsWanting(PXHCI_EXTENSION ext,
  * The loop costs nothing when there is nothing to wait for: a pass where every
  * port already reports the wanted state exits before its first delay.
  *
- * IRQL: PASSIVE_LEVEL, or DISPATCH_LEVEL with `ext->InitBelowPassive` set,
- * where the delays are stalls.
+ * Context: start in work context, no contract lock held. Outside start,
+ * work context, or deferred context with ext->InitBelowPassive set and
+ * delays supplied by stalls.
  */
 static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
                                  ULONG want,
@@ -2549,7 +2550,9 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
     ULONG portsc;
     ULONG reached;
     ULONG pending;
-    ULONG start;
+    ULONG start = 0;
+    XHCI_DEADLINE bound;
+    RDCU_HOST *host = startWait ? (RDCU_HOST *)XhciCoreFromExt(ext)->Host : NULL;
 
     map = &ext->PortMap;
 
@@ -2561,7 +2564,11 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
         }
     }
 
-    start = startWait ? OsTimeMs() : 0;
+    if (startWait) {
+        XhciWaitArm(&bound, XHCI_PORT_POWER_SETTLE_MS, XHCI_PORT_POWER_POLL_MS);
+        bound.PollFinalLook = 1;
+        start = bound.Due - XHCI_PORT_POWER_SETTLE_MS;
+    }
     waited = 0;
     for (;;) {
         reached = 0;
@@ -2581,11 +2588,22 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
                                        port);
             }
         }
+        if (startWait && RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
+            ext->InitStartCancel = HsAbandonOn(host);
+            return reached;
+        }
         if (pending == 0 || waited >= XHCI_PORT_POWER_SETTLE_MS) {
             break;
         }
         if (startWait) {
-            if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS)) return reached;
+            if (XhciWaitStartPollsSpent(&bound, ext->StartPollStallUs, "port.power.poll.cap"))
+                break;
+            if (bound.PollProbeLeft == 0) {
+                if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS))
+                    return reached;
+            } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 1)) {
+                return reached;
+            }
             waited = OsTimeMs() - start;
         } else {
             XhciDelayMs(ext, XHCI_PORT_POWER_POLL_MS);
@@ -2940,13 +2958,14 @@ static ULONG xhciClearBusMaster(PXHCI_EXTENSION ext)
  * Returns 1 to go on to the reset, 0 to refuse the start. Only on a start
  * (XhciInitController given resources), never on a resume's or a
  * recovery's reinitialization, which find a controller this driver ran.
- * IRQL: PASSIVE_LEVEL.
+ * Context: work, no contract lock held.
  */
 static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
 {
     RDCU_HOST *host;
     ULONG slept;
     ULONG start;
+    XHCI_DEADLINE bound;
     ULONG usbcmd;
     ULONG usbsts;
     XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
@@ -2954,7 +2973,9 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
     xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, XHCI_INIT_WAIT_FW_SETTLE);
     xhciInitDelayEvidence(evidence, 0);
     host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
-    start = OsTimeMs();
+    XhciWaitArm(&bound, XHCI_FW_HALT_WAIT_MS, XHCI_FW_HALT_STEP_MS);
+    bound.PollFinalLook = 1;
+    start = bound.Due - XHCI_FW_HALT_WAIT_MS;
     for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS; slept = OsTimeMs() - start) {
         if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
             (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);
@@ -2962,7 +2983,15 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
             XhciLogNote(ext, "fwwait.cancelled", slept);
             return 0;
         }
-        XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);
+        if (XhciWaitStartPollsSpent(&bound, ext->StartPollStallUs, "fw.settle.poll.cap"))
+            break;
+        if (bound.PollProbeLeft == 0) {
+            XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);
+        } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 1)) {
+            (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);
+            XhciLogNote(ext, "fwwait.cancelled", slept);
+            return 0;
+        }
     }
     xhciInitDelayEvidence(evidence, slept * 1000UL);
     if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {

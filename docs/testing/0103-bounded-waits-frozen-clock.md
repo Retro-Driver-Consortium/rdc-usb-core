@@ -64,3 +64,43 @@ the cap, enlarge it past the fixture maximum, omit the restart on a
 changed sample, omit verification, or check cancellation after the cap.
 Require the affected fixtures to reject each copy with both MSVC 6.0
 and Open Watcom.
+
+The host fixtures held one clock sample while sleeps returned elapsed.
+The shared poll timed out with one cap trace when the register stayed
+unsettled, including when its ordinary stall budget was still available.
+A match after the last verification stall returned success. Cancellation
+during verification returned the original stopping or gone status.
+
+The firmware settle reached the halted-register checks on a fixed sample.
+Port power returned the count from its last readback on both the on and
+off passes. The off pass preserved GONE in `InitStartCancel` when its
+last verification park was cancelled. The firmware wait preserved
+CANCELLED in the same field. The qualified firmware and port-off probes
+each used 320 stalls of 50 us and 160 one-millisecond parks, with at
+most 100 us of consecutive stall between parks.
+
+EHCI start failed at the held halt, reset, and run register polls on
+separate fixed-sample cases through its start entry. On a fixed sample,
+the stall-only cleanup halt stopped within 50 ms plus the declared
+16 ms clock resolution and one 100 us stall. On an advancing 16 ms
+sample it waited through the nominal 50 ms. Both runs retained DMA
+when the halt remained unproved. The BIOS Owned timeout still forced
+ownership clear.
+OHCI continued after either ownership wait timed out. UHCI reported a
+reset failure and released its start resources.
+
+With an advancing 16 ms sample across wrap, the 220 ms firmware settle
+reached 224 ms and the 500 ms shared poll reached 512 ms. Neither path
+entered stopped-clock verification on those readings. A separate run
+advanced the firmware clock by 16 ms on its tenth verification stall.
+That probe ended without an exhaustion trace, and the wait continued
+to the 224 ms sample of its 220 ms deadline.
+
+MSVC 6.0 and Open Watcom each rebuilt and passed 24 affected host
+suites with zero build warnings. The UHCI suite also passed on both
+after adding the fixed-sample stall guard to its fixture.
+
+The start-wait mutation matrix rejected 72 variants on MSVC 6.0
+and 72 on Open Watcom. The xHCI wait mutation matrix rejected 35
+variants on MSVC 6.0 and 35 on Open Watcom. Each altered build
+failed at its expected assertion or guard.

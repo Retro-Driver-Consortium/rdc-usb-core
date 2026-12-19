@@ -5892,6 +5892,181 @@ static void CaseQueueLateMark(void)
     QueueEnd(&p);
 }
 
+static ULONG ProbeStalls, WaitLooks, WaitMaximum, MatchAtProbe, CancelAtProbe;
+static const char *WaitBound;
+static ULONG WaitStallUs;
+
+/* Fake host work and deferred contexts. Fail promptly on an unbounded loop. */
+static void BoundWaitLook(void)
+{
+    if (++WaitLooks > WaitMaximum) {
+        CHECK(0, WaitBound);
+        exit(1);
+    }
+}
+
+static void BoundWaitSleep(RDCU_HOST *host, void *context)
+{
+    (void)host;
+    (void)context;
+    BoundWaitLook();
+}
+
+static void BoundWaitStall(RDCU_U32 us, void *context)
+{
+    (void)context;
+    BoundWaitLook();
+    WaitStallUs += us;
+    if (us == 50 && ++ProbeStalls == CancelAtProbe)
+        Host.Cancel = MatchAtProbe;
+}
+
+static ULONG ReadBoundWait(void *context, ULONG reg)
+{
+    (void)context;
+    (void)reg;
+    return CancelAtProbe == 0 && MatchAtProbe != 0 &&
+           ProbeStalls >= MatchAtProbe;
+}
+
+static void ArmWaitFixture(ULONG max, const char *failure)
+{
+    ProbeStalls = WaitLooks = MatchAtProbe = CancelAtProbe = 0;
+    WaitStallUs = 0;
+    WaitMaximum = max;
+    WaitBound = failure;
+    Host.WaitHook = BoundWaitSleep;
+    FhStallHook = BoundWaitStall;
+}
+
+/* Work context. A fixed sample can outlive both elapsed sleeps and stalls. */
+static void CaseBoundedStartWaits(void)
+{
+    RDCU_STATUS status;
+    RDCU_U32 start;
+    ULONG mode, logLevel = UsbDebugLevel;
+    BOOLEAN gone;
+    int logs;
+    const char *pollBound = "fixed shared poll reaches its count bound";
+    const char *haltBound = "fixed cleanup halt reaches its count bound";
+    const char *biosBound = "fixed BIOS handoff reaches its count bound";
+
+    for (mode = 0; mode < 6; mode++) {
+        Fresh("fixed shared start poll", 0x8086, 0x293A);
+        ArmWaitFixture(550, pollBound);
+        Host.PumpPeriodMs = 1;
+        FhClockFrozen = 1;
+        if (mode == 1)
+            MatchAtProbe = 320;
+        if (mode == 2 || mode == 3 || mode == 5) {
+            CancelAtProbe = mode == 2 ? 1 : 320;
+            MatchAtProbe = mode == 5 ? RDCU_CANCEL_STOPPING : RDCU_CANCEL_GONE;
+        }
+        logs = FhLogLines;
+        status = HsPollRegOn(&Host, ReadBoundWait, NULL, 0, 1, 1, 1,
+                             mode == 4 ? 100000UL : 0);
+        if (!(status == ((mode == 0 || mode == 4) ? RDCU_E_TIMEOUT :
+                         mode == 1 ? RDCU_OK :
+                         mode == 5 ? RDCU_E_CANCELLED : RDCU_E_GONE) &&
+              FhLogLines == logs + (mode == 0 || mode == 4) &&
+              ProbeStalls == (mode == 2 ? 2UL : 320UL))) {
+            CHECK(0, pollBound);
+            exit(1);
+        }
+        if (mode == 4) {
+            CHECK(Host.Sleeps == 0, "stall budget counts toward the bound");
+        } else {
+            CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
+                  "qualified shared probe parks within the stall segment");
+        }
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+
+    Fresh("coarse shared poll across wrap", 0x8086, 0x293A);
+    ArmWaitFixture(27000, "coarse poll reaches its elapsed deadline");
+    FhSetClock(0xFFFFFFF0UL);
+    FhClockStep = 16;
+    start = RdcuSvcClockMs();
+    logs = FhLogLines;
+    status = HsPollRegOn(&Host, ReadBoundWait, NULL, 0, 1, 1, 500, 520000UL);
+    CHECK(status == RDCU_E_TIMEOUT && RdcuSvcClockMs() - start == 512 &&
+          RdcuSvcClockMs() < start && FhLogLines == logs && ProbeStalls == 0,
+          "coarse poll reaches its elapsed deadline");
+    RdcuCtlDestroy(Ctl);
+    NoViolation();
+
+    UsbDebugLevel = 0;  /* Count only the cap trace. */
+    for (mode = 0; mode < 2; mode++) {
+        Fresh("EHCI cleanup halt", 0x8086, 0x293A);
+        HoldStartWait(START_HALT);
+        E->Started = 1;
+        Hc->Running = 1;
+        Host.Cancel = RDCU_CANCEL_STOPPING;
+        E->ClockResolutionMs = FhClockStep = 16;
+        FhClockFrozen = mode == 0;
+        ArmWaitFixture(662, haltBound);
+        logs = FhLogLines;
+        start = RdcuSvcClockMs();
+        EhciStopCore(Hc, FALSE);
+        CHECK(Hc->DmaKept && !Hc->Running && ProbeStalls == 0 &&
+              Host.Sleeps == 0 && WaitStallUs <= (EHCI_START_HALT_MS + 16) * 1000 + 100,
+              haltBound);
+        if (mode == 0)
+            CHECK(FhLogLines == logs + 1, haltBound);
+        else
+            CHECK(RdcuSvcClockMs() - start >= EHCI_START_HALT_MS &&
+                  WaitStallUs >= EHCI_START_HALT_MS * 1000 && FhLogLines == logs,
+                  "coarse cleanup halt waits through its elapsed deadline");
+        E->Started = 0;
+        Hc->DmaKept = 0;
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+
+    UsbDebugLevel = logLevel;
+    for (mode = START_HALT; mode <= START_RUN; mode++) {
+        Fresh("fixed EHCI start register wait", 0x8086, 0x293A);
+        HoldStartWait(mode);
+        Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+        Host.PumpPeriodMs = 1;
+        FhClockFrozen = 1;
+        ArmWaitFixture(2100, "fixed EHCI start register poll terminates");
+        logs = FhLogLines;
+        CHECK(StartIt() == RDCU_E_IO && ProbeStalls == 320 &&
+              Host.Parks >= 160 && FhLogLines > logs,
+              "fixed EHCI start register poll terminates");
+        if (mode != START_HALT)
+            CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
+                  "fixed EHCI start probe stays within its segment");
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+
+    UsbDebugLevel = 0;  /* Count only the cap trace. */
+    for (mode = 0; mode < 3; mode++) {
+        Fresh("fixed EHCI BIOS handoff", 0x8086, 0x293A);
+        R73Firmware(1);
+        FhPciWriteHook = NULL;
+        E->HccParams = Hccp;
+        FhClockFrozen = 1;
+        ArmWaitFixture(5200, biosBound);
+        if (mode != 0) {
+            CancelAtProbe = 320;
+            MatchAtProbe = mode == 1 ? RDCU_CANCEL_STOPPING : RDCU_CANCEL_GONE;
+        }
+        logs = FhLogLines;
+        status = EhciHandoff(E, &gone);
+        CHECK(status == (mode == 0 ? USB_OK :
+                        mode == 1 ? RDCU_E_CANCELLED : RDCU_E_GONE) &&
+              !gone && !!Host.Pci[0x6A] == (mode != 0) &&
+              FhLogLines == logs + (mode == 0) && ProbeStalls == 320, biosBound);
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+    UsbDebugLevel = logLevel;
+}
+
 int main(void)
 {
     CaseIntxCommand();
@@ -6027,6 +6202,7 @@ int main(void)
     CaseRaces();
     CaseIso();
     CaseCancelOne();
+    CaseBoundedStartWaits();
     printf("test_ehci_ct: %d checks, %d failure(s)\n", Checks, Fails);
     return Fails != 0 ? 1 : 0;
 }

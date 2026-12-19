@@ -5321,6 +5321,51 @@ static void TestStartResetBound(ULONG late, int clears)
     NoViolation();
 }
 
+/* Deferred context. Protect the fixture against an unbounded reset wait. */
+static void BoundFrozenReset(RDCU_HOST *host, void *context)
+{
+    (void)context;
+    if (host->Sleeps > 625) {
+        CHECK(0, "UHCI frozen reset poll exceeded its bound");
+        exit(1);
+    }
+}
+
+/* Work context. A poll that stops parking must also fail promptly. */
+static void BoundFrozenResetStall(RDCU_U32 us, void *context)
+{
+    StallSeen(us, context);
+    if (FhStalls > 1000) {
+        CHECK(0, "UHCI frozen reset stall poll exceeded its bound");
+        exit(1);
+    }
+}
+
+/* Work context. Reset remains asserted even though every sleep elapses. */
+static void TestFrozenReset(void)
+{
+    ULONG logLevel = UsbDebugLevel;
+    RDCU_STATUS result;
+
+    Fresh("fixed UHCI start reset");
+    Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+    Host.WaitHook = BoundFrozenReset;
+    FhStallHook = BoundFrozenResetStall;
+    U.ResetStuck = 1;
+    Settings[RDCU_SET_DEBUG_LEVEL].Value = 0;
+    FhClockFrozen = 1;
+    result = DoStart();
+    CHECK(result == RDCU_E_IO && Host.Sleeps == 625 && FhLogLines == 1 &&
+          !strcmp(FhLogLast, "start.reg.poll.cap") &&
+          !FhDmaLive && !Hc->DmaKept && !(PciWord(4) & 4),
+          "UHCI frozen reset times out and releases start resources");
+    FhStallHook = StallSeen;
+    FhClockFrozen = 0;
+    UsbDebugLevel = logLevel;
+    Finish();
+    NoViolation();
+}
+
 /* Work context. Cancellation on the first sleep of the reset poll. */
 static void TestStartResetCancel(RDCU_U32 reason)
 {
@@ -6405,6 +6450,7 @@ int main(void)
     }
     TestIsoSlice();
     TestCancelOne();
+    TestFrozenReset();
     if (Fails == 0) {
         printf("test_uhci_ct: all %d checks passed\n", Checks);
         return 0;

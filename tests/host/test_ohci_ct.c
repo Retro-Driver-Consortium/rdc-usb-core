@@ -48,6 +48,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "usbnt.h"
 #include "fakehost.h"
@@ -4018,6 +4019,42 @@ static void TestStartOwnership(int offered, int late, int cancel)
     NoViolation();
 }
 
+/* Deferred context. Protect the fixture against an unbounded ownership wait. */
+static void BoundFrozenOwnership(RDCU_HOST *host, void *context)
+{
+    (void)context;
+    if (host->Sleeps > 4227) {
+        CHECK(0, "OHCI frozen ownership poll exceeded its bound");
+        exit(1);
+    }
+}
+
+/* Work context. Exercise each sense of the ownership wait on a fixed sample. */
+static void TestFrozenOwnership(int offered)
+{
+    int result;
+    ULONG logLevel = UsbDebugLevel;
+
+    Fresh(offered ? "fixed OHCI firmware request" : "fixed OHCI SMM handoff");
+    Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+    Host.WaitHook = BoundFrozenOwnership;
+    Hc->Bios.Offered = (UCHAR)offered;
+    R.Control = offered ? CTL_HCFS_OPER : CTL_IR;
+    R.PowerDescriptor = 0xff000002UL;
+    Settings[RDCU_SET_DEBUG_LEVEL].Value = 0;
+    FhClockFrozen = 1;
+    result = DoStart();
+    CHECK(result == RDCU_OK && FhStalls == 320 && FhLogLines == 1 &&
+          !strcmp(FhLogLast, "start.reg.poll.cap") && !Hc->Bios.Offered,
+          "OHCI frozen ownership times out and start continues");
+    FhClockFrozen = 0;
+    UsbDebugLevel = logLevel;
+    CHECK(Stop(), "OHCI frozen-clock ownership case stops");
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
 static void TestWindowsOwnership(void)
 {
     RDCU_U32 total;
@@ -4958,6 +4995,8 @@ int main(void)
     }
     TestIso();
     TestCancelOne();
+    TestFrozenOwnership(0);
+    TestFrozenOwnership(1);
     if (Fails == 0) {
         printf("test_ohci_ct: all %d checks passed\n", Checks);
         return 0;

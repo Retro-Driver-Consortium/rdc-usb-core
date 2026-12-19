@@ -121,12 +121,19 @@ of looks up from `limit_ms / step_ms`, then trigger verification after
 four times that count plus 64 consecutive looks at one sample. Saturate
 the count and its limit. Any changed sample restarts both the count and
 verification. Use the ordinary poll interval as the nominal step, with
-the 1 ms sleep as the basis for the shared register poll and the actual
-stall interval as the basis for a stall-only wait. Account for sub-ms
-steps in common units before rounding up.
+the 1 ms sleep as the basis for the shared register poll.
+
+EHCI's stall-only cleanup wait keeps its elapsed deadline, and also
+caps accumulated guaranteed stall time at the timeout plus the
+declared clock resolution plus one 100 us stall, within the allowance
+of records 0115 and 0116. A final halt read precedes either timeout.
 
 At the trigger, verify the same sample through 16 ms of guaranteed
-stalls, one 50 us stall per look. Run the ordinary completion and
+stalls. An unqualified start uses one 50 us stall per look. A
+segment-bounded start uses two 50 us stalls per look, then parks
+through its own 1 ms sleep. Only the stalls count toward the 16 ms
+probe, which takes 160 looks on a fixed sample. If the park is
+cancelled, preserve the host's cancel reason. Run the ordinary completion and
 cancellation checks on every verification look and after the final
 stall before committing exhaustion. Completion and cancellation on
 that look win over the cap. Keep the wrap-safe unsigned elapsed
@@ -141,11 +148,12 @@ EHCI cleanup halt still keeps the DMA memory.
 
 Put a small inline counter in `usbhsvc.h` for `HsPollRegOn` and the
 other cores' sampled waits. Use `XHCI_DEADLINE` with `XhciWaitArm`
-and `XhciWaitPollsSpent` for the xHCI-only waits, following this
+and `XhciWaitStartPollsSpent` for the xHCI-only start waits, following this
 record's stopped-clock verification. The final verification stall
 must leave a look for the caller's checks before reporting the cap.
-Keep the existing wait contexts and pacing, including the threadless
-host's opportunities to park.
+The xHCI firmware settle and both port-power start passes run in work
+context with no contract lock held. Keep the ordinary pacing and the
+threadless host's opportunities to park.
 
 ### Other hosts
 
@@ -157,10 +165,12 @@ Even a change once per 16 ms restarts the count. Long waits, including
 the 220 ms firmware settle and waits of 500 ms or more, therefore keep
 their nominal elapsed limits on a moving clock.
 
-- DOS keeps its tick-based millisecond sample advancing across stalls,
-  including with interrupts disabled. Its real busy-wait stalls each
-  supply at least the requested time, so the next tick restarts the
-  count before verification can exhaust.
+- DOS uses elapsed TSC counts with the rate calibrated against the
+  PIT where a TSC is available. The PIT path reads the hardware
+  counter with its measured divisor and accounts for IRQ0 edges. Both
+  admitted clocks advance during busy waits with interrupts disabled.
+  The 55 ms BIOS tick fallback is outside the admitted start paths
+  (rdc-usb-dos roadmap task 1.2 and design record 0002, section 4.20).
 - VxD keeps the selected VTD or system-time clock path advancing within
   the contract bound across the helper's stalls. The stalls are
   guaranteed busy waits. A clock step during them restarts the count.
@@ -204,8 +214,11 @@ status to win and one trace only when the cap exhausts.
 
 Run an advancing clock with 16 ms steps and many unchanged looks.
 Require the full nominal elapsed wait without exhaustion, including for
-the long waits. Exercise a wait started just before the clock wraps
-and check its unsigned elapsed deadline across the wrap. Extend
+the long waits. Step the clock during an active probe and require the
+wait to resume until its nominal elapsed deadline. Check the stall
+total between parks on a qualified start and the total stall time
+for the stall-only EHCI halt. Exercise a wait started just before the
+clock wraps and check its unsigned elapsed deadline across the wrap. Extend
 `tests/test-start-wait-mutations.py` and
 `tests/test-xhci-wait-mutations.py`. Require the affected fixtures to
 reject altered copies with the cap removed, the cap enlarged past the

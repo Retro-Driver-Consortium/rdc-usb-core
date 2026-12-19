@@ -28,6 +28,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "xhci.h"
 #include "test_harness.h"
@@ -49,9 +50,34 @@ static ULONG nowMs, subMs, healthyTiming;
 
 static ULONG sleepGuardMs, sleepDispatchMs, winEarlySleeps;
 static void tick1(void);
+static ULONG waitMax, waitCalls, verifyStalls, coarseSleeps;
+static ULONG verifyCancel, cancelReason, portMatch, portInitiallyOn;
+static ULONG probeClockAt, probeParks, cancelOnProbePark;
+
+static void waitLook(void)
+{
+    if (++waitCalls > waitMax) {
+        CHECK(0, "start wait exceeded its count bound");
+        exit(1);
+    }
+}
+
+extern ULONG InitHostLogLines;
+extern const char *InitHostLogFilter;
 
 void RdcuSvcStall(RDCU_U32 us)
 {
+    if (waitMax) {
+        waitLook();
+        if (us == 50 && ++verifyStalls == probeClockAt) {
+            nowMs += WDM_CLOCK_STEP_MS;
+            coarseSleeps = 40;
+        }
+        startStallUs += us;
+        if (startStallUs > peakStartStallUs)
+            peakStartStallUs = startStallUs;
+        return;
+    }
     if (healthyTiming) {
         subMs += us;
         while (subMs >= 1000) {
@@ -182,6 +208,8 @@ static ULONG onesStsAtTick;     /* USBSTS alone reads all ones from it    */
 RDCU_U32 RdcuSvcWaitCancelled(RDCU_HOST *host)
 {
     (void)host;
+    if (verifyCancel && verifyStalls >= verifyCancel)
+        return cancelReason;
     if (gExt.InitStep == XHCI_INIT_STEP_HALT &&
         gExt.InitEvidence.StepWord[XHCI_INIT_WAIT_CONDITION] ==
             XHCI_INIT_WAIT_FW_SETTLE) {
@@ -429,6 +457,20 @@ RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 milliseconds)
     ULONG i;
 
     (void)host;
+    if (waitMax) {
+        waitLook();
+        if (milliseconds == 1 && startStallUs) {
+            probeParks++;
+            if (probeParks == cancelOnProbePark)
+                return RDCU_WAIT_CANCELLED;
+        }
+        startStallUs = 0;
+        if (coarseSleeps && --coarseSleeps == 0) {
+            nowMs += WDM_CLOCK_STEP_MS;
+            coarseSleeps = 40;
+        }
+        return RDCU_WAIT_ELAPSED;
+    }
     if (sleepGuardMs && milliseconds) {
         /* First clock tick to satisfy the WDM wait, plus dispatch delay. */
         end = startClock + ((need + WDM_CLOCK_STEP_MS - 1) / WDM_CLOCK_STEP_MS) * WDM_CLOCK_STEP_MS;
@@ -532,7 +574,8 @@ ULONG XhciReadPortsc(PXHCI_EXTENSION ext, ULONG port)
 {
     (void)ext;
     (void)port;
-    return 0;
+    return (portInitiallyOn != (ULONG)(portMatch && verifyStalls >= portMatch)) ?
+           XHCI_PORTSC_PP : 0;
 }
 
 VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
@@ -1496,6 +1539,115 @@ static void test_healthy_start(ULONG dispatch, int dos)
     knobs();
 }
 
+static void armStartWaitFixture(ULONG max, const char *trace)
+{
+    waitMax = max;
+    InitHostLogFilter = trace;
+    waitCalls = verifyStalls = InitHostLogLines = coarseSleeps = 0;
+    verifyCancel = cancelReason = portMatch = portInitiallyOn = 0;
+    probeClockAt = probeParks = cancelOnProbePark = 0;
+    startStallUs = peakStartStallUs = 0;
+    gExt.InitStartCancel = RDCU_OK;
+}
+
+/* Work context. WDM sleeps can report elapsed against a fixed sample. */
+static void test_bounded_start_waits(void)
+{
+    ULONG mode, reached, start;
+    ULONG expected, port;
+
+    knobs();
+    (void)run(0, 1);
+    expected = xhciCountPortsWanting(&gExt, XHCI_PP_WANT_ON,
+                                    XHCI_PP_PHASE_START);
+    CHECK(expected != 0, "fixture has managed ports");
+    bar[R_USBCMD / 4] = 0;
+    bar[R_USBSTS / 4] = XHCI_USBSTS_HCH;
+    healthyTiming = 1;
+    gExt.StartPollStallUs = HS_START_POLL_STALL_US;
+    for (mode = 0; mode < 3; mode++) {
+        armStartWaitFixture(471, "fw.settle.poll.cap");
+        if (mode != 0) {
+            verifyCancel = 320;
+            cancelReason = mode == 1 ? RDCU_CANCEL_STOPPING : RDCU_CANCEL_GONE;
+        }
+        CHECK(xhciFirmwareWait(&gExt) == (ULONG)(mode == 0) && verifyStalls == 320 &&
+              InitHostLogLines == (ULONG)(mode == 0) &&
+              gExt.InitStartCancel == (mode == 0 ? RDCU_OK :
+                  mode == 1 ? RDCU_E_CANCELLED : RDCU_E_GONE),
+              "fixed firmware settle checks cancellation and halted registers");
+
+        armStartWaitFixture(399, "port.power.poll.cap");
+        if (mode == 1)
+            portMatch = 320;
+        if (mode == 2) {
+            verifyCancel = 320;
+            cancelReason = RDCU_CANCEL_GONE;
+        }
+        reached = xhciSettlePortPower(&gExt, XHCI_PP_WANT_ON,
+                                       XHCI_PP_PHASE_START, 0, 1);
+        CHECK(reached == (mode == 1 ? expected : 0) &&
+              verifyStalls == 320 && InitHostLogLines == (ULONG)(mode == 0) &&
+              gExt.InitStartCancel == (mode == 2 ? RDCU_E_GONE : RDCU_OK),
+              "fixed port power returns the final reached count or cancellation");
+    }
+
+    armStartWaitFixture(560, "fw.settle.poll.cap");
+    coarseSleeps = 40;
+    start = nowMs = 0xFFFFFFF0UL;
+    CHECK(xhciFirmwareWait(&gExt) && nowMs - start == 224 &&
+          nowMs < start && InitHostLogLines == 0 && verifyStalls == 0,
+          "coarse firmware settle reaches its wrapped elapsed deadline");
+    armStartWaitFixture(720, "fw.settle.poll.cap");
+    probeClockAt = 10;
+    start = nowMs = 0;
+    CHECK(xhciFirmwareWait(&gExt) && nowMs - start == 224 &&
+          verifyStalls == probeClockAt && InitHostLogLines == 0,
+          "live clock step during the probe resumes the nominal firmware wait");
+
+    gExt.StartPollStallUs = 0;
+    armStartWaitFixture(631, "fw.settle.poll.cap");
+    CHECK(xhciFirmwareWait(&gExt) && verifyStalls == 320 && probeParks == 160 &&
+          peakStartStallUs <= RDCU_START_SEG_STALL_US && InitHostLogLines == 1,
+          "qualified firmware verification parks within the stall segment");
+    armStartWaitFixture(631, "fw.settle.poll.cap");
+    cancelOnProbePark = 160;
+    verifyCancel = 320;
+    cancelReason = RDCU_CANCEL_STOPPING;
+    CHECK(!xhciFirmwareWait(&gExt) && probeParks == 160 && !InitHostLogLines &&
+          gExt.InitStartCancel == RDCU_E_CANCELLED,
+          "qualified firmware probe preserves cancellation from its last park");
+
+    gExt.Tol.Stats.Tolerance = 1;
+    gExt.HcInfo.Ppc = 1;
+    for (port = 1; port <= gExt.PortMap.PortCount; port++) {
+        if (xhciWantPortPowerExt(&gExt, port, XHCI_PP_PHASE_START) == XHCI_PP_WANT_ON)
+            gExt.Tol.RootLoc[port - 1].Hold = XHCI_TOL_HOLD_REPOWERS;
+    }
+    CHECK(xhciCountPortsWanting(&gExt, XHCI_PP_WANT_OFF, XHCI_PP_PHASE_START) == expected,
+          "fixture holds managed ports off");
+    for (mode = 0; mode < 3; mode++) {
+        armStartWaitFixture(559, "port.power.poll.cap");
+        portInitiallyOn = 1;
+        if (mode == 1)
+            portMatch = 320;
+        if (mode == 2) {
+            cancelOnProbePark = 160;
+            verifyCancel = 320;
+            cancelReason = RDCU_CANCEL_GONE;
+        }
+        xhciPowerPorts(&gExt, 1);
+        CHECK(gExt.PortsUnpowered == (mode == 1 ? expected : 0) &&
+              verifyStalls == 320 && probeParks == 160 &&
+              peakStartStallUs <= RDCU_START_SEG_STALL_US &&
+              InitHostLogLines == (ULONG)(mode == 0) &&
+              gExt.InitStartCancel == (mode == 2 ? RDCU_E_GONE : RDCU_OK),
+              "fixed port power-off returns the final reached count or gone status");
+    }
+    waitMax = verifyCancel = portMatch = portInitiallyOn = healthyTiming = 0;
+    InitHostLogFilter = NULL;
+}
+
 int main(void)
 {
     test_healthy_start(0, 0);
@@ -1503,6 +1655,7 @@ int main(void)
     test_healthy_start(0, 1);
     CHECK(!winEarlySleeps, "WDM sleep waits for the guarded clock advance");
     test_start_port_power();
+    test_bounded_start_waits();
     test_start_zeroing();
     test_start_parks();
     test_start_evidence();
@@ -1531,7 +1684,7 @@ int main(void)
     test_scratchpad_reinit();
 
     printf("test_xhci_fwhalt: %d checks, %d failures\n", checks, failures);
-    return failures;
+    return failures != 0;
 }
 
 /* Synthetic retry clock; context: any, no lock acquired. */

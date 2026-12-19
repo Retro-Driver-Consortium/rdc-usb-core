@@ -79,6 +79,7 @@ VOID XhciDeadlineInit(PXHCI_DEADLINE d)
     d->PollLimit = 0;
     d->PollSample = 0;
     d->PollProbeLeft = 0;
+    d->PollFinalLook = 0;
 }
 
 /* Armed ms from now: a later arm replaces an earlier one, due or not, as a
@@ -141,13 +142,13 @@ VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs)
 
 /* RdcuSvcClockMs can hold a healthy sample for up to 16 ms. */
 #define XHCI_WAIT_PROBE_US     50UL
-#define XHCI_WAIT_PROBE_POLLS (16000UL / XHCI_WAIT_PROBE_US)
+#define XHCI_WAIT_PROBE_TOTAL_US 16000UL
 
 /* Context: any, including under the controller lock. Caller serializes
  * this wait. Probe only after repeated unchanged samples. Each short
  * stall leaves the caller another look at completion and cancellation. */
 static ULONG xhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, ULONG probe,
-                            const char *trace)
+                            ULONG probeStalls, const char *trace)
 {
     ULONG now;
 
@@ -168,10 +169,12 @@ static ULONG xhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, ULONG probe,
         if (d->PollsLeft != 0) {
             return 0;
         }
-        d->PollProbeLeft = probe;
+        /* Reserve a look for the caller after the last verification stall. */
+        d->PollProbeLeft = probe + (probe != 0 && d->PollFinalLook);
     }
-    if (d->PollProbeLeft != 0) {
-        RdcuSvcStall(XHCI_WAIT_PROBE_US);
+    if (d->PollProbeLeft > d->PollFinalLook) {
+        while (probeStalls-- != 0)
+            RdcuSvcStall(XHCI_WAIT_PROBE_US);
         d->PollProbeLeft--;
         if (d->PollProbeLeft != 0) {
             return 0;
@@ -183,6 +186,7 @@ static ULONG xhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, ULONG probe,
             return 0;
         }
     }
+    d->PollProbeLeft = 0;
     (VOID)RdcuSvcLogLine(trace);
     return 1;
 }
@@ -190,13 +194,25 @@ static ULONG xhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, ULONG probe,
 /* Context: any, caller serializes this wait. Charge proven intervals. */
 ULONG XhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, const char *trace)
 {
-    return xhciWaitCharge(d, polls, 0, trace);
+    return xhciWaitCharge(d, polls, 0, 0, trace);
 }
 
 /* Context: any, caller serializes this wait. Verify unpaced retries. */
 ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace)
 {
-    return xhciWaitCharge(d, 1UL, XHCI_WAIT_PROBE_POLLS, trace);
+    return xhciWaitCharge(d, 1UL, XHCI_WAIT_PROBE_TOTAL_US / XHCI_WAIT_PROBE_US,
+                          1, trace);
+}
+
+/* Context: work, no contract lock held. A qualified caller parks after
+ * each probe look, and checks completion and cancellation on the next. */
+ULONG XhciWaitStartPollsSpent(PXHCI_DEADLINE d, ULONG stallUs, const char *trace)
+{
+    ULONG probeStalls = stallUs == 0 ? 2 : 1;
+
+    return xhciWaitCharge(d, 1UL,
+                          XHCI_WAIT_PROBE_TOTAL_US / (probeStalls * XHCI_WAIT_PROBE_US),
+                          probeStalls, trace);
 }
 
 /* Context: any, caller serializes this wait. Preserve the clock's normal
