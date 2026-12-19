@@ -207,11 +207,15 @@ recorded in the table above.
 
 ### Held results at a pipe drain and at a new event ring
 
-Two paths left results the fence held on the provisional list. A pipe drain
+Three paths left results the fence held on the provisional list. A pipe drain
 (a cancel, a close or a device gone) between two passes of one event drain
 left the pipe's held results linked, for a later verdict to retire after the
 pipe had ended. A reset or restart that programmed a clean event ring
-cleared the owed verdict but left the held results linked. The pipe drain now
+cleared the owed verdict but left the held results linked. The DevAddr
+hold's software retirement of one record (HcdIoRetireLocked) put a held or
+lost record on the done list while it was still linked, so a later verdict
+or pipe drain could retire it again. The hold now takes the record off both
+lists first, with its bytes discarded. The pipe drain now
 unlinks the pipe's held results, repairs the tail and releases them once as
 lost. The new event ring moves every held result to the lost records, marked
 lost with its Actual discarded, for the existing stop/reset or retained-device
@@ -220,17 +224,19 @@ release.
 | Command or fixture | Host reading |
 |---|---|
 | `scripts/test-usb.ps1 -Suite test_xhci_iso`, the drain fixture before the change, MSVC 6.0 | Exit 1, 16 failed checks: the drained pipe's held records stayed linked, the tail was not repaired and the records were not released, for the cancel, close and device-gone drains and for a drain of the list's middle and head. |
+| test_xhci_iso hold retirement cases | HcdIoRetireLocked on a held record between two others and on the last held record: the record leaves the list, the tail repaired, on the done list once with its bytes discarded. On a lost record: it leaves the lost records, and the pipe's drain does not release it again. |
 | test_xhci_iso drain fixture | Cancel, close and device-gone drains between passes, with the drained pipe's records at the head and tail and another pipe's record between them, and at the middle and tail with the other pipe's record at the head. Records already lost on this pipe and on another pipe: this pipe's released once with the loss status, an outstanding lost record drained with the loss status, the other pipe's left until its own drain. |
 | New test_xhci_fencestop | The real event drain, device layer, transfer engine, pipe drain and event ring programming on a modelled BAR. A bounded first pass holds two shorts. A cancel races the drain. The continuation reads Event Ring Full, Host Controller Event Lost or Transfer Event Lost and suppresses the surviving tail, asking one reset. The stop keeps the latch, and the stop's two drains release every record once with zero Actual, no staged copy and the loss status. Publication is refused from the first pass until the restart's clean event ring, which clears the latch; a short after the restart is measured as 924 bytes and retired once. A reset and restart between passes moves the held results to the lost records before the next drain, whose verdict retires nothing of the old ring. A cancel's drain between passes releases the held results once, and the next verdict retires nothing again. |
 | `scripts/test-usb.ps1 -Suite test_xhci_iso,test_xhci_isopub,test_xhci_devev,test_xhci_gonelatch,test_xhci_gonelatch_qemu,test_xhci_isofill,test_xhci_isomap,test_xhci_fencestop,test_iso,test_td,test_xhci_suspedge,test_xhci_fwhalt,test_xhci_zero64,test_xhci_quirk96,test_xhci_legctl,test_cmd,test_xhci_adapt,test_xhci_stagecopy,test_xhci_isostage -Rebuild` | Exit 0, 19 suites per compiler on MSVC 6.0 and Open Watcom 2, zero build warnings. test_xhci_fencestop passed 314 checks on each compiler; test_iso, test_td, test_xhci_devev and test_xhci_gonelatch passed 1,639, 67,800, 571 and 104 checks. |
-| Nine altered copies, run as the 28 above, MSVC 6.0 and Open Watcom 2 | Each run exited 1 with zero build warnings and the same count on both compilers. |
+| Eleven altered copies, run as the 28 above, MSVC 6.0 and Open Watcom 2 | Each run exited 1 with zero build warnings and the same count on both compilers. |
 
-The nine altered copies failed these checks per compiler. In the pipe drain,
-leaving the held results linked failed 16 in test_xhci_iso and 9 in
-test_xhci_fencestop. Not repairing the tail failed 4, and releasing the held
-results without marking them lost failed 3. In the release of lost records,
-releasing another pipe's record failed 1, never releasing this pipe's record
-failed 13, and draining an outstanding lost record with the drain's status
+The eleven altered copies failed these checks per compiler. Leaving the held
+results linked in the shared unlink of the pipe drain and the hold failed 19
+in test_xhci_iso and 9 in test_xhci_fencestop. Not repairing the tail failed
+4, and releasing the held results without marking them lost failed 4. In the
+hold's retirement, skipping the held list failed 1 and skipping the lost
+records failed 1. In the release of lost records, releasing another pipe's
+record failed 2, never releasing this pipe's record failed 13, and draining an outstanding lost record with the drain's status
 failed 1, all in test_xhci_iso. In test_xhci_fencestop, leaving the held
 results linked at the new event ring failed 15, moving them without the loss
 mark failed 10, and a loss verdict that retired the held results as trusted
@@ -297,7 +303,7 @@ of failed checks on MSVC 6.0 and Open Watcom 2.
 | Fixture | Altered rule and failed checks per compiler |
 |---|---|
 | test_xhci_isofill | Conservative worst-offset bound (1), require a source for empty packets (1), merge across 64 KiB (1), omit merging (1), drop logical extent (1), drop page-list extent (1), drop the device end-address check (1), retain the staged preflight span gate (1). |
-| test_xhci_isomap | Retain hcdPlanChunk (4), use the capped SG dispatch for the wide request (5), shorten an overflow run (1), relax MaxTransfer (4), drop PageOffset plus Length from SgMax (4). |
+| test_xhci_isomap | Retain hcdPlanChunk (4), use the capped SG dispatch for the wide request (5; 1 since the guard below), shorten an overflow run (1), relax MaxTransfer (4), drop PageOffset plus Length from SgMax (4). |
 | test_xhci_isostage | Keep the old staged span in the share fill (6), use the old byte cap for packed sizing (3), advance by Actual (1), copy a failed packet (1). |
 | test_xhci_isostageopen | Use an unrounded grant (1), omit the grant free (2), bypass the live-plus-kept ledger limit (3). |
 
@@ -307,6 +313,11 @@ the A1 and A2 section, each on a scratch copy of the tree with the same
 with zero warnings and the counts in the table on both MSVC 6.0 and Open
 Watcom 2. The capped SG dispatch ended test_xhci_isomap with an access
 violation on both compilers before its count was printed. The same altered
-copy ended the same way on the unchanged A3 sources.
+copy ended the same way on the unchanged A3 sources. test_xhci_isomap now
+ends on its counted failure when a request misses the ring, without running
+the completion pass on the record. With that guard the capped SG copy failed
+1 check on each compiler instead of crashing, and three copies that also stop
+at that point failed fewer: retaining hcdPlanChunk 1, relaxing MaxTransfer 2
+and dropping PageOffset plus Length from SgMax 2, on both compilers.
 
 No guest, hardware, Windows boot-ledger, GCC or full-gate reading was made.
