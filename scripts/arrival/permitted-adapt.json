@@ -7169,16 +7169,32 @@
     },
     {
       "file": "src/xhci/xhci_xferio.c",
-      "source": "    ULONG contained;\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n    PXHCI_TRANSFER *lost;\n    PLIST_ENTRY entry;\n    LIST_ENTRY waiting;\n",
-      "arrived": "    ULONG contained;\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER next;\n    PXHCI_TRANSFER prev;\n    PXHCI_TRANSFER *lost;\n    PLIST_ENTRY entry;\n    LIST_ENTRY waiting;\n",
+      "source": "    HcdIoMapped(hc, x, n != 0 ? 1UL : 0UL);\n}\n\n/*\n * A record whose transfer names DevAddr, asked to be held after an\n * unproven halt (XhciCtlHoldLocked; record 0061, section 6, the retention\n",
+      "arrived": "    HcdIoMapped(hc, x, n != 0 ? 1UL : 0UL);\n}\n\n/*\n * The results the isochronous loss fence still holds for a drain between its\n * passes (record 0063, section 14.5) that a pipe's end or a record's own\n * retirement overtakes: `pipe`'s, or the one record `only`. Each leaves the\n * provisional list, the tail repaired, marked lost with its bytes discarded,\n * and goes to the lost records, so the drain's verdict can neither retire it\n * nor hand its bytes on. Controller lock held.\n */\nstatic VOID hcdIsoHeldLose(PXHCI_CORE hc, PHCD_PIPE pipe, PXHCI_TRANSFER only)\n{\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER prev;\n    PXHCI_TRANSFER *link;\n\n    prev = NULL;\n    link = &hc->Hc.IsoDrainHead;\n    while ((t = *link) != NULL) {\n        if (only != NULL ? t != only : HcdIoXferOf(t)->Pipe != pipe) {\n            prev = t;\n            link = &t->Next;\n            continue;\n        }\n        *link = t->Next;\n        if (hc->Hc.IsoDrainTail == t) {\n            hc->Hc.IsoDrainTail = prev;\n        }\n        t->Flags |= XHCI_XFER_FLAG_ISO_LOST;\n        XhciXferIsoFinalise(t);\n        t->Next = hc->Hc.IsoLostHead;\n        hc->Hc.IsoLostHead = t;\n    }\n}\n\n/*\n * A record whose transfer names DevAddr, asked to be held after an\n * unproven halt (XhciCtlHoldLocked; record 0061, section 6, the retention\n",
       "count": 1,
-      "reason": "Take a drained pipe's held isochronous results off the provisional list, repair its tail and release them as lost.",
+      "reason": "Take a record retired by the DevAddr hold off the fence's provisional and lost lists, so it is retired once with its bytes discarded.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)\n{\n    LONG usbd;\n\n    x->CancelRequested = 1;\n    usbd = HCD_XFER_CANCEL_STATUS(x);\n",
+      "arrived": "VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)\n{\n    LONG usbd;\n    PXHCI_TRANSFER *link;\n\n    x->CancelRequested = 1;\n    usbd = HCD_XFER_CANCEL_STATUS(x);\n",
+      "count": 1,
+      "reason": "Take a record retired by the DevAddr hold off the fence's provisional and lost lists, so it is retired once with its bytes discarded.",
+      "record": "record 0063, steps A1 and A2"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "            HcdIoWideStop(hc, x, usbd);\n            return;\n        }\n        (VOID)XhciXferQueueRemove(x->Pipe->Queue, &x->Xfer);\n        hc->Counters.TransfersCancelled++;\n    }\n",
+      "arrived": "            HcdIoWideStop(hc, x, usbd);\n            return;\n        }\n        if (x->Isoch) {\n            /* A retired isochronous TD the fence holds or has turned over\n             * to recovery is on neither the engine's queue nor the done\n             * list: it leaves the fence's lists here, so it is retired once\n             * and its untrusted bytes are not reported. */\n            hcdIsoHeldLose(hc, NULL, &x->Xfer);\n            for (link = &hc->Hc.IsoLostHead; *link != NULL;\n                 link = &(*link)->Next) {\n                if (*link == &x->Xfer) {\n                    *link = x->Xfer.Next;\n                    x->Xfer.Next = NULL;\n                    break;\n                }\n            }\n        }\n        (VOID)XhciXferQueueRemove(x->Pipe->Queue, &x->Xfer);\n        hc->Counters.TransfersCancelled++;\n    }\n",
+      "count": 1,
+      "reason": "Take a record retired by the DevAddr hold off the fence's provisional and lost lists, so it is retired once with its bytes discarded.",
       "record": "record 0063, steps A1 and A2"
     },
     {
       "file": "src/xhci/xhci_xferio.c",
       "source": "        x->State = HCD_XFER_DONE;\n        InsertTailList(&hc->DoneList, &x->Link);\n    }\n    /* Keep unanswered DMA and retired-but-untrusted records on the same\n     * stop/reset or retained-device lifetime. */\n    lost = &hc->Hc.IsoLostHead;\n",
-      "arrived": "        x->State = HCD_XFER_DONE;\n        InsertTailList(&hc->DoneList, &x->Link);\n    }\n    /* A result the fence still holds for a drain between its passes: the\n     * pipe's end comes before that drain's verdict can vouch for it, so it\n     * leaves the provisional list, the tail repaired, and is released below\n     * as lost (record 0063, section 14.5). */\n    prev = NULL;\n    lost = &hc->Hc.IsoDrainHead;\n    while ((t = *lost) != NULL) {\n        if (HcdIoXferOf(t)->Pipe != pipe) {\n            prev = t;\n            lost = &t->Next;\n            continue;\n        }\n        *lost = t->Next;\n        if (hc->Hc.IsoDrainTail == t) {\n            hc->Hc.IsoDrainTail = prev;\n        }\n        t->Flags |= XHCI_XFER_FLAG_ISO_LOST;\n        XhciXferIsoFinalise(t);\n        t->Next = hc->Hc.IsoLostHead;\n        hc->Hc.IsoLostHead = t;\n    }\n    /* Keep unanswered DMA and retired-but-untrusted records on the same\n     * stop/reset or retained-device lifetime. */\n    lost = &hc->Hc.IsoLostHead;\n",
+      "arrived": "        x->State = HCD_XFER_DONE;\n        InsertTailList(&hc->DoneList, &x->Link);\n    }\n    /* A result the fence still holds for a drain between its passes: the\n     * pipe's end comes before that drain's verdict can vouch for it, so it\n     * is released below as lost. */\n    hcdIsoHeldLose(hc, pipe, NULL);\n    /* Keep unanswered DMA and retired-but-untrusted records on the same\n     * stop/reset or retained-device lifetime. */\n    lost = &hc->Hc.IsoLostHead;\n",
       "count": 1,
       "reason": "Take a drained pipe's held isochronous results off the provisional list, repair its tail and release them as lost.",
       "record": "record 0063, steps A1 and A2"

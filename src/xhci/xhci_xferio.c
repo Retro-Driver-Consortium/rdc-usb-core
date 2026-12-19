@@ -723,6 +723,39 @@ static VOID hcdIoDirectMap(PXHCI_CORE hc, PHCD_XFER x)
 }
 
 /*
+ * The results the isochronous loss fence still holds for a drain between its
+ * passes (record 0063, section 14.5) that a pipe's end or a record's own
+ * retirement overtakes: `pipe`'s, or the one record `only`. Each leaves the
+ * provisional list, the tail repaired, marked lost with its bytes discarded,
+ * and goes to the lost records, so the drain's verdict can neither retire it
+ * nor hand its bytes on. Controller lock held.
+ */
+static VOID hcdIsoHeldLose(PXHCI_CORE hc, PHCD_PIPE pipe, PXHCI_TRANSFER only)
+{
+    PXHCI_TRANSFER t;
+    PXHCI_TRANSFER prev;
+    PXHCI_TRANSFER *link;
+
+    prev = NULL;
+    link = &hc->Hc.IsoDrainHead;
+    while ((t = *link) != NULL) {
+        if (only != NULL ? t != only : HcdIoXferOf(t)->Pipe != pipe) {
+            prev = t;
+            link = &t->Next;
+            continue;
+        }
+        *link = t->Next;
+        if (hc->Hc.IsoDrainTail == t) {
+            hc->Hc.IsoDrainTail = prev;
+        }
+        t->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+        XhciXferIsoFinalise(t);
+        t->Next = hc->Hc.IsoLostHead;
+        hc->Hc.IsoLostHead = t;
+    }
+}
+
+/*
  * A record whose transfer names DevAddr, asked to be held after an
  * unproven halt (XhciCtlHoldLocked; record 0061, section 6, the retention
  * of the two kinds): the contract ends such a transfer rather than holding
@@ -738,6 +771,7 @@ static VOID hcdIoDirectMap(PXHCI_CORE hc, PHCD_XFER x)
 VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)
 {
     LONG usbd;
+    PXHCI_TRANSFER *link;
 
     x->CancelRequested = 1;
     usbd = HCD_XFER_CANCEL_STATUS(x);
@@ -753,6 +787,21 @@ VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)
         if (x->Promoted) {
             HcdIoWideStop(hc, x, usbd);
             return;
+        }
+        if (x->Isoch) {
+            /* A retired isochronous TD the fence holds or has turned over
+             * to recovery is on neither the engine's queue nor the done
+             * list: it leaves the fence's lists here, so it is retired once
+             * and its untrusted bytes are not reported. */
+            hcdIsoHeldLose(hc, NULL, &x->Xfer);
+            for (link = &hc->Hc.IsoLostHead; *link != NULL;
+                 link = &(*link)->Next) {
+                if (*link == &x->Xfer) {
+                    *link = x->Xfer.Next;
+                    x->Xfer.Next = NULL;
+                    break;
+                }
+            }
         }
         (VOID)XhciXferQueueRemove(x->Pipe->Queue, &x->Xfer);
         hc->Counters.TransfersCancelled++;
@@ -2755,7 +2804,6 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
     ULONG contained;
     PXHCI_TRANSFER t;
     PXHCI_TRANSFER next;
-    PXHCI_TRANSFER prev;
     PXHCI_TRANSFER *lost;
     PLIST_ENTRY entry;
     LIST_ENTRY waiting;
@@ -2783,25 +2831,8 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
     }
     /* A result the fence still holds for a drain between its passes: the
      * pipe's end comes before that drain's verdict can vouch for it, so it
-     * leaves the provisional list, the tail repaired, and is released below
-     * as lost (record 0063, section 14.5). */
-    prev = NULL;
-    lost = &hc->Hc.IsoDrainHead;
-    while ((t = *lost) != NULL) {
-        if (HcdIoXferOf(t)->Pipe != pipe) {
-            prev = t;
-            lost = &t->Next;
-            continue;
-        }
-        *lost = t->Next;
-        if (hc->Hc.IsoDrainTail == t) {
-            hc->Hc.IsoDrainTail = prev;
-        }
-        t->Flags |= XHCI_XFER_FLAG_ISO_LOST;
-        XhciXferIsoFinalise(t);
-        t->Next = hc->Hc.IsoLostHead;
-        hc->Hc.IsoLostHead = t;
-    }
+     * is released below as lost. */
+    hcdIsoHeldLose(hc, pipe, NULL);
     /* Keep unanswered DMA and retired-but-untrusted records on the same
      * stop/reset or retained-device lifetime. */
     lost = &hc->Hc.IsoLostHead;

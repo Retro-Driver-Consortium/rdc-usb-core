@@ -931,6 +931,52 @@ static VOID TestDrain(VOID)
           "the other pipe releases its own lost record with the loss status");
     CHECK(DoneCount(x) == 1 && DoneCount(z) == 1,
           "the second drain releases nothing of the first pipe again");
+
+    /* The DevAddr hold's software retirement of one record
+     * (HcdIoRetireLocked) between two passes: the held record leaves the
+     * provisional list and is retired once, never by the verdict. */
+    Case = "hold retirement of a held record";
+    DrainReset();
+    x = &Pipe.Xfers[1];
+    z = &Pipe.Xfers[2];
+    y = &Other.Xfers[0];
+    x->Client = &Xfer;
+    Core.Hc.IsoDrainPending = 1;
+    Core.Hc.IsoDrainHead = &y->Xfer;
+    y->Xfer.Next = &x->Xfer;
+    x->Xfer.Next = &z->Xfer;
+    Core.Hc.IsoDrainTail = &z->Xfer;
+    HcdIoRetireLocked(&Core, x);
+    CHECK(Core.Hc.IsoDrainHead == &y->Xfer && y->Xfer.Next == &z->Xfer &&
+          Core.Hc.IsoDrainTail == &z->Xfer,
+          "the retired record leaves the provisional list");
+    CHECK(DoneCount(x) == 1 && x->State == HCD_XFER_DONE,
+          "the retired record on the done list once");
+    CHECK((x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0 && Finalised == 1,
+          "its provisional bytes discarded");
+    CHECK(Core.Hc.IsoLostHead == NULL, "and not left on the lost records");
+    Core.Hc.IsoDrainHead = &z->Xfer;
+    Core.Hc.IsoDrainTail = &z->Xfer;
+    HcdIoRetireLocked(&Core, z);
+    CHECK(Core.Hc.IsoDrainHead == NULL && Core.Hc.IsoDrainTail == NULL,
+          "the last held record leaves no tail");
+
+    Case = "hold retirement of a lost record";
+    DrainReset();
+    x = &Pipe.Xfers[1];
+    y = &Other.Xfers[0];
+    x->Client = &Xfer;
+    x->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    Core.Hc.IsoLostHead = &y->Xfer;
+    y->Xfer.Next = &x->Xfer;
+    HcdIoRetireLocked(&Core, x);
+    CHECK(Core.Hc.IsoLostHead == &y->Xfer && y->Xfer.Next == NULL,
+          "the retired record leaves the lost records");
+    HcdIoDrainPipe(&Core, &Pipe, HCD_USBD_DEVICE_GONE);
+    CHECK(DoneCount(x) == 1, "the pipe's drain does not release it again");
+    CHECK(Core.Hc.IsoLostHead == &y->Xfer && DoneCount(y) == 0,
+          "the other pipe's lost record untouched");
+
     /* The drain's own host calls (the waiting list, the deferred pass),
      * stubs counted as stray by the earlier cases. */
     Stray = 0;
