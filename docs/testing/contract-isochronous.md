@@ -152,7 +152,8 @@ publication. The xHCI ring and device layer models were run separately.
 | `scripts/test-usb.ps1 -Suite test_xhci_gonelatch -Rebuild`, before the fence, MSVC 6.0 and Open Watcom 2 | Exit 1. Both executables failed 19 checks for the provisional result, continuation, loss verdict and surviving tail. |
 | `scripts/test-usb.ps1 -Suite test_iso,test_td,test_xhci_devev,test_xhci_gonelatch,test_xhci_gonelatch_qemu -Rebuild`, MSVC 6.0 and Open Watcom 2 | Exit 0. Each compiler passed 1,639, 67,800, 571, 104 and 109 checks respectively, with zero build warnings. |
 | `scripts/test-usb.ps1 -Suite test_iso,test_td,test_xfer,test_cmd,test_xhci_iso,test_xhci_isopub,test_xhci_adapt,test_xhci_devev,test_xhci_gonelatch,test_xhci_gonelatch_qemu,test_xhci_suspedge,test_xhci_fill,test_xhci_claim,test_xhci_done,test_xhci_ringagain,test_xhci_gone,test_xhci_plan,test_xhci_promote,test_xhci_wideopen,test_xhci_stagecopy,test_xhci_reset,test_xhci_dmakeep,test_xhci_fwhalt,test_xhci_stageopen,test_xhci_stageopen_qemu,test_xhci_xfermark,test_xhci_zero64,test_pipe -Rebuild`, MSVC 6.0 and Open Watcom 2 | Exit 0. All 28 suites passed on each compiler. The six suites covering the final staging and publication changes were then rebuilt with `-Suite test_xhci_stagecopy,test_xhci_stageopen,test_xhci_stageopen_qemu,test_xhci_dmakeep,test_xhci_iso,test_iso -Rebuild` and passed on both compilers. |
-| Altered copies compiled with MSVC 6.0, `-W3`, `XHCI_HOST_TEST` and the same test entry wrapper | All 28 compiled and each failed at least one fixture check. |
+| Altered copies compiled with MSVC 6.0, `-W3`, `XHCI_HOST_TEST` and the same test entry wrapper | All 28 compiled and each failed at least one fixture check. This first reading of the altered copies was made on MSVC 6.0 only. |
+| The same 28 altered copies, each applied to a scratch copy of the tree and run with `scripts/test-usb.ps1 -Suite <fixture> -Rebuild`, MSVC 6.0 and Open Watcom 2, after the drain and reset change below | Each run exited 1 with zero build warnings, failing the same number of checks on both compilers as listed below, except the head IOC/BEI change, which failed 159 checks on MSVC 6.0 and 158 on Open Watcom 2. |
 
 The builder checked overflow indices, counts, addresses, byte sums and
 normalization before emission. Aligned 65,536 bytes occupied one TRB,
@@ -165,7 +166,8 @@ The completion model measured 8,064 bytes from the middle of a
 4,096 + 4,096 + 512 byte chain. The IOC tail's duplicate residual of 700
 left those bytes, status and ResidualRejects intact and retired the TD once.
 A fresh narrow 700 + 324 byte tail short with residual 100 still measured
-924 bytes. A fresh residual of 325 on its 324-byte tail now fails with zero
+924 bytes. A duplicate IOC tail no longer counts in ResidualRejects: it is
+classified as answered before the residual is validated. A fresh residual of 325 on its 324-byte tail now fails with zero
 Actual. The engine continues to report DATA_UNDERRUN for an isochronous
 short, and the contract reports the successful interval with its measured
 bytes. The dry event with a TD pointer rang the endpoint again without
@@ -200,7 +202,39 @@ existing DoneList and StageCopyQueue rather than placing provisional
 results on those queues.
 
 No guest or controller reading, combined recovery on a live controller,
-full build gate, GCC run or Open Watcom altered-copy run was made.
+full build gate or GCC run was made. The Open Watcom altered-copy run is
+recorded in the table above.
+
+### Held results at a pipe drain and at a new event ring
+
+Two paths left results the fence held on the provisional list. A pipe drain
+(a cancel, a close or a device gone) between two passes of one event drain
+left the pipe's held results linked, for a later verdict to retire after the
+pipe had ended. A reset or restart that programmed a clean event ring
+cleared the owed verdict but left the held results linked. The pipe drain now
+unlinks the pipe's held results, repairs the tail and releases them once as
+lost. The new event ring moves every held result to the lost records, marked
+lost with its Actual discarded, for the existing stop/reset or retained-device
+release.
+
+| Command or fixture | Host reading |
+|---|---|
+| `scripts/test-usb.ps1 -Suite test_xhci_iso`, the drain fixture before the change, MSVC 6.0 | Exit 1, 16 failed checks: the drained pipe's held records stayed linked, the tail was not repaired and the records were not released, for the cancel, close and device-gone drains and for a drain of the list's middle and head. |
+| test_xhci_iso drain fixture | Cancel, close and device-gone drains between passes, with the drained pipe's records at the head and tail and another pipe's record between them, and at the middle and tail with the other pipe's record at the head. Records already lost on this pipe and on another pipe: this pipe's released once with the loss status, an outstanding lost record drained with the loss status, the other pipe's left until its own drain. |
+| New test_xhci_fencestop | The real event drain, device layer, transfer engine, pipe drain and event ring programming on a modelled BAR. A bounded first pass holds two shorts. A cancel races the drain. The continuation reads Event Ring Full, Host Controller Event Lost or Transfer Event Lost and suppresses the surviving tail, asking one reset. The stop keeps the latch, and the stop's two drains release every record once with zero Actual, no staged copy and the loss status. Publication is refused from the first pass until the restart's clean event ring, which clears the latch; a short after the restart is measured as 924 bytes and retired once. A reset and restart between passes moves the held results to the lost records before the next drain, whose verdict retires nothing of the old ring. A cancel's drain between passes releases the held results once, and the next verdict retires nothing again. |
+| `scripts/test-usb.ps1 -Suite test_xhci_iso,test_xhci_isopub,test_xhci_devev,test_xhci_gonelatch,test_xhci_gonelatch_qemu,test_xhci_isofill,test_xhci_isomap,test_xhci_fencestop,test_iso,test_td,test_xhci_suspedge,test_xhci_fwhalt,test_xhci_zero64,test_xhci_quirk96,test_xhci_legctl,test_cmd,test_xhci_adapt,test_xhci_stagecopy,test_xhci_isostage -Rebuild` | Exit 0, 19 suites per compiler on MSVC 6.0 and Open Watcom 2, zero build warnings. test_xhci_fencestop passed 314 checks on each compiler; test_iso, test_td, test_xhci_devev and test_xhci_gonelatch passed 1,639, 67,800, 571 and 104 checks. |
+| Nine altered copies, run as the 28 above, MSVC 6.0 and Open Watcom 2 | Each run exited 1 with zero build warnings and the same count on both compilers. |
+
+The nine altered copies failed these checks per compiler. In the pipe drain,
+leaving the held results linked failed 16 in test_xhci_iso and 9 in
+test_xhci_fencestop. Not repairing the tail failed 4, and releasing the held
+results without marking them lost failed 3. In the release of lost records,
+releasing another pipe's record failed 1, never releasing this pipe's record
+failed 13, and draining an outstanding lost record with the drain's status
+failed 1, all in test_xhci_iso. In test_xhci_fencestop, leaving the held
+results linked at the new event ring failed 15, moving them without the loss
+mark failed 10, and a loss verdict that retired the held results as trusted
+failed 30.
 
 ## Task 4.15, step A3
 
@@ -266,5 +300,13 @@ of failed checks on MSVC 6.0 and Open Watcom 2.
 | test_xhci_isomap | Retain hcdPlanChunk (4), use the capped SG dispatch for the wide request (5), shorten an overflow run (1), relax MaxTransfer (4), drop PageOffset plus Length from SgMax (4). |
 | test_xhci_isostage | Keep the old staged span in the share fill (6), use the old byte cap for packed sizing (3), advance by Actual (1), copy a failed packet (1). |
 | test_xhci_isostageopen | Use an unrounded grant (1), omit the grant free (2), bypass the live-plus-kept ledger limit (3). |
+
+The 20 altered copies were run again after the drain and reset change in
+the A1 and A2 section, each on a scratch copy of the tree with the same
+`scripts/test-usb.ps1 -Suite <fixture> -Rebuild` command. Nineteen exited 1
+with zero warnings and the counts in the table on both MSVC 6.0 and Open
+Watcom 2. The capped SG dispatch ended test_xhci_isomap with an access
+violation on both compilers before its count was printed. The same altered
+copy ended the same way on the unchanged A3 sources.
 
 No guest, hardware, Windows boot-ledger, GCC or full-gate reading was made.
