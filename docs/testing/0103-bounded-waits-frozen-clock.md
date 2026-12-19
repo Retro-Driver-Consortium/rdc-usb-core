@@ -43,3 +43,24 @@ with the pipes still open and no cycle or absence notice requested.
   of the seven manifests after the destination hashes were refreshed.
 - Windows host integration, guest and physical hardware readings are
   outside this host test run.
+
+## Amendment: start waits
+
+Plan fixed-sample fixtures with elapsed sleeps and stalls that proceed
+for every wait in the amendment's bound set. Cover a poll that never
+matches, a late match, firmware settle with halted registers, an
+unsettled power state, EHCI BIOS handoff and the failed-start halt.
+Check finite exits, existing statuses and cleanup effects, and one
+trace on exhaustion. Put completion and both cancellation reasons on
+verification looks, including the final look, and check their
+precedence and the distinction between `CANCELLED` and `GONE`.
+Use an advancing 16 ms clock with many unchanged looks to check the
+full nominal wait without exhaustion. Start a wait just before clock
+wrap to check its elapsed deadline across the wrap.
+
+Extend `tests/test-start-wait-mutations.py` and
+`tests/test-xhci-wait-mutations.py` with altered copies that remove
+the cap, enlarge it past the fixture maximum, omit the restart on a
+changed sample, omit verification, or check cancellation after the cap.
+Require the affected fixtures to reject each copy with both MSVC 6.0
+and Open Watcom.

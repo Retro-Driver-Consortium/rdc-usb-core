@@ -100,3 +100,115 @@ Build altered copies with a cap removed or enlarged and require the
 affected cases to fail. Run the existing advancing-clock cases and
 build with MSVC 6.0 and Open Watcom. Read host behavior separately from
 guest behavior.
+
+## Amendment: start waits
+
+Windows record 0235 lets `RdcuSvcSleep` return `RDCU_WAIT_ELAPSED` on
+a verified stopped clock after supplying the remaining minimum in stalls.
+`RdcuSvcClockMs` can still return one fixed sample. With a deadline based
+only on that sample, `HsPollRegOn` in `src/include/usbhsvc.h` can wait
+forever for an unsettled register, and `xhciSettlePortPower` in
+`src/xhci/xhci_init.c` can wait forever for an unsettled port.
+`xhciFirmwareWait` in the same file makes its first register check after
+the delay loop, so even settled registers leave it waiting indefinitely.
+The Windows start holds the door and power gates during these waits.
+
+### Bound and precedence
+
+Give each sampled-time-only wait reachable before start returns or in
+failed-start cleanup an independent count bound. Round the nominal count
+of looks up from `limit_ms / step_ms`, then trigger verification after
+four times that count plus 64 consecutive looks at one sample. Saturate
+the count and its limit. Any changed sample restarts both the count and
+verification. Use the ordinary poll interval as the nominal step, with
+the 1 ms sleep as the basis for the shared register poll and the actual
+stall interval as the basis for a stall-only wait. Account for sub-ms
+steps in common units before rounding up.
+
+At the trigger, verify the same sample through 16 ms of guaranteed
+stalls, one 50 us stall per look. Run the ordinary completion and
+cancellation checks on every verification look and after the final
+stall before committing exhaustion. Completion and cancellation on
+that look win over the cap. Keep the wrap-safe unsigned elapsed
+deadlines, the existing cancellation checks and the distinction
+between `GONE` and `CANCELLED`. On exhaustion, trace once and take
+the existing timeout exit with its existing status and ownership
+rules. For firmware settling, the elapsed-limit exit leads to the
+existing cancellation and final halted-register checks. Port power
+returns the reached count as it does at the elapsed limit. The EHCI
+handoff keeps its existing BIOS Owned timeout handling. An unproved
+EHCI cleanup halt still keeps the DMA memory.
+
+Put a small inline counter in `usbhsvc.h` for `HsPollRegOn` and the
+other cores' sampled waits. Use `XHCI_DEADLINE` with `XhciWaitArm`
+and `XhciWaitPollsSpent` for the xHCI-only waits, following this
+record's stopped-clock verification. The final verification stall
+must leave a look for the caller's checks before reporting the cap.
+Keep the existing wait contexts and pacing, including the threadless
+host's opportunities to park.
+
+### Other hosts
+
+The contract in `rdcuhost.h` bounds the resolution of `RdcuSvcClockMs`
+at 16 ms and requires the error in a sample difference to be strictly
+less than one resolution step. The guaranteed stalls span at least
+16 ms, beyond the time a conforming live clock can hold one sample.
+Even a change once per 16 ms restarts the count. Long waits, including
+the 220 ms firmware settle and waits of 500 ms or more, therefore keep
+their nominal elapsed limits on a moving clock.
+
+- DOS keeps its tick-based millisecond sample advancing across stalls,
+  including with interrupts disabled. Its real busy-wait stalls each
+  supply at least the requested time, so the next tick restarts the
+  count before verification can exhaust.
+- VxD keeps the selected VTD or system-time clock path advancing within
+  the contract bound across the helper's stalls. The stalls are
+  guaranteed busy waits. A clock step during them restarts the count.
+- WDM keeps its real millisecond clock advancing during the guaranteed
+  busy waits supplied by `RdcuSvcStall`. A clock step restarts the count
+  even if the sleep repeatedly returns at the same coarse sample.
+
+### Wait inventory
+
+| Path | Scope and bound |
+| --- | --- |
+| `HsPollRegOn` | In the bound set. Covers xHCI init and legacy handoff through `xhciInitWait`, UHCI host reset in `hcuhci.c`, both OHCI firmware and SMM handoff polls in `hcohci.c`, and EHCI start halt, reset and run through `WaitOpSleep` and `ReadOpSleep`. |
+| `xhciFirmwareWait`, `xhciSettlePortPower` | In the bound set for the sampled start paths, including the on and off port-power passes. The non-start port-power path already charges delay steps, including the path used to unpower ports during cleanup. |
+| Other `xhciStartSleep` users | Already count-bounded. Common-buffer zeroing sleeps between chunks of a fixed byte count, reset has one floor sleep, and port power has one minimum sleep before its poll. The port-power poll itself is in the bound set above. The non-start register polls used for cleanup in `XhciWaitForBitsTimed` already count stalls and sleeps. |
+| EHCI `WaitOp` | In the bound set. `EhciStopCore` calls `EhciHalt` with stalls for failed-start cleanup, including when cancellation has already made sleep unavailable. |
+| EHCI BIOS handoff | In the bound set. The start waits for BIOS Owned to clear for `EHCI_HANDOFF_MS` in `EHCI_HANDOFF_STEP_MS` slices. |
+| EHCI `WaitAdvanceSleep` | Outside start. The async doorbell proves unlink for existing endpoint queue heads during pipe or transfer work. Failed start goes through `EhciStopCore` and proves the controller halt instead of ringing that doorbell. The initial 20 stalls only change the pacing. |
+| EHCI `WaitOpGone`, `DrainUsers`, `WaitSuspendHalt` | Outside start. `WaitOpGone` checks schedule or controller state in suspend and resume. `DrainUsers` drains register users on those power transitions, including failed resume. `WaitSuspendHalt` is the unlink path when suspend owns the halt. Failed-start cleanup uses `EhciStopCore` without any of these waits. |
+| EHCI suspend and resume port loops | Outside start. They check Suspend and Force Port Resume during retained-device power transitions. Start uses its single config settle and port-power sleeps. |
+| OHCI port reset waits | Outside start. `OhciPortReset` waits out an earlier reset and waits for the requested reset in root-port enumeration or device reset after start. The controller reset at start has its own counted stalls. |
+| OHCI `EdWaitBack` | Outside start. It waits for endpoint ownership on pipe cancel or reset. Failed-start `OhciStop` waits for controller reset with a fixed stall count. |
+| OHCI `DoneWait` and done drain | Already count-bounded. The done walk limits links and unknown-address walks. The suspend drain in `OhciDrainWalk` charges up to 16 ms in 2 ms steps and retains its final check. |
+| Shared hub reset and `UsbTtClearSend` | Outside start. `HubResetPort` runs in hub enumeration or a device reset. The sampled wait in `UsbTtClearSend` is for an in-flight sender on an existing pipe during transfer work. The work entry's call with a null pipe does not take that wait. |
+| `UsbControl` busy retry in `usbxfer.c` | Outside start. The retry in `XferSync` needs an existing device and its default pipe for enumeration or runtime control. Start and its cleanup have no such control request. |
+| `rdcuctl.c` halt-admission drain | Already count-bounded by `i < 100` in the power-stop path. |
+| Existing xHCI enumeration and runtime waits | Covered above in this record. First BusRelations settle, command admission, completion and recovery, EP0 quiet, submit and completion, hub debounce and resume, suspend drain, status polls, bounded detach, adapter drain and the off-host diagnostics keep their bounds. The existing xHCI root and hub reset delay counts also stay in force. |
+
+### Verification
+
+Use host fixtures with a fixed sample, sleeps returning
+`RDCU_WAIT_ELAPSED` and stalls proceeding. Require finite exits for a
+shared poll that never matches and one that matches late, firmware
+settle with already halted registers, and port power with a port that
+never reaches the target state. Exercise every caller and phase in the
+bound set, including EHCI handoff with BIOS Owned still set and a
+failed-start cleanup halt that remains unproved. Check the existing
+status, final register checks and cleanup effects. Put completion and
+both cancellation reasons on verification looks, including the final
+look. Require completion or the original `CANCELLED` or `GONE`
+status to win and one trace only when the cap exhausts.
+
+Run an advancing clock with 16 ms steps and many unchanged looks.
+Require the full nominal elapsed wait without exhaustion, including for
+the long waits. Exercise a wait started just before the clock wraps
+and check its unsigned elapsed deadline across the wrap. Extend
+`tests/test-start-wait-mutations.py` and
+`tests/test-xhci-wait-mutations.py`. Require the affected fixtures to
+reject altered copies with the cap removed, the cap enlarged past the
+fixture maximum, the restart on a changed sample removed, verification
+removed, or cancellation checked after the cap. Run the fixtures and
+altered copies with both MSVC 6.0 and Open Watcom.
