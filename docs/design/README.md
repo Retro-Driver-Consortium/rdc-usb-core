@@ -131,3 +131,4 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0115](0115-vxd-service-clocks-across-interrupt-off.md) | VxD service clocks across interrupt-off time | Agreed under the maintainers' standing decision after an independent design review, before its code was written |
 | [0116](0116-vxd-split-pool-and-dos-pin.md) | The VxD host's split pool, the controllers' bounds and the DOS pin | Proposed for design review, release 2 task 8.4 |
 | [0117](0117-queued-transfers-uhci-ohci-ehci.md) | Several outstanding transfers per bulk or interrupt pipe on UHCI, OHCI and EHCI | Proposed for design review, release 2 task 3.39 |
+| [0118](0118-xhci-stale-stopped-context-and-dequeue-refusal.md) | Guard xHCI Stop decisions against stale Stopped contexts, contain dequeue refusals and restart strict-checker logging at controller reinitialization | Proposed, release 2 task 4.16 |

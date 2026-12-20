@@ -49,6 +49,7 @@ The tasks of release 2 or later; [roadmap.md](roadmap.md) is release 1. The two 
 
 - [ ] 4.15 Core 0.2.1.0 (maintainers). Support xHCI isochronous service-interval packets above one page with SuperSpeed payloads, chained TRBs and Extended TBC. Implement and exercise Extended TBC through RdcUsbXhciExtendedTbc, off by default pending 4.15-R (maintainers). Run and record the host fixtures and altered copies in [record 0063](design/0063-contract-isochronous-slice.md), section 14. Move the consumer pins with contract 0.44.
 - [ ] 4.15-R Record Extended TBC on a real xHCI controller with ETC, including a transfer requiring at least five bursts and ETE across reset or restore. The recorded reading lifts the default-off gate (maintainers, [record 0063](design/0063-contract-isochronous-slice.md), sections 14.1 and 14.7).
+- [ ] 4.16 Prevent stale xHCI Stopped reads from skipping Stop Endpoint, retry dequeue refusals and limit recovery to the affected device where possible, and restart strict-checker logging on controller reinitialization ([record 0118](design/0118-xhci-stale-stopped-context-and-dequeue-refusal.md), proposed).
 
 ## Phase 6 - The compiler checks on every toolchain
 
