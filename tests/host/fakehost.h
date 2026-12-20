@@ -355,6 +355,7 @@ unsigned FhTraceDropped(void);
 extern RDCU_U32 FhFineRate;             /* RdcuSvcClockFine counts per ms; 0 none */
 extern RDCU_U32 FhFineAdd;              /* added to the low word, so that a test places its wrap */
 extern RDCU_U32 FhFineCpu;              /* the processor RdcuSvcClockFine answers */
+extern int FhClockFrozen;
 extern RDCU_U32 FhClockStep;            /* RdcuSvcClockMs moves by this many ms; 0 or 1 each */
 extern RDCU_U32 FhClockRound;           /* 1: RdcuSvcClockMs rounds to the nearest step, a half
                                            up; 0: it floors (record 0057, step 4a) */

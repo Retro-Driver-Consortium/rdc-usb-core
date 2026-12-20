@@ -764,6 +764,15 @@ if ($vxdTests -contains "test_vxd_exec") {
     $Defines["test_tbt_park"] = @("XHCI_HOST_TEST")
 }
 
+# Isolated init fixtures use the production wait counter with a modeled host.
+foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl", "test_xhci_legctl_trace",
+                 "test_xhci_fwhalt", "test_xhci_quirk96", "test_xhci_isopub")) {
+    $Tests[$t] += "src\xhci\xhci_core.c"
+    if ($t -ne "test_xhci_isopub") {
+        $Tests[$t] += "tests\host\xhci_init_host_fake.c"
+    }
+}
+
 # The small suites with a modeled reset sink.
 foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl", "test_xhci_legctl_trace",
                  "test_xhci_fwhalt", "test_xhci_quirk96", "test_xhci_ep0ctl",

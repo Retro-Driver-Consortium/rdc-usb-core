@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+# The nested suite build alone can take two minutes; override on a slow host.
+QUEUE_TIMEOUT = int(os.environ.get("RDCU_QUEUE_TEST_TIMEOUT", "600"))
 CORE = "src/ohci/hcohci.c"
 MUTATIONS = (
     (CORE, "(head > first || (head == first && prev == NULL))",
@@ -124,7 +126,7 @@ def main():
                 run = subprocess.run(
                     ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                      "-File", str(tree / "scripts/test-usb.ps1"), "-Suite", suite, "-TestTimeout", "10"],
-                    cwd=tree / "tests" / "host", env=env, capture_output=True, text=True, timeout=120,
+                    cwd=tree / "tests" / "host", env=env, capture_output=True, text=True, timeout=QUEUE_TIMEOUT,
                 )
             finally:
                 path.write_bytes(clean)

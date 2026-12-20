@@ -217,6 +217,7 @@ static RDCU_U32 ClockAnchorStep, ClockAnchorRound;
 RDCU_U32 FhFineRate;
 RDCU_U32 FhFineAdd;
 RDCU_U32 FhFineCpu;
+int FhClockFrozen;
 RDCU_U32 FhClockStep;
 RDCU_U32 FhClockRound;
 RDCU_U32 FhClockSkew;
@@ -436,6 +437,7 @@ void FhReset(void)
     FhFineRate = 0;
     FhFineAdd = 0;
     FhFineCpu = 0;
+    FhClockFrozen = 0;
     FhClockStep = 0;
     FhClockRound = 0;
     FhClockSkew = 0;
@@ -1019,6 +1021,8 @@ RDCU_U32 RdcuSvcClockMs(void)
     RDCU_U32 r;
 
     Check(FH_SVC_CLOCK_MS);
+    if (FhClockFrozen)
+        return 1234;
     if (FhClockStep <= 1) {
         v = NowMs;
     } else {

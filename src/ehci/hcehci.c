@@ -162,6 +162,7 @@ typedef struct _EHC {
     UCHAR      *Op;
     ULONG       HcsParams;
     ULONG       HccParams;
+    ULONG       ClockResolutionMs;
     ULONG      *Frames;
     ULONG       FramesPhys;
     EQH         AsyncHead;
@@ -345,7 +346,9 @@ static int WaitOpSleep(EHC *e, ULONG reg, ULONG mask, ULONG value, ULONG timeout
 static BOOLEAN WaitOp(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
 {
     ULONG start = OsTimeMs();
-
+    ULONG allowance = e->ClockResolutionMs * 10UL + 1;
+    ULONG stalls = TimeoutMs > (0xFFFFFFFFUL - allowance) / 10UL ?
+                   0xFFFFFFFFUL : TimeoutMs * 10UL + allowance;
     for (;;) {
         ULONG v = OpRd(e, Reg);
         if (v == 0xFFFFFFFF) {
@@ -354,9 +357,13 @@ static BOOLEAN WaitOp(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
         if ((v & Mask) == Val) {
             return TRUE;
         }
-        if (OsTimeMs() - start > TimeoutMs) {
+        if (OsTimeMs() - start > TimeoutMs)
+            return FALSE;
+        if (stalls == 0) {
+            (void)RdcuSvcLogLine("ehci.op.poll.cap");
             return FALSE;
         }
+        stalls--;
         OsStallUs(100);
     }
 }
@@ -842,13 +849,30 @@ static int EhciHandoff(EHC *e, BOOLEAN *Gone)
             e->OsOwnedSeen = TRUE;
             if (cap & (1UL << 16)) {
                 ULONG start = OsTimeMs();
+                HS_WAIT_BOUND bound;
+                ULONG now;
+                ULONG probe_stalls = hc->StartPollStallUs == 0 ? 2 : 1;
+                int count;
+
+                HsWaitBoundInit(&bound, EHCI_HANDOFF_MS, EHCI_HANDOFF_STEP_MS, start);
                 for (;;) {
+                    if (RdcuSvcWaitCancelled(hc->Host) != RDCU_CANCEL_NONE)
+                        return HsAbandon(hc);
                     cap = HsPciRead(hc, off, 4);
                     if (cap == 0xFFFFFFFFUL) {
                         goto gone;
                     }
-                    if (!(cap & (1UL << 16)) || OsTimeMs() - start >= EHCI_HANDOFF_MS) {
+                    now = OsTimeMs();
+                    if (!(cap & (1UL << 16)) || now - start >= EHCI_HANDOFF_MS) {
                         break;
+                    }
+                    count = HsWaitBoundSpent(&bound, now, probe_stalls, "ehci.bios.poll.cap");
+                    if (count == HS_WAIT_SPENT)
+                        break;
+                    if (count == HS_WAIT_PROBE) {
+                        if (probe_stalls == 2)
+                            HsSleepB(hc, 1, return HsAbandon(hc));
+                        continue;
                     }
                     /* class B (design record 0056, section 4): the cancel
                        word ends the take-over, nothing more written, its
@@ -4534,6 +4558,11 @@ static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
     }
     e->StepFail = RDCU_OK;
     was = e->Started;
+    if (!was && start->Size >= sizeof(RDCU_START)) {
+        e->ClockResolutionMs = start->ClockResolutionMs;
+        if (e->ClockResolutionMs > 16)
+            e->ClockResolutionMs = 16;
+    }
     r = UsbCtlStart(hc, start);
     /* an interrupt mode: the switch inside the start, after the masked
        start and RDCU_STEP_BEFORE_ENABLE, by whose return the host's

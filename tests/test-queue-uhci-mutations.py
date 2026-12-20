@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+# The nested suite build alone can take two minutes; override on a slow host.
+QUEUE_TIMEOUT = int(os.environ.get("RDCU_QUEUE_TEST_TIMEOUT", "600"))
 MUTATIONS = (
     ("src/uhci/hcuhci.c", "test_uhci_ct",
      "if (n > q->FreeN)\n        return USB_ERR_BUSY;",
@@ -174,7 +176,7 @@ def main():
                      "-File", str(tree / "scripts/test-usb.ps1"), "-Suite", suite,
                      "-TestTimeout", "20", "-Rebuild"],
                     # The contract suite includes the core via ../../src.
-                    cwd=tree / "tests/host", env=env, capture_output=True, text=True, timeout=90,
+                    cwd=tree / "tests/host", env=env, capture_output=True, text=True, timeout=QUEUE_TIMEOUT,
                 )
             finally:
                 path.write_bytes(clean)

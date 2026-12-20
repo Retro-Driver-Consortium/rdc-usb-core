@@ -192,7 +192,8 @@ ULONG XhciXpipeRecMapState(PXHCI_XPIPE_REC r, ULONG mapState)
     (VOID)r; (VOID)mapState; Stray++; return 0;
 }
 void *RdcuSvcMemAlloc(RDCU_SIZE bytes) { (VOID)bytes; Stray++; return NULL; }
-VOID XhciMemFree(PVOID p) { (VOID)p; Stray++; }
+void RdcuSvcMemFree(void *p) { (VOID)p; Stray++; }
+#include "wait_log_fake.h"
 VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
 {
     (VOID)ext; (VOID)label; (VOID)value; Stray++;

@@ -206,6 +206,7 @@ typedef struct _XHCI_DEADLINE {
     ULONG PollLimit;
     ULONG PollSample;
     ULONG PollProbeLeft;
+    ULONG PollFinalLook;   /* caller checks again after the last probe stall */
 } XHCI_DEADLINE, *PXHCI_DEADLINE;
 
 VOID XhciDeadlineInit(PXHCI_DEADLINE d);
@@ -215,6 +216,7 @@ VOID XhciDeadlineStop(PXHCI_DEADLINE d);
 VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs);
 ULONG XhciWaitSpent(PXHCI_DEADLINE d, const char *trace);
 ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace);
+ULONG XhciWaitStartPollsSpent(PXHCI_DEADLINE d, ULONG stallUs, const char *trace);
 ULONG XhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, const char *trace);
 
 /*

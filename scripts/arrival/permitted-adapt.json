@@ -6678,6 +6678,86 @@
       "count": 1,
       "reason": "Shared sleep service fixture.",
       "record": "record 0116, section 3"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG PollSample;\n    ULONG PollProbeLeft;\n} XHCI_DEADLINE, *PXHCI_DEADLINE;\n\n",
+      "arrived": "    ULONG PollSample;\n    ULONG PollProbeLeft;\n    ULONG PollFinalLook;   /* caller checks again after the last probe stall */\n} XHCI_DEADLINE, *PXHCI_DEADLINE;\n\n",
+      "count": 1,
+      "reason": "Let start waits take a final look after the last verification stall.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ULONG reached;\n    ULONG pending;\n    ULONG start;\n\n    map = &ext->PortMap;\n",
+      "arrived": "    ULONG reached;\n    ULONG pending;\n    ULONG start = 0;\n    XHCI_DEADLINE bound;\n    RDCU_HOST *host = startWait ? (RDCU_HOST *)XhciCoreFromExt(ext)->Host : NULL;\n\n    map = &ext->PortMap;\n",
+      "count": 1,
+      "reason": "Bound start waits independently of the sampled clock and check completion and cancellation on the final look.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    }\n\n    start = startWait ? OsTimeMs() : 0;\n    waited = 0;\n    for (;;) {\n",
+      "arrived": "    }\n\n    if (startWait) {\n        XhciWaitArm(&bound, XHCI_PORT_POWER_SETTLE_MS, XHCI_PORT_POWER_POLL_MS);\n        bound.PollFinalLook = 1;\n        start = bound.Due - XHCI_PORT_POWER_SETTLE_MS;\n    }\n    waited = 0;\n    for (;;) {\n",
+      "count": 1,
+      "reason": "Bound start waits independently of the sampled clock and check completion and cancellation on the final look.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "            }\n        }\n        if (pending == 0 || waited >= XHCI_PORT_POWER_SETTLE_MS) {\n            break;\n        }\n        if (startWait) {\n            if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS)) return reached;\n            waited = OsTimeMs() - start;\n        } else {\n",
+      "arrived": "            }\n        }\n        if (startWait && RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n            ext->InitStartCancel = HsAbandonOn(host);\n            return reached;\n        }\n        if (pending == 0 || waited >= XHCI_PORT_POWER_SETTLE_MS) {\n            break;\n        }\n        if (startWait) {\n            if (XhciWaitStartPollsSpent(&bound, ext->StartPollStallUs, \"port.power.poll.cap\"))\n                break;\n            if (bound.PollProbeLeft == 0) {\n                if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS))\n                    return reached;\n            } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 1)) {\n                return reached;\n            }\n            waited = OsTimeMs() - start;\n        } else {\n",
+      "count": 1,
+      "reason": "Keep sampled start waits bounded, park between qualified probe looks, and preserve final completion and cancellation checks.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ULONG slept;\n    ULONG start;\n    ULONG usbcmd;\n    ULONG usbsts;\n",
+      "arrived": "    ULONG slept;\n    ULONG start;\n    XHCI_DEADLINE bound;\n    ULONG usbcmd;\n    ULONG usbsts;\n",
+      "count": 1,
+      "reason": "Bound start waits independently of the sampled clock and check completion and cancellation on the final look.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    xhciInitDelayEvidence(evidence, 0);\n    host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n    start = OsTimeMs();\n    for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS; slept = OsTimeMs() - start) {\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n",
+      "arrived": "    xhciInitDelayEvidence(evidence, 0);\n    host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;\n    XhciWaitArm(&bound, XHCI_FW_HALT_WAIT_MS, XHCI_FW_HALT_STEP_MS);\n    bound.PollFinalLook = 1;\n    start = bound.Due - XHCI_FW_HALT_WAIT_MS;\n    for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS; slept = OsTimeMs() - start) {\n        if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {\n",
+      "count": 1,
+      "reason": "Bound start waits independently of the sampled clock and check completion and cancellation on the final look.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "            return 0;\n        }\n        XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);\n    }\n    xhciInitDelayEvidence(evidence, slept * 1000UL);\n",
+      "arrived": "            return 0;\n        }\n        if (XhciWaitStartPollsSpent(&bound, ext->StartPollStallUs, \"fw.settle.poll.cap\"))\n            break;\n        if (bound.PollProbeLeft == 0) {\n            XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);\n        } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 1)) {\n            (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);\n            XhciLogNote(ext, \"fwwait.cancelled\", slept);\n            return 0;\n        }\n    }\n    xhciInitDelayEvidence(evidence, slept * 1000UL);\n",
+      "count": 1,
+      "reason": "Keep sampled start waits bounded, park between qualified probe looks, and preserve final completion and cancellation checks.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace);",
+      "arrived": "ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace);\nULONG XhciWaitStartPollsSpent(PXHCI_DEADLINE d, ULONG stallUs, const char *trace);",
+      "count": 1,
+      "reason": "Declare the start probe entry that selects the stall count per look.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * IRQL: PASSIVE_LEVEL, or DISPATCH_LEVEL with `ext->InitBelowPassive` set,\n * where the delays are stalls.\n */\nstatic ULONG xhciSettlePortPower",
+      "arrived": " * Context: start in work context, no contract lock held. Outside start,\n * work context, or deferred context with ext->InitBelowPassive set and\n * delays supplied by stalls.\n */\nstatic ULONG xhciSettlePortPower",
+      "count": 1,
+      "reason": "State the port-power wait context in host-contract terms.",
+      "record": "record 0103, amendment: start waits"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": " * IRQL: PASSIVE_LEVEL.\n */\nstatic ULONG xhciFirmwareWait",
+      "arrived": " * Context: work, no contract lock held.\n */\nstatic ULONG xhciFirmwareWait",
+      "count": 1,
+      "reason": "State the firmware wait context in host-contract terms.",
+      "record": "record 0103, amendment: start waits"
     }
   ]
 }
