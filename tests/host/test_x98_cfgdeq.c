@@ -190,6 +190,24 @@ ULONG HcdThreadCommand(PXHCI_CORE hc, const XHCI_TRB *trb, PULONG control)
     return code;
 }
 
+/* Work, controller lock not held. The raw commands use the same ring. */
+ULONG HcdThreadCommandRaw(PXHCI_CORE hc, const XHCI_TRB *trb, PULONG control)
+{
+    CHECK(!LockDepth, "raw command keeps the controller lock released");
+    return HcdThreadCommand(hc, trb, control);
+}
+
+/* Controller lock held. The fixture needs one placement on the stream. */
+ULONG XhciRingResyncOwed(const XHCI_RING *ring, ULONG contextDw0,
+                        PULONG pa, PULONG dcs)
+{
+    CHECK(LockDepth == 1 && ring == &Ring && contextDw0 == 0,
+          "resync reads the held stream under the lock");
+    *pa = 0x8000UL;
+    *dcs = 1;
+    return 1;
+}
+
 ULONG XhciTrbStopEndpoint(XHCI_TRB *trb, ULONG slotId, ULONG dci,
                           ULONG suspend)
 {
@@ -851,6 +869,47 @@ static void case_alternating_readback(void)
 #endif
 
 /* Single-threaded fixture, no lock held. */
+static void case_qemu_resync(ULONG stopCode)
+{
+    HCD_STREAMS streams;
+    ULONG contexts[2 * XHCI_STREAM_CONTEXT_BYTES / sizeof(ULONG)];
+    ULONG result;
+
+    Case = "QEMU stream resync";
+    reset_fake(XHCI_EP_STATE_STOPPED);
+    memset(&streams, 0, sizeof(streams));
+    memset(contexts, 0, sizeof(contexts));
+    streams.Count = 1;
+    streams.Va = contexts;
+    streams.Pipe[1] = &Stream;
+    Stream.Ring = &Ring;
+    Ep.Streams = &streams;
+    Ep.Paused = 1;
+    Core.QemuStreamQuirk = 1;
+    Core.SlotDevice[Dev.SlotId] = &Dev;
+    Core.Hc.EndpointDoorbells[Dev.SlotId] = 1UL << DCI;
+    script(0, stopCode, 0xFFUL);
+    if (stopCode == XHCI_CC_SUCCESS) {
+        script(1, XHCI_CC_SUCCESS, 0xFFUL);
+    }
+
+    result = HcdCfgQemuStreamResync(&Core, Dev.SlotId, DCI);
+    CHECK(CmdType[0] == XHCI_TRB_TYPE_STOP_EP && Sleeps == 0 &&
+          CmdOverrun == 0 && Core.Counters.QemuStreamRestops == 1,
+          "stale Stopped requires a Stop, with no retry waits");
+    if (stopCode == XHCI_CC_SUCCESS) {
+        CHECK(result == HCD_RESYNC_RESTOPPED && Cmds == 2 &&
+              CmdType[1] == XHCI_TRB_TYPE_SET_TR_DEQUEUE && CmdStream[1] == 1 &&
+              Resets == 0 && Core.Counters.QemuStreamResyncs == 1,
+              "successful Stop permits stream placement");
+    } else {
+        CHECK(result == HCD_RESYNC_FAILED && Cmds == 1 &&
+              Resets == 1 && ResetReason == XHCI_WHY_STREAMS,
+              "refused restop keeps recovery and sends no Set TR Dequeue");
+    }
+}
+
+/* Single-threaded fixture, no lock held. */
 static void case_reset_quiet(void)
 {
     static const ULONG codes[] = {
@@ -942,6 +1001,8 @@ int main(void)
 #if defined(XHCI_FLAVOUR_QEMU)
     case_alternating_readback();
 #endif
+    case_qemu_resync(XHCI_CC_SUCCESS);
+    case_qemu_resync(XHCI_CC_CONTEXT_STATE_ERROR);
     case_reset_quiet();
     case_departing_mark();
     case_configure_drop();

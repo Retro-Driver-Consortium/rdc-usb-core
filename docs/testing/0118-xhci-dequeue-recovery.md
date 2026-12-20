@@ -144,3 +144,32 @@ checks. Removing the read-back pass bound failed the oscillation check.
 
 All 44 selected suites also passed with MSVC 6.0 and Open Watcom,
 with zero build warnings on both.
+
+
+## Selective suspend rollback
+
+The suspend executor replay ran the full sequence from gate close through
+rollback after one SP=1 Stop returned Context State Error while Stopped
+still had doorbell evidence. It returned the link to Active with no device
+cycle and released its Stop watch and pipe pause. With queued work and no
+other pause it rang the endpoint once. With another pause already held it
+kept that pause and issued no doorbell.
+
+The 32-bit C89 GCC run in WSL passed 7,880 suspend fixture checks. A copy
+with the restart step's gate reopen removed built and exited 1 with three
+failures in the rollback checks.
+
+
+## QEMU stream resync
+
+The resync replay began with a held stream on an endpoint reporting
+Stopped with doorbell evidence. Resync issued Stop before Set TR Dequeue
+and placed stream 1 after success. With Context State Error on that Stop,
+resync issued no retry waits or Set TR Dequeue and requested STREAMS
+recovery. The ordinary and fault-injection dequeue fixtures passed 173
+and 177 checks under 32-bit C89 GCC in WSL. An altered copy using the
+raw state for the first resync decision built and exited 1 with four
+failures in the resync checks.
+
+The suspend and both dequeue fixtures also passed with MSVC 6.0 and Open
+Watcom at the same check counts, with zero build warnings.

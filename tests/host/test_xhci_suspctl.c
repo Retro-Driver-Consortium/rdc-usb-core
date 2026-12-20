@@ -15,6 +15,7 @@ static XHCI_CORE Core;
 static HCD_USB_DEVICE Device;
 static HCD_PORT Port;
 static HCD_PIPE Pipe;
+static XHCI_TRANSFER_QUEUE Queue, Ep0Queue;
 static HCD_HUB Hub;
 static ULONG Speed;
 static ULONG Depth;
@@ -98,6 +99,7 @@ static ULONG OpenOnRead;
 static UCHAR Scratch[2];
 static ULONG EndpointContext[32];
 static ULONG StopCalls, StopSleeps, StopRefusals, StopFixture;
+static ULONG Doorbells;
 
 #ifndef XHCI_SUSPCTL_C_PATH
 #define XHCI_SUSPCTL_C_PATH "../../src/xhci/xhci_suspctl.c"
@@ -280,6 +282,7 @@ VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
     (void)slot;
     (void)value;
     CHECK(Depth == 1);
+    Doorbells++;
 }
 
 /* Work or deferred, may hold the fixture controller lock. */
@@ -579,6 +582,45 @@ static void checkDoorbellStop(void)
 }
 
 /* Single-threaded fixture, no lock held. */
+static void checkDoorbellStopRollback(ULONG pause, ULONG rings)
+{
+    ULONG step;
+    ULONG wait;
+    ULONG before;
+    ULONG cycles;
+
+    memset(&Device, 0, sizeof(Device));
+    memset(&Pipe, 0, sizeof(Pipe));
+    XhciSuspDeviceInit(&Device, &Port);
+    Device.Location = 1;
+    Device.SlotId = 1;
+    Device.Pipes[2] = &Pipe;
+    Device.Ep0Pipe.Queue = &Ep0Queue;
+    Pipe.Queue = &Queue;
+    Pipe.Paused = pause;
+    Queue.Count = 1;
+    Port.Device = &Device;
+    EndpointContext[0] = XHCI_EP_STATE_STOPPED;
+    Core.Hc.EndpointDoorbells[1] = 1UL << 2;
+    StopCalls = StopSleeps = 0;
+    StopRefusals = 1;
+    Core.SuspClockMs = 0;
+    before = Doorbells;
+    cycles = Cycles;
+
+    step = XhciSuspBegin(&Device.Susp, XHCI_SUSP_RUN_SUSPEND, 0, 1,
+                         Core.SuspClockMs, &wait);
+    CHECK(step == XHCI_SUSP_STEP_GATE);
+    CHECK(hcdSuspRun(&Core, &Device, step, wait, XHCI_SUSP_ACTIVE,
+                     41, 41) == XHCI_SUSP_OUT_REFUSED);
+    CHECK(Device.Susp.State == XHCI_SUSP_ACTIVE && Cycles == cycles &&
+          Device.Susp.Reason == XHCI_SUSP_WHY_FAILED);
+    CHECK(StopCalls == 1 && StopSleeps == 0 && !Pipe.SuspStopWatch &&
+          !Pipe.SuspendPause && Pipe.Paused == pause);
+    CHECK(Doorbells == before + rings && Queue.Count == 1 && !Depth);
+}
+
+/* Single-threaded fixture, no lock held. */
 int main(void)
 {
     XHCI_LOCK_WORD word;
@@ -650,6 +692,8 @@ int main(void)
     checkClientSpeed(0xFFFFFFFFUL, 0, 0);
 
     checkDoorbellStop();
+    checkDoorbellStopRollback(0, 1);
+    checkDoorbellStopRollback(1, 0);
     printf("%lu checks, %lu failures\n", Checks, Failures);
     return Failures != 0;
 }
