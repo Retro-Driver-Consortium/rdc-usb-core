@@ -8294,6 +8294,94 @@
       "count": 1,
       "reason": "Verify the longer restart bound and the ordinary bound for a true Running context.",
       "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "#define HCD_DEQ_V_UNSETTLED     6UL     /* c2: holdable, the settle UNREAD */\n#define HCD_DEQ_RESENDS         2UL\n#define HCD_DEQ_RESTOPS         2UL     /* c1's stops after a restart     */\n\n/* A stream's saved dequeue, its context's first two words, read under the\n * controller lock. 0 when the endpoint has no array for it. */\n",
+      "arrived": "#define HCD_DEQ_V_UNSETTLED     6UL     /* c2: holdable, the settle UNREAD */\n#define HCD_DEQ_RESENDS         2UL\n#define HCD_DEQ_RESTOPS         2UL     /* c1's stops after a restart     */\n#define HCD_DEQ_READ_PASSES     (2UL + HCD_DEQ_RESTOPS + HCD_DEQ_RESENDS)\n\n/* A stream's saved dequeue, its context's first two words, read under the\n * controller lock. 0 when the endpoint has no array for it. */\n",
+      "count": 1,
+      "reason": "Bound stream read-back passes, preserve the raw QEMU resync command cap, and leave active RESET_PORT queues for teardown.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    differed = 0;\n    resends = 0;\n    restops = 0;\n    /* Every pass either returns, sends (resends, at most HCD_DEQ_RESENDS) or\n     * stops the endpoint again (restops, at most HCD_DEQ_RESTOPS), so the loop\n     * ends. */\n    for (reads = 0;; reads++) {\n        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);\n        if (state != XHCI_EP_STATE_STOPPED) {\n            XhciLogNote(&hc->Hc, \"cfg.deq.readback\",\n",
+      "arrived": "    differed = 0;\n    resends = 0;\n    restops = 0;\n    /* The endpoint can change between the two state reads without spending\n     * a restop or resend. Bound those passes as well. */\n    for (reads = 0; reads < HCD_DEQ_READ_PASSES; reads++) {\n        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);\n        if (state != XHCI_EP_STATE_STOPPED) {\n            XhciLogNote(&hc->Hc, \"cfg.deq.readback\",\n",
+      "count": 1,
+      "reason": "Bound stream read-back passes, preserve the raw QEMU resync command cap, and leave active RESET_PORT queues for teardown.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "            return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_GIVEUP);\n        }\n    }\n}\n\n/* A Context State Error can mean the endpoint restarted before its context\n",
+      "arrived": "            return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_GIVEUP);\n        }\n    }\n    return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_RUNNING);\n}\n\n/* A Context State Error can mean the endpoint restarted before its context\n",
+      "count": 1,
+      "reason": "Bound stream read-back passes, preserve the raw QEMU resync command cap, and leave active RESET_PORT queues for teardown.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": " * own device wakeup can restart a Stopped endpoint behind every pause\n * (xhci_wakeup_endpoint kicks it): Running again, before a command or as\n * the reason a command was refused with Context State Error, costs one more\n * Stop Endpoint and the whole resync again, normally up to\n * HCD_CFG_QEMU_RESTOPS Stops. A refusal while a doorbell still makes a\n * Stopped context effectively Running gets the longer restart bound.\n * Other failures and an exhausted retry budget are treated as a\n * command that never completed: the controller reset requested\n * (HcdSvcRequestReset, as hcdCommand requests it), and HCD_RESYNC_FAILED,\n",
+      "arrived": " * own device wakeup can restart a Stopped endpoint behind every pause\n * (xhci_wakeup_endpoint kicks it): Running again, before a command or as\n * the reason a command was refused with Context State Error, costs one more\n * Stop Endpoint and the whole resync again, up to HCD_CFG_QEMU_RESTOPS\n * Stops. This can run within suspend, so it adds no restart waits.\n * Other failures and an exhausted retry budget are treated as a\n * command that never completed: the controller reset requested\n * (HcdSvcRequestReset, as hcdCommand requests it), and HCD_RESYNC_FAILED,\n",
+      "count": 1,
+      "reason": "Bound stream read-back passes, preserve the raw QEMU resync command cap, and leave active RESET_PORT queues for teardown.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    XHCI_LOCK_WORD oldIrql;\n    ULONG control;\n    ULONG restops;\n    ULONG limit;\n    ULONG raw;\n    ULONG doorbell;\n    ULONG state;\n    ULONG owed;\n    ULONG code;\n",
+      "arrived": "    XHCI_LOCK_WORD oldIrql;\n    ULONG control;\n    ULONG restops;\n    ULONG state;\n    ULONG owed;\n    ULONG code;\n",
+      "count": 1,
+      "reason": "Bound stream read-back passes, preserve the raw QEMU resync command cap, and leave active RESET_PORT queues for teardown.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "            (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR)) {\n            break;\n        }\n        if (XhciTrbStopEndpoint(&trb, slotId, dci, 0) != XHCI_RING_OK) {\n            break;\n        }\n        for (;;) {\n            restops++;\n            hc->Counters.QemuStreamRestops++;\n            code = HcdThreadCommandRaw(hc, &trb, &control);\n            if (code != XHCI_CC_CONTEXT_STATE_ERROR) {\n                break;\n            }\n            raw = hcdCfgReadStopState(hc, dev, dci, &doorbell);\n            /* The QEMU cap counts the first Stop; the restart cap counts waits. */\n            limit = XhciTolStopLimit(code, raw, doorbell, HCD_CFG_QEMU_RESTOPS);\n            if (limit == XHCI_TOL_STOP_RESTART_WAITS) {\n                limit++;\n            }\n            if (XhciTolStopState(raw, doorbell) != XHCI_EP_STATE_RUNNING ||\n                restops >= limit) {\n                break;\n            }\n            (VOID)RdcuSvcSleep((RDCU_HOST *)hc->Host, 1);\n        }\n        if (code != XHCI_CC_SUCCESS) {\n            break;\n        }\n        id = 1;\n",
+      "arrived": "            (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR)) {\n            break;\n        }\n        restops++;\n        hc->Counters.QemuStreamRestops++;\n        if (XhciTrbStopEndpoint(&trb, slotId, dci, 0) != XHCI_RING_OK ||\n            HcdThreadCommandRaw(hc, &trb, &control) != XHCI_CC_SUCCESS) {\n            break;\n        }\n        id = 1;\n",
+      "count": 1,
+      "reason": "Bound stream read-back passes, preserve the raw QEMU resync command cap, and leave active RESET_PORT queues for teardown.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "static ULONG hcdCfgResetQuietAs(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                                PHCD_PIPE pipe, LONG usbd)\n{\n    XHCI_LOCK_WORD oldIrql;\n    ULONG outcome;\n\n    (VOID)HcdIoPipeCancelAll(hc, pipe, usbd);\n    if (hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING &&\n        hcdCfgStopBounded(hc, dev, pipe->Dci, &outcome) == XHCI_EP_STATE_RUNNING &&\n        outcome != XHCI_TOL_STOP_REFUSED) {\n        if (outcome != XHCI_TOL_STOP_ABORTED) {\n            (VOID)hcdCfgFault(hc, dev);\n        }\n        return 0;\n    }\n    /* Reset Device follows and disables the non-default endpoints (4.6.11). */\n    HcdIoDrainPipe(hc, pipe, usbd);\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    hcdCfgRingsEmpty(pipe);\n",
+      "arrived": "static ULONG hcdCfgResetQuietAs(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                                PHCD_PIPE pipe, LONG usbd)\n{\n    XHCI_TRB trb;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG control;\n    ULONG code;\n\n    (VOID)HcdIoPipeCancelAll(hc, pipe, usbd);\n    if (hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING) {\n        if (HCD_DEV_FROZEN(dev)) {\n            (VOID)hcdCfgFault(hc, dev);\n            return 0;\n        }\n        code = 0;\n        if (XhciTrbStopEndpoint(&trb, dev->SlotId, pipe->Dci, 0) ==\n            XHCI_RING_OK) {\n            code = hcdCfgCommand(hc, dev, &trb, &control);\n        }\n        if (code == XHCI_CC_CONTEXT_STATE_ERROR) {\n            /* The failure path cycles the device. Keep its queue and ring\n             * intact while the controller may still own the transfers. */\n            if (hcdCfgEffectiveState(hc, dev, pipe->Dci) ==\n                XHCI_EP_STATE_RUNNING) {\n                return 0;\n            }\n        } else if (code != XHCI_CC_SUCCESS) {\n            if (XhciTolCmdVerdict(code)) {\n                HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_CMD_KEPT,\n                                      dev->SlotId, 0, XHCI_TRB_TYPE_STOP_EP);\n            } else {\n                (VOID)hcdCfgFault(hc, dev);\n            }\n            return 0;\n        }\n    }\n    HcdIoDrainPipe(hc, pipe, usbd);\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    hcdCfgRingsEmpty(pipe);\n",
+      "count": 1,
+      "reason": "Bound stream read-back passes, preserve the raw QEMU resync command cap, and leave active RESET_PORT queues for teardown.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "\n\n/* Serialized powered work, controller lock not held. Takes the lock. */\nstatic ULONG hcdSuspStopState(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG dci,\n                             PULONG doorbell)\n{\n    ULONG state;\n\n    state = hcdSuspEpState(hc, dev, dci);\n    *doorbell = state == XHCI_EP_STATE_STOPPED\n                  ? xhciEndpointRung(&hc->Hc, dev->SlotId, dci) : 0;\n    return state;\n}\n\n/* Stop Endpoint with SP=1 on every endpoint from DCI `first` the context\n * reads Running: 1 for every one, 2 for stage B's STOP_FUNCS,\n * every one but EP0; each rewound where its stop lost a TD\n * (hcdSuspRewind).\n */\n",
+      "arrived": "\n\n/* Serialized powered work, controller lock not held. Takes the lock. */\nstatic ULONG hcdSuspStopState(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG dci)\n{\n    ULONG state;\n    ULONG doorbell;\n\n    state = hcdSuspEpState(hc, dev, dci);\n    doorbell = state == XHCI_EP_STATE_STOPPED\n                 ? xhciEndpointRung(&hc->Hc, dev->SlotId, dci) : 0;\n    return XhciTolStopState(state, doorbell);\n}\n\n/* Stop Endpoint with SP=1 on every endpoint from DCI `first` the context\n * may still be running: 1 for every one, 2 for stage B's STOP_FUNCS,\n * every one but EP0; each rewound where its stop lost a TD\n * (hcdSuspRewind).\n */\n",
+      "count": 1,
+      "reason": "Keep the one-command Stop budget for each endpoint in suspend while consulting doorbell evidence.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "    ULONG code;\n    ULONG rewound;\n    ULONG dci;\n    ULONG restops;\n    ULONG state;\n    ULONG doorbell;\n\n    if (HCD_DEV_FROZEN(dev)) {\n        /* A frozen device owns only the Stop from its teardown - never restarted,\n",
+      "arrived": "    ULONG code;\n    ULONG rewound;\n    ULONG dci;\n\n    if (HCD_DEV_FROZEN(dev)) {\n        /* A frozen device owns only the Stop from its teardown - never restarted,\n",
+      "count": 1,
+      "reason": "Keep the one-command Stop budget for each endpoint in suspend while consulting doorbell evidence.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "        return XHCI_SUSP_RES_ABORTED;\n    }\n    for (dci = first; dci < 32; dci++) {\n        if (hcdSuspPipe(dev, dci) == NULL) {\n            continue;\n        }\n        state = hcdSuspStopState(hc, dev, dci, &doorbell);\n        if (XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING) {\n            continue;\n        }\n        hcdSuspStopWatch(hc, dev, dci);\n        for (restops = 0;; restops++) {\n            code = 0;\n            if (XhciTrbStopEndpoint(&trb, dev->SlotId, dci, 1) == XHCI_RING_OK) {\n                code = HcdThreadCommand(hc, &trb, &control);\n            }\n            if (code != XHCI_CC_CONTEXT_STATE_ERROR) {\n                break;\n            }\n            state = hcdSuspStopState(hc, dev, dci, &doorbell);\n            if (XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING ||\n                restops >= XhciTolStopLimit(code, state, doorbell,\n                                           XHCI_TOL_STOP_RESTOPS)) {\n                break;\n            }\n            (VOID)RdcuSvcSleep((RDCU_HOST *)hc->Host, 1);\n        }\n        if (code == XHCI_CC_SUCCESS) {\n            rewound = hcdSuspRewind(hc, dev, dci);\n",
+      "arrived": "        return XHCI_SUSP_RES_ABORTED;\n    }\n    for (dci = first; dci < 32; dci++) {\n        if (hcdSuspPipe(dev, dci) == NULL ||\n            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {\n            continue;\n        }\n        hcdSuspStopWatch(hc, dev, dci);\n        code = 0;\n        if (XhciTrbStopEndpoint(&trb, dev->SlotId, dci, 1) == XHCI_RING_OK) {\n            code = HcdThreadCommand(hc, &trb, &control);\n        }\n        if (code == XHCI_CC_SUCCESS) {\n            rewound = hcdSuspRewind(hc, dev, dci);\n",
+      "count": 1,
+      "reason": "Keep the one-command Stop budget for each endpoint in suspend while consulting doorbell evidence.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "        }\n        hcdSuspStopUnwatch(hc, dev, dci);\n        if (code == XHCI_CC_CONTEXT_STATE_ERROR &&\n            XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING) {\n            continue;\n        }\n        if (XhciTolCmdVerdict(code)) {\n",
+      "arrived": "        }\n        hcdSuspStopUnwatch(hc, dev, dci);\n        if (code == XHCI_CC_CONTEXT_STATE_ERROR &&\n            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {\n            continue;\n        }\n        if (XhciTolCmdVerdict(code)) {\n",
+      "count": 1,
+      "reason": "Keep the one-command Stop budget for each endpoint in suspend while consulting doorbell evidence.",
+      "record": "record 0118"
     }
   ]
 }

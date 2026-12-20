@@ -768,19 +768,19 @@ static ULONG hcdSuspSsArm(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG bound)
 
 
 /* Serialized powered work, controller lock not held. Takes the lock. */
-static ULONG hcdSuspStopState(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG dci,
-                             PULONG doorbell)
+static ULONG hcdSuspStopState(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG dci)
 {
     ULONG state;
+    ULONG doorbell;
 
     state = hcdSuspEpState(hc, dev, dci);
-    *doorbell = state == XHCI_EP_STATE_STOPPED
-                  ? xhciEndpointRung(&hc->Hc, dev->SlotId, dci) : 0;
-    return state;
+    doorbell = state == XHCI_EP_STATE_STOPPED
+                 ? xhciEndpointRung(&hc->Hc, dev->SlotId, dci) : 0;
+    return XhciTolStopState(state, doorbell);
 }
 
 /* Stop Endpoint with SP=1 on every endpoint from DCI `first` the context
- * reads Running: 1 for every one, 2 for stage B's STOP_FUNCS,
+ * may still be running: 1 for every one, 2 for stage B's STOP_FUNCS,
  * every one but EP0; each rewound where its stop lost a TD
  * (hcdSuspRewind).
  */
@@ -792,9 +792,6 @@ static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
     ULONG code;
     ULONG rewound;
     ULONG dci;
-    ULONG restops;
-    ULONG state;
-    ULONG doorbell;
 
     if (HCD_DEV_FROZEN(dev)) {
         /* A frozen device owns only the Stop from its teardown - never restarted,
@@ -802,29 +799,14 @@ static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
         return XHCI_SUSP_RES_ABORTED;
     }
     for (dci = first; dci < 32; dci++) {
-        if (hcdSuspPipe(dev, dci) == NULL) {
-            continue;
-        }
-        state = hcdSuspStopState(hc, dev, dci, &doorbell);
-        if (XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING) {
+        if (hcdSuspPipe(dev, dci) == NULL ||
+            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {
             continue;
         }
         hcdSuspStopWatch(hc, dev, dci);
-        for (restops = 0;; restops++) {
-            code = 0;
-            if (XhciTrbStopEndpoint(&trb, dev->SlotId, dci, 1) == XHCI_RING_OK) {
-                code = HcdThreadCommand(hc, &trb, &control);
-            }
-            if (code != XHCI_CC_CONTEXT_STATE_ERROR) {
-                break;
-            }
-            state = hcdSuspStopState(hc, dev, dci, &doorbell);
-            if (XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING ||
-                restops >= XhciTolStopLimit(code, state, doorbell,
-                                           XHCI_TOL_STOP_RESTOPS)) {
-                break;
-            }
-            (VOID)RdcuSvcSleep((RDCU_HOST *)hc->Host, 1);
+        code = 0;
+        if (XhciTrbStopEndpoint(&trb, dev->SlotId, dci, 1) == XHCI_RING_OK) {
+            code = HcdThreadCommand(hc, &trb, &control);
         }
         if (code == XHCI_CC_SUCCESS) {
             rewound = hcdSuspRewind(hc, dev, dci);
@@ -838,7 +820,7 @@ static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
         }
         hcdSuspStopUnwatch(hc, dev, dci);
         if (code == XHCI_CC_CONTEXT_STATE_ERROR &&
-            XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING) {
+            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {
             continue;
         }
         if (XhciTolCmdVerdict(code)) {

@@ -110,3 +110,37 @@ both the DOS and Windows x86 target modes.
 
 All 44 selected suites passed with MSVC 6.0 and Open Watcom, with zero
 build warnings. The final dequeue fixture passed again on both compilers.
+
+## Active endpoints during reset and suspend
+
+The isochronous replay began with an endpoint reporting Running. Its
+first cancel stopped it, moved the dequeue and rang the survivor
+doorbell. The next cancel, abort and SELECT_INTERFACE detach each
+stopped it again while the context still read Stopped. Every path was
+also run with persistent Context State Error on Set TR Dequeue after
+the new Stop. Each queued one cycle for the audio device's location
+and PDO group and recorded zero controller-reset requests.
+
+RESET_PORT issued one Stop with no retry waits. A refusal followed by
+Stopped without doorbell evidence allowed drain. Running and Stopped
+with doorbell evidence both kept their queues for teardown. The
+suspend fixture issued one SP=1 Stop with no retry waits and dropped
+its watch on success and refusal. The fault-injection dequeue fixture
+spent its read-back pass budget when the context changed between
+samples without issuing any commands or waiting.
+
+The ordinary dequeue fixture passed 165 checks and the fault-injection
+fixture passed 169. The suspend fixture passed 6,979. All 44 selected
+suites passed under 32-bit C89 GCC in WSL with the isochronous mapping
+scratch adjustment described above.
+
+Eight altered copies of the configuration unit built and exited 1.
+Removing the Stop decision's doorbell evidence, limiting retry to
+streams and limiting the refusal mark to streams each failed the
+isochronous checks. The departure and Configure Endpoint alterations
+still failed their targeted checks. Always draining or always keeping
+the queue on RESET_PORT Context State Error each failed the drain
+checks. Removing the read-back pass bound failed the oscillation check.
+
+All 44 selected suites also passed with MSVC 6.0 and Open Watcom,
+with zero build warnings on both.

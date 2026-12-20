@@ -16,9 +16,7 @@ Output Endpoint Context and can skip the Stop on the next cancel, abort, or
 42b7581376015c1bbcbe5831f043cd0ac119d028, "usb: xhci: Limit Stop Endpoint
 retries" (`drivers/usb/host/xhci-ring.c`, `xhci_handle_cmd_stop_ep`),
 describes a hidden restarting state after a doorbell that reads as Stopped,
-and retries Stop while the endpoint still reads Stopped; later Linux reworded
-that comment. Linux's `xhci_handle_cmd_set_deq` logs a Context State Error and
-clears its pending dequeue state; it does not reset the controller.
+and bounds retries while the endpoint still reads Stopped.
 
 ## 2. Track doorbells until the endpoint is stopped
 
@@ -56,17 +54,25 @@ other states keep their meaning. Use the effective state in these decisions:
 - `hcdCfgResetQuietAs`, including its frozen-device check.
 - `hcdSuspStop`, retaining SP=1 and its transfer-event watch and rewind.
 
-Retain the QEMU state override before applying the helper. Use the existing
-bounded Stop policy in these paths, keeping each Stop's command flags and
-settlement. A Stop that answers Context State Error while the context reads
-Stopped with a doorbell outstanding gets up to 100 one-millisecond waits.
-A true Running read keeps the existing short bound. The host may round the
-waits to its timer resolution. The wait count is a total across both states,
-so changing states cannot replenish the budget.
-An outstanding bit at the bound still means the endpoint may be running.
-RESET_PORT tolerates a Stop ending in Context State Error and proceeds
-with the drain toward Reset Device (xHCI 4.6.11). An aborted or left Stop
-still requests CMD_KEPT before any drain.
+Retain the QEMU state override before applying the helper. The configuration
+dequeue paths use up to 100 one-millisecond waits when Stop answers Context
+State Error with a Stopped context and outstanding doorbell evidence. A true
+Running read uses the short bound. Both states spend the same retry count.
+These waits run in work context with the controller lock released. Host
+timer resolution and command completion add to elapsed time. A stream
+read-back that repeatedly loses its Stopped state between samples also has
+a finite pass count.
+
+QEMU stream resync keeps its own command cap and adds no waits. Selective
+suspend issues one SP=1 Stop per endpoint in each Stop stage, with its
+existing event watch and rewind. A Context State Error while the endpoint
+still appears active fails suspend through the existing rollback path.
+
+RESET_PORT issues one Stop per active endpoint. A successful Stop permits
+drain. A Context State Error permits drain only when the effective state
+is no longer Running. If the endpoint may still be active, keep its queue
+and ring for the reset-port failure's device-cycle path. An aborted or left
+Stop still requests CMD_KEPT before any drain.
 
 ## 3. Limit recovery to the device
 
@@ -121,14 +127,15 @@ independent of the dequeue recovery changes.
   reuse, a doorbell between submission and successful completion, and
   reset. Check the pure decision helper for every endpoint state and
   exercise both restop bounds. Re-run the existing stream cases.
-- Check that RESET_PORT drains a pipe after a Stop ends in Context State
-  Error and keeps the queue after an aborted or left Stop. Verify the
+- Check the RESET_PORT drain after a Context State Error with an inactive
+  endpoint, and retention when the endpoint can still run or the Stop is
+  aborted or left. Verify the
   departure path for a marked device without a PDO group.
 - In the strict checker suite, verify refusal and violation de-duplication
   within one lifetime and fresh notes after slot forget, without
   restarting the checker.
-- Build the touched host suites with MSVC 6.0 and Open Watcom 2 where
-  available. Exercise the QEMU flavour's state override. Build altered
+- Build the touched host suites with both host test compilers. Exercise
+  the QEMU flavour's state override. Build altered
   copies that omit prevention, retry or fault containment and record
   which new checks fail. Record the observed host readings in
   `docs/testing/`.

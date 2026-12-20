@@ -3475,6 +3475,7 @@ PHCD_PIPE hcdCfgEndpointOf(PHCD_PIPE pipe);
 #define HCD_DEQ_V_UNSETTLED     6UL     /* c2: holdable, the settle UNREAD */
 #define HCD_DEQ_RESENDS         2UL
 #define HCD_DEQ_RESTOPS         2UL     /* c1's stops after a restart     */
+#define HCD_DEQ_READ_PASSES     (2UL + HCD_DEQ_RESTOPS + HCD_DEQ_RESENDS)
 
 /* A stream's saved dequeue, its context's first two words, read under the
  * controller lock. 0 when the endpoint has no array for it. */
@@ -3589,10 +3590,9 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     differed = 0;
     resends = 0;
     restops = 0;
-    /* Every pass either returns, sends (resends, at most HCD_DEQ_RESENDS) or
-     * stops the endpoint again (restops, at most HCD_DEQ_RESTOPS), so the loop
-     * ends. */
-    for (reads = 0;; reads++) {
+    /* The endpoint can change between the two state reads without spending
+     * a restop or resend. Bound those passes as well. */
+    for (reads = 0; reads < HCD_DEQ_READ_PASSES; reads++) {
         state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
         if (state != XHCI_EP_STATE_STOPPED) {
             XhciLogNote(&hc->Hc, "cfg.deq.readback",
@@ -3715,6 +3715,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_GIVEUP);
         }
     }
+    return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_RUNNING);
 }
 
 /* A Context State Error can mean the endpoint restarted before its context
@@ -3955,9 +3956,8 @@ static VOID hcdCfgStreamsRestart(PXHCI_CORE hc, PHCD_PIPE pipe)
  * own device wakeup can restart a Stopped endpoint behind every pause
  * (xhci_wakeup_endpoint kicks it): Running again, before a command or as
  * the reason a command was refused with Context State Error, costs one more
- * Stop Endpoint and the whole resync again, normally up to
- * HCD_CFG_QEMU_RESTOPS Stops. A refusal while a doorbell still makes a
- * Stopped context effectively Running gets the longer restart bound.
+ * Stop Endpoint and the whole resync again, up to HCD_CFG_QEMU_RESTOPS
+ * Stops. This can run within suspend, so it adds no restart waits.
  * Other failures and an exhausted retry budget are treated as a
  * command that never completed: the controller reset requested
  * (HcdSvcRequestReset, as hcdCommand requests it), and HCD_RESYNC_FAILED,
@@ -3980,9 +3980,6 @@ ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci)
     XHCI_LOCK_WORD oldIrql;
     ULONG control;
     ULONG restops;
-    ULONG limit;
-    ULONG raw;
-    ULONG doorbell;
     ULONG state;
     ULONG owed;
     ULONG code;
@@ -4060,29 +4057,10 @@ ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci)
             (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR)) {
             break;
         }
-        if (XhciTrbStopEndpoint(&trb, slotId, dci, 0) != XHCI_RING_OK) {
-            break;
-        }
-        for (;;) {
-            restops++;
-            hc->Counters.QemuStreamRestops++;
-            code = HcdThreadCommandRaw(hc, &trb, &control);
-            if (code != XHCI_CC_CONTEXT_STATE_ERROR) {
-                break;
-            }
-            raw = hcdCfgReadStopState(hc, dev, dci, &doorbell);
-            /* The QEMU cap counts the first Stop; the restart cap counts waits. */
-            limit = XhciTolStopLimit(code, raw, doorbell, HCD_CFG_QEMU_RESTOPS);
-            if (limit == XHCI_TOL_STOP_RESTART_WAITS) {
-                limit++;
-            }
-            if (XhciTolStopState(raw, doorbell) != XHCI_EP_STATE_RUNNING ||
-                restops >= limit) {
-                break;
-            }
-            (VOID)RdcuSvcSleep((RDCU_HOST *)hc->Host, 1);
-        }
-        if (code != XHCI_CC_SUCCESS) {
+        restops++;
+        hc->Counters.QemuStreamRestops++;
+        if (XhciTrbStopEndpoint(&trb, slotId, dci, 0) != XHCI_RING_OK ||
+            HcdThreadCommandRaw(hc, &trb, &control) != XHCI_CC_SUCCESS) {
             break;
         }
         id = 1;
@@ -5415,19 +5393,39 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 static ULONG hcdCfgResetQuietAs(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                 PHCD_PIPE pipe, LONG usbd)
 {
+    XHCI_TRB trb;
     XHCI_LOCK_WORD oldIrql;
-    ULONG outcome;
+    ULONG control;
+    ULONG code;
 
     (VOID)HcdIoPipeCancelAll(hc, pipe, usbd);
-    if (hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING &&
-        hcdCfgStopBounded(hc, dev, pipe->Dci, &outcome) == XHCI_EP_STATE_RUNNING &&
-        outcome != XHCI_TOL_STOP_REFUSED) {
-        if (outcome != XHCI_TOL_STOP_ABORTED) {
+    if (hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING) {
+        if (HCD_DEV_FROZEN(dev)) {
             (VOID)hcdCfgFault(hc, dev);
+            return 0;
         }
-        return 0;
+        code = 0;
+        if (XhciTrbStopEndpoint(&trb, dev->SlotId, pipe->Dci, 0) ==
+            XHCI_RING_OK) {
+            code = hcdCfgCommand(hc, dev, &trb, &control);
+        }
+        if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
+            /* The failure path cycles the device. Keep its queue and ring
+             * intact while the controller may still own the transfers. */
+            if (hcdCfgEffectiveState(hc, dev, pipe->Dci) ==
+                XHCI_EP_STATE_RUNNING) {
+                return 0;
+            }
+        } else if (code != XHCI_CC_SUCCESS) {
+            if (XhciTolCmdVerdict(code)) {
+                HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_CMD_KEPT,
+                                      dev->SlotId, 0, XHCI_TRB_TYPE_STOP_EP);
+            } else {
+                (VOID)hcdCfgFault(hc, dev);
+            }
+            return 0;
+        }
     }
-    /* Reset Device follows and disables the non-default endpoints (4.6.11). */
     HcdIoDrainPipe(hc, pipe, usbd);
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     hcdCfgRingsEmpty(pipe);

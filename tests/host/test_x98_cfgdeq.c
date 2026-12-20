@@ -60,6 +60,9 @@ static XHCI_TRANSFER_QUEUE Queue;
 static HCD_XFER Requests[3];
 static ULONG Doorbells, CycleLocation, CycleSerial, RefuseRung, Refusals;
 static ULONG OverrideState, PathPresent, ResetReason, HardwareRestarting;
+#if defined(XHCI_FLAVOUR_QEMU)
+static ULONG AlternatingReads;
+#endif
 static HCD_PIPE Stream;         /* its stream 1                            */
 static int HostToken;
 
@@ -121,6 +124,9 @@ static void reset_fake(ULONG state)
     Ep.Device = &Dev;
     Doorbells = CycleLocation = CycleSerial = RefuseRung = Refusals = 0;
     OverrideState = 0xFFUL;
+#if defined(XHCI_FLAVOUR_QEMU)
+    AlternatingReads = 0;
+#endif
     PathPresent = 1;
     ResetReason = HardwareRestarting = 0;
     Core.Host = (struct _HCD_CONTROLLER *)&HostToken;
@@ -460,11 +466,29 @@ VOID HcdIoPipeWaitCancelled(PXHCI_CORE hc, PHCD_PIPE pipe) { (void)hc; (void)pip
 /* Work, controller lock not held. */
 VOID HcdIoWaitPipe(PXHCI_CORE hc, PHCD_PIPE pipe) { (void)hc; (void)pipe; }
 
+/* Context: any, no lock needed. The fixture exercises a mismatched stream. */
+ULONG XhciStreamReadBack(ULONG lo, ULONG hi, ULONG pa, ULONG dcs)
+{
+    (void)lo; (void)hi; (void)pa; (void)dcs;
+    return XHCI_STREAM_RB_DIFFER;
+}
+
+/* Context: any, no lock needed. */
+ULONG XhciStreamMayResend(ULONG queued, ULONG state)
+{
+    return !queued && state == XHCI_EP_STATE_STOPPED;
+}
+
 #if defined(XHCI_FLAVOUR_QEMU)
 /* Work, controller lock not held. */
 ULONG XhciTestEpState(PXHCI_CORE hc, ULONG slot, ULONG dci, ULONG state)
 {
     (void)hc; (void)slot; (void)dci;
+    if (AlternatingReads != 0) {
+        /* On the altered copy let the oscillation end so it fails a check. */
+        return ++AlternatingReads > 31 ? XHCI_EP_STATE_HALTED
+            : (AlternatingReads & 1) ? XHCI_EP_STATE_RUNNING : XHCI_EP_STATE_STOPPED;
+    }
     return OverrideState == 0xFFUL ? state : OverrideState;
 }
 
@@ -717,11 +741,13 @@ static void case_iso_survivors(void)
 {
     ULONG i;
     ULONG next;
+    ULONG refusal;
     HCD_CFG_SWITCH sw;
 
-    for (next = 0; next < 3; next++) {
+    for (next = 0; next < 6; next++) {
         Case = "iso survivor then cancel, abort or SELECT_INTERFACE detach";
         reset_iso();
+        set_state(XHCI_EP_STATE_RUNNING);
         memset(&sw, 0, sizeof(sw));
         RefuseRung = 1;
         for (i = 0; i < 3; i++) {
@@ -732,30 +758,45 @@ static void case_iso_survivors(void)
         /* The queue and ring fakes need only the head and successor. */
         seed_requests();
         Requests[0].CancelRequested = 1;
-        script(0, XHCI_CC_SUCCESS, 0xFFUL);
+        script(0, XHCI_CC_SUCCESS, XHCI_EP_STATE_STOPPED);
         script(1, XHCI_CC_SUCCESS, 0xFFUL);
         script(2, XHCI_CC_SUCCESS, 0xFFUL);
+        script(3, XHCI_CC_SUCCESS, 0xFFUL);
         hcdCfgCancelPipe(&Core, &Dev, &Ep);
-        CHECK(Cmds == 1 && CmdType[0] == XHCI_TRB_TYPE_SET_TR_DEQUEUE &&
+        CHECK(Cmds == 2 && CmdType[0] == XHCI_TRB_TYPE_STOP_EP &&
+              CmdType[1] == XHCI_TRB_TYPE_SET_TR_DEQUEUE &&
               Doorbells == 1 && Queue.Count == 2 &&
               ep_state() == XHCI_EP_STATE_STOPPED, "survivors ring with a stale Stopped context");
-        if (next == 0) {
+        refusal = next >= 3;
+        if (refusal) {
+            for (i = 0; i <= HCD_CFG_DEQ_RETRIES; i++) {
+                script(3 + 2 * i, XHCI_CC_CONTEXT_STATE_ERROR, 0xFFUL);
+                script(4 + 2 * i, XHCI_CC_SUCCESS, 0xFFUL);
+            }
+        }
+        if (next % 3 == 0) {
             Requests[1].CancelRequested = 1;
             hcdCfgCancelPipe(&Core, &Dev, &Ep);
-        } else if (next == 1) {
-            CHECK(hcdCfgAbort(&Core, &Dev, &Ep, HCD_USBD_CANCELED) ==
-                  XHCI_USBD_STATUS_SUCCESS, "abort succeeds");
+        } else if (next % 3 == 1) {
+            CHECK((hcdCfgAbort(&Core, &Dev, &Ep, HCD_USBD_CANCELED) ==
+                   XHCI_USBD_STATUS_SUCCESS) == !refusal, "abort result");
         } else {
-            CHECK(hcdCfgSwitchDetach(&Core, &Dev, &sw, 1UL << DCI) &&
-                  sw.Old[DCI] == &Ep && Dev.Pipes[DCI] == NULL,
-                  "SELECT_INTERFACE detaches the old pipe");
+            CHECK(!!hcdCfgSwitchDetach(&Core, &Dev, &sw, 1UL << DCI) == !refusal,
+                  "SELECT_INTERFACE detach result");
+            CHECK(refusal ? Dev.Pipes[DCI] == &Ep
+                          : sw.Old[DCI] == &Ep && Dev.Pipes[DCI] == NULL,
+                  "the old pipe stays installed on failure");
         }
-        CHECK(Cmds == 3 && CmdType[1] == XHCI_TRB_TYPE_STOP_EP &&
-              CmdType[2] == XHCI_TRB_TYPE_SET_TR_DEQUEUE,
+        CHECK(Cmds == 4 + refusal * 2 * HCD_CFG_DEQ_RETRIES && CmdType[2] == XHCI_TRB_TYPE_STOP_EP &&
+              CmdType[3] == XHCI_TRB_TYPE_SET_TR_DEQUEUE,
               "Stop precedes moving the dequeue");
-        CHECK(Refusals == 0 && noted("cfg.deq.retry") == 0 &&
-              Resets == 0 && Cycles == 0,
-              "no refusal or recovery");
+        CHECK(Refusals == 0 && noted("cfg.deq.retry") == refusal * HCD_CFG_DEQ_RETRIES &&
+              Resets == 0 && Cycles == refusal,
+              "only a persistent refusal causes recovery, with no controller reset");
+        CHECK(!refusal || (CycleLocation == Dev.Location &&
+                           CycleSerial == Dev.PdoGroup &&
+                           Core.EndpointDeqRefused == &Dev),
+              "only the audio device is cycled");
     }
 }
 
@@ -785,34 +826,58 @@ static void case_stop_state(void)
 #endif
 }
 
+#if defined(XHCI_FLAVOUR_QEMU)
+/* Single-threaded fixture, no lock held. */
+static void case_alternating_readback(void)
+{
+    HCD_STREAMS streams;
+    ULONG contexts[2 * XHCI_STREAM_CONTEXT_BYTES / sizeof(ULONG)];
+
+    Case = "stream state changes between read-back samples";
+    reset_fake(XHCI_EP_STATE_STOPPED);
+    memset(&streams, 0, sizeof(streams));
+    memset(contexts, 0, sizeof(contexts));
+    streams.Count = 1;
+    streams.Va = contexts;
+    Ep.Streams = &streams;
+    Stream.Queue = &Queue;
+    Core.StreamDeqRepair = 1;
+    AlternatingReads = 1;
+    CHECK(hcdCfgDeqReadBack(&Core, &Dev, &Stream) == 0 &&
+          AlternatingReads == 1 + 2 * HCD_DEQ_READ_PASSES &&
+          Cmds == 0 && Sleeps == 0 && !LockDepth,
+          "oscillation spends the pass budget without a command or wait");
+}
+#endif
+
 /* Single-threaded fixture, no lock held. */
 static void case_reset_quiet(void)
 {
     static const ULONG codes[] = {
-        XHCI_CC_CONTEXT_STATE_ERROR, XHCI_CC_COMMAND_ABORTED, XHCI_TOL_CMD_LEFT,
-        XHCI_CC_TRB_ERROR
+        XHCI_CC_CONTEXT_STATE_ERROR, XHCI_CC_CONTEXT_STATE_ERROR,
+        XHCI_CC_CONTEXT_STATE_ERROR, XHCI_CC_COMMAND_ABORTED,
+        XHCI_TOL_CMD_LEFT, XHCI_CC_TRB_ERROR
     };
     ULONG i;
-    ULONG n;
 
     Case = "RESET_PORT quiet";
     for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
-        reset_fake(XHCI_EP_STATE_RUNNING);
+        reset_fake(i == 2 ? XHCI_EP_STATE_STOPPED : XHCI_EP_STATE_RUNNING);
         seed_requests();
         Queue.Count = 3;
         Ep.Paused = 1;
-        for (n = 0; n <= XHCI_TOL_STOP_RESTOPS; n++) {
-            script(n, codes[i], 0xFFUL);
+        if (i == 2) {
+            Core.Hc.EndpointDoorbells[Dev.SlotId] = 1UL << DCI;
         }
+        script(0, codes[i], i == 0 ? XHCI_EP_STATE_STOPPED : 0xFFUL);
         CHECK(hcdCfgResetQuietAs(&Core, &Dev, &Ep, 0) == (i == 0 ? 1UL : 0UL),
-              "only a Context State Error permits the drain");
-        CHECK(Cmds == (i == 0 ? 1 + XHCI_TOL_STOP_RESTOPS : 1),
-              "Stop attempts bounded");
-        CHECK(i == 0 ? Queue.Count == 0 && Resets == 0
-                     : Queue.Count == 3 && Resets == 1,
-              "a failed Stop keeps requests held for controller recovery");
-        CHECK(i == 0 || ResetReason == (i == 3 ? XHCI_WHY_CFG_FAULT
-                                               : XHCI_WHY_CMD_KEPT),
+              "only an inactive endpoint drains after Context State Error");
+        CHECK(Cmds == 1 && Sleeps == 0, "quiet issues one Stop with no retry waits");
+        CHECK(Queue.Count == (i == 0 ? 0UL : 3UL) &&
+              Resets == (i < 3 ? 0UL : 1UL),
+              "active refusal keeps requests for device teardown");
+        CHECK(i < 3 || ResetReason == (i == 5 ? XHCI_WHY_CFG_FAULT
+                                              : XHCI_WHY_CMD_KEPT),
               "abort and left retain CMD_KEPT");
         CHECK(CmdOverrun == 0 && Core.EndpointDeqRefused == NULL &&
               LockDepth == 0 && LockFaults == 0, "quiet leaves no mark or lock");
@@ -874,6 +939,9 @@ int main(void)
     case_iso_retry();
     case_iso_survivors();
     case_stop_state();
+#if defined(XHCI_FLAVOUR_QEMU)
+    case_alternating_readback();
+#endif
     case_reset_quiet();
     case_departing_mark();
     case_configure_drop();

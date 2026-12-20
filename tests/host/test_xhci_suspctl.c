@@ -564,18 +564,17 @@ static void checkDoorbellStop(void)
     Core.Hc.Layout.MaxSlotsEn = 1;
     EndpointContext[0] = XHCI_EP_STATE_STOPPED;
     StopFixture = 1;
-    StopRefusals = 1;
+    StopRefusals = 0;
     Core.Hc.EndpointDoorbells[1] = 1UL << 2;
     CHECK(hcdSuspStop(&Core, &Device, 2) == XHCI_SUSP_RES_OK);
-    CHECK(StopCalls == 2 && StopSleeps == 1 && !Pipe.SuspStopWatch &&
+    CHECK(StopCalls == 1 && StopSleeps == 0 && !Pipe.SuspStopWatch &&
           !Core.Hc.EndpointDoorbells[1]);
 
     StopCalls = StopSleeps = 0;
-    StopRefusals = XHCI_TOL_STOP_RESTART_WAITS + 1;
+    StopRefusals = 1;
     Core.Hc.EndpointDoorbells[1] = 1UL << 2;
     CHECK(hcdSuspStop(&Core, &Device, 2) == XHCI_SUSP_RES_FAILED);
-    CHECK(StopCalls == XHCI_TOL_STOP_RESTART_WAITS + 1 &&
-          StopSleeps == XHCI_TOL_STOP_RESTART_WAITS && !Pipe.SuspStopWatch &&
+    CHECK(StopCalls == 1 && StopSleeps == 0 && !Pipe.SuspStopWatch &&
           Core.Hc.EndpointDoorbells[1] != 0);
 }
 
