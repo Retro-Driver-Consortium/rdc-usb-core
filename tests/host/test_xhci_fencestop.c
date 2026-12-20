@@ -266,6 +266,15 @@ ULONG XhciLogErrorBudget(PXHCI_LOG log, ULONG completionCode)
     (void)log; (void)completionCode; return 0;
 }
 VOID XhciMemFree(PVOID p) { (void)p; Stub("XhciMemFree"); }
+/* The start wait counter and the log line of xhci_core.c and the host fake are not
+ * linked into this fixture; the code under test only reaches them from paths it
+ * does not drive. */
+VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs)
+{ (void)d; (void)limitMs; (void)stepMs; Stub("XhciWaitArm"); }
+ULONG XhciWaitStartPollsSpent(PXHCI_DEADLINE d, ULONG stallUs, const char *trace)
+{ (void)d; (void)stallUs; (void)trace; Stub("XhciWaitStartPollsSpent"); return 0; }
+RDCU_BOOL RdcuSvcLogLine(const char *line)
+{ (void)line; return RDCU_TRUE; }
 ULONG XhciPagesToSg(PUSBPORT_SCATTER_GATHER_ELEMENT el, ULONG cap, const RDCU_DEVADDR *pages, ULONG pageCount, ULONG pageOffset, ULONG start, ULONG length)
 {
     (void)el; (void)cap; (void)pages; (void)pageCount; (void)pageOffset; (void)start; (void)length; Stub("XhciPagesToSg"); return 0;
