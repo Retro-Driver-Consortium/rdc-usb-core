@@ -117,6 +117,7 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
 
+#include "rdcustart.h"
 #include "xhci_adapt.h"
 #include "usbhsvc.h"
 #include "xhci_botctl.h"
@@ -1708,19 +1709,12 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
     core = obj->Core;
     ext = &core->Hc;
-    if (start == RDCU_NULL || started == RDCU_NULL ||
-        start->Size < (RDCU_U32)sizeof(RDCU_START) ||
-        start->Settings == RDCU_NULL || start->SettingCount < RDCU_SET_COUNT ||
+    if (started == RDCU_NULL || !RdcuStartSettingsValid(start) ||
         start->IrqMode > RDCU_IRQ_MESSAGE ||
         start->Windows[0].Kind != RDCU_WINDOW_MEMORY ||
         start->Windows[0].Base == RDCU_NULL ||
         start->Windows[0].Length == 0) {
         return RDCU_E_PARAM;
-    }
-    for (i = 0; i < RDCU_SET_COUNT; i++) {
-        if (start->Settings[i].Id != i) {
-            return RDCU_E_PARAM;
-        }
     }
     if (obj->Started || (obj->Mapped && !core->PswOwed)) {
         return RDCU_E_BUSY;
@@ -1821,6 +1815,11 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     HcdEnumInit(core);
     HcdEnumLeaveClear(core, HCD_LEAVE_STOP);
     HcdCtlStartSettings((struct _HCD_CONTROLLER *)(PVOID)obj->Host, start);
+    core->IsoWideRings = 1;
+    ext->IsoFenceEnabled = 1;
+    ext->IsoTbcRequested =
+        start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].State == RDCU_SET_FOUND &&
+        start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].Value == 1;
     core->GoneTicketPoll = obj->RemovalNotSignalled;
     ext->EventDelivery = (start->IrqMode == RDCU_IRQ_NONE)
                              ? XHCI_POLL_DELIVERY_POLL
@@ -2208,7 +2207,6 @@ static RDCU_STATUS xhciAdaptPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
     PXHCI_ADAPT_CTL obj = xhciAdaptPipeObj(ph);
     PHCD_PIPE p = ph->Pipe;
     ULONG uf;
-    ULONG bytes;
 
     if (info == RDCU_NULL || p->TransferType != XHCI_PIPE_XFER_ISOCH) {
         return RDCU_E_PARAM;
@@ -2220,8 +2218,7 @@ static RDCU_STATUS xhciAdaptPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
     info->Microframe = (RDCU_U32)uf;
     info->IntervalUframes = 1UL << p->Ep.Interval;
     info->MaxPackets = p->IsoMaxPackets;
-    bytes = p->Ep.MaxEsitPayload;
-    info->MaxPacketBytes = (bytes > RDCU_PAGE_SIZE) ? RDCU_PAGE_SIZE : bytes;
+    info->MaxPacketBytes = p->Ep.MaxEsitPayload;
     info->Lead = obj->Core->Hc.HcInfo.IstFrames + 1UL;
     info->Ahead = XHCI_FRAME_ID_WINDOW_END;
     info->Behind = XHCI_PIPE_ISO_START_RANGE;

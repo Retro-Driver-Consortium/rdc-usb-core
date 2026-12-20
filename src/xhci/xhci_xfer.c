@@ -3299,6 +3299,8 @@ typedef struct _XHCI_ISO_BUILD_STATE {
     ULONG PacketLength;     /* this TD's total                       */
     ULONG MaxPacketSize;
     ULONG DirectionIn;
+    ULONG ExtendedTbc;
+    ULONG Tbc;
     ULONG IsochControl;     /* TBC/TLBPC/Frame ID or SIA for TRB 0   */
     ULONG TdSizeForm;       /* XHCI_TD_SIZE_FORM_*                   */
 } XHCI_ISO_BUILD_STATE;
@@ -3334,22 +3336,15 @@ static ULONG xhciXferEmitIsoData(XHCI_ISO_BUILD_STATE *state,
     trb->Param1 = 0;                    /* no 64-bit DMA, ever */
 
     state->LengthSum += length;
-    /*
-     * TD Size, not TBC: this driver leaves Extended TBC disabled, and with
-     * ETE = 0 the DW2 `21:17` field is the TD Size of 4.11.2.4 exactly as it is
-     * on every other transfer TRB (Table 6-33). The burst count lives in DW3
-     * `8:7` and is written into `IsochControl` by the caller.
-     *
-     * The arithmetic is per **TD**, so `PacketLength` is this packet's total and
-     * not the request's: TD Size counts the packets that remain to be
-     * transferred for *a TD*.
-     */
     trb->Status = (length & XHCI_TRB_LENGTH_MASK) |
-                  XHCI_TRB_TD_SIZE(xhciXferTdSize(state->TdSizeForm,
-                                                  state->PacketLength,
-                                                  state->LengthSum, length,
-                                                  state->MaxPacketSize)) |
                   XHCI_TRB_INTERRUPTER(0);
+    if (state->TdTrbs == 0 && state->ExtendedTbc) {
+        trb->Status |= XHCI_TRB_EXT_TBC(state->Tbc);
+    } else {
+        trb->Status |= XHCI_TRB_TD_SIZE(
+            xhciXferTdSize(state->TdSizeForm, state->PacketLength,
+                          state->LengthSum, length, state->MaxPacketSize));
+    }
 
     if (state->TdTrbs == 0) {
         control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_ISOCH) | state->IsochControl;
@@ -3429,6 +3424,7 @@ static ULONG xhciXferEmitIsoFragment(XHCI_ISO_BUILD_STATE *state,
 static ULONG xhciXferIsoBurstFields(ULONG packetLength,
                                     ULONG maxPacketSize,
                                     ULONG maxBurstSize,
+                                    ULONG extendedTbc,
                                     ULONG *tbc,
                                     ULONG *tlbpc)
 {
@@ -3452,7 +3448,8 @@ static ULONG xhciXferIsoBurstFields(ULONG packetLength,
     residue = tdpc % burst;
     *tlbpc = (residue == 0) ? maxBurstSize : (residue - 1);
 
-    return (*tbc <= XHCI_TRB_TBC_MAX && *tlbpc <= XHCI_TRB_TLBPC_MAX) ? 1 : 0;
+    return *tbc <= (extendedTbc ? XHCI_TRB_EXT_TBC_MAX : XHCI_TRB_TBC_MAX) &&
+           *tlbpc <= XHCI_TRB_TLBPC_MAX;
 }
 
 /*
@@ -3647,7 +3644,8 @@ static ULONG xhciXferBuildIsoPacket(XHCI_ISO_BUILD_STATE *state,
     }
 
     if (!xhciXferIsoBurstFields(packet->Length, request->MaxPacketSize,
-                                request->MaxBurstSize, &tbc, &tlbpc)) {
+                                request->MaxBurstSize, state->ExtendedTbc,
+                                &tbc, &tlbpc)) {
         return XHCI_XFER_ISO_MALFORMED;
     }
 
@@ -3661,7 +3659,11 @@ static ULONG xhciXferBuildIsoPacket(XHCI_ISO_BUILD_STATE *state,
         tbc = 0;
         tlbpc = 0;
     }
-    state->IsochControl = XHCI_TRB_TBC(tbc) | XHCI_TRB_TLBPC(tlbpc);
+    state->Tbc = tbc;
+    state->IsochControl = XHCI_TRB_TLBPC(tlbpc);
+    if (!state->ExtendedTbc) {
+        state->IsochControl |= XHCI_TRB_TBC(tbc);
+    }
     if (useFrameId) {
         /* The caller has already established that every packet of this request
          * converts, so this cannot fail - and it is called rather than having
@@ -3706,7 +3708,8 @@ static ULONG xhciXferBuildIsoPacket(XHCI_ISO_BUILD_STATE *state,
      * '0'" (p.198). Every TRB was emitted chained, so exactly one of each is
      * cleared - the TD Size for the packet form only. */
     last->Control &= ~XHCI_TRB_CH;
-    if (state->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS) {
+    if (state->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS &&
+        (!state->ExtendedTbc || state->TdTrbs > 1)) {
         last->Status &= ~XHCI_TRB_TD_SIZE(XHCI_TRB_TD_SIZE_MAX);
     }
     /*
@@ -4037,6 +4040,8 @@ ULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,
     state.PacketLength = 0;
     state.MaxPacketSize = request->MaxPacketSize;
     state.DirectionIn = request->DirectionIn ? 1UL : 0UL;
+    state.ExtendedTbc = request->ExtendedTbc &&
+                        request->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS;
     state.IsochControl = 0;
     state.TdSizeForm = request->TdSizeForm;
 

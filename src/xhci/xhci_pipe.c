@@ -52,12 +52,11 @@
 /* Max ESIT Payload Lo and Hi together (6.2.3.8, LEC). */
 #define XHCI_PIPE_MAX_ESIT_LEC      0x00FFFFFFUL
 
-/* The largest isochronous interval payload the transfer path carries: one
- * page, in at most two pieces (XhciPipeIsoFragments). */
-#define XHCI_PIPE_ISO_MAX_PAYLOAD   XHCI_PIPE_PAGE_SIZE
-/* The most bursts one isochronous TD may carry: TBC is two bits, the count
- * minus one (xhci.h, XHCI_TRB_TBC_MAX; 4.11.2.3). */
-#define XHCI_PIPE_ISO_MAX_BURSTS    4UL
+/* Payload limits from the Endpoint Context and Isoch TRB (6.2.3.8,
+ * 4.11.2.3 and Tables 6-33 and 6-34). */
+#define XHCI_PIPE_ISO_LEGACY_BYTES 49152UL
+#define XHCI_PIPE_ISO_LEC_BYTES    65536UL
+#define XHCI_PIPE_ISO_ETE_BYTES    524288UL
 
 ULONG XhciPipeDci(ULONG endpointAddress)
 {
@@ -608,7 +607,7 @@ static ULONG xhciPipeTotal(const UCHAR *config, ULONG length)
  * every row verified against xHCI 1.2c and USB 3.2.
  */
 static ULONG xhciPipeSuperSpeed(const UCHAR *config, ULONG total,
-                                ULONG offset, ULONG speed, ULONG lec,
+                                ULONG offset, ULONG speed, ULONG isoMode,
                                 PXHCI_PIPE_EP ep)
 {
     XHCI_PIPE_EP out;
@@ -619,11 +618,15 @@ static ULONG xhciPipeSuperSpeed(const UCHAR *config, ULONG total,
     ULONG attributes;
     ULONG perInterval;
     ULONG largest;
+    ULONG lec;
+    ULONG ete;
     ULONG perBurst;
     ULONG bursts;
     ULONG sspFollows;
     ULONG b;
 
+    lec = (isoMode & XHCI_PIPE_ISO_LEC) != 0;
+    ete = lec && (isoMode & XHCI_PIPE_ISO_ETE) != 0;
     endpoint = config + offset;
     out.Address = (ULONG)endpoint[2];
     out.TransferType = (ULONG)endpoint[3] & 0x03UL;
@@ -746,22 +749,21 @@ static ULONG xhciPipeSuperSpeed(const UCHAR *config, ULONG total,
                 return XHCI_PIPE_MALFORMED;
             }
             perInterval = xhciPipeDword(config + next + 4);
+            if (perInterval == 0) {
+                return XHCI_PIPE_MALFORMED;
+            }
+            /* Bound the raw field before rounding it to bursts. */
+            if (perInterval > XHCI_PIPE_MAX_ESIT_LEC ||
+                (!lec && perInterval > XHCI_PIPE_ISO_LEGACY_BYTES) ||
+                (lec && perInterval > (ete ? XHCI_PIPE_ISO_ETE_BYTES
+                                          : XHCI_PIPE_ISO_LEC_BYTES))) {
+                return XHCI_PIPE_ESIT_REFUSED;
+            }
             out.SspIso = 1;
-            if (lec) {
-                if (perInterval > XHCI_PIPE_MAX_ESIT_LEC) {
-                    return XHCI_PIPE_ESIT_REFUSED;
-                }
-                out.MaxEsitPayload = perInterval;
-                out.Mult = 0;
-            } else {
-                /* The legacy Mult describes up to three bursts per
-                 * interval; a payload needing more cannot be programmed. */
+            out.MaxEsitPayload = perInterval;
+            if (!lec) {
                 bursts = (perInterval + perBurst - 1UL) / perBurst;
-                if (bursts > 3UL) {
-                    return XHCI_PIPE_ESIT_REFUSED;
-                }
-                out.Mult = bursts != 0 ? bursts - 1UL : 0UL;
-                out.MaxEsitPayload = perInterval;
+                out.Mult = bursts - 1UL;
             }
             break;
         }
@@ -783,38 +785,19 @@ static ULONG xhciPipeSuperSpeed(const UCHAR *config, ULONG total,
         break;
     }
 
-    /*
-     * One range for admission, mapping and TRB construction. An isochronous
-     * URB packet is one interval's payload, and the transfer path carries it
-     * as at most two page-bounded pieces of one page in all
-     * (XhciPipeIsoFragments, through hcd_io.c's fill) with a burst count TBC
-     * can hold. An endpoint whose interval payload is larger is refused here,
-     * counted, never admitted to fail every URB later or be truncated.
-     * Lifting it means multi-page isochronous packets (several TRBs per
-     * packet) in hcd_io.c and xhci_xfer.c; the 48 KiB and LEC derivations
-     * above stand ready for that.
-     *
-     * The page is not the whole bound: the TRB builder also needs the
-     * interval's burst count, ROUNDUP(packets / (Max Burst + 1)), to fit TBC
-     * (xhci_xfer.c, xhciXferIsoBurstFields; 4.11.2.3), and the page alone
-     * guarantees that only at 1024-byte packets. A small packet size with
-     * burst 0 - 4096 bytes in 512-byte packets is eight bursts - would be
-     * admitted and then fail every full-sized request, so the builder's
-     * bound is applied here too. Without LEC the Mult the endpoint is
-     * programmed with already covers the bursts (the SS companion's payload
-     * is held to it above, and the SSP derivation computes it from them).
-     */
     if (out.TransferType == XHCI_PIPE_XFER_ISOCH && out.MaxPacketSize != 0) {
-        ULONG packets;
-
-        if (out.MaxEsitPayload > XHCI_PIPE_ISO_MAX_PAYLOAD) {
-            return XHCI_PIPE_ESIT_REFUSED;
-        }
-        packets = (out.MaxEsitPayload + out.MaxPacketSize - 1UL) /
-                  out.MaxPacketSize;
-        if ((packets + out.MaxBurstSize) / (out.MaxBurstSize + 1UL) >
-            XHCI_PIPE_ISO_MAX_BURSTS) {
-            return XHCI_PIPE_ESIT_REFUSED;
+        if (isoMode & XHCI_PIPE_ISO_PRE_1_0) {
+            if (out.MaxEsitPayload > XHCI_PIPE_PAGE_SIZE ||
+                out.MaxEsitPayload > perBurst) {
+                return XHCI_PIPE_ESIT_REFUSED;
+            }
+        } else {
+            /* With ETE clear require an exact legacy burst count even when
+             * a controller with LEC permits the count to be a hint. */
+            bursts = (out.MaxEsitPayload + perBurst - 1UL) / perBurst;
+            if (bursts > (ete && out.SspIso ? 32UL : lec ? 4UL : 3UL)) {
+                return XHCI_PIPE_ESIT_REFUSED;
+            }
         }
     }
 
@@ -827,7 +810,7 @@ static ULONG xhciPipeSuperSpeed(const UCHAR *config, ULONG total,
 }
 
 ULONG XhciPipeEndpointParamsAt(const UCHAR *config, ULONG length,
-                               ULONG offset, ULONG speed, ULONG lec,
+                               ULONG offset, ULONG speed, ULONG isoMode,
                                PXHCI_PIPE_EP ep)
 {
     ULONG total;
@@ -848,7 +831,7 @@ ULONG XhciPipeEndpointParamsAt(const UCHAR *config, ULONG length,
         (ULONG)config[offset + 1] != XHCI_PIPE_DT_ENDPOINT) {
         return XHCI_PIPE_MALFORMED;
     }
-    return xhciPipeSuperSpeed(config, total, offset, speed, lec, ep);
+    return xhciPipeSuperSpeed(config, total, offset, speed, isoMode, ep);
 }
 
 ULONG XhciPipeCallerInterval(const UCHAR *config, ULONG length, ULONG offset,
@@ -1033,11 +1016,11 @@ ULONG XhciPipeRebaseInterval(PXHCI_PIPE_EP ep, ULONG speed, ULONG bInterval)
 ULONG XhciPipeFunctionEndpoint(const UCHAR *config, ULONG length,
                                ULONG offset, const UCHAR *caller,
                                ULONG interfaceNumber, ULONG alternate,
-                               ULONG speed, ULONG lec, PXHCI_PIPE_EP ep)
+                               ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep)
 {
     return XhciPipeFunctionEndpointFrom(config, length, offset, caller, NULL,
                                         0, interfaceNumber, alternate, speed,
-                                        lec, ep, NULL);
+                                        isoMode, ep, NULL);
 }
 
 /*
@@ -1051,7 +1034,7 @@ ULONG XhciPipeFunctionEndpointFrom(const UCHAR *config, ULONG length,
                                    ULONG offset, const UCHAR *caller,
                                    const UCHAR *record, ULONG recordLength,
                                    ULONG interfaceNumber, ULONG alternate,
-                                   ULONG speed, ULONG lec, PXHCI_PIPE_EP ep,
+                                   ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep,
                                    PULONG source)
 {
     UCHAR copy[XHCI_PIPE_ENDPOINT_BYTES];
@@ -1109,7 +1092,7 @@ ULONG XhciPipeFunctionEndpointFrom(const UCHAR *config, ULONG length,
             *source = XHCI_PIPE_FROM_RECORD;
         }
     } else {
-        return XhciPipeEndpointParamsAt(config, length, offset, speed, lec,
+        return XhciPipeEndpointParamsAt(config, length, offset, speed, isoMode,
                                         ep);
     }
     if (!super) {
@@ -1119,7 +1102,7 @@ ULONG XhciPipeFunctionEndpointFrom(const UCHAR *config, ULONG length,
         copy[6] = (UCHAR)b;
         return XhciPipeEndpointParams(copy, speed, ep);
     }
-    answer = XhciPipeEndpointParamsAt(config, length, offset, speed, lec, ep);
+    answer = XhciPipeEndpointParamsAt(config, length, offset, speed, isoMode, ep);
     if (answer != XHCI_PIPE_OK) {
         return answer;
     }

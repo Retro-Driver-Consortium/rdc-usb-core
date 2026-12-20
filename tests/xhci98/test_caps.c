@@ -1782,6 +1782,24 @@ static void test_hc_info(void)
         ULONG cap11Short = 0x0110001CUL;
         ULONG fscSet = 0x00000004UL;    /* HCCPARAMS2 bit 2 */
 
+        {
+            static const ULONG caps[] = { 0, 0x10, 0x40, 0x50, 0xD0, 0xFFFFFFFFUL };
+            ULONG i;
+
+            for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+                CHECK_EQ(derive_hcc2(cap11, HC_HCSPARAMS1, HC_HCSPARAMS2,
+                                    HC_HCCPARAMS1, caps[i], HC_DBOFF, HC_RTSOFF,
+                                    HC_MAPPED, &info),
+                         XHCI_HC_OK, "controller capability decode");
+                CHECK_EQ(info.Etc, i == 3 || i == 4, "ETC requires reachable LEC");
+            }
+            CHECK_EQ(derive_hcc2(cap11Short, HC_HCSPARAMS1, HC_HCSPARAMS2,
+                                HC_HCCPARAMS1, 0x50UL, HC_DBOFF, HC_RTSOFF,
+                                HC_MAPPED, &info),
+                     XHCI_HC_OK, "short capability window");
+            CHECK_EQ(info.Etc, 0, "absent HCCPARAMS2 has no ETC");
+        }
+
         CHECK_EQ(derive_hcc2(cap11, HC_HCSPARAMS1, HC_HCSPARAMS2,
                              HC_HCCPARAMS1, fscSet, HC_DBOFF, HC_RTSOFF,
                              HC_MAPPED, &info),

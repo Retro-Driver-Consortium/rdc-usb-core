@@ -380,6 +380,12 @@ static VOID xhciWriteUsbCmdFrom(PXHCI_EXTENSION ext,
                                 ULONG usbcmd,
                                 ULONG definedBits)
 {
+    /* ETE belongs to the ring lifetime. Reset clears the register. */
+    definedBits &= ~(XHCI_USBCMD_ETE | XHCI_USBCMD_TSC_EN);
+    if (ext->IsoTbcEnabled &&
+        (definedBits & (XHCI_USBCMD_HCRST | XHCI_USBCMD_LHCRST)) == 0) {
+        definedBits |= XHCI_USBCMD_ETE;
+    }
     XhciWriteOp(ext, XHCI_OP_USBCMD,
                 (usbcmd & XHCI_USBCMD_RSVDP_MASK) |
                     (definedBits & XHCI_USBCMD_DEFINED_MASK));
@@ -1751,6 +1757,9 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,
      * nothing was written at all.
      */
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
+    if (ext->IsoTbcEnabled && !xhciWriteUsbCmd(ext, 0, evidence)) {
+        return 0;
+    }
     previous = XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RUNNING);
     if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_RS, evidence)) {
         /*
@@ -5861,6 +5870,9 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
         return xhciInitFailed(ext, XHCI_INIT_STEP_RECHECK, XHCI_HC_CHANGED,
                               MP_STATUS_HW_ERROR);
     }
+
+    ext->IsoTbcEnabled = ext->IsoTbcRequested && ext->HcInfo.Etc;
+    XhciLogNote(ext, "iso.extended-tbc", ext->IsoTbcEnabled);
 
     /*
      * Acknowledge whatever status the reset and the firmware left behind, now

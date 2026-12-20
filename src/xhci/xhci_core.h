@@ -513,7 +513,7 @@ typedef struct _XHCI_CORE {
     ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */
     ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */
 
-    ULONG IsoWideRings;             /* preparatory latch, clear in 0.43 */
+    ULONG IsoWideRings;             /* active for a contract controller start */
     ULONG IsoCapOut;
     ULONG IsoWideCapOut;
     ULONG IsoCreditsPending;
@@ -915,5 +915,12 @@ typedef struct _XHCI_CORE {
 
 PXHCI_CORE XhciCoreCreate(PVOID host);
 VOID XhciCoreFree(PXHCI_CORE core);
+
+/* Read after capability validation, in the same contexts as HcInfo. */
+#define HCD_ISO_PIPE_MODE(hc) \
+    (((hc)->Hc.HcInfo.Lec ? XHCI_PIPE_ISO_LEC : 0UL) | \
+     ((hc)->Hc.IsoTbcEnabled ? XHCI_PIPE_ISO_ETE : 0UL) | \
+     ((hc)->Hc.HcInfo.HciVersion < XHCI_HCIVERSION_1_0 ? \
+          XHCI_PIPE_ISO_PRE_1_0 : 0UL))
 
 #endif

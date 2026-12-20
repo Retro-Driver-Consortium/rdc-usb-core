@@ -1451,12 +1451,14 @@ ULONG XhciDeriveHcInfo(ULONG capDword0,
      */
     derived.Fsc = 0;
     derived.Lec = 0;
+    derived.Etc = 0;
     if (derived.HciVersion >= XHCI_HCIVERSION_1_0 &&
         derived.CapLength >= XHCI_CAP_HCCPARAMS2_BYTES &&
         mappedBytes >= XHCI_CAP_HCCPARAMS2_BYTES &&
         hccparams2 != 0xFFFFFFFFUL) {
         derived.Fsc = XHCI_HCCPARAMS2_FSC(hccparams2);
         derived.Lec = XHCI_HCCPARAMS2_LEC(hccparams2);
+        derived.Etc = derived.Lec && XHCI_HCCPARAMS2_ETC(hccparams2);
     }
 
     if (derived.MaxPorts == 0) {

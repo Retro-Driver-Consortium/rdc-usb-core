@@ -434,3 +434,194 @@ counted failure in the table.
 No altered rule survived. These readings do not cover a guest, a real
 controller's padding cadence, a Windows boot ledger or backing retry,
 a DOS arena, GCC or the full gate.
+
+## A5 activation
+
+The first expanded endpoint fixture ran against 34112ccf with only its
+fixture edits. MSVC 6.0 and Open Watcom each ran 19,214 checks and failed
+six. The old page cap refused SS at 4,097 bytes, an implicit 8 KiB and
+48 KiB with LEC clear or set. It also refused the SSP 48 KiB and
+49,153-byte cases with their applicable capability settings.
+
+The contract start fixtures passed a nine-entry version 4 table with
+slot 8 absent. With separate eight-entry storage, version 3, or
+contract 0.43 they read RDCU_E_PARAM and the supplied and required
+values in the host log. The UHCI fixture counted no controller I/O or
+start step during the refusals, and the xHCI fixture counted no core
+initialization or DMA allocation. The xHCI start setting fixture
+exercised ABSENT, INVALID, FOUND 0, FOUND 1 and FOUND 2.
+
+The xHCI register model read ETE before Run/Stop with LEC, ETC and
+opt-in, including a capability value with ETC_TSC. It read ETE clear
+on the default, on ETC without LEC, on LEC without ETC and on the
+unavailable HCCPARAMS2 value. It checked halt, resume through reset,
+and resume through restore, with TSC_EN clear. The Configure Endpoint
+fixture drove selection of a five-burst SSP endpoint with staging
+enabled and disabled, capturing Max ESIT Payload, Mult and Average
+TRB Length at context construction. A failed command sent no
+SET_CONFIGURATION and returned provisional backing and credits. The
+direct context builder fixture read Lo and Hi at 65,535, 65,536,
+65,537 and 524,288 bytes, with Mult zero and Average TRB Length
+3,072.
+
+The adapter and real submit-to-ring fixture read 48, 64 and 512 KiB
+through PipeIsoInfo, refused an over-count and published aligned
+requests at the fixture's guaranteed counts. The 512 KiB submission
+used a 257-slot ring, and the head carried TBC 31. Aligned narrow
+requests reached the ring at 62 packets on a pool and 112 packets on
+a page, and a 32-packet request reached the pool. The narrow allocation fixture
+also opened a pool pipe with the optional page allocation unavailable
+and confirmed capacity for that request. The ring allocation,
+share ledger, event segment and fence fixtures also ran. The
+configure, reporting and publication fixtures use separate model
+backends. The publication fixture provisions its pipe record.
+
+The setting is decoded at the xHCI adapter's common start entry beside
+HcdCtlStartSettings. This gives the same indexed setting to the
+standalone and host-part start paths. The shared start check is kept
+in a private common header because the xHCI image links separately
+from the common USB controller lifecycle. The arrived parser keeps its
+call shape and takes controller mode bits where it previously took the
+LEC word.
+
+The Windows consumer pin move needs its own change. It must provide
+table version 4 on every controller class and route wide staged IN
+through an authoritative writable CPU view without a HAL DMA unmap,
+flush or copy-back that overwrites successful ranges or touches gaps,
+failed packets or the buffer tail. Its current pin and the Windows
+and DOS runtime readings were outside this change. A real ETC
+controller reading for task 4.15-R is pending. The 32-packet reading
+here is a host fixture rather than a DOS or VxD guest run. The full
+gate was left to the lane.
+
+### Altered copies
+
+The scratch runs used the same fixture with a single altered rule and
+a 25-second timeout. On each compiler, 53 of the 56 copies failed
+counted checks. The first raw-bound alteration retained the independent
+24-bit check, and the first four-burst alteration retained the burst
+check. The first Normal-TRB alteration matched the saturated TD Size
+in its long TD. Those three copies passed. The subsequent raw-before-
+round, bypass-burst-count and normal-extended-final copies made each
+rule observable, including a Normal continuation with an unsaturated
+TD Size. The lost-list fixture now ends on its counted assertion if
+the link is still present, before entering the drain. The window
+fixture reads the two runs of a contiguous DMA extent which crosses
+64 KiB.
+
+| Alteration | Fixture | MSVC 6.0 failed checks | Open Watcom failed checks |
+|---|---|---:|---:|
+| page-cap | test_pipe | 18 | 18 |
+| raw-bound | test_pipe | 0 | 0 |
+| active-zero | test_pipe | 1 | 1 |
+| ignore-lec | test_pipe | 9 | 9 |
+| keep-four | test_pipe | 6 | 6 |
+| bypass-four | test_pipe | 0 | 0 |
+| legacy-page | test_pipe | 1 | 1 |
+| legacy-burst | test_pipe | 1 | 1 |
+| etc-without-lec | test_caps | 1 | 1 |
+| ete-without-etc | test_xhci_zero64 | 12 | 12 |
+| ete-with-run | test_xhci_zero64 | 8 | 8 |
+| ete-legacy-field | test_iso | 3 | 3 |
+| ete-single-tail | test_iso | 2 | 2 |
+| normal-extended | test_iso | 0 | 0 |
+| report-clamp | test_xhci_adapt | 3 | 3 |
+| latch-off | test_xhci_adapt | 1 | 1 |
+| stale-count | test_uhci_ct | 3 | 3 |
+| stale-version | test_uhci_ct | 3 | 3 |
+| stale-contract | test_uhci_ct | 3 | 3 |
+| no-lost-unlink | test_xhci_iso | 2 | 2 |
+| no-fill-window | test_xhci_isofill | 2 | 2 |
+| raw-before-round | test_pipe | 1 | 1 |
+| bypass-burst-count | test_pipe | 2 | 2 |
+| normal-extended-final | test_iso | 1 | 1 |
+| lost-ete-halt | test_xhci_zero64 | 4 | 4 |
+| truncated-esit-hi | test_ctx | 5 | 5 |
+| invalid-ete-setting | test_xhci_adapt | 1 | 1 |
+| no-pin-diagnostic | test_uhci_ct | 3 | 3 |
+| omit-count-check | test_xhci_isomap | 5 | 5 |
+| no-loss-admission | test_xhci_devev | 4 | 4 |
+| exclusive-wide | test_xhci_isomap | 2 | 2 |
+| unfit-grant | test_xhci_isobudget | 9 | 9 |
+| no-ledger | test_xhci_isobudget | 15 | 15 |
+| loan-replacement | test_xhci_isobudget | 2 | 2 |
+| undercharge-pool | test_xhci_isobudget | 61 | 61 |
+| undercharge-quirk | test_xhci_isobudget | 2 | 2 |
+| wrong-ring-boundary | test_xhci_isobudget | 7 | 7 |
+| omit-ring-extent | test_xhci_isobudget | 6 | 6 |
+| leak-backing | test_xhci_isobudget | 1 | 1 |
+| ignore-share-fit | test_xhci_isobudget | 2 | 2 |
+| two-staged-runs | test_xhci_isofill | 3 | 3 |
+| no-padding | test_xhci_isowrap | 46 | 46 |
+| pad-as-packet | test_xhci_isowrap | 6 | 6 |
+| commit-after-pad | test_xhci_isowrap | 8 | 8 |
+| chained-link | test_xhci_isowrap | 2 | 2 |
+| restart-after-pad | test_xhci_isowrap | 2 | 2 |
+| mutate-busy | test_xhci_isowrap | 2 | 2 |
+| event-old-segment | test_xhci_isoevent | 5 | 5 |
+| event-bad-extent | test_xhci_isoevent | 2 | 2 |
+| event-no-retention | test_xhci_isoevent | 2 | 2 |
+| ignore-configure-failure | test_xhci_isobudget | 4 | 4 |
+| lose-wide-average | test_xhci_isobudget | 3 | 3 |
+| copy-after-loss | test_xhci_stagecopy | 3 | 3 |
+| trust-tail | test_xhci_gonelatch | 3 | 3 |
+| early-verdict | test_xhci_gonelatch | 9 | 9 |
+| narrow-pool-31 | test_xhci_isobudget | 1 | 1 |
+
+
+### Host runs
+
+The targeted host runs passed 35 distinct suites under MSVC 6.0 and
+35 under Open Watcom 2, with zero build warnings on these readings.
+The compile-only contract check passed four MSVC legs and eight
+Open Watcom legs. A cell marked Passed is a suite that does not print
+its total check count.
+
+| Suite | MSVC 6.0 checks | Open Watcom checks |
+|---|---:|---:|
+| test_caps | 2,620 | 2,620 |
+| test_cmd | 1,379 | 1,379 |
+| test_ctdev | 1,082 | 1,082 |
+| test_ctlcommon | 1,503 | 1,503 |
+| test_ctx | 373 | 373 |
+| test_ehci_ct | 43,674 | 43,674 |
+| test_fakehost | 2,664 | 2,664 |
+| test_front | 131 | 131 |
+| test_iso | 1,659 | 1,659 |
+| test_ohci_ct | 42,520 | 42,520 |
+| test_ohci_ctm | 229 | 229 |
+| test_pipe | 19,248 | 19,248 |
+| test_stage | 2,117 | 2,117 |
+| test_td | 67,800 | 67,800 |
+| test_uhci_ct | 76,124 | 76,124 |
+| test_xadapt_bot | 539 | 539 |
+| test_xadapt_dev | Passed | Passed |
+| test_xadapt_pipes | 541 | 541 |
+| test_xhci_adapt | 2,430 | 2,430 |
+| test_xhci_cfgctl | Passed | Passed |
+| test_xhci_devev | 571 | 571 |
+| test_xhci_gonelatch | 104 | 104 |
+| test_xhci_iso | Passed | Passed |
+| test_xhci_isobudget | 186 | 186 |
+| test_xhci_isoerdp | 39 | 39 |
+| test_xhci_isoevent | 42 | 42 |
+| test_xhci_isofill | 22 | 22 |
+| test_xhci_isomap | 76 | 76 |
+| test_xhci_isopub | Passed | Passed |
+| test_xhci_isostage | 17 | 17 |
+| test_xhci_isostageopen | 10 | 10 |
+| test_xhci_isowrap | 134 | 134 |
+| test_xhci_stagecopy | Passed | Passed |
+| test_xhci_stageopen | Passed | Passed |
+| test_xhci_zero64 | 441 | 441 |
+
+
+The arrival refresh recorded 49 changed arrived regions. The arrival
+check matched 288 rows across seven manifests with 33 self-test
+checks. The rule, roadmap, text and diff checks passed.
+
+The tests ran the endpoint fixture before activation. The settings,
+context and lifecycle fixtures were expanded during integration. The
+staged HAL route and guest timing still need consumer readings.
+
+Two altered copies of the A3 and A4 test gaps, run in a scratch copy of the A5 tree with MSVC 6 (host readings). Taking out the unlink from the lost records in HcdIoRetireLocked fails test_xhci_iso at two counted checks ("and not left on the lost records", "the retired record leaves the lost records"), not at a time-out. Removing the 64 KiB window cut from hcdIsoFill fails test_xhci_isofill at two counted checks ("all nine contiguous DMA runs retained", "contiguous DMA splits at the 64 KiB window"). Open Watcom refuses to build the copies as written, because its unreachable-code warning is an error there; the copies were not rewritten for it.

@@ -18,9 +18,9 @@ static ULONG IsoChecks;
 
 static union {
     ULONG Align;
-    UCHAR Bytes[16384];
+    UCHAR Bytes[65536];
 } IsoBlocks;
-static XHCI_TRB IsoRing[64];
+static XHCI_TRB IsoRing[259];
 static RDCU_DEVADDR IsoPages[64];
 
 static void busy_retry(PHCD_PIPE iso)
@@ -86,6 +86,68 @@ static void busy_retry(PHCD_PIPE iso)
     head = iso->Queue->Head;
     if (head != NULL) {
         HcdIoRetireLocked(Core, HcdIoXferOf(head));
+        deferred();
+    }
+}
+
+static void active_payloads(PHCD_PIPE iso)
+{
+    static const ULONG payloads[] = { 49152, 65536, 524288, 1024, 1024, 1024 };
+    static const ULONG slots[] = { 62, 62, 257, 62, 112, 62 };
+    static const ULONG counts[] = { 3, 2, 1, 62, 112, 62 };
+    static const ULONG trbs[] = { 5, 2, 8, 62, 112, 32 };
+    OWN transfer;
+    RDCU_ISO_INFO info;
+    ULONG row;
+    ULONG i;
+    ULONG wide;
+    ULONG count;
+    ULONG bytes;
+
+    for (row = 0; row < sizeof(payloads) / sizeof(payloads[0]); row++) {
+        wide = payloads[row] > RDCU_PAGE_SIZE;
+        count = counts[row];
+        bytes = wide ? payloads[row] : 64;
+        Core->Hc.IsoTbcEnabled = row == 2;
+        iso->IsoWideRing = wide;
+        iso->Ep.MaxEsitPayload = payloads[row];
+        iso->IsoMaxPackets = count;
+        iso->IsoBlockBytes = wide ? hcdIsoRunBlockBytes(count, bytes, 0)
+                                  : XhciXferIsoBlockBytes(count);
+        ISO_CHECK(iso->IsoBlockBytes * HCD_ISO_PIPE_XFERS <= sizeof(IsoBlocks),
+                  "record backing covers the admitted count");
+        ISO_CHECK(XhciRingInit(iso->Ring, IsoRing, 0x10000, slots[row] + 2,
+                              XHCI_RING_KIND_ISOCH) == XHCI_RING_OK,
+                  "active pipe ring init");
+        XhciXferQueueInit(iso->Queue);
+        ISO_CHECK(RdcuPipeIsoInfo((RDCU_PIPE *)(PVOID)iso->Host, &info) == RDCU_OK &&
+                  info.MaxPacketBytes == payloads[row] && info.MaxPackets == count,
+                  "public limits agree with packet backing");
+        isoOwn(&transfer, iso, count + 1, RDCU_ISO_ASAP, 0);
+        ISO_CHECK(isoRefused(&transfer) == RDCU_E_PARAM, "over count refused");
+        if (row == 5) {
+            /* A 32-packet request at the DOS/VxD lower edge of the pool. */
+            count = 32;
+        }
+        isoOwn(&transfer, iso, count, RDCU_ISO_ASAP, 0);
+        transfer.X.Length = count * bytes;
+        for (i = 0; i < count; i++) {
+            IsoPk[i].Offset = i * bytes;
+            IsoPk[i].Length = bytes;
+        }
+        ISO_CHECK(submit(&transfer) == RDCU_OK && iso->Queue->Count == 1,
+                  "admitted packet count reaches the real ring");
+        if (iso->Queue->Head == NULL) {
+            deferred();
+            continue;
+        }
+        ISO_CHECK(iso->Queue->Head->TrbCount == trbs[row],
+                  "real ring holds the aligned request");
+        if (row == 2) {
+            ISO_CHECK(((IsoRing[0].Status >> 17) & 31UL) == 31UL,
+                      "512 KiB submit publishes extended TBC");
+        }
+        HcdIoRetireLocked(Core, HcdIoXferOf(iso->Queue->Head));
         deferred();
     }
 }
@@ -208,6 +270,7 @@ int main(void)
         }
     }
     busy_retry(iso);
+    active_payloads(iso);
     XhciMemFree(iso);
     unrig();
     caseEnd();

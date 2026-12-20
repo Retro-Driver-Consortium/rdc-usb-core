@@ -366,11 +366,13 @@ VOID XhciMemFree(PVOID p)
     }
 }
 
+static ULONG PipeSpeedOverride;
+
 ULONG HcdDevicePipeSpeed(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     (void)hc;
     (void)dev;
-    return XHCI_PIPE_SPEED_HIGH;
+    return PipeSpeedOverride ? PipeSpeedOverride : XHCI_PIPE_SPEED_HIGH;
 }
 
 VOID XhciCfgQueueRun(PXHCI_CORE hc)
@@ -491,6 +493,7 @@ static ULONG Common[COMMON_WORDS];
 static ULONG CommonBad;
 static ULONG PoolHeld;          /* bit per pool index held                  */
 static ULONG PoolTakes, PoolGives, PoolBadGives, PoolFailAt;
+static XHCI_EP_PARAMS LastEndpoint;
 static ULONG Commands, CommandDc, CommandType, CommandCode, LastAdd, LastDrop;
 static LONG StageOpenStatus;
 static ULONG StageOpens, StageCloses, Drains, PipeWaits, HostInits, Resumes;
@@ -782,7 +785,7 @@ ULONG XhciBuildEndpointContext(volatile ULONG *context,
                                const XHCI_EP_PARAMS *params)
 {
     (void)context;
-    (void)params;
+    LastEndpoint = *params;
     return 0;
 }
 

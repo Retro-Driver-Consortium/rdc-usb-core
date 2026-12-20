@@ -972,6 +972,10 @@ static VOID TestDrain(VOID)
     HcdIoRetireLocked(&Core, x);
     CHECK(Core.Hc.IsoLostHead == &y->Xfer && y->Xfer.Next == NULL,
           "the retired record leaves the lost records");
+    /* A stale lost link would make the drain retry the same record. */
+    if (y->Xfer.Next != NULL) {
+        return;
+    }
     HcdIoDrainPipe(&Core, &Pipe, HCD_USBD_DEVICE_GONE);
     CHECK(DoneCount(x) == 1, "the pipe's drain does not release it again");
     CHECK(Core.Hc.IsoLostHead == &y->Xfer && DoneCount(y) == 0,

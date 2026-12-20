@@ -130,13 +130,10 @@ XHCI_C_ASSERT(erst_entry_size, sizeof(XHCI_ERST_ENTRY) == 16);
 #define XHCI_TRB_INTERRUPTER(n) ((((ULONG)(n)) & 0x3FFUL) << 22)
 
 /*
- * DW3 of an **Isoch** TRB (spec 6.4.1.3 Table 6-34, p.437).
- *
- * `TBC` is at DW3 `8:7` and **not** at DW2 `21:17`: the DW2 field is TD Size
- * while Extended TBC is disabled, which is this driver's case and the only one
- * it can be in - ETE cannot be enabled without the Large ESIT Payload
- * Capability, and nothing here writes USBCMD's enable. Naming both would be one
- * macro too many; the DW2 field keeps its TD Size name for every transfer TRB.
+ * Burst fields of an Isoch TRB (6.4.1.3, Tables 6-33 and 6-34).
+ * With ETE clear TBC occupies DW3 bits 8:7. With ETE set it
+ * occupies the head's DW2 bits 21:17. Normal TRBs keep TD Size
+ * there throughout the chain.
  *
  * Frame ID is eleven bits wide because it is compared against the eleven-bit
  * Frame Index of MFINDEX (bits `13:3`), so 2048 is the modulus of every piece of
@@ -145,6 +142,9 @@ XHCI_C_ASSERT(erst_entry_size, sizeof(XHCI_ERST_ENTRY) == 16);
 #define XHCI_TRB_TBC_SHIFT      7
 #define XHCI_TRB_TBC(n)         ((((ULONG)(n)) & 0x3UL) << XHCI_TRB_TBC_SHIFT)
 #define XHCI_TRB_TBC_MAX        3
+/* Extended TBC in the Isoch head DW2 (Table 6-34). */
+#define XHCI_TRB_EXT_TBC(n)     XHCI_TRB_TD_SIZE(n)
+#define XHCI_TRB_EXT_TBC_MAX    31UL
 #define XHCI_TRB_TLBPC_SHIFT    16
 #define XHCI_TRB_TLBPC(n)       ((((ULONG)(n)) & 0xFUL) << XHCI_TRB_TLBPC_SHIFT)
 #define XHCI_TRB_TLBPC_MAX      15
@@ -456,6 +456,8 @@ ULONG XhciVersionPolicyWord(ULONG floor, ULONG form, ULONG overrideApplied,
  * verified). With it set the Endpoint Context's Max ESIT Payload Hi is defined
  * and its Mult field is RsvdZ (Table 6-8, p.414; 6.2.3.8, p.420). */
 #define XHCI_HCCPARAMS2_LEC(v)  ((((ULONG)(v)) >> 4) & 0x1UL)
+/* Extended TBC Capability (Table 5-16). */
+#define XHCI_HCCPARAMS2_ETC(v)  ((((ULONG)(v)) >> 6) & 0x1UL)
 
 /* Operational registers, BAR0 + CAPLENGTH (spec 5.4). */
 #define XHCI_OP_USBCMD          0x00UL
@@ -481,6 +483,8 @@ ULONG XhciVersionPolicyWord(ULONG floor, ULONG form, ULONG overrideApplied,
 #define XHCI_PORTLI_TLC(v)      ((((ULONG)(v)) >> 20) & 0xFUL)
 
 #define XHCI_USBCMD_RS          0x00000001UL
+#define XHCI_USBCMD_ETE         0x00004000UL /* Table 5-20 */
+#define XHCI_USBCMD_TSC_EN      0x00008000UL /* Table 5-20 */
 #define XHCI_USBCMD_HCRST       0x00000002UL
 #define XHCI_USBCMD_INTE        0x00000004UL
 #define XHCI_USBCMD_HSEE        0x00000008UL
@@ -1916,9 +1920,8 @@ typedef struct _XHCI_HC_INFO {
     ULONG Cfc;
     ULONG XecpDwords;           /* HCCPARAMS1.xECP, a DWORD offset         */
     /*
-     * Force Save Context Capability, HCCPARAMS2 bit 2 - and the **only** field
-     * in this structure that can come from a register that is not there. **The
-     * gate is reachability, not version**: HCCPARAMS2 is defined at 1.0 and
+     * Force Save Context Capability, HCCPARAMS2 bit 2. The register must be
+     * reachable. HCCPARAMS2 is defined at 1.0 and
      * Appendix H.1.6 (p.593) lists FSC among the capabilities merely
      * *optional* there, so a 1.0 controller may advertise it and is asked.
      * What can make the register absent is a `CapLength` that stops before
@@ -1942,6 +1945,7 @@ typedef struct _XHCI_HC_INFO {
      * than programming Max ESIT Payload Hi on a controller that reserves it.
      */
     ULONG Lec;
+    ULONG Etc;                  /* HCCPARAMS2.ETC, available with LEC */
 } XHCI_HC_INFO, *PXHCI_HC_INFO;
 
 /* Derivation status codes. Nonzero refuses the controller. */
@@ -3867,10 +3871,6 @@ XHCI_C_ASSERT(init_evidence_size, sizeof(XHCI_INIT_EVIDENCE) == 60);
  * comparing against a head.
  */
 typedef struct _XHCI_TRANSFER {
-    ULONG IsoWideGroup;
-    ULONG IsoPadIndex;
-    ULONG IsoPadCount;
-    ULONG IsoFirstCycle;
     ULONG Signature;
     struct _XHCI_TRANSFER *Next;
     PVOID TransferParameters;   /* the transfer's identity at completion */
@@ -4036,6 +4036,10 @@ typedef struct _XHCI_TRANSFER {
     ULONG RetryEventPA;
     ULONG RetryEventDw2;
     ULONG RetryEventDw3;
+    ULONG IsoWideGroup;
+    ULONG IsoPadIndex;
+    ULONG IsoPadCount;
+    ULONG IsoFirstCycle;
 } XHCI_TRANSFER, *PXHCI_TRANSFER;
 
 #define XHCI_XFER_NO_INDEX          0xFFFFFFFFUL
@@ -5880,6 +5884,8 @@ typedef struct _XHCI_EXTENSION {
      * nonzero there as a finding to record, not as a fault.
      */
     ULONG SuspendCount;
+    ULONG IsoTbcRequested;
+    ULONG IsoTbcEnabled;
     ULONG SuspendUsbCmd;
     ULONG SuspendFailures;      /* would neither halt nor drop bus mastering */
     ULONG ResumeReinits;

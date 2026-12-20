@@ -292,8 +292,108 @@ static void maximum_td(ULONG page, ULONG above)
     }
 }
 
+static void configure_wide_iso(ULONG staged, ULONG mode)
+{
+    static const UCHAR companion[] = {
+        6, 0x30, 15, 0x80, 0, 0,
+        8, 0x31, 0, 0, 1, 0, 1, 0
+    };
+    LONG status;
+
+    Case = "Configure Endpoint for a five-burst SSP interval";
+    reset_fake();
+    open_reset();
+    Core.Hc.Layout.PoolRingTrbs = 64;
+    Core.Hc.HcInfo.HciVersion = XHCI_HCIVERSION_1_0;
+    Core.Hc.HcInfo.Lec = 1;
+    Core.Hc.HcInfo.Etc = 1;
+    Core.Hc.IsoTbcEnabled = mode != 0;
+    Core.IsoWideRings = 1;
+    Core.Staging = staged;
+    Core.Hc.EventRing.Trbs = 1024;
+    Core.IsoEventVa = Backing;
+    RunBound = staged ? 2 : 18;
+    DmaAddress = 0x110000;
+    DmaBytes = DmaLive = DmaFail = 0;
+    PipeSpeedOverride = XHCI_PIPE_SPEED_SUPER_PLUS;
+    cfg_begin(1);
+    cfg_iface(0, 0, 1, 1);
+    cfg_ep(0x81, 1, 1024, 1);
+    memcpy(Cfg + CfgLen, companion, sizeof(companion));
+    CfgLen += sizeof(companion);
+    cfg_end();
+    sel_begin(Cfg);
+    sel_entry(0, 0, 1, 0);
+    if (mode == 1) {
+        CommandCode = XHCI_CC_RESOURCE_ERROR;
+    }
+    status = hcdCfgSelectOnce(&Core, &Dev, &Sel);
+    if (!mode) {
+        BUDGET_CHECK(status != XHCI_USBD_STATUS_SUCCESS &&
+                     Core.Counters.SsEndpointsEsitRefused == 1 &&
+                     Commands == 0 && Reqs == 0,
+                     "ETC with default mode refuses before Configure Endpoint");
+    } else {
+        BUDGET_CHECK(Commands == 1 && LastAdd == ((1UL << 0) | (1UL << 3)) &&
+                     LastDrop == 0, "Configure Endpoint adds the slot and endpoint");
+        BUDGET_CHECK(LastEndpoint.MaxEsitPayload == 65537 &&
+                     LastEndpoint.Mult == 0 && LastEndpoint.AverageTrbLength == 3072,
+                     "configuration preserves wide payload, reserved Mult and average");
+        if (mode == 1) {
+            BUDGET_CHECK(status == (LONG)XhciPipeConfigureUsbdStatus(XHCI_CC_RESOURCE_ERROR) &&
+                         Reqs == 0 && Dev.Pipes[3] == NULL, "failed command publishes nothing");
+        } else {
+            BUDGET_CHECK(status == XHCI_USBD_STATUS_SUCCESS && Reqs == 1 &&
+                         Dev.Pipes[3] != NULL, "successful Configure Endpoint publishes");
+            sel_begin(NULL);
+            BUDGET_CHECK(hcdCfgSelectOnce(&Core, &Dev, &Sel) == XHCI_USBD_STATUS_SUCCESS,
+                         "unconfigure succeeds");
+        }
+    }
+    BUDGET_CHECK(PoolHeld == 0 && DmaLive == 0 && Core.IsoCapOut == 0,
+                 "ring and reservations returned");
+    PipeSpeedOverride = 0;
+}
+
+static void legacy_pool_open(void)
+{
+    XHCI_PIPE_EP ep;
+    PHCD_PIPE pipe;
+    LONG status;
+
+    Case = "narrow pool open at the 32-packet host edge";
+    reset_fake();
+    open_reset();
+    Core.IsoWideRings = 1;
+    Core.Hc.HcInfo.HciVersion = XHCI_HCIVERSION_1_0;
+    Core.Hc.Layout.PoolRingTrbs = 64;
+    Core.Hc.EventRing.Trbs = 256;
+    DmaLive = DmaBytes = 0;
+    DmaFail = 1;
+    memset(&ep, 0, sizeof(ep));
+    ep.TransferType = XHCI_PIPE_XFER_ISOCH;
+    ep.MaxPacketSize = ep.MaxEsitPayload = 1024;
+    ep.Interval = 3;
+    pipe = hcdCfgPipeNew(&Core, &Dev, &ep, 0, 0, &status);
+    BUDGET_CHECK(pipe != NULL && status == XHCI_USBD_STATUS_SUCCESS,
+                 "narrow pipe opens with pool memory");
+    if (pipe != NULL) {
+        BUDGET_CHECK(pipe->IsoMaxPackets == 62 &&
+                     XhciRingCapacity(pipe->Ring) >= 32,
+                     "pool allocation guarantees room for the 32-packet request");
+        hcdCfgPipeFreeEx(&Core, &Dev, pipe, 1);
+    }
+    BUDGET_CHECK(DmaBytes == 0 && DmaLive == 0 && PoolHeld == 0 &&
+                 Core.IsoCapOut == 0, "pool backing and credits returned");
+}
+
 int main(void)
 {
+    legacy_pool_open();
+    configure_wide_iso(0, 0);
+    configure_wide_iso(0, 1);
+    configure_wide_iso(1, 1);
+    configure_wide_iso(1, 2);
     budget(256, 0);
     budget(256, 1);
     budget(1024, 0);

@@ -556,7 +556,7 @@ static ULONG hcdCfgFunctionEndpoint(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     answer = XhciPipeFunctionEndpointFrom(
         dev->Selected, dev->SelectedLength, offset, caller,
         recBytes, recLength,
-        number, alternate, HcdDevicePipeSpeed(hc, dev), hc->Hc.HcInfo.Lec,
+        number, alternate, HcdDevicePipeSpeed(hc, dev), HCD_ISO_PIPE_MODE(hc),
         ep, &source);
     *fromRecord = (answer == XHCI_PIPE_OK && source == XHCI_PIPE_FROM_RECORD)
                       ? 1UL
@@ -1837,7 +1837,7 @@ LONG hcdCfgSelectOnce(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             answer = XhciPipeEndpointParamsAt(cd, total,
                                               iface.EndpointOffset[e],
                                               HcdDevicePipeSpeed(hc, dev),
-                                              hc->Hc.HcInfo.Lec, &ep);
+                                              HCD_ISO_PIPE_MODE(hc), &ep);
             if (answer != XHCI_PIPE_OK || add[ep.Dci] != NULL) {
                 XHCI_DBG_VALUE("hcd: select refused, endpoint index/speed",
                                (e << 8) | dev->Speed);
@@ -2583,7 +2583,7 @@ LONG hcdCfgSelectInterface(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                               dev->SelectedLength,
                                               iface.EndpointOffset[e],
                                               HcdDevicePipeSpeed(hc, dev),
-                                              hc->Hc.HcInfo.Lec, &ep);
+                                              HCD_ISO_PIPE_MODE(hc), &ep);
         if (code != XHCI_PIPE_OK || sw.New[ep.Dci] != NULL ||
             (sw.Keep & (1UL << ep.Dci)) != 0) {
             XHCI_DBG_VALUE("hcd: select interface refused, endpoint/speed",

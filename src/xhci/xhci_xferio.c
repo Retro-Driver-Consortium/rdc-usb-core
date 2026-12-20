@@ -1384,6 +1384,7 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     req.MaxPacketSize = pipe->Ep.MaxPacketSize;
     req.MaxBurstSize = pipe->Ep.MaxBurstSize;
     req.MaxEsitPayload = pipe->Ep.MaxEsitPayload;
+    req.ExtendedTbc = ext->IsoTbcEnabled;
     req.PacketsPerFrame = (interval <= 3UL) ? (8UL >> interval) : 0UL;
     req.Frames.IstFrames = ext->HcInfo.IstFrames;
     req.TdSizeForm = XhciTdSizeFormOf(ext->HcInfo.HciVersion);

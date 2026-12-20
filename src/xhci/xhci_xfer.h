@@ -991,6 +991,7 @@ typedef struct _XHCI_ISO_REQUEST {
      * a `shall not`, so a packet above it is refused here rather than sent and
      * left to come back as a Bandwidth Overrun. */
     ULONG MaxEsitPayload;
+    ULONG ExtendedTbc;
     /*
      * **How many of these TDs the endpoint this driver programmed will consume
      * per frame**, from the Endpoint Context's own Interval: `8 >> Interval` for

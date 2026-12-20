@@ -3102,12 +3102,53 @@ static void test_wide_iso_tail(void)
     }
 }
 
+static void test_extended_tbc(void)
+{
+    ISO_BUFFER iso;
+    XHCI_ISO_REQUEST req;
+    XHCI_TRB out[12];
+    XHCI_ISO_LAYOUT layout;
+    static const ULONG lengths[] = { 1024, 4096, 4097, 524288 };
+    static const ULONG bursts[] = { 0, 3, 4, 31 };
+    ULONG i;
+
+    for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        iso_init(&iso);
+        iso_add(&iso, 0x10000, lengths[i], 700);
+        iso_request(&req, &iso, 1, 1024, i == 3 ? 15 : 0);
+        req.MaxEsitPayload = lengths[i];
+        req.ExtendedTbc = 1;
+        CHECK_EQ(XhciXferBuildIso(&req, 1, out, 12, &layout), XHCI_XFER_OK,
+                 "extended TD builds");
+        CHECK_EQ((out[0].Status >> 17) & 31, bursts[i],
+                 "extended TBC stays in the head, including a single-TRB TD");
+        CHECK_EQ((out[0].Control >> 7) & 3, 0, "legacy TBC bits clear");
+        if (i == 3 && layout.TrbCount == 8) {
+            CHECK_EQ((out[0].Control >> 16) & 15, 15, "last burst is full");
+            CHECK_EQ((out[1].Status >> 17) & 31, 31, "Normal TRB carries TD Size");
+            CHECK_EQ((out[7].Status >> 17) & 31, 0, "Normal tail TD Size clear");
+        }
+    }
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x1FC00, 2048, 2049, 700);
+    iso_request(&req, &iso, 1, 1024, 0);
+    req.MaxEsitPayload = 4097;
+    req.ExtendedTbc = 1;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 12, &layout), XHCI_XFER_OK,
+             "partial last burst and three TRBs build");
+    CHECK_EQ(layout.TrbCount, 3, "first fragment crosses a window");
+    CHECK_EQ((out[0].Status >> 17) & 31, 4, "head carries fifth burst");
+    CHECK_EQ((out[1].Status >> 17) & 31, 3, "Normal continuation carries ordinary TD Size");
+    CHECK_EQ((out[2].Status >> 17) & 31, 0, "Normal tail clears ordinary TD Size");}
+
 int main(void)
 {
     test_spurious_success();
     test_normalized_runs();
     test_iso_tail_measurement();
     test_wide_iso_tail();
+    test_extended_tbc();
     test_iso_code_info();
     test_frame_window();
     test_build_one_packet();

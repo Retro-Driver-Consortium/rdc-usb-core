@@ -113,6 +113,12 @@ int main(void)
     Pages[16]++;
     ISO_CHECK(!hcdIsoFill(x), "unaligned last page");
     Xfer.Pages = NULL;
+    Xfer.DevAddr = 0x2FFFFUL;
+    ISO_CHECK(hcdIsoFill(x) && blk->Packet[0].FragmentCount == 2 &&
+              blk->Packet[0].Fragment0Length == 1 &&
+              blk->Packet[0].Fragment1AddressLo == 0x30000UL &&
+              blk->Packet[0].Fragment1Length == 65535,
+              "contiguous DMA splits at the 64 KiB window");
     Xfer.DevAddr = 0xFFFF0000UL;
     ISO_CHECK(hcdIsoFill(x) && blk->Packet[0].FragmentCount == 1 &&
               blk->Packet[0].Fragment0Length == 65536,

@@ -7590,6 +7590,398 @@
       "count": 1,
       "reason": "Use the prepared wide admission and publication policy while keeping legacy submissions live.",
       "record": "record 0063, step A4"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "#define XHCI_TRB_INTERRUPTER(n) ((((ULONG)(n)) & 0x3FFUL) << 22)\n\n/*\n * DW3 of an **Isoch** TRB (spec 6.4.1.3 Table 6-34, p.437).\n *\n * `TBC` is at DW3 `8:7` and **not** at DW2 `21:17`: the DW2 field is TD Size\n * while Extended TBC is disabled, which is this driver's case and the only one\n * it can be in - ETE cannot be enabled without the Large ESIT Payload\n * Capability, and nothing here writes USBCMD's enable. Naming both would be one\n * macro too many; the DW2 field keeps its TD Size name for every transfer TRB.\n *\n * Frame ID is eleven bits wide because it is compared against the eleven-bit\n * Frame Index of MFINDEX (bits `13:3`), so 2048 is the modulus of every piece of\n",
+      "arrived": "#define XHCI_TRB_INTERRUPTER(n) ((((ULONG)(n)) & 0x3FFUL) << 22)\n\n/*\n * Burst fields of an Isoch TRB (6.4.1.3, Tables 6-33 and 6-34).\n * With ETE clear TBC occupies DW3 bits 8:7. With ETE set it\n * occupies the head's DW2 bits 21:17. Normal TRBs keep TD Size\n * there throughout the chain.\n *\n * Frame ID is eleven bits wide because it is compared against the eleven-bit\n * Frame Index of MFINDEX (bits `13:3`), so 2048 is the modulus of every piece of\n",
+      "count": 1,
+      "reason": "Represent ETC, controller-wide ETE and the extended Isoch head field.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "#define XHCI_TRB_TBC_SHIFT      7\n#define XHCI_TRB_TBC(n)         ((((ULONG)(n)) & 0x3UL) << XHCI_TRB_TBC_SHIFT)\n#define XHCI_TRB_TBC_MAX        3\n#define XHCI_TRB_TLBPC_SHIFT    16\n#define XHCI_TRB_TLBPC(n)       ((((ULONG)(n)) & 0xFUL) << XHCI_TRB_TLBPC_SHIFT)\n#define XHCI_TRB_TLBPC_MAX      15\n",
+      "arrived": "#define XHCI_TRB_TBC_SHIFT      7\n#define XHCI_TRB_TBC(n)         ((((ULONG)(n)) & 0x3UL) << XHCI_TRB_TBC_SHIFT)\n#define XHCI_TRB_TBC_MAX        3\n/* Extended TBC in the Isoch head DW2 (Table 6-34). */\n#define XHCI_TRB_EXT_TBC(n)     XHCI_TRB_TD_SIZE(n)\n#define XHCI_TRB_EXT_TBC_MAX    31UL\n#define XHCI_TRB_TLBPC_SHIFT    16\n#define XHCI_TRB_TLBPC(n)       ((((ULONG)(n)) & 0xFUL) << XHCI_TRB_TLBPC_SHIFT)\n#define XHCI_TRB_TLBPC_MAX      15\n",
+      "count": 1,
+      "reason": "Represent ETC, controller-wide ETE and the extended Isoch head field.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": " * verified). With it set the Endpoint Context's Max ESIT Payload Hi is defined\n * and its Mult field is RsvdZ (Table 6-8, p.414; 6.2.3.8, p.420). */\n#define XHCI_HCCPARAMS2_LEC(v)  ((((ULONG)(v)) >> 4) & 0x1UL)\n\n/* Operational registers, BAR0 + CAPLENGTH (spec 5.4). */\n#define XHCI_OP_USBCMD          0x00UL\n",
+      "arrived": " * verified). With it set the Endpoint Context's Max ESIT Payload Hi is defined\n * and its Mult field is RsvdZ (Table 6-8, p.414; 6.2.3.8, p.420). */\n#define XHCI_HCCPARAMS2_LEC(v)  ((((ULONG)(v)) >> 4) & 0x1UL)\n/* Extended TBC Capability (Table 5-16). */\n#define XHCI_HCCPARAMS2_ETC(v)  ((((ULONG)(v)) >> 6) & 0x1UL)\n\n/* Operational registers, BAR0 + CAPLENGTH (spec 5.4). */\n#define XHCI_OP_USBCMD          0x00UL\n",
+      "count": 1,
+      "reason": "Represent ETC, controller-wide ETE and the extended Isoch head field.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "#define XHCI_PORTLI_TLC(v)      ((((ULONG)(v)) >> 20) & 0xFUL)\n\n#define XHCI_USBCMD_RS          0x00000001UL\n#define XHCI_USBCMD_HCRST       0x00000002UL\n#define XHCI_USBCMD_INTE        0x00000004UL\n#define XHCI_USBCMD_HSEE        0x00000008UL\n",
+      "arrived": "#define XHCI_PORTLI_TLC(v)      ((((ULONG)(v)) >> 20) & 0xFUL)\n\n#define XHCI_USBCMD_RS          0x00000001UL\n#define XHCI_USBCMD_ETE         0x00004000UL /* Table 5-20 */\n#define XHCI_USBCMD_TSC_EN      0x00008000UL /* Table 5-20 */\n#define XHCI_USBCMD_HCRST       0x00000002UL\n#define XHCI_USBCMD_INTE        0x00000004UL\n#define XHCI_USBCMD_HSEE        0x00000008UL\n",
+      "count": 1,
+      "reason": "Represent ETC, controller-wide ETE and the extended Isoch head field.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG Cfc;\n    ULONG XecpDwords;           /* HCCPARAMS1.xECP, a DWORD offset         */\n    /*\n     * Force Save Context Capability, HCCPARAMS2 bit 2 - and the **only** field\n     * in this structure that can come from a register that is not there. **The\n     * gate is reachability, not version**: HCCPARAMS2 is defined at 1.0 and\n     * Appendix H.1.6 (p.593) lists FSC among the capabilities merely\n     * *optional* there, so a 1.0 controller may advertise it and is asked.\n     * What can make the register absent is a `CapLength` that stops before\n",
+      "arrived": "    ULONG Cfc;\n    ULONG XecpDwords;           /* HCCPARAMS1.xECP, a DWORD offset         */\n    /*\n     * Force Save Context Capability, HCCPARAMS2 bit 2. The register must be\n     * reachable. HCCPARAMS2 is defined at 1.0 and\n     * Appendix H.1.6 (p.593) lists FSC among the capabilities merely\n     * *optional* there, so a 1.0 controller may advertise it and is asked.\n     * What can make the register absent is a `CapLength` that stops before\n",
+      "count": 1,
+      "reason": "Represent ETC, controller-wide ETE and the extended Isoch head field.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "     * than programming Max ESIT Payload Hi on a controller that reserves it.\n     */\n    ULONG Lec;\n} XHCI_HC_INFO, *PXHCI_HC_INFO;\n\n/* Derivation status codes. Nonzero refuses the controller. */\n",
+      "arrived": "     * than programming Max ESIT Payload Hi on a controller that reserves it.\n     */\n    ULONG Lec;\n    ULONG Etc;                  /* HCCPARAMS2.ETC, available with LEC */\n} XHCI_HC_INFO, *PXHCI_HC_INFO;\n\n/* Derivation status codes. Nonzero refuses the controller. */\n",
+      "count": 1,
+      "reason": "Represent ETC, controller-wide ETE and the extended Isoch head field.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "     * nonzero there as a finding to record, not as a fault.\n     */\n    ULONG SuspendCount;\n    ULONG SuspendUsbCmd;\n    ULONG SuspendFailures;      /* would neither halt nor drop bus mastering */\n    ULONG ResumeReinits;\n",
+      "arrived": "     * nonzero there as a finding to record, not as a fault.\n     */\n    ULONG SuspendCount;\n    ULONG IsoTbcRequested;\n    ULONG IsoTbcEnabled;\n    ULONG SuspendUsbCmd;\n    ULONG SuspendFailures;      /* would neither halt nor drop bus mastering */\n    ULONG ResumeReinits;\n",
+      "count": 1,
+      "reason": "Represent ETC, controller-wide ETE and the extended Isoch head field.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_caps.c",
+      "source": "     */\n    derived.Fsc = 0;\n    derived.Lec = 0;\n    if (derived.HciVersion >= XHCI_HCIVERSION_1_0 &&\n        derived.CapLength >= XHCI_CAP_HCCPARAMS2_BYTES &&\n        mappedBytes >= XHCI_CAP_HCCPARAMS2_BYTES &&\n        hccparams2 != 0xFFFFFFFFUL) {\n        derived.Fsc = XHCI_HCCPARAMS2_FSC(hccparams2);\n        derived.Lec = XHCI_HCCPARAMS2_LEC(hccparams2);\n    }\n\n    if (derived.MaxPorts == 0) {\n",
+      "arrived": "     */\n    derived.Fsc = 0;\n    derived.Lec = 0;\n    derived.Etc = 0;\n    if (derived.HciVersion >= XHCI_HCIVERSION_1_0 &&\n        derived.CapLength >= XHCI_CAP_HCCPARAMS2_BYTES &&\n        mappedBytes >= XHCI_CAP_HCCPARAMS2_BYTES &&\n        hccparams2 != 0xFFFFFFFFUL) {\n        derived.Fsc = XHCI_HCCPARAMS2_FSC(hccparams2);\n        derived.Lec = XHCI_HCCPARAMS2_LEC(hccparams2);\n        derived.Etc = derived.Lec && XHCI_HCCPARAMS2_ETC(hccparams2);\n    }\n\n    if (derived.MaxPorts == 0) {\n",
+      "count": 1,
+      "reason": "Read ETC from a reachable HCCPARAMS2 only with LEC.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    answer = XhciPipeFunctionEndpointFrom(\n        dev->Selected, dev->SelectedLength, offset, caller,\n        recBytes, recLength,\n        number, alternate, HcdDevicePipeSpeed(hc, dev), hc->Hc.HcInfo.Lec,\n        ep, &source);\n    *fromRecord = (answer == XHCI_PIPE_OK && source == XHCI_PIPE_FROM_RECORD)\n                      ? 1UL\n",
+      "arrived": "    answer = XhciPipeFunctionEndpointFrom(\n        dev->Selected, dev->SelectedLength, offset, caller,\n        recBytes, recLength,\n        number, alternate, HcdDevicePipeSpeed(hc, dev), HCD_ISO_PIPE_MODE(hc),\n        ep, &source);\n    *fromRecord = (answer == XHCI_PIPE_OK && source == XHCI_PIPE_FROM_RECORD)\n                      ? 1UL\n",
+      "count": 1,
+      "reason": "Apply effective controller mode to endpoint reservation and direct open.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "            answer = XhciPipeEndpointParamsAt(cd, total,\n                                              iface.EndpointOffset[e],\n                                              HcdDevicePipeSpeed(hc, dev),\n                                              hc->Hc.HcInfo.Lec, &ep);\n            if (answer != XHCI_PIPE_OK || add[ep.Dci] != NULL) {\n                XHCI_DBG_VALUE(\"hcd: select refused, endpoint index/speed\",\n                               (e << 8) | dev->Speed);\n",
+      "arrived": "            answer = XhciPipeEndpointParamsAt(cd, total,\n                                              iface.EndpointOffset[e],\n                                              HcdDevicePipeSpeed(hc, dev),\n                                              HCD_ISO_PIPE_MODE(hc), &ep);\n            if (answer != XHCI_PIPE_OK || add[ep.Dci] != NULL) {\n                XHCI_DBG_VALUE(\"hcd: select refused, endpoint index/speed\",\n                               (e << 8) | dev->Speed);\n",
+      "count": 1,
+      "reason": "Apply effective controller mode to endpoint reservation and direct open.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                                              dev->SelectedLength,\n                                              iface.EndpointOffset[e],\n                                              HcdDevicePipeSpeed(hc, dev),\n                                              hc->Hc.HcInfo.Lec, &ep);\n        if (code != XHCI_PIPE_OK || sw.New[ep.Dci] != NULL ||\n            (sw.Keep & (1UL << ep.Dci)) != 0) {\n            XHCI_DBG_VALUE(\"hcd: select interface refused, endpoint/speed\",\n",
+      "arrived": "                                              dev->SelectedLength,\n                                              iface.EndpointOffset[e],\n                                              HcdDevicePipeSpeed(hc, dev),\n                                              HCD_ISO_PIPE_MODE(hc), &ep);\n        if (code != XHCI_PIPE_OK || sw.New[ep.Dci] != NULL ||\n            (sw.Keep & (1UL << ep.Dci)) != 0) {\n            XHCI_DBG_VALUE(\"hcd: select interface refused, endpoint/speed\",\n",
+      "count": 1,
+      "reason": "Apply effective controller mode to endpoint reservation and direct open.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */\n    ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */\n\n    ULONG IsoWideRings;             /* preparatory latch, clear in 0.43 */\n    ULONG IsoCapOut;\n    ULONG IsoWideCapOut;\n    ULONG IsoCreditsPending;\n",
+      "arrived": "    ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */\n    ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */\n\n    ULONG IsoWideRings;             /* active for a contract controller start */\n    ULONG IsoCapOut;\n    ULONG IsoWideCapOut;\n    ULONG IsoCreditsPending;\n",
+      "count": 1,
+      "reason": "Carry the controller mode to the shared endpoint parser.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "PXHCI_CORE XhciCoreCreate(PVOID host);\nVOID XhciCoreFree(PXHCI_CORE core);\n\n#endif\n",
+      "arrived": "PXHCI_CORE XhciCoreCreate(PVOID host);\nVOID XhciCoreFree(PXHCI_CORE core);\n\n/* Read after capability validation, in the same contexts as HcInfo. */\n#define HCD_ISO_PIPE_MODE(hc) \\\n    (((hc)->Hc.HcInfo.Lec ? XHCI_PIPE_ISO_LEC : 0UL) | \\\n     ((hc)->Hc.IsoTbcEnabled ? XHCI_PIPE_ISO_ETE : 0UL) | \\\n     ((hc)->Hc.HcInfo.HciVersion < XHCI_HCIVERSION_1_0 ? \\\n          XHCI_PIPE_ISO_PRE_1_0 : 0UL))\n\n#endif\n",
+      "count": 1,
+      "reason": "Carry the controller mode to the shared endpoint parser.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "                                ULONG usbcmd,\n                                ULONG definedBits)\n{\n    XhciWriteOp(ext, XHCI_OP_USBCMD,\n                (usbcmd & XHCI_USBCMD_RSVDP_MASK) |\n                    (definedBits & XHCI_USBCMD_DEFINED_MASK));\n",
+      "arrived": "                                ULONG usbcmd,\n                                ULONG definedBits)\n{\n    /* ETE belongs to the ring lifetime. Reset clears the register. */\n    definedBits &= ~(XHCI_USBCMD_ETE | XHCI_USBCMD_TSC_EN);\n    if (ext->IsoTbcEnabled &&\n        (definedBits & (XHCI_USBCMD_HCRST | XHCI_USBCMD_LHCRST)) == 0) {\n        definedBits |= XHCI_USBCMD_ETE;\n    }\n    XhciWriteOp(ext, XHCI_OP_USBCMD,\n                (usbcmd & XHCI_USBCMD_RSVDP_MASK) |\n                    (definedBits & XHCI_USBCMD_DEFINED_MASK));\n",
+      "count": 1,
+      "reason": "Program controller-wide ETE while halted, and carry it across operational writes and reset.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "     * nothing was written at all.\n     */\n    (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);\n    previous = XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RUNNING);\n    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_RS, evidence)) {\n        /*\n",
+      "arrived": "     * nothing was written at all.\n     */\n    (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);\n    if (ext->IsoTbcEnabled && !xhciWriteUsbCmd(ext, 0, evidence)) {\n        return 0;\n    }\n    previous = XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RUNNING);\n    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_RS, evidence)) {\n        /*\n",
+      "count": 1,
+      "reason": "Program controller-wide ETE while halted, and carry it across operational writes and reset.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "                              MP_STATUS_HW_ERROR);\n    }\n\n    /*\n     * Acknowledge whatever status the reset and the firmware left behind, now\n     * that nothing has looked at it and nothing can yet. Written as the bit\n",
+      "arrived": "                              MP_STATUS_HW_ERROR);\n    }\n\n    ext->IsoTbcEnabled = ext->IsoTbcRequested && ext->HcInfo.Etc;\n    XhciLogNote(ext, \"iso.extended-tbc\", ext->IsoTbcEnabled);\n\n    /*\n     * Acknowledge whatever status the reset and the firmware left behind, now\n     * that nothing has looked at it and nothing can yet. Written as the bit\n",
+      "count": 1,
+      "reason": "Program controller-wide ETE while halted, and carry it across operational writes and reset.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "/* Max ESIT Payload Lo and Hi together (6.2.3.8, LEC). */\n#define XHCI_PIPE_MAX_ESIT_LEC      0x00FFFFFFUL\n\n/* The largest isochronous interval payload the transfer path carries: one\n * page, in at most two pieces (XhciPipeIsoFragments). */\n#define XHCI_PIPE_ISO_MAX_PAYLOAD   XHCI_PIPE_PAGE_SIZE\n/* The most bursts one isochronous TD may carry: TBC is two bits, the count\n * minus one (xhci.h, XHCI_TRB_TBC_MAX; 4.11.2.3). */\n#define XHCI_PIPE_ISO_MAX_BURSTS    4UL\n\nULONG XhciPipeDci(ULONG endpointAddress)\n{\n",
+      "arrived": "/* Max ESIT Payload Lo and Hi together (6.2.3.8, LEC). */\n#define XHCI_PIPE_MAX_ESIT_LEC      0x00FFFFFFUL\n\n/* Payload limits from the Endpoint Context and Isoch TRB (6.2.3.8,\n * 4.11.2.3 and Tables 6-33 and 6-34). */\n#define XHCI_PIPE_ISO_LEGACY_BYTES 49152UL\n#define XHCI_PIPE_ISO_LEC_BYTES    65536UL\n#define XHCI_PIPE_ISO_ETE_BYTES    524288UL\n\nULONG XhciPipeDci(ULONG endpointAddress)\n{\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": " * every row verified against xHCI 1.2c and USB 3.2.\n */\nstatic ULONG xhciPipeSuperSpeed(const UCHAR *config, ULONG total,\n                                ULONG offset, ULONG speed, ULONG lec,\n                                PXHCI_PIPE_EP ep)\n{\n    XHCI_PIPE_EP out;\n",
+      "arrived": " * every row verified against xHCI 1.2c and USB 3.2.\n */\nstatic ULONG xhciPipeSuperSpeed(const UCHAR *config, ULONG total,\n                                ULONG offset, ULONG speed, ULONG isoMode,\n                                PXHCI_PIPE_EP ep)\n{\n    XHCI_PIPE_EP out;\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "    ULONG attributes;\n    ULONG perInterval;\n    ULONG largest;\n    ULONG perBurst;\n    ULONG bursts;\n    ULONG sspFollows;\n    ULONG b;\n\n    endpoint = config + offset;\n    out.Address = (ULONG)endpoint[2];\n    out.TransferType = (ULONG)endpoint[3] & 0x03UL;\n",
+      "arrived": "    ULONG attributes;\n    ULONG perInterval;\n    ULONG largest;\n    ULONG lec;\n    ULONG ete;\n    ULONG perBurst;\n    ULONG bursts;\n    ULONG sspFollows;\n    ULONG b;\n\n    lec = (isoMode & XHCI_PIPE_ISO_LEC) != 0;\n    ete = lec && (isoMode & XHCI_PIPE_ISO_ETE) != 0;\n    endpoint = config + offset;\n    out.Address = (ULONG)endpoint[2];\n    out.TransferType = (ULONG)endpoint[3] & 0x03UL;\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "                return XHCI_PIPE_MALFORMED;\n            }\n            perInterval = xhciPipeDword(config + next + 4);\n            out.SspIso = 1;\n            if (lec) {\n                if (perInterval > XHCI_PIPE_MAX_ESIT_LEC) {\n                    return XHCI_PIPE_ESIT_REFUSED;\n                }\n                out.MaxEsitPayload = perInterval;\n                out.Mult = 0;\n            } else {\n                /* The legacy Mult describes up to three bursts per\n                 * interval; a payload needing more cannot be programmed. */\n                bursts = (perInterval + perBurst - 1UL) / perBurst;\n                if (bursts > 3UL) {\n                    return XHCI_PIPE_ESIT_REFUSED;\n                }\n                out.Mult = bursts != 0 ? bursts - 1UL : 0UL;\n                out.MaxEsitPayload = perInterval;\n            }\n            break;\n        }\n",
+      "arrived": "                return XHCI_PIPE_MALFORMED;\n            }\n            perInterval = xhciPipeDword(config + next + 4);\n            if (perInterval == 0) {\n                return XHCI_PIPE_MALFORMED;\n            }\n            /* Bound the raw field before rounding it to bursts. */\n            if (perInterval > XHCI_PIPE_MAX_ESIT_LEC ||\n                (!lec && perInterval > XHCI_PIPE_ISO_LEGACY_BYTES) ||\n                (lec && perInterval > (ete ? XHCI_PIPE_ISO_ETE_BYTES\n                                          : XHCI_PIPE_ISO_LEC_BYTES))) {\n                return XHCI_PIPE_ESIT_REFUSED;\n            }\n            out.SspIso = 1;\n            out.MaxEsitPayload = perInterval;\n            if (!lec) {\n                bursts = (perInterval + perBurst - 1UL) / perBurst;\n                out.Mult = bursts - 1UL;\n            }\n            break;\n        }\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "        break;\n    }\n\n    /*\n     * One range for admission, mapping and TRB construction. An isochronous\n     * URB packet is one interval's payload, and the transfer path carries it\n     * as at most two page-bounded pieces of one page in all\n     * (XhciPipeIsoFragments, through hcd_io.c's fill) with a burst count TBC\n     * can hold. An endpoint whose interval payload is larger is refused here,\n     * counted, never admitted to fail every URB later or be truncated.\n     * Lifting it means multi-page isochronous packets (several TRBs per\n     * packet) in hcd_io.c and xhci_xfer.c; the 48 KiB and LEC derivations\n     * above stand ready for that.\n     *\n     * The page is not the whole bound: the TRB builder also needs the\n     * interval's burst count, ROUNDUP(packets / (Max Burst + 1)), to fit TBC\n     * (xhci_xfer.c, xhciXferIsoBurstFields; 4.11.2.3), and the page alone\n     * guarantees that only at 1024-byte packets. A small packet size with\n     * burst 0 - 4096 bytes in 512-byte packets is eight bursts - would be\n     * admitted and then fail every full-sized request, so the builder's\n     * bound is applied here too. Without LEC the Mult the endpoint is\n     * programmed with already covers the bursts (the SS companion's payload\n     * is held to it above, and the SSP derivation computes it from them).\n     */\n    if (out.TransferType == XHCI_PIPE_XFER_ISOCH && out.MaxPacketSize != 0) {\n        ULONG packets;\n\n        if (out.MaxEsitPayload > XHCI_PIPE_ISO_MAX_PAYLOAD) {\n            return XHCI_PIPE_ESIT_REFUSED;\n        }\n        packets = (out.MaxEsitPayload + out.MaxPacketSize - 1UL) /\n                  out.MaxPacketSize;\n        if ((packets + out.MaxBurstSize) / (out.MaxBurstSize + 1UL) >\n            XHCI_PIPE_ISO_MAX_BURSTS) {\n            return XHCI_PIPE_ESIT_REFUSED;\n        }\n    }\n\n",
+      "arrived": "        break;\n    }\n\n    if (out.TransferType == XHCI_PIPE_XFER_ISOCH && out.MaxPacketSize != 0) {\n        if (isoMode & XHCI_PIPE_ISO_PRE_1_0) {\n            if (out.MaxEsitPayload > XHCI_PIPE_PAGE_SIZE ||\n                out.MaxEsitPayload > perBurst) {\n                return XHCI_PIPE_ESIT_REFUSED;\n            }\n        } else {\n            /* With ETE clear require an exact legacy burst count even when\n             * a controller with LEC permits the count to be a hint. */\n            bursts = (out.MaxEsitPayload + perBurst - 1UL) / perBurst;\n            if (bursts > (ete && out.SspIso ? 32UL : lec ? 4UL : 3UL)) {\n                return XHCI_PIPE_ESIT_REFUSED;\n            }\n        }\n    }\n\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "}\n\nULONG XhciPipeEndpointParamsAt(const UCHAR *config, ULONG length,\n                               ULONG offset, ULONG speed, ULONG lec,\n                               PXHCI_PIPE_EP ep)\n{\n    ULONG total;\n",
+      "arrived": "}\n\nULONG XhciPipeEndpointParamsAt(const UCHAR *config, ULONG length,\n                               ULONG offset, ULONG speed, ULONG isoMode,\n                               PXHCI_PIPE_EP ep)\n{\n    ULONG total;\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "        (ULONG)config[offset + 1] != XHCI_PIPE_DT_ENDPOINT) {\n        return XHCI_PIPE_MALFORMED;\n    }\n    return xhciPipeSuperSpeed(config, total, offset, speed, lec, ep);\n}\n\nULONG XhciPipeCallerInterval(const UCHAR *config, ULONG length, ULONG offset,\n",
+      "arrived": "        (ULONG)config[offset + 1] != XHCI_PIPE_DT_ENDPOINT) {\n        return XHCI_PIPE_MALFORMED;\n    }\n    return xhciPipeSuperSpeed(config, total, offset, speed, isoMode, ep);\n}\n\nULONG XhciPipeCallerInterval(const UCHAR *config, ULONG length, ULONG offset,\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "ULONG XhciPipeFunctionEndpoint(const UCHAR *config, ULONG length,\n                               ULONG offset, const UCHAR *caller,\n                               ULONG interfaceNumber, ULONG alternate,\n                               ULONG speed, ULONG lec, PXHCI_PIPE_EP ep)\n{\n    return XhciPipeFunctionEndpointFrom(config, length, offset, caller, NULL,\n                                        0, interfaceNumber, alternate, speed,\n                                        lec, ep, NULL);\n}\n\n/*\n",
+      "arrived": "ULONG XhciPipeFunctionEndpoint(const UCHAR *config, ULONG length,\n                               ULONG offset, const UCHAR *caller,\n                               ULONG interfaceNumber, ULONG alternate,\n                               ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep)\n{\n    return XhciPipeFunctionEndpointFrom(config, length, offset, caller, NULL,\n                                        0, interfaceNumber, alternate, speed,\n                                        isoMode, ep, NULL);\n}\n\n/*\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "                                   ULONG offset, const UCHAR *caller,\n                                   const UCHAR *record, ULONG recordLength,\n                                   ULONG interfaceNumber, ULONG alternate,\n                                   ULONG speed, ULONG lec, PXHCI_PIPE_EP ep,\n                                   PULONG source)\n{\n    UCHAR copy[XHCI_PIPE_ENDPOINT_BYTES];\n",
+      "arrived": "                                   ULONG offset, const UCHAR *caller,\n                                   const UCHAR *record, ULONG recordLength,\n                                   ULONG interfaceNumber, ULONG alternate,\n                                   ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep,\n                                   PULONG source)\n{\n    UCHAR copy[XHCI_PIPE_ENDPOINT_BYTES];\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "            *source = XHCI_PIPE_FROM_RECORD;\n        }\n    } else {\n        return XhciPipeEndpointParamsAt(config, length, offset, speed, lec,\n                                        ep);\n    }\n    if (!super) {\n",
+      "arrived": "            *source = XHCI_PIPE_FROM_RECORD;\n        }\n    } else {\n        return XhciPipeEndpointParamsAt(config, length, offset, speed, isoMode,\n                                        ep);\n    }\n    if (!super) {\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "        copy[6] = (UCHAR)b;\n        return XhciPipeEndpointParams(copy, speed, ep);\n    }\n    answer = XhciPipeEndpointParamsAt(config, length, offset, speed, lec, ep);\n    if (answer != XHCI_PIPE_OK) {\n        return answer;\n    }\n",
+      "arrived": "        copy[6] = (UCHAR)b;\n        return XhciPipeEndpointParams(copy, speed, ep);\n    }\n    answer = XhciPipeEndpointParamsAt(config, length, offset, speed, isoMode, ep);\n    if (answer != XHCI_PIPE_OK) {\n        return answer;\n    }\n",
+      "count": 1,
+      "reason": "Admit the programmable payload and burst range, including validation of raw SSP payloads.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.h",
+      "source": " *     is taken as burst 0 and said so in CompanionMissing, the way Linux\n *     tolerates one, rather than refusing the device;\n *   - Mult = the isochronous companion's bmAttributes 1:0 (3 is reserved:\n *     MALFORMED), 0 for every other type, and 0 always when `lec` is set\n *     (HCCPARAMS2.LEC: the field is reserved and the xHC derives it);\n *   - Max ESIT Payload = wBytesPerInterval for a periodic endpoint, or the\n *     largest payload its burst and Mult allow when the device wrote 0;\n",
+      "arrived": " *     is taken as burst 0 and said so in CompanionMissing, the way Linux\n *     tolerates one, rather than refusing the device;\n *   - Mult = the isochronous companion's bmAttributes 1:0 (3 is reserved:\n *     MALFORMED), 0 for every other type, and 0 always with XHCI_PIPE_ISO_LEC\n *     (HCCPARAMS2.LEC: the field is reserved and the xHC derives it);\n *   - Max ESIT Payload = wBytesPerInterval for a periodic endpoint, or the\n *     largest payload its burst and Mult allow when the device wrote 0;\n",
+      "count": 1,
+      "reason": "Define the controller mode and endpoint parse limits.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.h",
+      "source": " *     bmAttributes bit 7 takes its payload from the SuperSpeedPlus\n *     Isochronous Endpoint Companion that must follow (MALFORMED if it does\n *     not), and ignores the SS companion's Mult (USB 3.2 Table 9-28): with\n *     `lec` the 32-bit dwBytesPerInterval is Max ESIT Payload Lo and Hi and\n *     Mult is 0, and one past 24 bits is ESIT_REFUSED; without `lec` the\n *     payload must fit three bursts (48 KiB at 1024 bytes and burst 16) and\n *     Mult is the bursts it needs less one, ESIT_REFUSED otherwise - never\n *     truncated;\n *   - and last, any isochronous endpoint whose interval payload exceeds what\n *     the transfer path carries - one page (XhciPipeIsoFragments) - is\n *     ESIT_REFUSED too, whatever the rules above allowed, until multi-page\n *     isochronous packets exist; and so is one whose interval\n *     needs more than four bursts of its packet size and Max Burst, which\n *     the Isoch TRB's TBC cannot describe.\n *\n * XHCI_PIPE_BAD_PARAM for NULL or an offset whose 7 bytes are not inside\n * `length`.\n */\nULONG XhciPipeEndpointParamsAt(const UCHAR *config, ULONG length,\n                               ULONG offset, ULONG speed, ULONG lec,\n                               PXHCI_PIPE_EP ep);\n\n/*\n",
+      "arrived": " *     bmAttributes bit 7 takes its payload from the SuperSpeedPlus\n *     Isochronous Endpoint Companion that must follow (MALFORMED if it does\n *     not), and ignores the SS companion's Mult (USB 3.2 Table 9-28): with\n *     LEC the raw dwBytesPerInterval fits Max ESIT Payload Lo and Hi and\n *     Mult is reserved zero. A zero payload on an active SSP endpoint is\n *     MALFORMED. Without LEC the payload must fit three bursts (48 KiB\n *     at 1024 bytes and 16 packets per burst), and Mult is the number of\n *     bursts less one;\n *   - the effective controller mode further bounds the payload and burst\n *     count (xHCI 4.11.2.3). Pre-1.0 is limited to one page and one burst.\n *     LEC permits four bursts, and effective ETE permits 32 for SSP.\n *     An unprogrammable payload or burst count is ESIT_REFUSED.\n *\n * XHCI_PIPE_BAD_PARAM for NULL or an offset whose 7 bytes are not inside\n * `length`.\n */\n/* Controller mode for the SuperSpeed endpoint parser. */\n#define XHCI_PIPE_ISO_LEC       0x01UL\n#define XHCI_PIPE_ISO_ETE       0x02UL\n#define XHCI_PIPE_ISO_PRE_1_0   0x04UL\n\nULONG XhciPipeEndpointParamsAt(const UCHAR *config, ULONG length,\n                               ULONG offset, ULONG speed, ULONG isoMode,\n                               PXHCI_PIPE_EP ep);\n\n/*\n",
+      "count": 1,
+      "reason": "Define the controller mode and endpoint parse limits.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.h",
+      "source": "ULONG XhciPipeFunctionEndpoint(const UCHAR *config, ULONG length,\n                               ULONG offset, const UCHAR *caller,\n                               ULONG interfaceNumber, ULONG alternate,\n                               ULONG speed, ULONG lec, PXHCI_PIPE_EP ep);\n\n/*\n * XhciPipeFunctionEndpoint with the composite record: `record`,\n",
+      "arrived": "ULONG XhciPipeFunctionEndpoint(const UCHAR *config, ULONG length,\n                               ULONG offset, const UCHAR *caller,\n                               ULONG interfaceNumber, ULONG alternate,\n                               ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep);\n\n/*\n * XhciPipeFunctionEndpoint with the composite record: `record`,\n",
+      "count": 1,
+      "reason": "Define the controller mode and endpoint parse limits.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.h",
+      "source": "                                   ULONG offset, const UCHAR *caller,\n                                   const UCHAR *record, ULONG recordLength,\n                                   ULONG interfaceNumber, ULONG alternate,\n                                   ULONG speed, ULONG lec, PXHCI_PIPE_EP ep,\n                                   PULONG source);\n\n/*\n",
+      "arrived": "                                   ULONG offset, const UCHAR *caller,\n                                   const UCHAR *record, ULONG recordLength,\n                                   ULONG interfaceNumber, ULONG alternate,\n                                   ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep,\n                                   PULONG source);\n\n/*\n",
+      "count": 1,
+      "reason": "Define the controller mode and endpoint parse limits.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_sshubctl.c",
+      "source": "                                 iface.EndpointOffset[0],\n                                 dev->Plus ? XHCI_PIPE_SPEED_SUPER_PLUS\n                                           : XHCI_PIPE_SPEED_SUPER,\n                                 hc->Hc.HcInfo.Lec, &ep) != XHCI_PIPE_OK ||\n        ep.TransferType != XHCI_PIPE_XFER_INTERRUPT || !ep.DirectionIn) {\n        XHCI_DBG_VALUE(\"hcd: SS hub has no status-change endpoint, slot\",\n                       dev->SlotId);\n",
+      "arrived": "                                 iface.EndpointOffset[0],\n                                 dev->Plus ? XHCI_PIPE_SPEED_SUPER_PLUS\n                                           : XHCI_PIPE_SPEED_SUPER,\n                                 HCD_ISO_PIPE_MODE(hc), &ep) != XHCI_PIPE_OK ||\n        ep.TransferType != XHCI_PIPE_XFER_INTERRUPT || !ep.DirectionIn) {\n        XHCI_DBG_VALUE(\"hcd: SS hub has no status-change endpoint, slot\",\n                       dev->SlotId);\n",
+      "count": 1,
+      "reason": "Pass the controller mode to the shared parse entry.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    ULONG PacketLength;     /* this TD's total                       */\n    ULONG MaxPacketSize;\n    ULONG DirectionIn;\n    ULONG IsochControl;     /* TBC/TLBPC/Frame ID or SIA for TRB 0   */\n    ULONG TdSizeForm;       /* XHCI_TD_SIZE_FORM_*                   */\n} XHCI_ISO_BUILD_STATE;\n",
+      "arrived": "    ULONG PacketLength;     /* this TD's total                       */\n    ULONG MaxPacketSize;\n    ULONG DirectionIn;\n    ULONG ExtendedTbc;\n    ULONG Tbc;\n    ULONG IsochControl;     /* TBC/TLBPC/Frame ID or SIA for TRB 0   */\n    ULONG TdSizeForm;       /* XHCI_TD_SIZE_FORM_*                   */\n} XHCI_ISO_BUILD_STATE;\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    trb->Param1 = 0;                    /* no 64-bit DMA, ever */\n\n    state->LengthSum += length;\n    /*\n     * TD Size, not TBC: this driver leaves Extended TBC disabled, and with\n     * ETE = 0 the DW2 `21:17` field is the TD Size of 4.11.2.4 exactly as it is\n     * on every other transfer TRB (Table 6-33). The burst count lives in DW3\n     * `8:7` and is written into `IsochControl` by the caller.\n     *\n     * The arithmetic is per **TD**, so `PacketLength` is this packet's total and\n     * not the request's: TD Size counts the packets that remain to be\n     * transferred for *a TD*.\n     */\n    trb->Status = (length & XHCI_TRB_LENGTH_MASK) |\n                  XHCI_TRB_TD_SIZE(xhciXferTdSize(state->TdSizeForm,\n                                                  state->PacketLength,\n                                                  state->LengthSum, length,\n                                                  state->MaxPacketSize)) |\n                  XHCI_TRB_INTERRUPTER(0);\n\n    if (state->TdTrbs == 0) {\n        control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_ISOCH) | state->IsochControl;\n",
+      "arrived": "    trb->Param1 = 0;                    /* no 64-bit DMA, ever */\n\n    state->LengthSum += length;\n    trb->Status = (length & XHCI_TRB_LENGTH_MASK) |\n                  XHCI_TRB_INTERRUPTER(0);\n    if (state->TdTrbs == 0 && state->ExtendedTbc) {\n        trb->Status |= XHCI_TRB_EXT_TBC(state->Tbc);\n    } else {\n        trb->Status |= XHCI_TRB_TD_SIZE(\n            xhciXferTdSize(state->TdSizeForm, state->PacketLength,\n                          state->LengthSum, length, state->MaxPacketSize));\n    }\n\n    if (state->TdTrbs == 0) {\n        control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_ISOCH) | state->IsochControl;\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "static ULONG xhciXferIsoBurstFields(ULONG packetLength,\n                                    ULONG maxPacketSize,\n                                    ULONG maxBurstSize,\n                                    ULONG *tbc,\n                                    ULONG *tlbpc)\n{\n",
+      "arrived": "static ULONG xhciXferIsoBurstFields(ULONG packetLength,\n                                    ULONG maxPacketSize,\n                                    ULONG maxBurstSize,\n                                    ULONG extendedTbc,\n                                    ULONG *tbc,\n                                    ULONG *tlbpc)\n{\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    residue = tdpc % burst;\n    *tlbpc = (residue == 0) ? maxBurstSize : (residue - 1);\n\n    return (*tbc <= XHCI_TRB_TBC_MAX && *tlbpc <= XHCI_TRB_TLBPC_MAX) ? 1 : 0;\n}\n\n/*\n",
+      "arrived": "    residue = tdpc % burst;\n    *tlbpc = (residue == 0) ? maxBurstSize : (residue - 1);\n\n    return *tbc <= (extendedTbc ? XHCI_TRB_EXT_TBC_MAX : XHCI_TRB_TBC_MAX) &&\n           *tlbpc <= XHCI_TRB_TLBPC_MAX;\n}\n\n/*\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    }\n\n    if (!xhciXferIsoBurstFields(packet->Length, request->MaxPacketSize,\n                                request->MaxBurstSize, &tbc, &tlbpc)) {\n        return XHCI_XFER_ISO_MALFORMED;\n    }\n\n",
+      "arrived": "    }\n\n    if (!xhciXferIsoBurstFields(packet->Length, request->MaxPacketSize,\n                                request->MaxBurstSize, state->ExtendedTbc,\n                                &tbc, &tlbpc)) {\n        return XHCI_XFER_ISO_MALFORMED;\n    }\n\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        tbc = 0;\n        tlbpc = 0;\n    }\n    state->IsochControl = XHCI_TRB_TBC(tbc) | XHCI_TRB_TLBPC(tlbpc);\n    if (useFrameId) {\n        /* The caller has already established that every packet of this request\n         * converts, so this cannot fail - and it is called rather than having\n",
+      "arrived": "        tbc = 0;\n        tlbpc = 0;\n    }\n    state->Tbc = tbc;\n    state->IsochControl = XHCI_TRB_TLBPC(tlbpc);\n    if (!state->ExtendedTbc) {\n        state->IsochControl |= XHCI_TRB_TBC(tbc);\n    }\n    if (useFrameId) {\n        /* The caller has already established that every packet of this request\n         * converts, so this cannot fail - and it is called rather than having\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "     * '0'\" (p.198). Every TRB was emitted chained, so exactly one of each is\n     * cleared - the TD Size for the packet form only. */\n    last->Control &= ~XHCI_TRB_CH;\n    if (state->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS) {\n        last->Status &= ~XHCI_TRB_TD_SIZE(XHCI_TRB_TD_SIZE_MAX);\n    }\n    /*\n",
+      "arrived": "     * '0'\" (p.198). Every TRB was emitted chained, so exactly one of each is\n     * cleared - the TD Size for the packet form only. */\n    last->Control &= ~XHCI_TRB_CH;\n    if (state->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS &&\n        (!state->ExtendedTbc || state->TdTrbs > 1)) {\n        last->Status &= ~XHCI_TRB_TD_SIZE(XHCI_TRB_TD_SIZE_MAX);\n    }\n    /*\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    state.PacketLength = 0;\n    state.MaxPacketSize = request->MaxPacketSize;\n    state.DirectionIn = request->DirectionIn ? 1UL : 0UL;\n    state.IsochControl = 0;\n    state.TdSizeForm = request->TdSizeForm;\n\n",
+      "arrived": "    state.PacketLength = 0;\n    state.MaxPacketSize = request->MaxPacketSize;\n    state.DirectionIn = request->DirectionIn ? 1UL : 0UL;\n    state.ExtendedTbc = request->ExtendedTbc &&\n                        request->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS;\n    state.IsochControl = 0;\n    state.TdSizeForm = request->TdSizeForm;\n\n",
+      "count": 1,
+      "reason": "Validate and encode Extended TBC on the Isoch head, preserving Normal continuation TD Size.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "     * a `shall not`, so a packet above it is refused here rather than sent and\n     * left to come back as a Bandwidth Overrun. */\n    ULONG MaxEsitPayload;\n    /*\n     * **How many of these TDs the endpoint this driver programmed will consume\n     * per frame**, from the Endpoint Context's own Interval: `8 >> Interval` for\n",
+      "arrived": "     * a `shall not`, so a packet above it is refused here rather than sent and\n     * left to come back as a Bandwidth Overrun. */\n    ULONG MaxEsitPayload;\n    ULONG ExtendedTbc;\n    /*\n     * **How many of these TDs the endpoint this driver programmed will consume\n     * per frame**, from the Endpoint Context's own Interval: `8 >> Interval` for\n",
+      "count": 1,
+      "reason": "Carry the effective controller-wide Extended TBC mode in the ISO build request.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    req.MaxPacketSize = pipe->Ep.MaxPacketSize;\n    req.MaxBurstSize = pipe->Ep.MaxBurstSize;\n    req.MaxEsitPayload = pipe->Ep.MaxEsitPayload;\n    req.PacketsPerFrame = (interval <= 3UL) ? (8UL >> interval) : 0UL;\n    req.Frames.IstFrames = ext->HcInfo.IstFrames;\n    req.TdSizeForm = XhciTdSizeFormOf(ext->HcInfo.HciVersion);\n",
+      "arrived": "    req.MaxPacketSize = pipe->Ep.MaxPacketSize;\n    req.MaxBurstSize = pipe->Ep.MaxBurstSize;\n    req.MaxEsitPayload = pipe->Ep.MaxEsitPayload;\n    req.ExtendedTbc = ext->IsoTbcEnabled;\n    req.PacketsPerFrame = (interval <= 3UL) ? (8UL >> interval) : 0UL;\n    req.Frames.IstFrames = ext->HcInfo.IstFrames;\n    req.TdSizeForm = XhciTdSizeFormOf(ext->HcInfo.HciVersion);\n",
+      "count": 1,
+      "reason": "Pass the controller-wide encoding mode to each Isoch publication.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "tests/xhci98/test_caps.c",
+      "source": "        ULONG cap11Short = 0x0110001CUL;\n        ULONG fscSet = 0x00000004UL;    /* HCCPARAMS2 bit 2 */\n\n        CHECK_EQ(derive_hcc2(cap11, HC_HCSPARAMS1, HC_HCSPARAMS2,\n                             HC_HCCPARAMS1, fscSet, HC_DBOFF, HC_RTSOFF,\n                             HC_MAPPED, &info),\n",
+      "arrived": "        ULONG cap11Short = 0x0110001CUL;\n        ULONG fscSet = 0x00000004UL;    /* HCCPARAMS2 bit 2 */\n\n        {\n            static const ULONG caps[] = { 0, 0x10, 0x40, 0x50, 0xD0, 0xFFFFFFFFUL };\n            ULONG i;\n\n            for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {\n                CHECK_EQ(derive_hcc2(cap11, HC_HCSPARAMS1, HC_HCSPARAMS2,\n                                    HC_HCCPARAMS1, caps[i], HC_DBOFF, HC_RTSOFF,\n                                    HC_MAPPED, &info),\n                         XHCI_HC_OK, \"controller capability decode\");\n                CHECK_EQ(info.Etc, i == 3 || i == 4, \"ETC requires reachable LEC\");\n            }\n            CHECK_EQ(derive_hcc2(cap11Short, HC_HCSPARAMS1, HC_HCSPARAMS2,\n                                HC_HCCPARAMS1, 0x50UL, HC_DBOFF, HC_RTSOFF,\n                                HC_MAPPED, &info),\n                     XHCI_HC_OK, \"short capability window\");\n            CHECK_EQ(info.Etc, 0, \"absent HCCPARAMS2 has no ETC\");\n        }\n\n        CHECK_EQ(derive_hcc2(cap11, HC_HCSPARAMS1, HC_HCSPARAMS2,\n                             HC_HCCPARAMS1, fscSet, HC_DBOFF, HC_RTSOFF,\n                             HC_MAPPED, &info),\n",
+      "count": 1,
+      "reason": "Check ETC with independent LEC and ETC bits and unavailable HCCPARAMS2.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "tests/xhci98/test_ctx.c",
+      "source": "             XHCI_CTX_OK, \"and 10 accepted at both\");\n}\n\nint main(void)\n{\n    test_slot_context_by_speed();\n",
+      "arrived": "             XHCI_CTX_OK, \"and 10 accepted at both\");\n}\n\nstatic void test_wide_iso_context(void)\n{\n    static const ULONG payloads[] = { 49152, 65535, 65536, 65537, 524288 };\n    XHCI_EP_PARAMS ep;\n    ULONG i;\n\n    CHECK_EQ(XhciBuildEp0Params(64, 0x00201000UL, 1, &ep),\n             XHCI_CTX_OK, \"initialize endpoint context arguments\");\n    ep.EpType = XHCI_EP_TYPE_ISOCH_IN;\n    ep.MaxPacketSize = 1024;\n    ep.ErrorCount = 0;\n    ep.MaxBurstSize = 15;\n    ep.Mult = 0;\n    ep.Interval = 3;\n    ep.AverageTrbLength = 3072;\n    for (i = 0; i < sizeof(payloads) / sizeof(payloads[0]); i++) {\n        ep.MaxEsitPayload = payloads[i];\n        CHECK_EQ(XhciBuildEndpointContext(block, &ep), XHCI_CTX_OK,\n                 \"wide payload fits endpoint context\");\n        CHECK_EQ(block[0] >> 24, payloads[i] >> 16, \"Max ESIT Payload Hi\");\n        CHECK_EQ(block[4] >> 16, payloads[i] & 0xFFFFUL, \"Max ESIT Payload Lo\");\n        CHECK_EQ(block[0] & 0x300UL, 0, \"Mult reserved under LEC\");\n        CHECK_EQ(block[4] & 0xFFFFUL, 3072, \"Average TRB Length\");\n    }\n}\n\nint main(void)\n{\n    test_slot_context_by_speed();\n",
+      "count": 1,
+      "reason": "Check Max ESIT Payload Hi and Lo, Mult and Average TRB Length.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "tests/xhci98/test_ctx.c",
+      "source": "    test_ep0_params_refusals();\n    test_endpoint_context_refusals();\n    test_endpoint_field_ranges();\n    test_input_control_context();\n    test_both_strides();\n    test_interval_from_period();\n",
+      "arrived": "    test_ep0_params_refusals();\n    test_endpoint_context_refusals();\n    test_endpoint_field_ranges();\n    test_wide_iso_context();\n    test_input_control_context();\n    test_both_strides();\n    test_interval_from_period();\n",
+      "count": 1,
+      "reason": "Check Max ESIT Payload Hi and Lo, Mult and Average TRB Length.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "tests/xhci98/test_iso.c",
+      "source": "    }\n}\n\nint main(void)\n{\n    test_spurious_success();\n    test_normalized_runs();\n    test_iso_tail_measurement();\n    test_wide_iso_tail();\n    test_iso_code_info();\n    test_frame_window();\n    test_build_one_packet();\n",
+      "arrived": "    }\n}\n\nstatic void test_extended_tbc(void)\n{\n    ISO_BUFFER iso;\n    XHCI_ISO_REQUEST req;\n    XHCI_TRB out[12];\n    XHCI_ISO_LAYOUT layout;\n    static const ULONG lengths[] = { 1024, 4096, 4097, 524288 };\n    static const ULONG bursts[] = { 0, 3, 4, 31 };\n    ULONG i;\n\n    for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {\n        iso_init(&iso);\n        iso_add(&iso, 0x10000, lengths[i], 700);\n        iso_request(&req, &iso, 1, 1024, i == 3 ? 15 : 0);\n        req.MaxEsitPayload = lengths[i];\n        req.ExtendedTbc = 1;\n        CHECK_EQ(XhciXferBuildIso(&req, 1, out, 12, &layout), XHCI_XFER_OK,\n                 \"extended TD builds\");\n        CHECK_EQ((out[0].Status >> 17) & 31, bursts[i],\n                 \"extended TBC stays in the head, including a single-TRB TD\");\n        CHECK_EQ((out[0].Control >> 7) & 3, 0, \"legacy TBC bits clear\");\n        if (i == 3 && layout.TrbCount == 8) {\n            CHECK_EQ((out[0].Control >> 16) & 15, 15, \"last burst is full\");\n            CHECK_EQ((out[1].Status >> 17) & 31, 31, \"Normal TRB carries TD Size\");\n            CHECK_EQ((out[7].Status >> 17) & 31, 0, \"Normal tail TD Size clear\");\n        }\n    }\n\n    iso_init(&iso);\n    iso_add_split(&iso, 0x1FC00, 2048, 2049, 700);\n    iso_request(&req, &iso, 1, 1024, 0);\n    req.MaxEsitPayload = 4097;\n    req.ExtendedTbc = 1;\n    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 12, &layout), XHCI_XFER_OK,\n             \"partial last burst and three TRBs build\");\n    CHECK_EQ(layout.TrbCount, 3, \"first fragment crosses a window\");\n    CHECK_EQ((out[0].Status >> 17) & 31, 4, \"head carries fifth burst\");\n    CHECK_EQ((out[1].Status >> 17) & 31, 3, \"Normal continuation carries ordinary TD Size\");\n    CHECK_EQ((out[2].Status >> 17) & 31, 0, \"Normal tail clears ordinary TD Size\");}\n\nint main(void)\n{\n    test_spurious_success();\n    test_normalized_runs();\n    test_iso_tail_measurement();\n    test_wide_iso_tail();\n    test_extended_tbc();\n    test_iso_code_info();\n    test_frame_window();\n    test_build_one_packet();\n",
+      "count": 1,
+      "reason": "Check extended encoding on the single-TRB and chained forms.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "                                      &ep), XHCI_PIPE_OK, \"under LEC\");\n    CHECK_EQ(ep.Mult, 0, \"Mult is reserved under LEC\");\n    CHECK_EQ(ep.MaxEsitPayload, 4096, \"the payload says it instead\");\n    /* 48 KiB per interval: a legal SuperSpeed endpoint the transfer path\n     * cannot carry - refused at admission, never truncated. */\n    n = ss_config(c, 1, 1024, 1, 15, 2, 49152, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n                                      &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"48 KiB refused by the transfer path's range\");\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 1,\n                                      &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"LEC does not widen the transfer path\");\n    n = ss_config(c, 1, 1024, 1, 4, 0, 4097, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n                                      &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"one byte past a page\");\n    /* wBytesPerInterval 0 takes the largest the burst allows, which is then\n     * judged by the same range. */\n    n = ss_config(c, 1, 1024, 1, 7, 0, 0, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n                                      &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"8 KiB implied by burst 7\");\n    n = ss_config(c, 1, 1024, 1, 15, 3, 0, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n",
+      "arrived": "                                      &ep), XHCI_PIPE_OK, \"under LEC\");\n    CHECK_EQ(ep.Mult, 0, \"Mult is reserved under LEC\");\n    CHECK_EQ(ep.MaxEsitPayload, 4096, \"the payload says it instead\");\n    n = ss_config(c, 1, 1024, 1, 15, 2, 49152, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n                                      &ep), XHCI_PIPE_OK,\n             \"SS 48 KiB without LEC\");\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 1,\n                                      &ep), XHCI_PIPE_OK,\n             \"SS 48 KiB with LEC\");\n    n = ss_config(c, 1, 1024, 1, 4, 0, 4097, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n                                      &ep), XHCI_PIPE_OK,\n             \"one byte past a page\");\n    /* wBytesPerInterval 0 takes the largest the burst allows, which is then\n     * judged by the same range. */\n    n = ss_config(c, 1, 1024, 1, 7, 0, 0, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n                                      &ep), XHCI_PIPE_OK,\n             \"8 KiB implied by burst 7\");\n    n = ss_config(c, 1, 1024, 1, 15, 3, 0, 1, 0);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,\n",
+      "count": 1,
+      "reason": "Check the activated SuperSpeed and SuperSpeedPlus endpoint limits.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "    XHCI_PIPE_EP ep;\n    ULONG n;\n\n    /* At 48 KiB, LEC clear: the derivation allows three bursts, and the\n     * transfer path's one-page range refuses it. */\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 49152);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      0, &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"SSP 48 KiB: refused, not truncated\");\n\n    /* Just above 48 KiB, LEC clear and set: refused either way. */\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 49153);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      0, &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"49153 without LEC\");\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      1, &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"49153 with LEC: past the transfer path\");\n\n    /* Within the path, LEC set: Mult 0, the payload in Lo. */\n    n = ss_config(c, 1, 1024, 1, 3, 0x80, 0, 1, 4096);\n",
+      "arrived": "    XHCI_PIPE_EP ep;\n    ULONG n;\n\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 49152);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      0, &ep), XHCI_PIPE_OK,\n             \"SSP 48 KiB without LEC\");\n\n    /* Just above 48 KiB, LEC is required. */\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 49153);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      0, &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"49153 without LEC\");\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      1, &ep), XHCI_PIPE_OK,\n             \"49153 with LEC\");\n\n    /* Within the path, LEC set: Mult 0, the payload in Lo. */\n    n = ss_config(c, 1, 1024, 1, 3, 0x80, 0, 1, 4096);\n",
+      "count": 1,
+      "reason": "Check the activated SuperSpeed and SuperSpeedPlus endpoint limits.",
+      "record": "record 0063, step A5"
+    },
+    {
+      "file": "tests/xhci98/test_pipe.c",
+      "source": "                                      1, &ep), XHCI_PIPE_OK,\n             \"4 KiB in four bursts of one 1024-byte packet\");\n\n    /* A payload past the 24-bit field, even with LEC. */\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0x01000000UL);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      1, &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"2^24 bytes per interval\");\n\n    /* A malformed companion: bit 7 set and no SSP companion after it. */\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0);\n",
+      "arrived": "                                      1, &ep), XHCI_PIPE_OK,\n             \"4 KiB in four bursts of one 1024-byte packet\");\n\n    {\n        static const ULONG payloads[] = { 65535, 65536, 65537, 131072, 524288 };\n        ULONG i;\n        ULONG mode = XHCI_PIPE_ISO_LEC | XHCI_PIPE_ISO_ETE;\n\n        for (i = 0; i < sizeof(payloads) / sizeof(payloads[0]); i++) {\n            n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, payloads[i]);\n            CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18,\n                        XHCI_PIPE_SPEED_SUPER_PLUS, mode, &ep),\n                     XHCI_PIPE_OK, \"effective ETE admits payload\");\n            CHECK_EQ(ep.MaxEsitPayload, payloads[i], \"payload retained\");\n            CHECK_EQ(ep.Mult, 0, \"LEC leaves Mult reserved\");\n            CHECK_EQ(ep.AverageTrbLength, 3072, \"isoch Average TRB Length\");\n            CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18,\n                        XHCI_PIPE_SPEED_SUPER_PLUS, XHCI_PIPE_ISO_LEC, &ep),\n                     i < 2 ? XHCI_PIPE_OK : XHCI_PIPE_ESIT_REFUSED,\n                     \"legacy TBC with LEC admits at most four bursts\");\n            CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18,\n                        XHCI_PIPE_SPEED_SUPER_PLUS, XHCI_PIPE_ISO_ETE, &ep),\n                     XHCI_PIPE_ESIT_REFUSED, \"ETE requires LEC\");\n        }\n        n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 524289);\n        CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                        mode, &ep), XHCI_PIPE_ESIT_REFUSED,\n                 \"thirty-third burst refused\");\n        n = ss_config(c, 1, 1024, 1, 7, 0, 4097, 1, 0);\n        CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER,\n                                        XHCI_PIPE_ISO_PRE_1_0, &ep),\n                 XHCI_PIPE_ESIT_REFUSED, \"pre-1.0 page cap\");\n        n = ss_config(c, 1, 1024, 1, 1, 1, 3072, 1, 0);\n        CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER,\n                                        XHCI_PIPE_ISO_PRE_1_0, &ep),\n                 XHCI_PIPE_ESIT_REFUSED, \"pre-1.0 one-burst cap\");\n    }\n\n    /* A payload past the 24-bit field, even with LEC. */\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0x01000000UL);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      1, &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"2^24 bytes per interval\");\n\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0xFFFFFFFFUL);\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      0, &ep), XHCI_PIPE_ESIT_REFUSED,\n             \"raw SSP payload must fit before rounding\");\n    c[35] = c[36] = c[37] = c[38] = 0;\n    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,\n                                      1, &ep), XHCI_PIPE_MALFORMED,\n             \"active SSP with zero payload\");\n    CHECK_EQ(XhciPipeFunctionEndpointFrom(c, n, 18, NULL, NULL, 0, 0, 0,\n                                        XHCI_PIPE_SPEED_SUPER_PLUS,\n                                        XHCI_PIPE_ISO_LEC, &ep, NULL),\n             XHCI_PIPE_MALFORMED, \"selection parser refuses active zero payload\");\n\n    /* A malformed companion: bit 7 set and no SSP companion after it. */\n    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0);\n",
+      "count": 1,
+      "reason": "Check the activated SuperSpeed and SuperSpeedPlus endpoint limits.",
+      "record": "record 0063, step A5"
     }
   ]
 }
