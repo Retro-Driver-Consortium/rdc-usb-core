@@ -101,8 +101,8 @@ VOID HcdCtlStartValues(struct _HCD_CONTROLLER *hc)
                                                   ext->PciVendorDevice);
     core->QemuStreamQuirk = XhciTolQemuStreamQuirk(ext->PciVendorDevice);
     core->Counters.QemuStreamQuirk = core->QemuStreamQuirk;
-    core->StreamDeqRefused = NULL;
-    core->StreamDeqCycled = 0;
+    core->EndpointDeqRefused = NULL;
+    core->EndpointDeqCycled = 0;
     mode = (ext->Why.IsolationState >> XHCI_TOL_ISO_MODE_SHIFT) & 0xFFUL;
     listed = XhciIsolationListed(ext->PciVendorDevice);
     applies = XhciTolIsolationApplies(mode, listed);

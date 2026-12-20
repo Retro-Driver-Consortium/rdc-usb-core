@@ -28,6 +28,7 @@
 #include "xhci_own.h"
 #include "xhci_inj.h"
 #include "xhci_dbg.h"
+#include "xhci_stopstate.h"
 
 /* The 1 ms waits a restore gives its device's cancels to settle, all pipes
  * together - at least a second, more at the timer's resolution. */
@@ -234,6 +235,7 @@ VOID HcdCfgCycleAlone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     HcdCfgCycle(hc, dev);
 }
 
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgFault(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     ULONG step;
@@ -266,17 +268,8 @@ static ULONG hcdCfgFault(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
         }
         return 0;
     }
-    /* A hub's own PDO is presentation only: a hub's failed command keeps the
-     * reset it always requested. */
-    if (dev->Presented && dev->Hub == NULL &&
-        !HcdHubPathPresent(hc, &hc->Ports[dev->Location - 1])) {
-        XHCI_DBG_VALUE("hcd: command failed on a departing device, "
-                       "cycling location", dev->Location);
-        HcdCfgCycle(hc, dev);
-        return 0;
-    }
-    if (hc->StreamDeqRefused == dev) {
-        /* A stream's Set TR Dequeue the controller refused with Context State
+    if (hc->EndpointDeqRefused == dev) {
+        /* An endpoint's Set TR Dequeue the controller refused with Context State
          * Error after the retries (hcdCfgSetDequeueOne). The controller
          * answers every other command, so the failure is this device's
          * endpoint, and the device alone is cycled: a controller reset dropped
@@ -287,17 +280,23 @@ static ULONG hcdCfgFault(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
          * (hcdCfgReset after hcdCfgQuiesce) finds the cycle already owed and
          * requests no reset; the cycle is queued once. A Stop Endpoint given
          * up is sent the same way (hcdCfgStopBounded). */
-        if (dev->Presented && dev->Hub == NULL) {
-            if (!hc->StreamDeqCycled) {
-                hc->StreamDeqCycled = 1;
-                XHCI_DBG_VALUE("hcd: stream dequeue refused, cycling "
+        if (dev->Presented && dev->PdoGroup != 0 && dev->Hub == NULL) {
+            if (!hc->EndpointDeqCycled) {
+                hc->EndpointDeqCycled = 1;
+                XHCI_DBG_VALUE("hcd: endpoint dequeue refused, cycling "
                                "location", dev->Location);
                 XhciLogNote(&hc->Hc, "cfg.deq.cycle", dev->SlotId);
                 HcdCfgCycle(hc, dev);
             }
             return 0;
         }
-        hc->StreamDeqRefused = NULL;
+        hc->EndpointDeqRefused = NULL;
+    } else if (dev->Presented && dev->Hub == NULL &&
+               !HcdHubPathPresent(hc, &hc->Ports[dev->Location - 1])) {
+        XHCI_DBG_VALUE("hcd: command failed on a departing device, "
+                       "cycling location", dev->Location);
+        HcdCfgCycle(hc, dev);
+        return 0;
     }
     HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_CFG_FAULT, dev->SlotId, 0, 0);
     return 1;
@@ -1266,6 +1265,20 @@ static VOID hcdCfgStreamsFree(PXHCI_CORE hc, PHCD_STREAMS st)
 static ULONG hcdCfgEpState(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                            ULONG dci);
 
+/* Context: powered work, controller lock not held. Takes the lock. */
+static ULONG hcdCfgEffectiveState(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                                  ULONG dci)
+{
+    ULONG state;
+
+    state = hcdCfgEpState(hc, dev, dci);
+    if (state == XHCI_EP_STATE_STOPPED) {
+        state = XhciTolStopState(state,
+                    xhciEndpointRung(&hc->Hc, dev->SlotId, dci));
+    }
+    return state;
+}
+
 /* Give a pipe's ring back and free it, and its streams with it; every
  * record is free and the controller owns none of its TRBs. A select of one
  * interface closes its pipes before the Configure Endpoint that drops their
@@ -1534,9 +1547,9 @@ VOID HcdCfgDeviceGone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
         hcdCfgStreamsFree(hc, st);
     }
     hcdCfgIsoPagesReclaim(hc, dev, 0xFFFFFFFFUL);
-    if (hc->StreamDeqRefused == dev) {
-        hc->StreamDeqRefused = NULL;    /* Never a stale match */
-        hc->StreamDeqCycled = 0;
+    if (hc->EndpointDeqRefused == dev) {
+        hc->EndpointDeqRefused = NULL;    /* Never a stale match */
+        hc->EndpointDeqCycled = 0;
     }
 }
 
@@ -3301,19 +3314,19 @@ static ULONG hcdCfgSetDequeueCode(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * Error. */
 #define HCD_CFG_DEQ_RETRIES 2UL
 
-/* A device whose stream's dequeue the controller refused, or whose endpoint
+/* A device whose endpoint's dequeue the controller refused, or whose endpoint
  * would not be brought to rest, is marked, so that its failure cycles the
  * device alone and not the controller (hcdCfgFault). Not a device an aborted
  * or left command marked - its own mark decides hcdCfgFault's step, and a Stop
- * that aborted has requested the reset itself. Thread only. */
-static VOID hcdCfgStreamMark(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+ * that aborted has requested the reset itself. Thread only, lock released. */
+static VOID hcdCfgDeqMark(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     if (HCD_DEV_FROZEN(dev)) {
         return;
     }
-    if (hc->StreamDeqRefused != dev) {
-        hc->StreamDeqRefused = dev;
-        hc->StreamDeqCycled = 0;
+    if (hc->EndpointDeqRefused != dev) {
+        hc->EndpointDeqRefused = dev;
+        hc->EndpointDeqCycled = 0;
     }
 }
 
@@ -3339,12 +3352,13 @@ static ULONG hcdCfgStopCmd(PVOID context)
     return hcdCfgCommand(s->Hc, s->Dev, &trb, &control);
 }
 
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgStopState(PVOID context)
 {
     PHCD_CFG_STOP s;
 
     s = (PHCD_CFG_STOP)context;
-    return hcdCfgEpState(s->Hc, s->Dev, s->Dci);
+    return hcdCfgEffectiveState(s->Hc, s->Dev, s->Dci);
 }
 
 /* One millisecond: Linux allows a restarting endpoint up to 100 ms over
@@ -3362,14 +3376,15 @@ static VOID hcdCfgStopWait(PVOID context)
  * endpoint reads after it, or XHCI_EP_STATE_RUNNING when it was given up - a
  * Stop that failed, or an endpoint that kept running - which the caller treats
  * as a failed command (hcdCfgFault); the device is marked first, so that only
- * it is cycled, not the controller, as for a stream's refused dequeue.
+ * it is cycled, not the controller, unless the caller takes the verdict
+ * and settles the failure itself.
  * Unbounded, one Stop answered Context State Error with the context then
  * Running left a cancel paused with nothing owed, and every later transfer on
  * the endpoint held: a UAS drive's reads timed out until it was unplugged.
- * Thread only, powered.
+ * Thread only, powered, controller lock not held.
  */
 static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
-                               ULONG dci)
+                               ULONG dci, PULONG outcome)
 {
     HCD_CFG_STOP ctx;
     XHCI_TOL_STOP_IO io;
@@ -3378,6 +3393,9 @@ static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG verdict;
     ULONG value;
 
+    if (outcome != NULL) {
+        *outcome = XHCI_TOL_STOP_GIVEUP;
+    }
     if (HCD_DEV_FROZEN(dev)) {
         /* No Stop but the teardown's goes to a frozen device, so none is
          * issued and nothing reached the controller to owe a reset; read as
@@ -3395,6 +3413,9 @@ static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     io.Wait = hcdCfgStopWait;
     io.Context = &ctx;
     verdict = XhciTolStopRest(&io, &state, &restops);
+    if (outcome != NULL) {
+        *outcome = verdict;
+    }
     value = (dev->SlotId << 16) | ((dci & 0xFFUL) << 8) |
             ((restops & 0xFUL) << 4) | (state & 0xFUL);
     if (restops != 0) {
@@ -3412,7 +3433,9 @@ static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
     if (verdict == XHCI_TOL_STOP_GIVEUP) {
         XhciLogNote(&hc->Hc, "cfg.stop.giveup", value);
-        hcdCfgStreamMark(hc, dev);
+        if (outcome == NULL) {
+            hcdCfgDeqMark(hc, dev);
+        }
         return XHCI_EP_STATE_RUNNING;
     }
     return state;
@@ -3527,6 +3550,7 @@ static ULONG hcdCfgDeqGiveUp(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     return 0;
 }
 
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                PHCD_PIPE pipe)
 {
@@ -3551,7 +3575,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
      * stops the endpoint again (restops, at most HCD_DEQ_RESTOPS), so the loop
      * ends. */
     for (reads = 0;; reads++) {
-        state = hcdCfgEpState(hc, dev, pipe->Dci);
+        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
         if (state != XHCI_EP_STATE_STOPPED) {
             XhciLogNote(&hc->Hc, "cfg.deq.readback",
                         HCD_DEQ_NOTE(dev, pipe, HCD_DEQ_RB_RUNNING));
@@ -3576,7 +3600,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
              * that faulted while it was pending (Halted, Error) is given up,
              * as one that would not stop. */
             if (!XhciStreamAfterRestop(
-                    hcdCfgStopBounded(hc, dev, pipe->Dci))) {
+                    hcdCfgStopBounded(hc, dev, pipe->Dci, NULL))) {
                 return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_RUNNING);
             }
             if (differed) {
@@ -3640,7 +3664,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         XhciTestRepairRace(hc, dev, pipe);    /* The test build's fault
                                                    * 1F. */
 #endif
-        state = hcdCfgEpState(hc, dev, pipe->Dci);
+        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
         if (!XhciStreamMayResend(queued, state)) {
             continue;
         }
@@ -3652,7 +3676,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         switch (XhciStreamResendAfter(
                     code,
                     (code == XHCI_CC_CONTEXT_STATE_ERROR)
-                        ? hcdCfgEpState(hc, dev, pipe->Dci)
+                        ? hcdCfgEffectiveState(hc, dev, pipe->Dci)
                         : 0UL,
                     XhciTolCmdVerdict(code))) {
         case XHCI_STREAM_RS_AGAIN:
@@ -3675,24 +3699,10 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
 }
 
-/*
- * hcdCfgSetDequeueCode as success or failure. A stream's command refused with
- * Context State Error is retried by the state the endpoint reads now, on every
- * controller:
- * - Running: restarted since its stop. QEMU's own device wakeup does it
- *   (xhci_wakeup_endpoint kicks it), and a user's FL1100 refused one
- *   with the endpoint read Stopped just before, which fits a device's ERDY
- *   restarting it. One more Stop Endpoint - whose stream resync runs as
- *   for any - and the command again.
- * Halted, Stopped or Error read again: no retry. A Halted endpoint's
- *   reset is the whole endpoint's and owes every stream's settling and
- *   repair (hcdCfgQuiesce: hcdCfgRetrySettleAll, hcdCfgRecoverDequeue),
- *   which a retry inside one stream's dequeue cannot give; the device's
- *   cycle below recovers it instead.
- *   At most HCD_CFG_DEQ_RETRIES, each with its position read again.
- *   Still refused, the device is marked so that its failure cycles it, not
- *   the controller (hcdCfgFault). Thread only.
- */
+/* A Context State Error can mean the endpoint restarted before its context
+ * changed. Stop before each retry, except on Halted, whose recovery must
+ * settle the whole endpoint and every stream (hcdCfgQuiesce).
+ * Context: powered work, controller lock not held. */
 static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                  PHCD_PIPE pipe)
 {
@@ -3700,21 +3710,22 @@ static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG verdict;
     ULONG state;
     ULONG tries;
+    ULONG stop;
 
+    stop = XHCI_TOL_STOP_REST;
     if (pipe->StreamId != 0) {
         /* Never a stream's Set TR Dequeue on an endpoint read Running - a
          * conforming controller refuses it (xHCI 4.6.10), and one that took it
          * could keep its own dequeue for the stream. The endpoint is stopped
          * again first, bounded; one that will not stay stopped fails the
          * command, and its device alone is cycled. */
-        state = hcdCfgEpState(hc, dev, pipe->Dci);
+        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
         if (state == XHCI_EP_STATE_RUNNING) {
             XhciLogNote(&hc->Hc, "cfg.deq.running",
                         (dev->SlotId << 16) | (pipe->Dci << 8) |
                         (pipe->StreamId << 4) | (state & 0xFUL));
-            if (hcdCfgStopBounded(hc, dev, pipe->Dci) ==
+            if (hcdCfgStopBounded(hc, dev, pipe->Dci, NULL) ==
                 XHCI_EP_STATE_RUNNING) {
-                hcdCfgStreamMark(hc, dev);
                 return 0;
             }
         }
@@ -3727,31 +3738,32 @@ static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 #endif
     code = hcdCfgSetDequeueCode(hc, dev, pipe);
     for (tries = 0; code == XHCI_CC_CONTEXT_STATE_ERROR &&
-                    pipe->StreamId != 0 && tries < HCD_CFG_DEQ_RETRIES;
+                    tries < HCD_CFG_DEQ_RETRIES;
          tries++) {
         state = hcdCfgEpState(hc, dev, pipe->Dci);
         XhciLogNote(&hc->Hc, "cfg.deq.retry",
                     (dev->SlotId << 16) | (pipe->Dci << 8) |
                     (pipe->StreamId << 4) | (state & 0xFUL));
-        if (state == XHCI_EP_STATE_RUNNING) {
-            if (hc->QemuStreamQuirk) {
-                hc->Counters.QemuStreamRestops++;
-            }
-            if (hcdCfgStopBounded(hc, dev, pipe->Dci) !=
-                XHCI_EP_STATE_STOPPED) {
-                break;
-            }
-        } else {
+        if (state == XHCI_EP_STATE_HALTED) {
+            break;
+        }
+        if (pipe->StreamId != 0 && hc->QemuStreamQuirk) {
+            hc->Counters.QemuStreamRestops++;
+        }
+        state = hcdCfgStopBounded(hc, dev, pipe->Dci, &stop);
+        if (state != XHCI_EP_STATE_STOPPED) {
             break;
         }
         code = hcdCfgSetDequeueCode(hc, dev, pipe);
     }
-    if (code == XHCI_CC_CONTEXT_STATE_ERROR && pipe->StreamId != 0) {
+    if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
         XhciLogNote(&hc->Hc, "cfg.deq.refused",
                     (dev->SlotId << 16) | (pipe->Dci << 8) |
                     (pipe->StreamId << 4) |
                     (hcdCfgEpState(hc, dev, pipe->Dci) & 0xFUL));
-        hcdCfgStreamMark(hc, dev);
+        if (stop != XHCI_TOL_STOP_ABORTED) {
+            hcdCfgDeqMark(hc, dev);
+        }
     }
     if (code == XHCI_CC_SUCCESS && pipe->StreamId != 0) {
         /* What the controller saved is what was sent, or the device is given
@@ -3761,7 +3773,7 @@ static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             return 0;
         }
         if (!verdict) {
-            hcdCfgStreamMark(hc, dev);
+            hcdCfgDeqMark(hc, dev);
             return 0;
         }
         /* The stream's own failure, if it had one, is discharged: a later halt
@@ -3990,7 +4002,7 @@ ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci)
     restops = 0;
     id = 1;
     while (ep->Streams != NULL && id <= ep->Streams->Count) {
-        state = hcdCfgEpState(hc, dev, dci);
+        state = hcdCfgEffectiveState(hc, dev, dci);
         code = XHCI_CC_SUCCESS;
         if (state == XHCI_EP_STATE_STOPPED) {
             p = ep->Streams->Pipe[id];
@@ -4009,7 +4021,7 @@ ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci)
                 if (code == XHCI_CC_SUCCESS) {
                     hc->Counters.QemuStreamResyncs++;
                 } else if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
-                    state = hcdCfgEpState(hc, dev, dci);
+                    state = hcdCfgEffectiveState(hc, dev, dci);
                 }
             }
             if (code == XHCI_CC_SUCCESS) {
@@ -4028,11 +4040,18 @@ ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci)
         }
         restops++;
         hc->Counters.QemuStreamRestops++;
-        if (XhciTrbStopEndpoint(&trb, slotId, dci, 0) != XHCI_RING_OK ||
-            HcdThreadCommandRaw(hc, &trb, &control) != XHCI_CC_SUCCESS) {
+        if (XhciTrbStopEndpoint(&trb, slotId, dci, 0) != XHCI_RING_OK) {
             break;
         }
-        id = 1;
+        code = HcdThreadCommandRaw(hc, &trb, &control);
+        if (code == XHCI_CC_SUCCESS) {
+            id = 1;
+        } else if (code == XHCI_CC_CONTEXT_STATE_ERROR &&
+                   hcdCfgEffectiveState(hc, dev, dci) == XHCI_EP_STATE_RUNNING) {
+            (VOID)RdcuSvcSleep((RDCU_HOST *)hc->Host, 1);
+        } else {
+            break;
+        }
     }
     if (ep->Streams != NULL && id <= ep->Streams->Count) {
         /* Given up: as a command that never completed. */
@@ -4281,18 +4300,19 @@ static VOID hcdCfgRetrySettleAll(PXHCI_CORE hc, PHCD_PIPE pipe)
  * failed - the controller reset is then already requested, unless the device
  * has left (hcdCfgFault), whose departure then settles it.
  */
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgQuiesce(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                            PHCD_PIPE pipe, ULONG kind)
 {
     XHCI_LOCK_WORD oldIrql;
     ULONG state;
 
-    state = hcdCfgEpState(hc, dev, pipe->Dci);
+    state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
     if (state == XHCI_EP_STATE_RUNNING) {
         /* Bounded, and never Running back to the caller without the fault that
          * makes the device's teardown or the controller's recovery settle what
          * the caller paused. */
-        state = hcdCfgStopBounded(hc, dev, pipe->Dci);
+        state = hcdCfgStopBounded(hc, dev, pipe->Dci, NULL);
         if (state == XHCI_EP_STATE_RUNNING) {
             (VOID)hcdCfgFault(hc, dev);
             return XHCI_EP_STATE_RUNNING;
@@ -5079,6 +5099,7 @@ static ULONG hcdCfgSavedDequeue(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * not a position the controller can hold and RdcUsbXhciStreamDequeueRepair is
  * 1: the caller gives the device up. Thread only, controller lock not held.
  */
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                  PHCD_PIPE pipe, ULONG set)
 {
@@ -5097,14 +5118,14 @@ static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
      * let the controller run the endpoint again (the device's wakeup). Stopped
      * again first, bounded, where the checks act; at
      * RdcUsbXhciStreamDequeueRepair 0 a running endpoint is not read. */
-    state = hcdCfgEpState(hc, dev, pipe->Dci);
+    state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
     if (state == XHCI_EP_STATE_RUNNING) {
         XhciLogNote(&hc->Hc, "cfg.deq.verify",
                     HCD_DEQ_NOTE(dev, pipe, HCD_DEQ_RB_RUNNING));
         if (!hc->StreamDeqRepair) {
             return 1;
         }
-        state = hcdCfgStopBounded(hc, dev, pipe->Dci);
+        state = hcdCfgStopBounded(hc, dev, pipe->Dci, NULL);
         if (state == XHCI_EP_STATE_RUNNING) {
             return 0;
         }
@@ -5125,7 +5146,7 @@ static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
     /* Still Stopped after the reads, or they were not authoritative. */
     if (unplaced != 0 && hc->StreamDeqRepair &&
-        hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_STOPPED) {
+        hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_STOPPED) {
         hc->Counters.StreamDeqGiveUps++;
         HcdTraceCapture(hc, XHCI_TRACE_CAP_GIVEUP);
         XhciLogNote(&hc->Hc, "cfg.deq.giveup",
@@ -5149,6 +5170,7 @@ static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * (xhciEpPlaceDequeue). A Disabled endpoint gets neither the Set TR Dequeue (a
  * Context State Error there, xHCI 4.6.10) nor a doorbell: its software ring
  * alone moves, for the context that adds it again.
+ * Context: powered work, controller lock not held.
  */
 static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                              PHCD_PIPE pipe)
@@ -5304,7 +5326,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
      * controller could not hold gives the device up, never a rewind. */
     if (state == XHCI_EP_STATE_STOPPED && pipe->StreamId != 0 &&
         !contract && !hcdCfgStreamsPlaced(hc, dev, pipe, move)) {
-        hcdCfgStreamMark(hc, dev);
+        hcdCfgDeqMark(hc, dev);
         (VOID)hcdCfgFault(hc, dev);
         HcdIoDeferred(hc->Host);
         return;                 /* left paused, as hcdCfgAbort */
@@ -5355,40 +5377,20 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * pipe is drained, so every pipe is quieted first and only then is each
  * settled (hcdCfgResetSettle), as a resume's quiet and settle are split.
  */
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgResetQuietAs(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                 PHCD_PIPE pipe, LONG usbd)
 {
-    XHCI_TRB trb;
     XHCI_LOCK_WORD oldIrql;
-    ULONG control;
-    ULONG code;
+    ULONG outcome;
 
     (VOID)HcdIoPipeCancelAll(hc, pipe, usbd);
-    if (HCD_DEV_FROZEN(dev) &&
-        hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING) {
-        /* A frozen device gets no Stop but its teardown's; nothing issued,
-         * nothing owed - its own mark fails it alone (hcdCfgFault). */
-        (VOID)hcdCfgFault(hc, dev);
-        return 0;
-    }
-    if (hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING) {
-        code = 0;
-        if (XhciTrbStopEndpoint(&trb, dev->SlotId, pipe->Dci, 0) ==
-            XHCI_RING_OK) {
-            code = hcdCfgCommand(hc, dev, &trb, &control);
-        }
-        if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {
-            if (XhciTolCmdVerdict(code)) {
-                /* An aborted or left Stop keeps the reset, requested here
-                 * before any drain or ring emptying, whatever marks the device
-                 * carries. */
-                HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_CMD_KEPT,
-                                      dev->SlotId, 0, XHCI_TRB_TYPE_STOP_EP);
-                return 0;
-            }
+    if (hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING &&
+        hcdCfgStopBounded(hc, dev, pipe->Dci, &outcome) == XHCI_EP_STATE_RUNNING) {
+        if (outcome != XHCI_TOL_STOP_ABORTED) {
             (VOID)hcdCfgFault(hc, dev);
-            return 0;
         }
+        return 0;
     }
     HcdIoDrainPipe(hc, pipe, usbd);
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);

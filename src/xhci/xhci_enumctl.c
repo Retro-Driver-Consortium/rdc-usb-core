@@ -1095,7 +1095,7 @@ static PHCD_USB_DEVICE hcdDeviceNew(PXHCI_CORE hc, PHCD_PORT port,
 
 /* The record leaves the slot table under the controller lock, so the event
  * DPC, which matches EP0 events through SlotDevice[] (hcd_dev.c), never holds
- * a record being freed. Context: work. */
+ * a record being freed. Context: work, controller lock not held. */
 static VOID hcdDeviceFree(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     XHCI_LOCK_WORD oldIrql;
@@ -1118,6 +1118,7 @@ static VOID hcdDeviceFree(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     if (dev->SlotId != 0 && dev->SlotId <= XHCI_MAX_SLOTS) {
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
         if (hc->SlotDevice[dev->SlotId] == dev) {
+            hc->Hc.EndpointDoorbells[dev->SlotId] = 0;
             hc->SlotDevice[dev->SlotId] = NULL;
         }
         XhciControllerLockRelease(&hc->Hc, oldIrql);
@@ -7264,7 +7265,8 @@ static ULONG hcdRkeepRestore(PXHCI_CORE hc, PHCD_PORT p)
  * completed with a transport error (HcdCfgResumeQuiet), its rings claimed back
  * - and every other device leaves as hcdDropAll takes it. Then each kept
  * device is restored on its port (hcdRkeepRestore), or dropped there when that
- * fails (hcdRkeepDrop). Thread only, the power gate held, powered.
+ * fails (hcdRkeepDrop). Thread only, the power gate held, powered; controller
+ * lock not held on entry.
  */
 static VOID hcdResumeInvalidate(PXHCI_CORE hc)
 {
@@ -7304,6 +7306,7 @@ static VOID hcdResumeInvalidate(PXHCI_CORE hc)
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
         if (dev->SlotId != 0 && dev->SlotId <= XHCI_MAX_SLOTS &&
             hc->SlotDevice[dev->SlotId] == dev) {
+            hc->Hc.EndpointDoorbells[dev->SlotId] = 0;
             hc->SlotDevice[dev->SlotId] = NULL;
         }
         dev->SlotId = 0;
@@ -7470,6 +7473,7 @@ static ULONG hcdRkeepPrepareLive(PXHCI_CORE hc, PHCD_PORT p)
     dev->ResumeRef = ref;
     (VOID)XhciPoolRehome(&hc->Hc.RingPool, slot, ref);
     answer = XhciPoolDeviceCount(&hc->Hc.RingPool, slot) == 0;
+    hc->Hc.EndpointDoorbells[slot] = 0;
     hc->SlotDevice[slot] = NULL;
     dev->SlotId = 0;
     XhciControllerLockRelease(&hc->Hc, oldIrql);

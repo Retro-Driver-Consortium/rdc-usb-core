@@ -1237,6 +1237,22 @@ static ULONG xhciRenesasNoRomId(ULONG vendorDevice)
                ? 1UL : 0UL;
 }
 
+/* Context: initialization or hand-back, delivery quiesced. Takes the
+ * controller lock. */
+static VOID xhciForgetEndpointDoorbells(PXHCI_EXTENSION ext)
+{
+    ULONG slot;
+    XHCI_LOCK_WORD word;
+
+    XhciControllerLockAcquire(ext, &word);
+    for (slot = 1; slot <= XHCI_MAX_SLOTS; slot++) {
+        ext->EndpointDoorbells[slot] = 0;
+    }
+    XhciControllerLockRelease(ext, word);
+}
+
+/* Context: initialization or hand-back, delivery quiesced and controller
+ * lock released on entry. */
 static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
                        ULONG startWait)
 {
@@ -1276,6 +1292,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
         }
         (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
         ext->InterruptDeliverySuppressed = 1;
+        xhciForgetEndpointDoorbells(ext);
         ext->RecoverResetsAdopted++;
         XhciLogNote(ext, "reset.adopted", usbsts);
         return 1;
@@ -1341,6 +1358,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
     if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_HCRST, evidence)) {
         return 0;
     }
+    xhciForgetEndpointDoorbells(ext);
     /* From here until this reset is seen complete, a refusal on
      * the recovery path leaves the reset owed to the controller thread. */
     if (ext->InitBelowPassive) {

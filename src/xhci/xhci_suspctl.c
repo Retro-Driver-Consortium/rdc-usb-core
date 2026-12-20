@@ -19,6 +19,7 @@
 #include "xhci_sshub.h"
 #include "xhci_sshubctl.h"
 #include "xhci_tol.h"
+#include "xhci_stopstate.h"
 
 /* Deferred or work, controller lock held. Takes no lock. */
 static VOID hcdSuspFwDrainLocked(PXHCI_CORE hc, PHCD_USB_DEVICE dev);
@@ -766,6 +767,19 @@ static ULONG hcdSuspSsArm(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG bound)
 }
 
 
+/* Serialized powered work, controller lock not held. Takes the lock. */
+static ULONG hcdSuspStopState(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG dci)
+{
+    ULONG state;
+
+    state = hcdSuspEpState(hc, dev, dci);
+    if (state == XHCI_EP_STATE_STOPPED) {
+        state = XhciTolStopState(state,
+                    xhciEndpointRung(&hc->Hc, dev->SlotId, dci));
+    }
+    return state;
+}
+
 /* Stop Endpoint with SP=1 on every endpoint from DCI `first` the context
  * reads Running: 1 for every one, 2 for stage B's STOP_FUNCS,
  * every one but EP0; each rewound where its stop lost a TD
@@ -779,6 +793,7 @@ static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
     ULONG code;
     ULONG rewound;
     ULONG dci;
+    ULONG restops;
 
     if (HCD_DEV_FROZEN(dev)) {
         /* A frozen device owns only the Stop from its teardown - never restarted,
@@ -787,13 +802,21 @@ static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
     }
     for (dci = first; dci < 32; dci++) {
         if (hcdSuspPipe(dev, dci) == NULL ||
-            hcdSuspEpState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {
+            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {
             continue;
         }
-        code = 0;
         hcdSuspStopWatch(hc, dev, dci);
-        if (XhciTrbStopEndpoint(&trb, dev->SlotId, dci, 1) == XHCI_RING_OK) {
-            code = HcdThreadCommand(hc, &trb, &control);
+        for (restops = 0;; restops++) {
+            code = 0;
+            if (XhciTrbStopEndpoint(&trb, dev->SlotId, dci, 1) == XHCI_RING_OK) {
+                code = HcdThreadCommand(hc, &trb, &control);
+            }
+            if (code != XHCI_CC_CONTEXT_STATE_ERROR ||
+                hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING ||
+                restops >= XHCI_TOL_STOP_RESTOPS) {
+                break;
+            }
+            (VOID)RdcuSvcSleep((RDCU_HOST *)hc->Host, 1);
         }
         if (code == XHCI_CC_SUCCESS) {
             rewound = hcdSuspRewind(hc, dev, dci);
@@ -806,7 +829,8 @@ static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
             continue;
         }
         hcdSuspStopUnwatch(hc, dev, dci);
-        if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
+        if (code == XHCI_CC_CONTEXT_STATE_ERROR &&
+            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {
             continue;
         }
         if (XhciTolCmdVerdict(code)) {

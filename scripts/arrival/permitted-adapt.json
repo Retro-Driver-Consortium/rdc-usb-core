@@ -8062,6 +8062,102 @@
       "count": 1,
       "reason": "Check the activated SuperSpeed and SuperSpeedPlus endpoint limits.",
       "record": "record 0063, step A5"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG CommandGeneration;        /* 0 = no command issued in this start  */\n    ULONG CommandTrbPA;             /* the outstanding TRB, 0 when resolved */\n    ULONG CommandType;              /* TRB type of the outstanding command  */\n    ULONG CommandControl;           /* its control dword (slot, endpoint):\n                                     * the cmd.timeout.trb note            */\n    ULONG LastCommandTrbPA;         /* the last event this driver matched   */",
+      "arrived": "    ULONG CommandGeneration;        /* 0 = no command issued in this start  */\n    ULONG CommandTrbPA;             /* the outstanding TRB, 0 when resolved */\n    ULONG CommandType;              /* TRB type of the outstanding command  */\n    ULONG EndpointDoorbells[XHCI_MAX_SLOTS + 1]; /* DCIs rung since Stop */\n    ULONG CommandControl;           /* its control dword (slot, endpoint):\n                                     * the cmd.timeout.trb note            */\n    ULONG LastCommandTrbPA;         /* the last event this driver matched   */",
+      "count": 1,
+      "reason": "Keep doorbell evidence by slot and endpoint in the controller extension.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "source": "                               pointer);\n    }\n\n    ext->LastCommandTrbPA = pointer;\n    ext->CommandCompletionCode = code;\n    ext->CommandSlotId = XHCI_TRB_GET_SLOT_ID(control);",
+      "arrived": "                               pointer);\n    }\n\n    /* xHCI 4.6: use the command's IDs, except that Enable Slot returns\n     * the newly assigned slot in the event. Publish the proof before waking\n     * the thread. */\n    if (code == XHCI_CC_SUCCESS) {\n        ULONG command = ext->CommandControl;\n        ULONG slot = XHCI_TRB_GET_SLOT_ID(command);\n\n        if (ext->CommandType == XHCI_TRB_TYPE_ENABLE_SLOT) {\n            slot = XHCI_TRB_GET_SLOT_ID(control);\n        }\n        if (slot != 0 && slot <= XHCI_MAX_SLOTS) {\n            switch (ext->CommandType) {\n            case XHCI_TRB_TYPE_ENABLE_SLOT:\n            case XHCI_TRB_TYPE_DISABLE_SLOT:\n            case XHCI_TRB_TYPE_RESET_DEVICE:\n                ext->EndpointDoorbells[slot] = 0;\n                break;\n            case XHCI_TRB_TYPE_STOP_EP:\n            case XHCI_TRB_TYPE_RESET_EP:\n                ext->EndpointDoorbells[slot] &=\n                    ~(1UL << XHCI_TRB_GET_EP_ID(command));\n                break;\n            }\n        }\n    }\n    ext->LastCommandTrbPA = pointer;\n    ext->CommandCompletionCode = code;\n    ext->CommandSlotId = XHCI_TRB_GET_SLOT_ID(control);",
+      "count": 1,
+      "reason": "Clear doorbell evidence before publishing a matched successful stop, reset or slot command.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "               ? 1UL : 0UL;\n}\n\nstatic ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,\n                       ULONG startWait)\n{",
+      "arrived": "               ? 1UL : 0UL;\n}\n\n/* Context: initialization or hand-back, delivery quiesced. Takes the\n * controller lock. */\nstatic VOID xhciForgetEndpointDoorbells(PXHCI_EXTENSION ext)\n{\n    ULONG slot;\n    XHCI_LOCK_WORD word;\n\n    XhciControllerLockAcquire(ext, &word);\n    for (slot = 1; slot <= XHCI_MAX_SLOTS; slot++) {\n        ext->EndpointDoorbells[slot] = 0;\n    }\n    XhciControllerLockRelease(ext, word);\n}\n\n/* Context: initialization or hand-back, delivery quiesced and controller\n * lock released on entry. */\nstatic ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,\n                       ULONG startWait)\n{",
+      "count": 1,
+      "reason": "Retire doorbell evidence when HCRST is issued or adopted.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "        }\n        (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);\n        ext->InterruptDeliverySuppressed = 1;\n        ext->RecoverResetsAdopted++;\n        XhciLogNote(ext, \"reset.adopted\", usbsts);\n        return 1;",
+      "arrived": "        }\n        (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);\n        ext->InterruptDeliverySuppressed = 1;\n        xhciForgetEndpointDoorbells(ext);\n        ext->RecoverResetsAdopted++;\n        XhciLogNote(ext, \"reset.adopted\", usbsts);\n        return 1;",
+      "count": 1,
+      "reason": "Retire doorbell evidence when HCRST is issued or adopted.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_HCRST, evidence)) {\n        return 0;\n    }\n    /* From here until this reset is seen complete, a refusal on\n     * the recovery path leaves the reset owed to the controller thread. */\n    if (ext->InitBelowPassive) {",
+      "arrived": "    if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_HCRST, evidence)) {\n        return 0;\n    }\n    xhciForgetEndpointDoorbells(ext);\n    /* From here until this reset is seen complete, a refusal on\n     * the recovery path leaves the reset owed to the controller thread. */\n    if (ext->InitBelowPassive) {",
+      "count": 1,
+      "reason": "Retire doorbell evidence when HCRST is issued or adopted.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "source": " */\nVOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)\n{\n    if (slot > ext->HcInfo.MaxSlots) {\n        XHCI_DBG_VALUE(\"doorbell: refused write to slot\", slot);\n        return;",
+      "arrived": " */\nVOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)\n{\n    ULONG dci;\n\n    if (slot > ext->HcInfo.MaxSlots) {\n        XHCI_DBG_VALUE(\"doorbell: refused write to slot\", slot);\n        return;",
+      "count": 1,
+      "reason": "Record guarded transfer doorbells by Target under the controller lock.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "source": "    }\n#endif\n    XhciWrite32(ext, ext->HcInfo.DoorbellOffset + slot * XHCI_DB_STRIDE, value);\n    HcdSvcDoorbell(ext, slot, value);\n}\n",
+      "arrived": "    }\n#endif\n    XhciWrite32(ext, ext->HcInfo.DoorbellOffset + slot * XHCI_DB_STRIDE, value);\n    dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */\n    if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {\n        ext->EndpointDoorbells[slot] |= 1UL << dci;\n    }\n    HcdSvcDoorbell(ext, slot, value);\n}\n",
+      "count": 1,
+      "reason": "Record guarded transfer doorbells by Target under the controller lock.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "        return 0;\n    }\n    return 1;\n}\n\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,",
+      "arrived": "        return 0;\n    }\n    return 1;\n}\n\n/* Context: any, no lock needed. */\nULONG XhciTolStopState(ULONG state, ULONG doorbell)\n{\n    /* A restarting endpoint can still read Stopped. */\n    return state == XHCI_EP_STATE_STOPPED && doorbell\n               ? XHCI_EP_STATE_RUNNING : state;\n}\n\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,",
+      "count": 1,
+      "reason": "Treat Stopped with an outstanding doorbell as Running for a Stop decision.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": "\n/* Issues the first Stop and any restops; *state is the state last read\n * and *restops how many Stops followed the first. */\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops);\n",
+      "arrived": "\n/* Issues the first Stop and any restops; *state is the state last read\n * and *restops how many Stops followed the first. */\n/* Context: any, no lock needed. */\nULONG XhciTolStopState(ULONG state, ULONG doorbell);\n\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops);\n",
+      "count": 1,
+      "reason": "Declare the pure Stop decision.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "source": "}\n\n/* The restore's rebuild clears it (xhciRestoreState), the marker with it. */\nstatic void test_lifetime_restore(void)\n{\n    ULONG a;",
+      "arrived": "}\n\n/* The restore's rebuild clears it (xhciRestoreState), the marker with it. */\n/* Single-threaded fixture, no lock held. */\nstatic void test_lifetime_restore(void)\n{\n    ULONG a;",
+      "count": 1,
+      "reason": "Exercise doorbell evidence on matched successes, refusals, unmatched events and state-preserving restore.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "source": "    hwCrr = 0;\n    hwUsbsts = XHCI_USBSTS_HCH;\n    gExt.SavedStateValid = 1;\n    CHECK_EQ(xhciRestoreState(&gExt), 1, \"restore: the restore succeeds\");\n    CHECK_EQ(gExt.CommandAbortedPA, 0, \"restore: cleared by the rebuild\");\n    CHECK_EQ(gExt.CommandNoOpRewrittenPA, 0, \"restore: the marker cleared\");\n    CHECK_EQ(gExt.CommandRing.Enqueue, 0, \"restore: the ring rebuilt\");\n    CHECK_EQ(hwDeq, 0, \"restore: the controller at the base\");\n}\n\n/* The generation: a kept address from another generation is not taken.",
+      "arrived": "    hwCrr = 0;\n    hwUsbsts = XHCI_USBSTS_HCH;\n    gExt.SavedStateValid = 1;\n    gExt.EndpointDoorbells[5] = 1UL << 4;\n    CHECK_EQ(xhciRestoreState(&gExt), 1, \"restore: the restore succeeds\");\n    CHECK_EQ(gExt.CommandAbortedPA, 0, \"restore: cleared by the rebuild\");\n    CHECK_EQ(gExt.CommandNoOpRewrittenPA, 0, \"restore: the marker cleared\");\n    CHECK_EQ(gExt.CommandRing.Enqueue, 0, \"restore: the ring rebuilt\");\n    CHECK_EQ(hwDeq, 0, \"restore: the controller at the base\");\n    CHECK_EQ(gExt.EndpointDoorbells[5], 1UL << 4, \"restore preserves doorbell evidence\");\n}\n\n/* The generation: a kept address from another generation is not taken.",
+      "count": 1,
+      "reason": "Exercise doorbell evidence on matched successes, refusals, unmatched events and state-preserving restore.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "source": "    hwMfindex = 0;\n}\n\nint main(void)\n{\n    test_abort_age_origin();\n    test_age_bad_sample();\n    test_event_origin_stop();",
+      "arrived": "    hwMfindex = 0;\n}\n\n/* Single-threaded fixture, no lock held. */\nstatic void test_endpoint_doorbell_completion(void)\n{\n    static const ULONG types[] = {\n        XHCI_TRB_TYPE_STOP_EP, XHCI_TRB_TYPE_RESET_EP,\n        XHCI_TRB_TYPE_ENABLE_SLOT, XHCI_TRB_TYPE_DISABLE_SLOT,\n        XHCI_TRB_TYPE_RESET_DEVICE\n    };\n    ULONG i;\n    ULONG pa;\n    ULONG slot;\n    ULONG mask;\n    XHCI_TRB trb;\n\n    for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {\n        reset();\n        hwWedged = 1;\n        slot = types[i] == XHCI_TRB_TYPE_ENABLE_SLOT ? 6UL : 5UL;\n        mask = (1UL << 4) | (1UL << 9);\n        gExt.EndpointDoorbells[5] = mask;\n        gExt.EndpointDoorbells[6] = mask;\n        memset(&trb, 0, sizeof(trb));\n        trb.Control = (types[i] << XHCI_TRB_TYPE_SHIFT) | (5UL << 24) |\n                      (4UL << 16);\n        CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),\n                 XHCI_CMD_OK, \"submit for the refusal\");\n        postEvent(pa + 16, CC_SUCCESS, 6);\n        (void)drain();\n        CHECK_EQ(gExt.EndpointDoorbells[slot], mask, \"unmatched success proves nothing\");\n        postEvent(pa, XHCI_CC_CONTEXT_STATE_ERROR, 6);\n        (void)drain();\n        CHECK_EQ(gExt.EndpointDoorbells[slot], mask, \"matched refusal proves nothing\");\n        CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),\n                 XHCI_CMD_OK, \"submit for a matched success\");\n        postEvent(pa, CC_SUCCESS, 6);\n        (void)drain();\n        CHECK_EQ(gExt.EndpointDoorbells[slot], i < 2 ? (1UL << 9) : 0,\n                 \"success clears its DCI or the whole slot\");\n        CHECK_EQ(gExt.EndpointDoorbells[slot == 5 ? 6 : 5], mask,\n                 \"no other slot is changed\");\n    }\n}\n\n/* Single-threaded fixture, no lock held. */\nint main(void)\n{\n    test_endpoint_doorbell_completion();\n    test_abort_age_origin();\n    test_age_bad_sample();\n    test_event_origin_stop();",
+      "count": 1,
+      "reason": "Exercise doorbell evidence on matched successes, refusals, unmatched events and state-preserving restore.",
+      "record": "record 0118"
     }
   ]
 }

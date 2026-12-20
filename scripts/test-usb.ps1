@@ -229,6 +229,7 @@ $Tests["test_xhci_cfgqueue_host"] = @("tests\host\test_xhci_cfgqueue_host.c", "t
 # answers; the calls each does not drive are counting stubs in its own
 # x98_*_rest.c (docs\testing\x98-regressions.md).
 $Tests["test_x98_cfgdeq"] = @("tests\host\test_x98_cfgdeq.c", "src\xhci\xhci_pipe.c", "src\xhci\xhci_own.c", "src\xhci\xhci_tol.c", "tests\host\x98_cfgdeq_rest.c")
+$Tests["test_x98_cfgdeq_qemu"] = $Tests["test_x98_cfgdeq"]
 $Tests["test_x98_resetorder"] = @("tests\host\test_x98_resetorder.c", "src\xhci\xhci_pipe.c", "src\xhci\xhci_own.c", "src\xhci\xhci_tol.c", "tests\host\x98_resetorder_rest.c")
 $Tests["test_x98_enumport"] = @("tests\host\test_x98_enumport.c", "src\xhci\xhci_core.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_tol.c", "tests\host\x98_enumport_rest.c", "tests\host\configdma_fake.c")
 $Tests["test_x98_speedroot"] = @("tests\host\test_x98_speedroot.c", "src\xhci\xhci_caps.c", "src\xhci\xhci_link.c", "src\xhci\xhci_core.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_tol.c", "tests\host\x98_speedroot_rest.c", "tests\host\configdma_fake.c")
@@ -399,6 +400,7 @@ $Tests["test_x98_ehci"] = @("tests\host\test_x98_ehci.c", "src\common\usblogw.c"
 # the export's pure helpers, the controller lock a stub of its own.
 $Tests["test_xhci_logx"] = @("tests\host\test_xhci_logx.c", "src\xhci\xhci_log.c", "src\common\usblogw.c")
 $Defines = @{}
+$Defines["test_x98_cfgdeq_qemu"] = @("XHCI_HOST_TEST", "XHCI_FLAVOUR_QEMU")
 $Defines["test_xhci_stageopen_qemu"] = @("XHCI_FLAVOUR_QEMU")
 $Defines["test_xhci_adapt"] = @("RDCU_ON_CONTRACT")
 $Defines["test_front"] = @("RDCU_ON_CONTRACT")
@@ -576,7 +578,7 @@ $XhciTests += @("test_pcihp")
 $Tests["test_pcihp_ct"] = @("tests\host\test_pcihp_ct.c", "src\usb4\rdcupcihp.c", "src\usb4\tbt_pcihp.c", "src\usb4\tbt_brnum.c", "src\usb4\tbt_topo.c")
 $XhciTests += @("test_pcihp_ct")
 $XhciTests += @("test_xhci_streamgrant", "test_xhci_hubctl", "test_xhci_enumctl", "test_xhci_cfgctl", "test_xhci_cfgqueue", "test_xhci_cfgqueue_host")
-$XhciTests += @("test_x98_speedroot", "test_x98_speedhub", "test_x98_resetorder", "test_x98_cfgdeq", "test_x98_enumport", "test_x98_cmdage")
+$XhciTests += @("test_x98_speedroot", "test_x98_speedhub", "test_x98_resetorder", "test_x98_cfgdeq", "test_x98_cfgdeq_qemu", "test_x98_enumport", "test_x98_cmdage")
 # The controller services of the executor move (src\xhci, arrived from the bus
 # driver by scripts\arrival\hcd-ranges.json): each test includes its unit and
 # links what the unit calls that is pure, the rest of its calls a fake host in

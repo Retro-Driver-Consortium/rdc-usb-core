@@ -263,6 +263,14 @@ ULONG XhciTolAdmitMarks(ULONG trbType, ULONG hasRecord)
     return 1;
 }
 
+/* Context: any, no lock needed. */
+ULONG XhciTolStopState(ULONG state, ULONG doorbell)
+{
+    /* A restarting endpoint can still read Stopped. */
+    return state == XHCI_EP_STATE_STOPPED && doorbell
+               ? XHCI_EP_STATE_RUNNING : state;
+}
+
 ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
                       PULONG restops)
 {

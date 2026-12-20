@@ -891,6 +891,7 @@ static void putAmd149cCaps(void)
     bar[dw] = 0x000000FFUL;
 }
 
+/* Single-threaded fixture, no lock held. */
 static ULONG startWholeLayout(ULONG withBuffer)
 {
     reset();
@@ -902,6 +903,8 @@ static ULONG startWholeLayout(ULONG withBuffer)
     if (wholeRuns) {
         gExt.Signature = XHCI_EXTENSION_SIGNATURE;
     }
+    gExt.EndpointDoorbells[5] = 1UL << 4;
+    gExt.EndpointDoorbells[XHCI_MAX_SLOTS] = 1UL << 31;
     gExt.IsoTbcRequested = wholeIsoTbc;
     gExt.ResourceBase = 0x1000UL;
     gExt.EventDelivery = XHCI_POLL_DELIVERY_POLL;
@@ -940,6 +943,7 @@ static ULONG startWhole(void)
     return startWholeLayout(1);
 }
 
+/* Single-threaded fixture, no lock held. */
 static void test_whole_start(void)
 {
     ULONG zeroCmdAt;
@@ -954,6 +958,8 @@ static void test_whole_start(void)
     CHECK(gExt.InitStep >= XHCI_INIT_STEP_RUN, "the start passed the restore step");
     CHECK_EQ(resets, 1, "one reset");
     CHECK_EQ(resetHadHigh, 0, "the stale half zeroed before the reset");
+    CHECK_EQ(gExt.EndpointDoorbells[5], 0, "HCRST forgets doorbells");
+    CHECK_EQ(gExt.EndpointDoorbells[XHCI_MAX_SLOTS], 0, "including the last slot");
     resetAt = WLOG_MAX;
     zeroCmdAt = WLOG_MAX;
     for (i = 0; i < wlogCount && i < WLOG_MAX; i++) {

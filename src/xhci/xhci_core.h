@@ -503,13 +503,11 @@ typedef struct _XHCI_CORE {
     ULONG DeqErrorExit;             /* the Error exit's one
                                      * send under way (hcdCfgErrorExit);
                                      * thread only                        */
-    struct _HCD_USB_DEVICE *StreamDeqRefused;
-                                    /* the device whose stream's
-                                     * Set TR Dequeue the controller still
-                                     * refused after the retries: its
-                                     * failure cycles it, not the
-                                     * controller (hcdCfgFault). Thread  */
-    ULONG StreamDeqCycled;          /* its cycle already queued */
+    struct _HCD_USB_DEVICE *EndpointDeqRefused;
+                                    /* device whose endpoint would not stop
+                                     * or whose dequeue was refused after
+                                     * retries (hcdCfgFault). Thread only. */
+    ULONG EndpointDeqCycled;        /* its cycle already queued */
     ULONG ThreadCommandDepth;       /* HcdThreadCommand calls in progress:
                                      * the resync runs at the outermost   */
     ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */

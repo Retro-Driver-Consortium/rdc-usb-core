@@ -359,6 +359,9 @@ typedef struct _XHCI_TOL_STOP_IO {
 
 /* Issues the first Stop and any restops; *state is the state last read
  * and *restops how many Stops followed the first. */
+/* Context: any, no lock needed. */
+ULONG XhciTolStopState(ULONG state, ULONG doorbell);
+
 ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
                       PULONG restops);
 

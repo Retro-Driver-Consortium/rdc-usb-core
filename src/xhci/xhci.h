@@ -6283,6 +6283,7 @@ typedef struct _XHCI_EXTENSION {
     ULONG CommandGeneration;        /* 0 = no command issued in this start  */
     ULONG CommandTrbPA;             /* the outstanding TRB, 0 when resolved */
     ULONG CommandType;              /* TRB type of the outstanding command  */
+    ULONG EndpointDoorbells[XHCI_MAX_SLOTS + 1]; /* DCIs rung since Stop */
     ULONG CommandControl;           /* its control dword (slot, endpoint):
                                      * the cmd.timeout.trb note            */
     ULONG LastCommandTrbPA;         /* the last event this driver matched   */

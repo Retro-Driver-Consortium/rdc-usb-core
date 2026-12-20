@@ -485,6 +485,7 @@ static const ULONG ringSlot[] = { 0UL, 3UL, 5UL, 5UL, 8UL };
 static const ULONG ringValue[] = { 0UL, 1UL, 4UL, 4UL | (2UL << 16), 31UL };
 #define RINGS (sizeof(ringSlot) / sizeof(ringSlot[0]))
 
+/* Single-threaded fixture, models the controller lock. */
 static void test_doorbell_rung(void)
 {
     ULONG i;
@@ -501,7 +502,22 @@ static void test_doorbell_rung(void)
                   svcDoorbellValue == ringValue[i],
               "told its slot and value");
         CHECK_EQ(gExt.RemovedDoorbells, 0, "nothing withheld");
+        CHECK_EQ(gExt.EndpointDoorbells[ringSlot[i]],
+                 ringSlot[i] != 0 ? 1UL << (ringValue[i] & 0xFFUL) : 0,
+                 "only a transfer doorbell records its Target");
     }
+    fresh(0);
+    lockHeld = 1;
+    XhciWriteDoorbell(&gExt, 5, 0);
+    XhciWriteDoorbell(&gExt, 5, 32);
+    CHECK_EQ(gExt.EndpointDoorbells[5], 0, "invalid Targets record nothing");
+    XhciWriteDoorbell(&gExt, 5, 4);
+    XhciWriteDoorbell(&gExt, 5, 4 | (2UL << 16));
+    CHECK_EQ(gExt.EndpointDoorbells[5], 1UL << 4, "streams share the DCI bit");
+    gExt.RemovedLatch = 1;
+    XhciWriteDoorbell(&gExt, 5, 7);
+    CHECK_EQ(gExt.EndpointDoorbells[5], 1UL << 4, "withheld writes record nothing");
+    lockHeld = 0;
 }
 
 static void test_doorbell_withheld(void)
