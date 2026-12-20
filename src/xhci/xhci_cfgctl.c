@@ -281,13 +281,18 @@ static ULONG hcdCfgFault(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
          * answers every other command, so the failure is this device's
          * endpoint, and the device alone is cycled: a controller reset dropped
          * every device on it, an audio device among them, where Linux only
-         * warns (xhci-ring.c, the Set TR Deq handler). A device with no PDO
-         * yet keeps the reset. The mark stays until the device is gone
+         * warns (xhci-ring.c, the Set TR Deq handler). The mark stays until
+         * the device is gone
          * (HcdCfgDeviceGone), so a caller's second fault for the same failure
          * (hcdCfgReset after hcdCfgQuiesce) finds the cycle already owed and
          * requests no reset; the cycle is queued once. A Stop Endpoint given
          * up is sent the same way (hcdCfgStopBounded). */
-        if (dev->Presented && dev->PdoGroup != 0 && dev->Hub == NULL) {
+        /* A zero PDO group implies the device has not been presented. */
+        if (dev->Hub == NULL) {
+            if (!dev->Presented) {
+                (VOID)HcdEnumFailAlone(hc, dev, HCD_ALONE_COMMAND, 0);
+                return 0;
+            }
             if (!hc->EndpointDeqCycled) {
                 hc->EndpointDeqCycled = 1;
                 XHCI_DBG_VALUE("hcd: endpoint dequeue refused, cycling "
@@ -3380,12 +3385,19 @@ static ULONG hcdCfgStopState(PVOID context, PULONG doorbell)
 
 /* One millisecond: Linux allows a restarting endpoint up to 100 ms over
  * its retries (xhci-ring.c, the Stop Endpoint completion). */
-static VOID hcdCfgStopWait(PVOID context)
+static ULONG hcdCfgStopWait(PVOID context)
 {
     PHCD_CFG_STOP s;
 
     s = (PHCD_CFG_STOP)context;
-    (VOID)RdcuSvcSleep((RDCU_HOST *)s->Hc->Host, 1);
+    return (ULONG)RdcuSvcSleep((RDCU_HOST *)s->Hc->Host, 1);
+}
+
+/* Context: powered work, controller lock not held. */
+static ULONG hcdCfgStopClock(PVOID context)
+{
+    (VOID)context;
+    return (ULONG)RdcuSvcClockMs();
 }
 
 /*
@@ -3407,6 +3419,7 @@ static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     XHCI_TOL_STOP_IO io;
     ULONG state;
     ULONG restops;
+    ULONG forget;
     ULONG verdict;
     ULONG value;
 
@@ -3428,8 +3441,13 @@ static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     io.Stop = hcdCfgStopCmd;
     io.State = hcdCfgStopState;
     io.Wait = hcdCfgStopWait;
+    io.Clock = hcdCfgStopClock;
+    io.ClockResolutionMs = hc->ClockResolutionMs;
     io.Context = &ctx;
-    verdict = XhciTolStopRest(&io, &state, &restops);
+    verdict = XhciTolStopRest(&io, &state, &restops, &forget);
+    if (forget) {
+        xhciEndpointForget(&hc->Hc, dev->SlotId, dci);
+    }
     if (outcome != NULL) {
         *outcome = verdict;
     }

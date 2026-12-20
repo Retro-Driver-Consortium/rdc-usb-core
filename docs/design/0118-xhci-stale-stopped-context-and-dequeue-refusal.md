@@ -55,11 +55,17 @@ other states keep their meaning. Use the effective state in these decisions:
 - `hcdSuspStop`, retaining SP=1 and its transfer-event watch and rewind.
 
 Retain the QEMU state override before applying the helper. The configuration
-dequeue paths use up to 100 one-millisecond waits when Stop answers Context
-State Error with a Stopped context and outstanding doorbell evidence. A true
-Running read uses the short bound. Both states spend the same retry count.
-These waits run in work context with the controller lock released. Host
-timer resolution and command completion add to elapsed time. A stream
+dequeue paths start a restart window at the first Context State Error with
+a raw Stopped context and outstanding doorbell evidence. They retry while
+the contract clock has advanced by at most 100 ms plus one clock resolution
+step. The 100-wait cap also bounds the loop if the clock freezes (record
+0103). A raw Running read uses the short bound. Both states spend the same
+retry count. If the bound ends on Context State Error with a raw Stopped
+read, take the endpoint as Stopped and forget that DCI's evidence under the
+controller lock. As in Linux, this lets dequeue proceed, with the Set TR
+Dequeue retry and device recovery as the backstop. The waits run in work
+context with the controller lock released. Cancellation ends the loop
+before another Stop and returns Running for failure handling. A stream
 read-back that repeatedly loses its Stopped state between samples also has
 a finite pass count.
 
@@ -67,6 +73,9 @@ QEMU stream resync keeps its own command cap and adds no waits. Selective
 suspend issues one SP=1 Stop per endpoint in each Stop stage, with its
 existing event watch and rewind. A Context State Error while the endpoint
 still appears active fails suspend through the existing rollback path.
+If the refusal read raw Stopped and a second raw read during rollback
+still reads Stopped, forget that endpoint's evidence before rollback
+can ring a doorbell.
 
 RESET_PORT issues one Stop per active endpoint. A successful Stop permits
 drain. A Context State Error permits drain only when the effective state
@@ -86,12 +95,11 @@ read-back, repair and QEMU counters.
 Generalize the device mark and its cycle latch to cover a terminal dequeue
 refusal or a Stop given up during the retry. `hcdCfgFault` uses that mark to
 queue one device cycle for a presented non-hub device with a PDO group.
-Departure takes precedence over the dequeue mark. If a presented device
-with no PDO group has lost its hub path, keep the previous location cycle
-path. The cycle service discards a zero PDO group and hub teardown still
-owns departure. Frozen devices keep their existing settlement. A hub, an
-unpresented device, and a Stop that was
-aborted or left outstanding keep their existing controller recovery policy.
+Departure takes precedence over the dequeue mark. A zero PDO group
+implies the device was not presented. An unpresented non-hub device
+fails its enumeration step alone. Frozen devices keep their existing
+settlement. Hubs and Stops that were aborted or left outstanding keep
+their controller recovery policy.
 Keep the retry, refusal and cycle notes, using stream ID zero for a
 non-stream pipe where the note carries a stream ID. The host contract
 and device presentation order stay as they are.
@@ -121,16 +129,21 @@ independent of the dequeue recovery changes.
   Verify a bounded Stop and a successful retry. Exhaust the retry bound
   and separately give up the Stop. Verify one cycle of the presented
   device, including a repeated fault, and no controller reset. Verify
-  the hub, missing PDO, Halted, and frozen cases retain their policy.
+  the hub, Halted, and frozen cases retain their policy and an
+  unpresented non-hub device fails alone.
 - Exercise the doorbell writer and matched command completion for each
   bitmap transition, including unsuccessful commands, slot and endpoint
   reuse, a doorbell between submission and successful completion, and
-  reset. Check the pure decision helper for every endpoint state and
-  exercise both restop bounds. Re-run the existing stream cases.
+  reset. Check the pure decision helper for every endpoint state, the
+  short and clocked restop bounds, the frozen-clock cap and cancellation.
+  Verify that a truly Stopped endpoint settles and forgets its evidence
+  after a doorbell during a pending Stop. Re-run the existing stream cases.
+- Verify one SP=1 Stop on selective suspend and check that rollback clears
+  stale evidence while preserving the evidence of any new doorbell.
 - Check the RESET_PORT drain after a Context State Error with an inactive
   endpoint, and retention when the endpoint can still run or the Stop is
-  aborted or left. Verify the
-  departure path for a marked device without a PDO group.
+  aborted or left. Verify that departure takes precedence over the
+  dequeue mark's cycle latch for a presented device.
 - In the strict checker suite, verify refusal and violation de-duplication
   within one lifetime and fresh notes after slot forget, without
   restarting the checker.

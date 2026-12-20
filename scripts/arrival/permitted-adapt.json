@@ -8382,6 +8382,190 @@
       "count": 1,
       "reason": "Keep the one-command Stop budget for each endpoint in suspend while consulting doorbell evidence.",
       "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG PowerEpoch;\n    ULONG PowerDown;\n    ULONG WakeSeq;\n    ULONG SuspClockMs;\n    XHCI_SUSP_FUNC SuspFuncs[XHCI_FUNC_MAX];\n    RDCU_XHCI_SUSP_FACTS SuspFacts;\n",
+      "arrived": "    ULONG PowerEpoch;\n    ULONG PowerDown;\n    ULONG WakeSeq;\n    ULONG ClockResolutionMs;    /* Host contract clock, from start */\n    ULONG SuspClockMs;\n    XHCI_SUSP_FUNC SuspFuncs[XHCI_FUNC_MAX];\n    RDCU_XHCI_SUSP_FACTS SuspFacts;\n",
+      "count": 1,
+      "reason": "Retain the start contract clock resolution for Stop Endpoint retries.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "         * answers every other command, so the failure is this device's\n         * endpoint, and the device alone is cycled: a controller reset dropped\n         * every device on it, an audio device among them, where Linux only\n         * warns (xhci-ring.c, the Set TR Deq handler). A device with no PDO\n         * yet keeps the reset. The mark stays until the device is gone\n         * (HcdCfgDeviceGone), so a caller's second fault for the same failure\n         * (hcdCfgReset after hcdCfgQuiesce) finds the cycle already owed and\n         * requests no reset; the cycle is queued once. A Stop Endpoint given\n         * up is sent the same way (hcdCfgStopBounded). */\n        if (dev->Presented && dev->PdoGroup != 0 && dev->Hub == NULL) {\n            if (!hc->EndpointDeqCycled) {\n                hc->EndpointDeqCycled = 1;\n                XHCI_DBG_VALUE(\"hcd: endpoint dequeue refused, cycling \"\n",
+      "arrived": "         * answers every other command, so the failure is this device's\n         * endpoint, and the device alone is cycled: a controller reset dropped\n         * every device on it, an audio device among them, where Linux only\n         * warns (xhci-ring.c, the Set TR Deq handler). The mark stays until\n         * the device is gone\n         * (HcdCfgDeviceGone), so a caller's second fault for the same failure\n         * (hcdCfgReset after hcdCfgQuiesce) finds the cycle already owed and\n         * requests no reset; the cycle is queued once. A Stop Endpoint given\n         * up is sent the same way (hcdCfgStopBounded). */\n        /* A zero PDO group implies the device has not been presented. */\n        if (dev->Hub == NULL) {\n            if (!dev->Presented) {\n                (VOID)HcdEnumFailAlone(hc, dev, HCD_ALONE_COMMAND, 0);\n                return 0;\n            }\n            if (!hc->EndpointDeqCycled) {\n                hc->EndpointDeqCycled = 1;\n                XHCI_DBG_VALUE(\"hcd: endpoint dequeue refused, cycling \"\n",
+      "count": 1,
+      "reason": "Apply the bounded Stop settlement and cancellation and fail an unpresented non-hub device alone.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "\n/* One millisecond: Linux allows a restarting endpoint up to 100 ms over\n * its retries (xhci-ring.c, the Stop Endpoint completion). */\nstatic VOID hcdCfgStopWait(PVOID context)\n{\n    PHCD_CFG_STOP s;\n\n    s = (PHCD_CFG_STOP)context;\n    (VOID)RdcuSvcSleep((RDCU_HOST *)s->Hc->Host, 1);\n}\n\n/*\n",
+      "arrived": "\n/* One millisecond: Linux allows a restarting endpoint up to 100 ms over\n * its retries (xhci-ring.c, the Stop Endpoint completion). */\nstatic ULONG hcdCfgStopWait(PVOID context)\n{\n    PHCD_CFG_STOP s;\n\n    s = (PHCD_CFG_STOP)context;\n    return (ULONG)RdcuSvcSleep((RDCU_HOST *)s->Hc->Host, 1);\n}\n\n/* Context: powered work, controller lock not held. */\nstatic ULONG hcdCfgStopClock(PVOID context)\n{\n    (VOID)context;\n    return (ULONG)RdcuSvcClockMs();\n}\n\n/*\n",
+      "count": 1,
+      "reason": "Apply the bounded Stop settlement and cancellation and fail an unpresented non-hub device alone.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    XHCI_TOL_STOP_IO io;\n    ULONG state;\n    ULONG restops;\n    ULONG verdict;\n    ULONG value;\n\n",
+      "arrived": "    XHCI_TOL_STOP_IO io;\n    ULONG state;\n    ULONG restops;\n    ULONG forget;\n    ULONG verdict;\n    ULONG value;\n\n",
+      "count": 1,
+      "reason": "Apply the bounded Stop settlement and cancellation and fail an unpresented non-hub device alone.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    io.Stop = hcdCfgStopCmd;\n    io.State = hcdCfgStopState;\n    io.Wait = hcdCfgStopWait;\n    io.Context = &ctx;\n    verdict = XhciTolStopRest(&io, &state, &restops);\n    if (outcome != NULL) {\n        *outcome = verdict;\n    }\n",
+      "arrived": "    io.Stop = hcdCfgStopCmd;\n    io.State = hcdCfgStopState;\n    io.Wait = hcdCfgStopWait;\n    io.Clock = hcdCfgStopClock;\n    io.ClockResolutionMs = hc->ClockResolutionMs;\n    io.Context = &ctx;\n    verdict = XhciTolStopRest(&io, &state, &restops, &forget);\n    if (forget) {\n        xhciEndpointForget(&hc->Hc, dev->SlotId, dci);\n    }\n    if (outcome != NULL) {\n        *outcome = verdict;\n    }\n",
+      "count": 1,
+      "reason": "Apply the bounded Stop settlement and cancellation and fail an unpresented non-hub device alone.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": " * (hcdSuspRewind).\n */\n/* Serialized powered work, no lock on entry. Takes the controller lock. */\nstatic ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)\n{\n    XHCI_TRB trb;\n    ULONG control;\n    ULONG code;\n    ULONG rewound;\n    ULONG dci;\n\n    if (HCD_DEV_FROZEN(dev)) {\n        /* A frozen device owns only the Stop from its teardown - never restarted,\n         * removed by the device-alone path. */\n",
+      "arrived": " * (hcdSuspRewind).\n */\n/* Serialized powered work, no lock on entry. Takes the controller lock. */\nstatic ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first,\n                         PULONG refusedDci)\n{\n    XHCI_TRB trb;\n    ULONG control;\n    ULONG code;\n    ULONG rewound;\n    ULONG dci;\n    ULONG state;\n    ULONG doorbell;\n\n    *refusedDci = 0;\n    if (HCD_DEV_FROZEN(dev)) {\n        /* A frozen device owns only the Stop from its teardown - never restarted,\n         * removed by the device-alone path. */\n",
+      "count": 1,
+      "reason": "Forget stale Stop evidence after a second Stopped read during rollback, before ringing again.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "            continue;\n        }\n        hcdSuspStopUnwatch(hc, dev, dci);\n        if (code == XHCI_CC_CONTEXT_STATE_ERROR &&\n            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {\n            continue;\n        }\n        if (XhciTolCmdVerdict(code)) {\n            /* An aborted or left Stop keeps the reset, as\n",
+      "arrived": "            continue;\n        }\n        hcdSuspStopUnwatch(hc, dev, dci);\n        if (code == XHCI_CC_CONTEXT_STATE_ERROR) {\n            state = hcdSuspEpState(hc, dev, dci);\n            doorbell = state == XHCI_EP_STATE_STOPPED\n                         ? xhciEndpointRung(&hc->Hc, dev->SlotId, dci) : 0;\n            if (XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING) {\n                continue;\n            }\n            if (state == XHCI_EP_STATE_STOPPED) {\n                *refusedDci = dci;\n            }\n        }\n        if (XhciTolCmdVerdict(code)) {\n            /* An aborted or left Stop keeps the reset, as\n",
+      "count": 1,
+      "reason": "Forget stale Stop evidence after a second Stopped read during rollback, before ringing again.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "    PHCD_PORT q;\n    XHCI_LOCK_WORD word;\n    ULONG result;\n\n    q = hcdSuspPort(hc, dev);\n    while (step != XHCI_SUSP_STEP_END) {\n        result = XHCI_SUSP_RES_TIMEOUT;\n        if (q == NULL || hcdSuspHalted(hc)) {\n            result = XHCI_SUSP_RES_TIMEOUT;\n        } else {\n            switch (step) {\n            case XHCI_SUSP_STEP_GATE:\n                hcdSuspGateClose(hc, dev);\n                result = XHCI_SUSP_RES_OK;\n                break;\n            case XHCI_SUSP_STEP_STOP_FUNCS:\n                result = hcdSuspStop(hc, dev, 2);\n                break;\n            case XHCI_SUSP_STEP_ARM:\n                if (dev->Susp.Ss) {\n",
+      "arrived": "    PHCD_PORT q;\n    XHCI_LOCK_WORD word;\n    ULONG result;\n    ULONG refusedDci;\n\n    refusedDci = 0;\n    q = hcdSuspPort(hc, dev);\n    while (step != XHCI_SUSP_STEP_END) {\n        result = XHCI_SUSP_RES_TIMEOUT;\n        if (q == NULL || hcdSuspHalted(hc)) {\n            result = XHCI_SUSP_RES_TIMEOUT;\n        } else {\n            if (step == XHCI_SUSP_STEP_RESTART ||\n                (step == XHCI_SUSP_STEP_DISARM && dev->Susp.Ss)) {\n                hcdSuspHold(hc, wait);\n            }\n            if (step == XHCI_SUSP_STEP_DISARM ||\n                step == XHCI_SUSP_STEP_RESTART) {\n                /* Check again while paused and before rollback rings EP0\n                 * or the queued transfers. Those doorbells are new evidence. */\n                if (refusedDci != 0 &&\n                    hcdSuspEpState(hc, dev, refusedDci) == XHCI_EP_STATE_STOPPED) {\n                    xhciEndpointForget(&hc->Hc, dev->SlotId, refusedDci);\n                }\n                refusedDci = 0;\n            }\n            switch (step) {\n            case XHCI_SUSP_STEP_GATE:\n                hcdSuspGateClose(hc, dev);\n                result = XHCI_SUSP_RES_OK;\n                break;\n            case XHCI_SUSP_STEP_STOP_FUNCS:\n                result = hcdSuspStop(hc, dev, 2, &refusedDci);\n                break;\n            case XHCI_SUSP_STEP_ARM:\n                if (dev->Susp.Ss) {\n",
+      "count": 1,
+      "reason": "Forget stale Stop evidence after a second Stopped read during rollback, before ringing again.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "                }\n                break;\n            case XHCI_SUSP_STEP_STOP:\n                result = hcdSuspStop(hc, dev, 1);\n                break;\n            case XHCI_SUSP_STEP_U3:\n                result = hcdSuspU3(hc, dev, q);\n",
+      "arrived": "                }\n                break;\n            case XHCI_SUSP_STEP_STOP:\n                result = hcdSuspStop(hc, dev, 1, &refusedDci);\n                break;\n            case XHCI_SUSP_STEP_U3:\n                result = hcdSuspU3(hc, dev, q);\n",
+      "count": 1,
+      "reason": "Forget stale Stop evidence after a second Stopped read during rollback, before ringing again.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "                break;\n            case XHCI_SUSP_STEP_DISARM:\n                if (dev->Susp.Ss) {\n                    /* The refusal's disarm waits out SP=1's minimum first,\n                     * since it rings EP0; the resume's wait is 0. */\n                    hcdSuspHold(hc, wait);\n                    result = hcdSuspSsFunctions(hc, dev, 0);\n                    break;\n                }\n",
+      "arrived": "                break;\n            case XHCI_SUSP_STEP_DISARM:\n                if (dev->Susp.Ss) {\n                    result = hcdSuspSsFunctions(hc, dev, 0);\n                    break;\n                }\n",
+      "count": 1,
+      "reason": "Forget stale Stop evidence after a second Stopped read during rollback, before ringing again.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_suspctl.c",
+      "source": "                }\n                break;\n            case XHCI_SUSP_STEP_RESTART:\n                hcdSuspHold(hc, wait);\n                hcdSuspGateOpen(hc, dev, 1);\n                result = XHCI_SUSP_RES_OK;\n                break;\n",
+      "arrived": "                }\n                break;\n            case XHCI_SUSP_STEP_RESTART:\n                hcdSuspGateOpen(hc, dev, 1);\n                result = XHCI_SUSP_RES_OK;\n                break;\n",
+      "count": 1,
+      "reason": "Forget stale Stop evidence after a second Stopped read during rollback, before ringing again.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "\n#include \"xhci.h\"\n#include \"xhci_tol.h\"\n\n#define XHCI_TOL_VENDOR_AMD         0x1022UL\n/* The ATI Navi10 USB-C controller, Linux's one XHCI_LIMIT_ENDPOINT_INTERVAL_9\n",
+      "arrived": "\n#include \"xhci.h\"\n#include \"xhci_tol.h\"\n#include \"rdcuhost.h\"\n\n#define XHCI_TOL_VENDOR_AMD         0x1022UL\n/* The ATI Navi10 USB-C controller, Linux's one XHCI_LIMIT_ENDPOINT_INTERVAL_9\n",
+      "count": 1,
+      "reason": "Measure the restart window with the contract clock and settle a raw Stopped endpoint at the bound. End cancelled waits before reissuing Stop.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "               ? XHCI_EP_STATE_RUNNING : state;\n}\n\n/* Context: any, no lock needed. */\nULONG XhciTolStopLimit(ULONG code, ULONG state, ULONG doorbell, ULONG ordinary)\n{\n    if (code == XHCI_CC_CONTEXT_STATE_ERROR &&\n        state == XHCI_EP_STATE_STOPPED && doorbell) {\n        return XHCI_TOL_STOP_RESTART_WAITS;\n    }\n    return ordinary;\n}\n\n/* Context: powered work, controller lock not held. */\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops)\n{\n    ULONG code;\n    ULONG s;\n    ULONG raw;\n    ULONG doorbell;\n    ULONG again;\n\n    *restops = 0;\n    code = io->Stop(io->Context);\n    for (;;) {\n        if (XhciTolCmdVerdict(code)) {\n",
+      "arrived": "               ? XHCI_EP_STATE_RUNNING : state;\n}\n\n/* Context: powered work, controller lock not held. */\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops, PULONG forget)\n{\n    ULONG code;\n    ULONG raw;\n    ULONG doorbell;\n    ULONG now;\n    ULONG start;\n    ULONG started;\n    ULONG restarting;\n    ULONG limit;\n\n    *restops = 0;\n    *forget = 0;\n    start = started = 0;\n    code = io->Stop(io->Context);\n    for (;;) {\n        if (XhciTolCmdVerdict(code)) {\n",
+      "count": 1,
+      "reason": "Measure the restart window with the contract clock and settle a raw Stopped endpoint at the bound. End cancelled waits before reissuing Stop.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "            return XHCI_TOL_STOP_ABORTED;\n        }\n        raw = io->State(io->Context, &doorbell);\n        s = XhciTolStopState(raw, doorbell);\n        *state = s;\n        if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {\n            return XHCI_TOL_STOP_GIVEUP;\n        }\n        again = (s == XHCI_EP_STATE_RUNNING ||\n                 (code == XHCI_CC_CONTEXT_STATE_ERROR &&\n                  s == XHCI_EP_STATE_STOPPED)) ? 1UL : 0UL;\n        if (!again) {\n            return XHCI_TOL_STOP_REST;\n        }\n        if (*restops >= XhciTolStopLimit(code, raw, doorbell,\n                                         XHCI_TOL_STOP_RESTOPS)) {\n            if (s != XHCI_EP_STATE_RUNNING) {\n                return XHCI_TOL_STOP_REST;\n            }\n            return code == XHCI_CC_CONTEXT_STATE_ERROR ? XHCI_TOL_STOP_REFUSED\n                                                       : XHCI_TOL_STOP_GIVEUP;\n        }\n        (*restops)++;\n        io->Wait(io->Context);\n        code = io->Stop(io->Context);\n    }\n}\n",
+      "arrived": "            return XHCI_TOL_STOP_ABORTED;\n        }\n        raw = io->State(io->Context, &doorbell);\n        *state = XhciTolStopState(raw, doorbell);\n        if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {\n            return XHCI_TOL_STOP_GIVEUP;\n        }\n        if (*state != XHCI_EP_STATE_RUNNING &&\n            !(code == XHCI_CC_CONTEXT_STATE_ERROR &&\n              raw == XHCI_EP_STATE_STOPPED)) {\n            return XHCI_TOL_STOP_REST;\n        }\n        restarting = code == XHCI_CC_CONTEXT_STATE_ERROR &&\n                     raw == XHCI_EP_STATE_STOPPED && doorbell;\n        limit = XHCI_TOL_STOP_RESTOPS;\n        if (restarting) {\n            now = io->Clock(io->Context);\n            if (!started) {\n                start = now;\n                started = 1;\n            }\n            /* ULONG subtraction also measures across clock wrap. */\n            limit = now - start <= XHCI_TOL_STOP_RESTART_MS +\n                                   io->ClockResolutionMs\n                      ? XHCI_TOL_STOP_RESTART_WAITS : 0;\n        }\n        if (*restops >= limit) {\n            if (raw == XHCI_EP_STATE_STOPPED) {\n                *state = raw;\n                *forget = restarting;\n                return XHCI_TOL_STOP_REST;\n            }\n            return code == XHCI_CC_CONTEXT_STATE_ERROR ? XHCI_TOL_STOP_REFUSED\n                                                       : XHCI_TOL_STOP_GIVEUP;\n        }\n        if (io->Wait(io->Context) == RDCU_WAIT_CANCELLED) {\n            *state = XHCI_EP_STATE_RUNNING;\n            return XHCI_TOL_STOP_GIVEUP;\n        }\n        (*restops)++;\n        code = io->Stop(io->Context);\n    }\n}\n",
+      "count": 1,
+      "reason": "Measure the restart window with the contract clock and settle a raw Stopped endpoint at the bound. End cancelled waits before reissuing Stop.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": " * a restart: a doorbell rung before the caller's pause (some controllers read\n * Stopped for up to a few ms after one, then run) or a device's ERDY on\n * another stream. The Stop is issued again after a short wait, within the\n * bound selected by XhciTolStopLimit. An endpoint still Running then, or a Stop that\n * ended with any other code (0: no completion), is given up: the caller\n * faults the device rather than leave the endpoint paused and its requests\n * held (a cancel that returns with the endpoint Running and nothing owed). A\n",
+      "arrived": " * a restart: a doorbell rung before the caller's pause (some controllers read\n * Stopped for up to a few ms after one, then run) or a device's ERDY on\n * another stream. The Stop is issued again after a short wait, within the\n * short bound or the clocked restart window. An endpoint still Running then,\n * or a Stop that\n * ended with any other code (0: no completion), is given up: the caller\n * faults the device rather than leave the endpoint paused and its requests\n * held (a cancel that returns with the endpoint Running and nothing owed). A\n",
+      "count": 1,
+      "reason": "Declare the clocked restart window, wait result and stale evidence settlement.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": " * caller's context (the controller thread, PASSIVE_LEVEL).\n */\n#define XHCI_TOL_STOP_RESTOPS   3UL\n#define XHCI_TOL_STOP_RESTART_WAITS 100UL\n\n#define XHCI_TOL_STOP_REST      0UL     /* *state: the context's state now */\n",
+      "arrived": " * caller's context (the controller thread, PASSIVE_LEVEL).\n */\n#define XHCI_TOL_STOP_RESTOPS   3UL\n#define XHCI_TOL_STOP_RESTART_MS    100UL\n#define XHCI_TOL_STOP_RESTART_WAITS 100UL\n\n#define XHCI_TOL_STOP_REST      0UL     /* *state: the context's state now */\n",
+      "count": 1,
+      "reason": "Declare the clocked restart window, wait result and stale evidence settlement.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": "\ntypedef ULONG (*XHCI_TOL_STOP_CMD)(PVOID context);\ntypedef ULONG (*XHCI_TOL_STOP_STATE)(PVOID context, PULONG doorbell);\ntypedef VOID (*XHCI_TOL_STOP_WAIT)(PVOID context);\n\ntypedef struct _XHCI_TOL_STOP_IO {\n    XHCI_TOL_STOP_CMD Stop;         /* issue Stop Endpoint: its code, or 0 */\n    XHCI_TOL_STOP_STATE State;      /* raw state and doorbell evidence */\n    XHCI_TOL_STOP_WAIT Wait;        /* the pause before a restop           */\n    PVOID Context;\n} XHCI_TOL_STOP_IO, *PXHCI_TOL_STOP_IO;\n\n/* Context: any, no lock needed. */\nULONG XhciTolStopState(ULONG state, ULONG doorbell);\n\n/* Context: any, no lock needed. Returns the cumulative restop limit. */\nULONG XhciTolStopLimit(ULONG code, ULONG state, ULONG doorbell, ULONG ordinary);\n\n/* Issues the first Stop and any restops; *state is the effective state last\n * read and *restops how many Stops followed the first. Work, lock released. */\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops);\n\n/* The event path's one decision: the reason a Transfer Event marks its\n * device, XHCI_TOL_CYCLE_NONE for none. claimed: XhciXferCodeInfo took the\n",
+      "arrived": "\ntypedef ULONG (*XHCI_TOL_STOP_CMD)(PVOID context);\ntypedef ULONG (*XHCI_TOL_STOP_STATE)(PVOID context, PULONG doorbell);\ntypedef ULONG (*XHCI_TOL_STOP_WAIT)(PVOID context);\ntypedef ULONG (*XHCI_TOL_STOP_CLOCK)(PVOID context);\n\ntypedef struct _XHCI_TOL_STOP_IO {\n    XHCI_TOL_STOP_CMD Stop;         /* issue Stop Endpoint: its code, or 0 */\n    XHCI_TOL_STOP_STATE State;      /* raw state and doorbell evidence */\n    XHCI_TOL_STOP_WAIT Wait;        /* the contract wait result */\n    XHCI_TOL_STOP_CLOCK Clock;      /* the contract clock in ms */\n    ULONG ClockResolutionMs;\n    PVOID Context;\n} XHCI_TOL_STOP_IO, *PXHCI_TOL_STOP_IO;\n\n/* Context: any, no lock needed. */\nULONG XhciTolStopState(ULONG state, ULONG doorbell);\n\n/* Issues the first Stop and any restops. Reports the settled state and how\n * many Stops followed the first. Sets *forget when the restart bound was\n * spent with a Context State Error and a raw Stopped read. Work, lock released. */\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops, PULONG forget);\n\n/* The event path's one decision: the reason a Transfer Event marks its\n * device, XHCI_TOL_CYCLE_NONE for none. claimed: XhciXferCodeInfo took the\n",
+      "count": 1,
+      "reason": "Declare the clocked restart window, wait result and stale evidence settlement.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "#include <string.h>\n#include \"xhci.h\"\n#include \"xhci_tol.h\"\n#include \"xhci_pipe.h\"\n#include \"xhci_enum.h\"\n#include \"test_harness.h\"\n",
+      "arrived": "#include <string.h>\n#include \"xhci.h\"\n#include \"xhci_tol.h\"\n#include \"rdcuhost.h\"\n#include \"xhci_pipe.h\"\n#include \"xhci_enum.h\"\n#include \"test_harness.h\"\n",
+      "count": 1,
+      "reason": "Exercise the frozen and advancing clock bounds, resolution allowance and cancelled wait.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    ULONG Reads;\n    ULONG Waits;\n    ULONG Doorbell;\n} STOP_SCRIPT;\n\nstatic ULONG stopCmd(PVOID context)\n",
+      "arrived": "    ULONG Reads;\n    ULONG Waits;\n    ULONG Doorbell;\n    ULONG WaitMs;\n    ULONG ClockResolutionMs;\n    ULONG WaitResult;\n    ULONG Forget;\n} STOP_SCRIPT;\n\nstatic ULONG stopCmd(PVOID context)\n",
+      "count": 1,
+      "reason": "Exercise the frozen and advancing clock bounds, resolution allowance and cancelled wait.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    return s->States[i];\n}\n\nstatic VOID stopWait(PVOID context)\n{\n    ((STOP_SCRIPT *)context)->Waits++;\n}\n\nstatic ULONG stopRun(STOP_SCRIPT *s, PULONG state, PULONG restops)\n",
+      "arrived": "    return s->States[i];\n}\n\nstatic ULONG stopWait(PVOID context)\n{\n    STOP_SCRIPT *s = (STOP_SCRIPT *)context;\n\n    s->Waits++;\n    return s->WaitResult;\n}\n\nstatic ULONG stopClock(PVOID context)\n{\n    STOP_SCRIPT *s = (STOP_SCRIPT *)context;\n\n    return s->Waits * s->WaitMs;\n}\n\nstatic ULONG stopRun(STOP_SCRIPT *s, PULONG state, PULONG restops)\n",
+      "count": 1,
+      "reason": "Exercise the frozen and advancing clock bounds, resolution allowance and cancelled wait.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    io.Stop = stopCmd;\n    io.State = stopState;\n    io.Wait = stopWait;\n    io.Context = s;\n    s->Stops = 0;\n    s->Reads = 0;\n    s->Waits = 0;\n    return XhciTolStopRest(&io, state, restops);\n}\n\nstatic void stopScript(STOP_SCRIPT *s, ULONG n, const ULONG *codes,\n",
+      "arrived": "    io.Stop = stopCmd;\n    io.State = stopState;\n    io.Wait = stopWait;\n    io.Clock = stopClock;\n    io.ClockResolutionMs = s->ClockResolutionMs;\n    io.Context = s;\n    s->Stops = 0;\n    s->Reads = 0;\n    s->Waits = 0;\n    return XhciTolStopRest(&io, state, restops, &s->Forget);\n}\n\nstatic void stopScript(STOP_SCRIPT *s, ULONG n, const ULONG *codes,\n",
+      "count": 1,
+      "reason": "Exercise the frozen and advancing clock bounds, resolution allowance and cancelled wait.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    s->NCodes = n;\n    s->NStates = n;\n    s->Doorbell = 0;\n}\n\nstatic void test_stop_verdict(void)\n",
+      "arrived": "    s->NCodes = n;\n    s->NStates = n;\n    s->Doorbell = 0;\n    s->WaitMs = 0;\n    s->ClockResolutionMs = 1;\n    s->WaitResult = RDCU_WAIT_TIMED_OUT;\n}\n\nstatic void test_stop_verdict(void)\n",
+      "count": 1,
+      "reason": "Exercise the frozen and advancing clock bounds, resolution allowance and cancelled wait.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    stopScript(&s, 1, cCse, sStopped);\n    s.Doorbell = 1;\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, \"restarting: refused at bound\");\n    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, \"restarting: effective Running\");\n    CHECK_EQ(s.Waits, XHCI_TOL_STOP_RESTART_WAITS, \"restarting: full wait budget\");\n    CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTART_WAITS + 1, \"restarting: commands bounded\");\n\n    stopScript(&s, 1, cCse, sRun);\n    s.Doorbell = 1;\n",
+      "arrived": "    stopScript(&s, 1, cCse, sStopped);\n    s.Doorbell = 1;\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_REST, \"frozen clock: rest at the wait cap\");\n    CHECK_EQ(state, XHCI_EP_STATE_STOPPED, \"frozen clock: raw Stopped\");\n    CHECK_EQ(s.Forget, 1, \"frozen clock: forget the stale evidence\");\n    CHECK_EQ(s.Waits, XHCI_TOL_STOP_RESTART_WAITS, \"restarting: full wait budget\");\n    CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTART_WAITS + 1, \"restarting: commands bounded\");\n\n    stopScript(&s, 1, cCse, sStopped);\n    s.Doorbell = 1;\n    s.WaitMs = 18;\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_REST, \"clock window: rest\");\n    CHECK_EQ(state, XHCI_EP_STATE_STOPPED, \"clock window: raw Stopped\");\n    CHECK_EQ(s.Forget, 1, \"clock window: forget the stale evidence\");\n    CHECK_EQ(s.Waits, 6, \"clock window: six 18 ms waits\");\n    CHECK_EQ(restops, 6, \"clock window: six restops\");\n    CHECK_EQ(s.Stops, 7, \"clock window: seven Stops\");\n\n    s.ClockResolutionMs = 16;\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_REST, \"coarse clock: rest\");\n    CHECK_EQ(s.Waits, 7, \"coarse clock: one extra 18 ms wait\");\n\n    stopScript(&s, 1, cCse, sStopped);\n    s.Doorbell = 1;\n    s.WaitResult = RDCU_WAIT_CANCELLED;\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_GIVEUP, \"cancelled wait: give up\");\n    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, \"cancelled wait: Running\");\n    CHECK_EQ(s.Forget, 0, \"cancelled wait: keep the evidence\");\n    CHECK_EQ(s.Waits, 1, \"cancelled wait: one wait\");\n    CHECK_EQ(restops, 0, \"cancelled wait: no restop\");\n    CHECK_EQ(s.Stops, 1, \"cancelled wait: one Stop\");\n\n    stopScript(&s, 1, cCse, sRun);\n    s.Doorbell = 1;\n",
+      "count": 1,
+      "reason": "Exercise the frozen and advancing clock bounds, resolution allowance and cancelled wait.",
+      "record": "record 0118"
     }
   ]
 }

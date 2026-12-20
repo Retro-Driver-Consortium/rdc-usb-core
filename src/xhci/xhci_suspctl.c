@@ -785,14 +785,18 @@ static ULONG hcdSuspStopState(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG dci)
  * (hcdSuspRewind).
  */
 /* Serialized powered work, no lock on entry. Takes the controller lock. */
-static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
+static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first,
+                         PULONG refusedDci)
 {
     XHCI_TRB trb;
     ULONG control;
     ULONG code;
     ULONG rewound;
     ULONG dci;
+    ULONG state;
+    ULONG doorbell;
 
+    *refusedDci = 0;
     if (HCD_DEV_FROZEN(dev)) {
         /* A frozen device owns only the Stop from its teardown - never restarted,
          * removed by the device-alone path. */
@@ -819,9 +823,16 @@ static ULONG hcdSuspStop(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG first)
             continue;
         }
         hcdSuspStopUnwatch(hc, dev, dci);
-        if (code == XHCI_CC_CONTEXT_STATE_ERROR &&
-            hcdSuspStopState(hc, dev, dci) != XHCI_EP_STATE_RUNNING) {
-            continue;
+        if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
+            state = hcdSuspEpState(hc, dev, dci);
+            doorbell = state == XHCI_EP_STATE_STOPPED
+                         ? xhciEndpointRung(&hc->Hc, dev->SlotId, dci) : 0;
+            if (XhciTolStopState(state, doorbell) != XHCI_EP_STATE_RUNNING) {
+                continue;
+            }
+            if (state == XHCI_EP_STATE_STOPPED) {
+                *refusedDci = dci;
+            }
         }
         if (XhciTolCmdVerdict(code)) {
             /* An aborted or left Stop keeps the reset, as
@@ -1168,20 +1179,36 @@ static ULONG hcdSuspRun(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG step,
     PHCD_PORT q;
     XHCI_LOCK_WORD word;
     ULONG result;
+    ULONG refusedDci;
 
+    refusedDci = 0;
     q = hcdSuspPort(hc, dev);
     while (step != XHCI_SUSP_STEP_END) {
         result = XHCI_SUSP_RES_TIMEOUT;
         if (q == NULL || hcdSuspHalted(hc)) {
             result = XHCI_SUSP_RES_TIMEOUT;
         } else {
+            if (step == XHCI_SUSP_STEP_RESTART ||
+                (step == XHCI_SUSP_STEP_DISARM && dev->Susp.Ss)) {
+                hcdSuspHold(hc, wait);
+            }
+            if (step == XHCI_SUSP_STEP_DISARM ||
+                step == XHCI_SUSP_STEP_RESTART) {
+                /* Check again while paused and before rollback rings EP0
+                 * or the queued transfers. Those doorbells are new evidence. */
+                if (refusedDci != 0 &&
+                    hcdSuspEpState(hc, dev, refusedDci) == XHCI_EP_STATE_STOPPED) {
+                    xhciEndpointForget(&hc->Hc, dev->SlotId, refusedDci);
+                }
+                refusedDci = 0;
+            }
             switch (step) {
             case XHCI_SUSP_STEP_GATE:
                 hcdSuspGateClose(hc, dev);
                 result = XHCI_SUSP_RES_OK;
                 break;
             case XHCI_SUSP_STEP_STOP_FUNCS:
-                result = hcdSuspStop(hc, dev, 2);
+                result = hcdSuspStop(hc, dev, 2, &refusedDci);
                 break;
             case XHCI_SUSP_STEP_ARM:
                 if (dev->Susp.Ss) {
@@ -1194,7 +1221,7 @@ static ULONG hcdSuspRun(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG step,
                 }
                 break;
             case XHCI_SUSP_STEP_STOP:
-                result = hcdSuspStop(hc, dev, 1);
+                result = hcdSuspStop(hc, dev, 1, &refusedDci);
                 break;
             case XHCI_SUSP_STEP_U3:
                 result = hcdSuspU3(hc, dev, q);
@@ -1219,9 +1246,6 @@ static ULONG hcdSuspRun(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG step,
                 break;
             case XHCI_SUSP_STEP_DISARM:
                 if (dev->Susp.Ss) {
-                    /* The refusal's disarm waits out SP=1's minimum first,
-                     * since it rings EP0; the resume's wait is 0. */
-                    hcdSuspHold(hc, wait);
                     result = hcdSuspSsFunctions(hc, dev, 0);
                     break;
                 }
@@ -1231,7 +1255,6 @@ static ULONG hcdSuspRun(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG step,
                 }
                 break;
             case XHCI_SUSP_STEP_RESTART:
-                hcdSuspHold(hc, wait);
                 hcdSuspGateOpen(hc, dev, 1);
                 result = XHCI_SUSP_RES_OK;
                 break;

@@ -6,6 +6,7 @@
 
 #include "xhci.h"
 #include "xhci_tol.h"
+#include "rdcuhost.h"
 
 #define XHCI_TOL_VENDOR_AMD         0x1022UL
 /* The ATI Navi10 USB-C controller, Linux's one XHCI_LIMIT_ENDPOINT_INTERVAL_9
@@ -271,27 +272,22 @@ ULONG XhciTolStopState(ULONG state, ULONG doorbell)
                ? XHCI_EP_STATE_RUNNING : state;
 }
 
-/* Context: any, no lock needed. */
-ULONG XhciTolStopLimit(ULONG code, ULONG state, ULONG doorbell, ULONG ordinary)
-{
-    if (code == XHCI_CC_CONTEXT_STATE_ERROR &&
-        state == XHCI_EP_STATE_STOPPED && doorbell) {
-        return XHCI_TOL_STOP_RESTART_WAITS;
-    }
-    return ordinary;
-}
-
 /* Context: powered work, controller lock not held. */
 ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
-                      PULONG restops)
+                      PULONG restops, PULONG forget)
 {
     ULONG code;
-    ULONG s;
     ULONG raw;
     ULONG doorbell;
-    ULONG again;
+    ULONG now;
+    ULONG start;
+    ULONG started;
+    ULONG restarting;
+    ULONG limit;
 
     *restops = 0;
+    *forget = 0;
+    start = started = 0;
     code = io->Stop(io->Context);
     for (;;) {
         if (XhciTolCmdVerdict(code)) {
@@ -299,27 +295,43 @@ ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
             return XHCI_TOL_STOP_ABORTED;
         }
         raw = io->State(io->Context, &doorbell);
-        s = XhciTolStopState(raw, doorbell);
-        *state = s;
+        *state = XhciTolStopState(raw, doorbell);
         if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {
             return XHCI_TOL_STOP_GIVEUP;
         }
-        again = (s == XHCI_EP_STATE_RUNNING ||
-                 (code == XHCI_CC_CONTEXT_STATE_ERROR &&
-                  s == XHCI_EP_STATE_STOPPED)) ? 1UL : 0UL;
-        if (!again) {
+        if (*state != XHCI_EP_STATE_RUNNING &&
+            !(code == XHCI_CC_CONTEXT_STATE_ERROR &&
+              raw == XHCI_EP_STATE_STOPPED)) {
             return XHCI_TOL_STOP_REST;
         }
-        if (*restops >= XhciTolStopLimit(code, raw, doorbell,
-                                         XHCI_TOL_STOP_RESTOPS)) {
-            if (s != XHCI_EP_STATE_RUNNING) {
+        restarting = code == XHCI_CC_CONTEXT_STATE_ERROR &&
+                     raw == XHCI_EP_STATE_STOPPED && doorbell;
+        limit = XHCI_TOL_STOP_RESTOPS;
+        if (restarting) {
+            now = io->Clock(io->Context);
+            if (!started) {
+                start = now;
+                started = 1;
+            }
+            /* ULONG subtraction also measures across clock wrap. */
+            limit = now - start <= XHCI_TOL_STOP_RESTART_MS +
+                                   io->ClockResolutionMs
+                      ? XHCI_TOL_STOP_RESTART_WAITS : 0;
+        }
+        if (*restops >= limit) {
+            if (raw == XHCI_EP_STATE_STOPPED) {
+                *state = raw;
+                *forget = restarting;
                 return XHCI_TOL_STOP_REST;
             }
             return code == XHCI_CC_CONTEXT_STATE_ERROR ? XHCI_TOL_STOP_REFUSED
                                                        : XHCI_TOL_STOP_GIVEUP;
         }
+        if (io->Wait(io->Context) == RDCU_WAIT_CANCELLED) {
+            *state = XHCI_EP_STATE_RUNNING;
+            return XHCI_TOL_STOP_GIVEUP;
+        }
         (*restops)++;
-        io->Wait(io->Context);
         code = io->Stop(io->Context);
     }
 }

@@ -827,6 +827,7 @@ typedef struct _XHCI_CORE {
     ULONG PowerEpoch;
     ULONG PowerDown;
     ULONG WakeSeq;
+    ULONG ClockResolutionMs;    /* Host contract clock, from start */
     ULONG SuspClockMs;
     XHCI_SUSP_FUNC SuspFuncs[XHCI_FUNC_MAX];
     RDCU_XHCI_SUSP_FACTS SuspFacts;

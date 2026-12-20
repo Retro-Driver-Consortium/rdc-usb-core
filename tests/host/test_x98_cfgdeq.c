@@ -80,6 +80,7 @@ static ULONG Cmds;
 static ULONG CmdType[MAXCMD];
 static ULONG CmdStream[MAXCMD];
 static ULONG CmdOverrun;
+static ULONG RingDuringStop;
 
 /* What the paths asked of the rest of the driver. */
 static ULONG Resets, Cycles, FailAlones, Sleeps, LockDepth, LockFaults;
@@ -141,7 +142,7 @@ static void reset_fake(ULONG state)
     Stream.Parent = &Ep;
     Dev.Pipes[DCI] = &Ep;
     set_state(state);
-    Scripted = Cmds = CmdOverrun = 0;
+    Scripted = Cmds = CmdOverrun = RingDuringStop = 0;
     Resets = Cycles = FailAlones = Sleeps = LockDepth = LockFaults = 0;
     NoteCount = 0;
 }
@@ -181,7 +182,14 @@ ULONG HcdThreadCommand(PXHCI_CORE hc, const XHCI_TRB *trb, PULONG control)
         Refusals++;
     }
     if (CmdType[Cmds] == XHCI_TRB_TYPE_STOP_EP && code == XHCI_CC_SUCCESS) {
-        hc->Hc.EndpointDoorbells[Dev.SlotId] &= ~(1UL << DCI);
+        /* A write while this command was pending survives its completion.
+         * Here the hardware settled at Stopped despite the write. */
+        if (RingDuringStop) {
+            hc->Hc.EndpointDoorbells[Dev.SlotId] |= 1UL << DCI;
+            RingDuringStop = 0;
+        } else {
+            hc->Hc.EndpointDoorbells[Dev.SlotId] &= ~(1UL << DCI);
+        }
         HardwareRestarting = 0;
     }
     if (ScriptState[Cmds] != 0xFFUL)
@@ -309,6 +317,12 @@ VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
 VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *label, ULONG value)
 {
     XhciLogNote(ext, label, value);
+}
+
+/* Work, controller lock not held. The fixture clock is frozen. */
+RDCU_U32 RdcuSvcClockMs(void)
+{
+    return 0;
 }
 
 RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
@@ -683,7 +697,6 @@ static void case_iso_retry(void)
 {
     ULONG mode;
     ULONG i;
-    ULONG giveup;
     static HCD_HUB hub;
 
     Case = "iso retry from Stopped";
@@ -700,10 +713,10 @@ static void case_iso_retry(void)
     for (mode = 0; mode < 6; mode++) {
         Case = "iso terminal refusal and Stop settlement";
         reset_iso();
-        giveup = mode == 1;
         if (mode == 2) {
             Dev.Hub = &hub;
         } else if (mode == 3) {
+            Dev.Presented = 0;
             Dev.PdoGroup = 0;
         }
         for (i = 0; i <= 2 * HCD_CFG_DEQ_RETRIES; i += 2) {
@@ -711,18 +724,27 @@ static void case_iso_retry(void)
                    mode == 4 ? XHCI_EP_STATE_HALTED : XHCI_EP_STATE_STOPPED);
             script(i + 1, XHCI_CC_SUCCESS, 0xFFUL);
         }
-        if (giveup) {
+        if (mode == 1) {
+            Case = "iso retry with stale evidence at the Stop bound";
             Core.Hc.EndpointDoorbells[Dev.SlotId] = 1UL << DCI;
             for (i = 1; i <= 1 + XHCI_TOL_STOP_RESTART_WAITS; i++) {
                 script(i, XHCI_CC_CONTEXT_STATE_ERROR, 0xFFUL);
             }
+            script(i, XHCI_CC_SUCCESS, 0xFFUL);
+            CHECK(hcdCfgSetDequeueOne(&Core, &Dev, &Ep) == 1,
+                  "settles at rest and moves the dequeue");
+            CHECK(Cmds == i + 1 && CmdType[i] == XHCI_TRB_TYPE_SET_TR_DEQUEUE &&
+                  Sleeps == XHCI_TOL_STOP_RESTART_WAITS, "bounded restops");
+            CHECK(!Core.Hc.EndpointDoorbells[Dev.SlotId] &&
+                  !Core.EndpointDeqRefused && !Cycles && !Resets,
+                  "stale evidence cleared without recovery");
+            continue;
         }
         if (mode == 5) {
             script(1, XHCI_CC_COMMAND_ABORTED, 0xFFUL);
         }
         CHECK(hcdCfgSetDequeueOne(&Core, &Dev, &Ep) == 0, "dequeue fails");
-        CHECK(Cmds == (giveup ? 2 + XHCI_TOL_STOP_RESTART_WAITS :
-                       mode == 4 ? 1UL : mode == 5 ? 2UL :
+        CHECK(Cmds == (mode == 4 ? 1UL : mode == 5 ? 2UL :
                        1 + 2 * HCD_CFG_DEQ_RETRIES),
               "command count follows settlement and retry bound");
         if (mode == 5) {
@@ -731,8 +753,11 @@ static void case_iso_retry(void)
         } else {
             CHECK(Core.EndpointDeqRefused == &Dev, "only this device marked");
             (void)hcdCfgFault(&Core, &Dev);
-            if (mode == 2 || mode == 3) {
-                CHECK(Cycles == 0 && Resets == 1, "hub or missing PDO resets");
+            if (mode == 2) {
+                CHECK(Cycles == 0 && Resets == 1, "hub resets");
+            } else if (mode == 3) {
+                CHECK(FailAlones == 1 && Cycles == 0 && Resets == 0,
+                      "unpresented non-hub device fails its step alone");
             } else {
                 (void)hcdCfgFault(&Core, &Dev);
                 CHECK(Cycles == 1 && CycleLocation == Dev.Location &&
@@ -752,6 +777,36 @@ static void case_iso_retry(void)
     CHECK(Core.EndpointDeqRefused == NULL, "no new mark on a frozen device");
     (void)hcdCfgFault(&Core, &Dev);
     CHECK(FailAlones == 1 && Resets == 0, "the frozen settlement is retained");
+}
+
+/* Single-threaded fixture, no lock held. */
+static void case_stop_pending_doorbell(void)
+{
+    ULONG i;
+    HCD_CFG_STOP stop;
+
+    Case = "doorbell during Stop, endpoint truly Stopped";
+    reset_iso();
+    set_state(XHCI_EP_STATE_RUNNING);
+    RingDuringStop = 1;
+    script(0, XHCI_CC_SUCCESS, XHCI_EP_STATE_STOPPED);
+    /* Use a single successful Stop with the genuinely Stopped context;
+     * subsequent refusals exercise the evidence that its completion kept. */
+    stop.Hc = &Core;
+    stop.Dev = &Dev;
+    stop.Dci = DCI;
+    CHECK(hcdCfgStopCmd(&stop) == XHCI_CC_SUCCESS &&
+          xhciEndpointRung(&Core.Hc, Dev.SlotId, DCI),
+          "matched Stop keeps the pending doorbell");
+    for (i = 1; i <= 1 + XHCI_TOL_STOP_RESTART_WAITS; i++) {
+        script(i, XHCI_CC_CONTEXT_STATE_ERROR, 0xFFUL);
+    }
+    script(i, XHCI_CC_SUCCESS, 0xFFUL);
+    CHECK(hcdCfgAbort(&Core, &Dev, &Ep, HCD_USBD_CANCELED) ==
+          XHCI_USBD_STATUS_SUCCESS, "next quiesce settles and aborts the pipe");
+    CHECK(Cmds == i + 1 && CmdType[i] == XHCI_TRB_TYPE_SET_TR_DEQUEUE &&
+          !Cycles && !Resets && !Core.Hc.EndpointDoorbells[Dev.SlotId],
+          "quiesce moves the dequeue and clears evidence without recovery");
 }
 
 /* Single-threaded fixture, no lock held. */
@@ -946,14 +1001,15 @@ static void case_reset_quiet(void)
 /* Single-threaded fixture, no lock held. */
 static void case_departing_mark(void)
 {
-    Case = "marked departing device without PDO group";
+    Case = "marked presented device with a departing hub path";
     reset_iso();
-    Dev.PdoGroup = 0;
     PathPresent = 0;
     hcdCfgDeqMark(&Core, &Dev);
-    CHECK(!hcdCfgFault(&Core, &Dev) && Cycles == 0 &&
-          CycleLocation == Dev.Location && CycleSerial == 0 && Resets == 0,
-          "departure requests a cycle without resetting or queuing a zero group");
+    Core.EndpointDeqCycled = 1;
+    CHECK(!hcdCfgFault(&Core, &Dev) && Cycles == 1 &&
+          CycleLocation == Dev.Location && CycleSerial == Dev.PdoGroup &&
+          Resets == 0,
+          "departure takes precedence over the dequeue cycle latch");
 }
 
 /* Single-threaded fixture, no lock held. */
@@ -996,6 +1052,7 @@ int main(void)
     case_deq_running();
     case_deq_running_giveup();
     case_iso_retry();
+    case_stop_pending_doorbell();
     case_iso_survivors();
     case_stop_state();
 #if defined(XHCI_FLAVOUR_QEMU)

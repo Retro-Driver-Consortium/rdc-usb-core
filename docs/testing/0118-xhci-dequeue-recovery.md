@@ -21,9 +21,7 @@ doorbells sharing a bit, withholding, matched Stop and Reset Endpoint
 success, slot enable, disable and device reset, and matched refusals
 and unmatched successes. The initialization fixture cleared evidence
 through HCRST and the state-preserving restore fixture kept it. The
-suspend fixture retained SP=1 and its event watch during retry, and
-gave up at the bound if a refusal left the evidence outstanding.
-The pure decision covered all eight endpoint state encodings. The
+pure decision covered all eight endpoint state encodings. The
 fault-injection flavour checked that the overridden endpoint state is
 used before the doorbell decision.
 
@@ -89,8 +87,7 @@ the remaining endpoints' evidence and kept EP0's.
 
 The pure policy spent 100 waits on a Stopped context with an outstanding
 doorbell and repeated Context State Error, and three waits on a true
-Running context even with a doorbell. The suspend replay checked the
-long bound with SP=1, then released its Stop watch. The cancel fixture
+Running context even with a doorbell. The cancel fixture
 modeled hardware restarting independently of the software doorbell
 bitmap. Its ordinary and fault-injection builds passed 125 and 128 checks.
 The suspend fixture passed 7,585 checks and the pure tolerance fixture
@@ -173,3 +170,53 @@ failures in the resync checks.
 
 The suspend and both dequeue fixtures also passed with MSVC 6.0 and Open
 Watcom at the same check counts, with zero build warnings.
+
+
+## Clocked Stop settlement and stale suspend evidence
+
+The ordinary dequeue fixture passed 175 checks and the fault-injection
+fixture passed 179. A Context State Error on a raw Stopped endpoint
+with stale evidence settled at the frozen-clock cap. The next Set TR
+Dequeue succeeded. A doorbell issued while a Stop was pending retained
+its evidence through the successful completion. The next quiesce
+settled at Stopped, cleared the evidence for that DCI and moved the
+dequeue without cycling the device or resetting the controller.
+
+A presented, marked device with a departed hub path requested a location
+cycle even when the dequeue cycle latch was set. Persistent refusal for
+an unpresented non-hub device called fail-alone once. A hub's refusal
+still requested controller recovery.
+
+The tolerance fixture passed 4,289 checks. A frozen clock spent all
+100 waits. The clock advancing by 18 ms per wait spent six waits
+at 1 ms resolution and seven waits at 16 ms resolution. A cancelled
+wait returned GIVEUP with state Running, retained evidence and issued
+no further Stop.
+
+The suspend fixture passed 8,354 checks. A refusal on a raw Stopped
+endpoint rolled back after one SP=1 Stop. A second Stopped read before
+rollback could ring the endpoint cleared the evidence. A rollback
+doorbell for queued work recorded fresh evidence. With no rollback
+doorbell, the next Stop stage skipped the endpoint.
+
+The nine configuration alterations and the suspend gate-open alteration
+above built and failed their targeted checks. The departure alteration
+failed the presented-device latch check. Six further altered copies built
+and failed as follows.
+
+| Alteration | Failed checks |
+|---|---:|
+| Ignore the clock window | 4 |
+| Ignore the clock resolution allowance | 1 |
+| Ignore wait cancellation | 6 |
+| Keep the expired Stop evidence | 2 |
+| Reset on an unpresented non-hub dequeue refusal | 1 |
+| Keep stale evidence during suspend rollback | 4 |
+
+All 44 selected suites passed with 32-bit C89 GCC in WSL, MSVC 6.0
+and Open Watcom. Both Windows builds had zero build warnings and the
+same check counts for the four changed fixtures. The GCC isochronous
+mapping fixture used the same scratch adjustment described above.
+The WDK 7.1 amd64 build found zero symbols outside the host contract.
+Open Watcom compiled the ten affected controller units in both DOS
+and Windows x86 target modes.

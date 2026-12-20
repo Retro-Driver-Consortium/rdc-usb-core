@@ -256,7 +256,8 @@ ULONG XhciTolHaltConfirmed(ULONG epState);
  * a restart: a doorbell rung before the caller's pause (some controllers read
  * Stopped for up to a few ms after one, then run) or a device's ERDY on
  * another stream. The Stop is issued again after a short wait, within the
- * bound selected by XhciTolStopLimit. An endpoint still Running then, or a Stop that
+ * short bound or the clocked restart window. An endpoint still Running then,
+ * or a Stop that
  * ended with any other code (0: no completion), is given up: the caller
  * faults the device rather than leave the endpoint paused and its requests
  * held (a cancel that returns with the endpoint Running and nothing owed). A
@@ -265,6 +266,7 @@ ULONG XhciTolHaltConfirmed(ULONG epState);
  * caller's context (the controller thread, PASSIVE_LEVEL).
  */
 #define XHCI_TOL_STOP_RESTOPS   3UL
+#define XHCI_TOL_STOP_RESTART_MS    100UL
 #define XHCI_TOL_STOP_RESTART_WAITS 100UL
 
 #define XHCI_TOL_STOP_REST      0UL     /* *state: the context's state now */
@@ -350,25 +352,26 @@ ULONG XhciTolAdmitOwesReset(ULONG trbType, ULONG hasRecord,
 
 typedef ULONG (*XHCI_TOL_STOP_CMD)(PVOID context);
 typedef ULONG (*XHCI_TOL_STOP_STATE)(PVOID context, PULONG doorbell);
-typedef VOID (*XHCI_TOL_STOP_WAIT)(PVOID context);
+typedef ULONG (*XHCI_TOL_STOP_WAIT)(PVOID context);
+typedef ULONG (*XHCI_TOL_STOP_CLOCK)(PVOID context);
 
 typedef struct _XHCI_TOL_STOP_IO {
     XHCI_TOL_STOP_CMD Stop;         /* issue Stop Endpoint: its code, or 0 */
     XHCI_TOL_STOP_STATE State;      /* raw state and doorbell evidence */
-    XHCI_TOL_STOP_WAIT Wait;        /* the pause before a restop           */
+    XHCI_TOL_STOP_WAIT Wait;        /* the contract wait result */
+    XHCI_TOL_STOP_CLOCK Clock;      /* the contract clock in ms */
+    ULONG ClockResolutionMs;
     PVOID Context;
 } XHCI_TOL_STOP_IO, *PXHCI_TOL_STOP_IO;
 
 /* Context: any, no lock needed. */
 ULONG XhciTolStopState(ULONG state, ULONG doorbell);
 
-/* Context: any, no lock needed. Returns the cumulative restop limit. */
-ULONG XhciTolStopLimit(ULONG code, ULONG state, ULONG doorbell, ULONG ordinary);
-
-/* Issues the first Stop and any restops; *state is the effective state last
- * read and *restops how many Stops followed the first. Work, lock released. */
+/* Issues the first Stop and any restops. Reports the settled state and how
+ * many Stops followed the first. Sets *forget when the restart bound was
+ * spent with a Context State Error and a raw Stopped read. Work, lock released. */
 ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
-                      PULONG restops);
+                      PULONG restops, PULONG forget);
 
 /* The event path's one decision: the reason a Transfer Event marks its
  * device, XHCI_TOL_CYCLE_NONE for none. claimed: XhciXferCodeInfo took the

@@ -1754,6 +1754,7 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     core->QuirkMapped = core->QuirkStarted = 0;
     core->QuirkPowerAllowed = core->QuirkPowerOwned = 0;
     XhciCtlStartReset(core);
+    core->ClockResolutionMs = start->ClockResolutionMs;
     /* Record 0108: a host that owns PCI configuration may hand over a
      * function with Bus Master Enable clear (a DOS host restoring its
      * BARs) and grant the set. After the reset above, so the grant is
