@@ -245,8 +245,10 @@ def exercise_release(root):
 
 
 if __name__ == "__main__":
-    scratch = os.environ.get("RDCU_TEST_SCRATCH",
-                             "E:/rdc-usb-scratch" if os.name == "nt" else tempfile.gettempdir())
+    # RDCU_TEST_SCRATCH names the folder; otherwise the maintainers' scratch
+    # folder when this host has one, else the system temporary folder.
+    scratch = os.environ.get("RDCU_TEST_SCRATCH") or (
+        "E:/rdc-usb-scratch" if Path("E:/rdc-usb-scratch").is_dir() else tempfile.gettempdir())
     with tempfile.TemporaryDirectory(prefix="dos-pin-", dir=scratch) as work:
         exercise(Path(work))
         release = Path(work) / "release"
