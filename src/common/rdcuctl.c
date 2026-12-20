@@ -29,6 +29,7 @@
  */
 
 
+#include "rdcustart.h"
 #include "usbnt.h"
 #include "rdcukept.h"
 #include "usblogw.h"
@@ -160,16 +161,8 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
     int port;
     int r;
 
-    /* every setting of the table this build has is required, in place
-       (rdcuhost.h, the table of settings): an error, never a default */
-    if (Start == NULL || Start->Size < sizeof(RDCU_START) || Start->Settings == NULL ||
-        Start->SettingCount < RDCU_SET_COUNT) {
+    if (!RdcuStartSettingsValid(Start)) {
         return USB_ERR_PARAM;
-    }
-    for (i = 0; i < RDCU_SET_COUNT; i++) {
-        if (Start->Settings[i].Id != i) {
-            return USB_ERR_PARAM;
-        }
     }
     if (Hc->Running) {
         return USB_ERR_BUSY;

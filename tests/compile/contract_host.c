@@ -72,7 +72,7 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 43UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 44UL);
 RDCU_C_ASSERT(CapDmaZeroed, RDCU_CAP_DMA_ZEROED == 0x00000040UL);
 RDCU_C_ASSERT(StartSegStall, RDCU_START_SEG_STALL_US == 100UL);
 RDCU_C_ASSERT(ZeroPiece, RDCU_ZERO_PIECE_PAGES == 4UL);
@@ -201,7 +201,7 @@ RDCU_C_ASSERT(LogHeaderWords, RDCU_LOGH_MODE == 12 && RDCU_LOGE_UNITS == 10);
 
 /* The table of settings, version 3 (record 0057, step 4a): each index
    once, in order, never renumbered, and the count one past the last. */
-RDCU_C_ASSERT(SetTableVersion, RDCU_SET_TABLE_VERSION == 3UL);
+RDCU_C_ASSERT(SetTableVersion, RDCU_SET_TABLE_VERSION == 4UL);
 RDCU_C_ASSERT(SetXhciTimeout, RDCU_SET_XHCI_COMMAND_TIMEOUT_MS == 0UL);
 RDCU_C_ASSERT(SetOhciOut, RDCU_SET_OHCI_OUT_PACKETS == 1UL);
 RDCU_C_ASSERT(SetDebugLevel, RDCU_SET_DEBUG_LEVEL == 2UL);
@@ -210,7 +210,8 @@ RDCU_C_ASSERT(SetUsb3Hubs, RDCU_SET_USB3_HUBS == 4UL);
 RDCU_C_ASSERT(SetVendorConfig, RDCU_SET_VENDOR_CONFIG == 5UL);
 RDCU_C_ASSERT(SetAmdSmbusRev, RDCU_SET_AMD_SMBUS_REV == 6UL);
 RDCU_C_ASSERT(SetMaxPciBus, RDCU_SET_MAX_PCI_BUS == 7UL);
-RDCU_C_ASSERT(SetCount, RDCU_SET_MAX_PCI_BUS + 1 == RDCU_SET_COUNT);
+RDCU_C_ASSERT(SetXhciExtendedTbc, RDCU_SET_XHCI_EXTENDED_TBC == 8UL);
+RDCU_C_ASSERT(SetCount, RDCU_SET_XHCI_EXTENDED_TBC + 1 == RDCU_SET_COUNT);
 
 /* The hand-back's outcomes (record 0057, step 4b): usbnt.h's USB_BIOS_*
    values, one each, so that a core's outcome crosses unmapped. */

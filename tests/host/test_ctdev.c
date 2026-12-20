@@ -642,6 +642,7 @@ static void FillStart(void)
         Settings[i].Id = i;
         Settings[i].State = RDCU_SET_FOUND;
     }
+    Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = ConfigBytes != 0 ? LOG_ERR : 0;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;

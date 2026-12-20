@@ -429,6 +429,9 @@ extern RDCU_U32 FhDmaNext;              /* where the next device address is plac
 void FhDmaGive(void *cpu, RDCU_DEVADDR devaddr, RDCU_SIZE size);
 
 /* The log. */
+/* Fill the current controller settings table with indexed absent entries. */
+void FhSettingsAbsent(RDCU_SETTING settings[RDCU_SET_COUNT]);
+
 extern int FhLogLines;                  /* kept */
 extern int FhLogDropped;
 extern RDCU_BOOL FhLogDrop;             /* drop every line from now */

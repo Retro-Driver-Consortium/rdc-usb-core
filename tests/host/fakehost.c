@@ -1510,6 +1510,17 @@ void RdcuSvcDevResetEnd(RDCU_HOST *host, RDCU_DEV *dev, RDCU_STATUS status)
     host->ResetEndStatus = status;
 }
 
+void FhSettingsAbsent(RDCU_SETTING settings[RDCU_SET_COUNT])
+{
+    RDCU_U32 i;
+
+    for (i = 0; i < RDCU_SET_COUNT; i++) {
+        settings[i].Id = i;
+        settings[i].State = RDCU_SET_ABSENT;
+        settings[i].Value = 0;
+    }
+}
+
 /* ---- Log --------------------------------------------------------------- */
 
 RDCU_BOOL RdcuSvcLogLine(const char *text)

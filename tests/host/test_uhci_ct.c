@@ -766,6 +766,7 @@ static void FillStart(RDCU_U32 irq)
         Settings[i].Id = i;
         Settings[i].State = RDCU_SET_FOUND;
     }
+    Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 3;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -1110,6 +1111,7 @@ static void TestCreate(void)
 
 static void TestStart(void)
 {
+    RDCU_SETTING oldSettings[8];
     UHC *u;
     int at = -1, rs = -1;
     int ops;
@@ -1186,7 +1188,28 @@ static void TestStart(void)
     CHECK(DoStart() == RDCU_E_PARAM, "a short structure: RDCU_E_PARAM");
     CHECK(U.IoOps == ops && Host.StepCount == 0 && PciWord(4) == 0x0005, "nothing touched");
     Start.Size = sizeof(RDCU_START);
-    CHECK(DoStart() == RDCU_OK, "started");
+    memcpy(oldSettings, Settings, sizeof(oldSettings));
+    Start.Settings = oldSettings;
+    Start.SettingCount = 8;
+    CHECK(DoStart() == RDCU_E_PARAM &&
+              strstr(FhLogLast, "entry count 00000008/00000009") != NULL,
+          "eight entries refused and logged");
+    Start.Settings = Settings;
+    Start.SettingCount = RDCU_SET_COUNT;
+    Start.SettingsVersion = 3;
+    CHECK(DoStart() == RDCU_E_PARAM &&
+              strstr(FhLogLast, "settings version 00000003/00000004") != NULL,
+          "table version 3 refused and logged");
+    Start.SettingsVersion = RDCU_SET_TABLE_VERSION;
+    Start.Version = 43;
+    CHECK(DoStart() == RDCU_E_PARAM &&
+              strstr(FhLogLast, "contract 0000002b/0000002c") != NULL,
+          "contract 0.43 refused and logged");
+    Start.Version = RDCU_CONTRACT_VERSION;
+    CHECK(U.IoOps == ops && Host.StepCount == 0 && PciWord(4) == 0x0005,
+          "an incompatible settings pin reaches no controller work");
+    CHECK(Settings[8].State == RDCU_SET_ABSENT && DoStart() == RDCU_OK,
+          "nine indexed entries with slot 8 absent start");
     ops = U.IoOps;
     CHECK(DoStart() == RDCU_E_BUSY, "a second start: RDCU_E_BUSY");
     CHECK(U.IoOps == ops && Host.StepCount == 2, "nothing touched");

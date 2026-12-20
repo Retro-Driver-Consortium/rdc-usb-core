@@ -466,7 +466,7 @@ static void CaseDmaNeed(void)
 
     Fresh("record 0116: DMA need");
     memset(&need, 0, sizeof(need));
-    CHECK(RdcuCoreVersion() == 43, "contract minor is 43");
+    CHECK(RdcuCoreVersion() == 44, "contract minor is 44");
     CHECK(RdcuCtlDmaNeed(Ohci, &need) == RDCU_OK && need.Base == 17 &&
           need.Exact && Called(1, "CtlDmaNeed", Ohci) &&
           LastArg[0] == (RDCU_UPTR)&need, "front passes DMA query to owning core");
