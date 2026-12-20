@@ -61,6 +61,10 @@ No toolchain is tracked. Each is named by an environment variable; when the vari
 
 The scripts give each compiler its own `PATH`, `INCLUDE` and `LIB` for the call and put them back after; nothing machine-wide is changed.
 
+`tests/test-dos-units.py` (the `test_dos_units` step of `scripts/test-usb.ps1`) compiles the DOS inventory with every kit in the table, so a gate run needs `RDCU_MSVC6`, `RDCU_NT4DDK`, `RDCU_W2KDDK`, `RDCU_WDK71` and `WATCOM` all set. A kit that is not set is reported as not identifying an installed kit and the step fails. On the maintainers' build host the kits are the extracted folders in the scratch kits folder (`MSVC600`, `ntddk` for the Windows 2000 DDK, `WinDDK71`, `watcom`) and the NT 4.0 DDK's `ddk` folder in its own extraction folder beside them.
+
+The four queue mutation scripts (`tests/test-queue-shared-mutations.py`, `-ohci-`, `-uhci-` and `-ehci-`) give each nested suite build 600 seconds. `RDCU_QUEUE_TEST_TIMEOUT` (seconds) changes the limit on a slower host.
+
 ### Arrival manifests
 
 The arrival check reads the manifests and working files in this tree.
