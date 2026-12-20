@@ -3123,7 +3123,8 @@ static void test_extended_tbc(void)
         CHECK_EQ((out[0].Status >> 17) & 31, bursts[i],
                  "extended TBC stays in the head, including a single-TRB TD");
         CHECK_EQ((out[0].Control >> 7) & 3, 0, "legacy TBC bits clear");
-        if (i == 3 && layout.TrbCount == 8) {
+        if (i == 3) {
+            CHECK_EQ(layout.TrbCount, 8, "512 KiB TD has eight TRBs");
             CHECK_EQ((out[0].Control >> 16) & 15, 15, "last burst is full");
             CHECK_EQ((out[1].Status >> 17) & 31, 31, "Normal TRB carries TD Size");
             CHECK_EQ((out[7].Status >> 17) & 31, 0, "Normal tail TD Size clear");
@@ -3140,7 +3141,8 @@ static void test_extended_tbc(void)
     CHECK_EQ(layout.TrbCount, 3, "first fragment crosses a window");
     CHECK_EQ((out[0].Status >> 17) & 31, 4, "head carries fifth burst");
     CHECK_EQ((out[1].Status >> 17) & 31, 3, "Normal continuation carries ordinary TD Size");
-    CHECK_EQ((out[2].Status >> 17) & 31, 0, "Normal tail clears ordinary TD Size");}
+    CHECK_EQ((out[2].Status >> 17) & 31, 0, "Normal tail clears ordinary TD Size");
+}
 
 int main(void)
 {

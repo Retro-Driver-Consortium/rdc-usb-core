@@ -805,7 +805,8 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     pipe->IsoCount = 0;
     if (pipe->IsoWideRing) {
-        hc->IsoWideCapOut -= count;
+        hc->IsoWideCapOut = (hc->IsoWideCapOut >= count)
+                               ? hc->IsoWideCapOut - count : 0UL;
     }
     hc->IsoCapOut = (hc->IsoCapOut >= count) ? hc->IsoCapOut - count : 0UL;
     XhciControllerLockRelease(&hc->Hc, oldIrql);
@@ -976,12 +977,17 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     if (va == NULL) {
+        ULONG returned;
+
         if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {
             base = 0;
         }
-        hc->IsoCapOut -= pipe->IsoCount - base;
+        returned = pipe->IsoCount - base;
+        hc->IsoCapOut = (hc->IsoCapOut >= returned)
+                           ? hc->IsoCapOut - returned : 0UL;
         if (wide) {
-            hc->IsoWideCapOut -= pipe->IsoCount - base;
+            hc->IsoWideCapOut = (hc->IsoWideCapOut >= returned)
+                                   ? hc->IsoWideCapOut - returned : 0UL;
         }
         pipe->IsoCount = base;
         hc->IsoPagesRefusedMemory++;

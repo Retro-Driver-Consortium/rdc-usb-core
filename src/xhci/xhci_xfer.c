@@ -4164,7 +4164,6 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
     transfer->IsoWideGroup = request->WrapPadding;
     transfer->IsoPadIndex = placement.PadIndex;
     transfer->IsoPadCount = placement.PadCount;
-    transfer->IsoFirstCycle = placement.FirstCycle;
     xhciXferForgetMidTdTails(queue, ring, placement.FirstIndex,
                              placement.TrbCount);
     /*

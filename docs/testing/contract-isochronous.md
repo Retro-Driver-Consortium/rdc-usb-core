@@ -624,4 +624,25 @@ The tests ran the endpoint fixture before activation. The settings,
 context and lifecycle fixtures were expanded during integration. The
 staged HAL route and guest timing still need consumer readings.
 
-Two altered copies of the A3 and A4 test gaps, run in a scratch copy of the A5 tree with MSVC 6 (host readings). Taking out the unlink from the lost records in HcdIoRetireLocked fails test_xhci_iso at two counted checks ("and not left on the lost records", "the retired record leaves the lost records"), not at a time-out. Removing the 64 KiB window cut from hcdIsoFill fails test_xhci_isofill at two counted checks ("all nine contiguous DMA runs retained", "contiguous DMA splits at the 64 KiB window"). Open Watcom refuses to build the copies as written, because its unreachable-code warning is an error there; the copies were not rewritten for it.
+The late-free fixture in test_xhci_isobudget models HcdDmaClose clearing the
+ledger before a published wide pipe is freed. It checks that the free
+queues the late credits. test_xhci_isoerdp starts from that pending state
+and drives the clean ERDP verdict. Before the guards, the latter fixture
+failed two of 55 checks on each compiler, with both totals wrapping to
+0xFFFFFFB9. With the guards, test_xhci_isobudget passed 200 checks and
+test_xhci_isoerdp passed 55 on each compiler.
+
+The following altered copies each ran with
+`scripts/test-usb.ps1 -Suite <fixture> -Rebuild` on MSVC 6.0 and Open
+Watcom 2. Each built with zero warnings and exited 1. The counts are
+failed checks.
+
+| Altered copy | Suite | MSVC 6.0 | Open Watcom 2 |
+|---|---|---:|---:|
+| Delete the lost-list unlink loop and its local declaration from HcdIoRetireLocked in xhci_xferio.c. | test_xhci_iso | 2 | 2 |
+| Delete the 64 KiB window cut and its local from hcdIsoFillRuns in xhci_xferio.c. Keep the window check on merging adjacent runs. | test_xhci_isofill | 2 | 2 |
+| Restore the unguarded total and wide pending-credit subtractions in XhciSlotIsoDrainVerdict in xhci_devev.c. | test_xhci_isoerdp | 2 | 2 |
+
+The first copy failed the two lost-record unlink checks. The second
+failed the nine-run contiguous DMA and 64 KiB window checks. The third
+failed both checks that the ledgers stayed at zero after the ERDP verdict.

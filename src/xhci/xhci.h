@@ -4039,7 +4039,6 @@ typedef struct _XHCI_TRANSFER {
     ULONG IsoWideGroup;
     ULONG IsoPadIndex;
     ULONG IsoPadCount;
-    ULONG IsoFirstCycle;
 } XHCI_TRANSFER, *PXHCI_TRANSFER;
 
 #define XHCI_XFER_NO_INDEX          0xFFFFFFFFUL

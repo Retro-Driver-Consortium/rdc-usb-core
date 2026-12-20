@@ -198,7 +198,7 @@ static void restart_at_padding(void)
     CHECK_EQ(XhciRingSetDequeue(&fix.ring, XhciRingTrbPA(&fix.ring, head)),
              XHCI_RING_OK, "padding is a standalone TD");
     CHECK_EQ(XhciRingDequeueCycle(&fix.ring), 1, "restart uses leading padding's cycle");
-    CHECK_EQ(fix.transfers[1].IsoFirstCycle, 1, "group retains physical cycle");
+    CHECK_EQ(fix.mem[6].Control & XHCI_TRB_CYCLE, 1, "leading padding has its published cycle");
     CHECK_EQ(fix.mem[0].Control & XHCI_TRB_CYCLE, 0, "packet has the next cycle");
 }
 

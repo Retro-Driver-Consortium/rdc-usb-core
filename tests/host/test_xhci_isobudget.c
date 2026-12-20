@@ -151,7 +151,7 @@ static void budget(ULONG entries, ULONG page)
     BUDGET_CHECK(Core.IsoCapOut == 0, "all credit returned once");
 }
 
-static void open_page(ULONG mode, ULONG staged)
+static void open_page(ULONG mode, ULONG staged, ULONG stopped)
 {
     XHCI_PIPE_EP ep;
     PHCD_PIPE pipe;
@@ -249,7 +249,19 @@ static void open_page(ULONG mode, ULONG staged)
             hcdCfgIsoCountReturn(&Core, &pool[i]);
         }
     }
+    if (stopped) {
+        /* Model HcdDmaClose after stop while the published pipe still exists. */
+        pipe->IsoPublished = 1;
+        Core.IsoCapOut = Core.IsoWideCapOut = 0;
+        Core.IsoCreditsPending = Core.IsoWideCreditsPending = 0;
+        Case = "free of a published wide pipe after stop";
+    }
     hcdCfgPipeFreeEx(&Core, &Dev, pipe, 1);
+    if (stopped) {
+        BUDGET_CHECK(Core.IsoCreditsPending == charged &&
+                     Core.IsoWideCreditsPending == charged,
+                     "late free queues the formerly reserved credits");
+    }
     BUDGET_CHECK(Core.IsoCapOut == baseline && DmaLive == 0 && PoolHeld == 0,
                  "unpublished reservation and exact backing roll back");
 }
@@ -398,17 +410,18 @@ int main(void)
     budget(256, 1);
     budget(1024, 0);
     budget(1024, 1);
-    open_page(0, 0);
-    open_page(1, 0);
-    open_page(1, 1);
-    open_page(2, 0);
-    open_page(3, 0);
-    open_page(4, 0);
-    open_page(5, 1);
-    open_page(6, 0);
-    open_page(7, 0);
-    open_page(8, 0);
-    open_page(9, 0);
+    open_page(0, 0, 0);
+    open_page(1, 0, 0);
+    open_page(1, 1, 0);
+    open_page(2, 0, 0);
+    open_page(3, 0, 0);
+    open_page(4, 0, 0);
+    open_page(5, 1, 0);
+    open_page(6, 0, 0);
+    open_page(7, 0, 0);
+    open_page(8, 0, 0);
+    open_page(9, 0, 0);
+    open_page(1, 0, 1);
     maximum_td(0, 0);
     maximum_td(0, 1);
     maximum_td(1, 0);

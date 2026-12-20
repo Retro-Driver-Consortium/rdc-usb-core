@@ -37,10 +37,30 @@ static void erdp_case(ULONG loss)
     CHECK_EQ(Core.IsoCreditsPending, loss ? 142 : 0, "returned only once");
 }
 
+static void erdp_after_stop(void)
+{
+    XHCI_TRB tail;
+
+    if (!fresh() || !load_first(&tail)) {
+        return;
+    }
+    Core.IsoWideRings = 1;
+    /* The stop cleared the ledger before a published wide pipe was freed. */
+    Core.IsoCapOut = Core.IsoWideCapOut = 0;
+    Core.IsoCreditsPending = Core.IsoWideCreditsPending = 71;
+    first_pass();
+    (void)XhciEventDpc(&Core.Hc, FALSE);
+    CHECK_EQ(Core.IsoCapOut, 0, "late return cannot underflow total credits");
+    CHECK_EQ(Core.IsoWideCapOut, 0, "late return cannot underflow wide credits");
+    CHECK_EQ(Core.IsoCreditsPending, 0, "late total return consumed");
+    CHECK_EQ(Core.IsoWideCreditsPending, 0, "late wide return consumed");
+}
+
 int main(void)
 {
     erdp_case(0);
     erdp_case(1);
+    erdp_after_stop();
     printf("test_xhci_isoerdp: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

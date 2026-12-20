@@ -1020,8 +1020,11 @@ VOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext)
     ext->IsoDrainTail = NULL;
     if (!ext->IsoLossLatched) {
         if (hc->IsoWideRings && !ext->RemovedLatch) {
-            hc->IsoCapOut -= hc->IsoCreditsPending;
-            hc->IsoWideCapOut -= hc->IsoWideCreditsPending;
+            /* A pipe can queue its return after stop cleared the ledger. */
+            hc->IsoCapOut = (hc->IsoCapOut >= hc->IsoCreditsPending)
+                               ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;
+            hc->IsoWideCapOut = (hc->IsoWideCapOut >= hc->IsoWideCreditsPending)
+                                   ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;
             hc->IsoCreditsPending = 0;
             hc->IsoWideCreditsPending = 0;
         }

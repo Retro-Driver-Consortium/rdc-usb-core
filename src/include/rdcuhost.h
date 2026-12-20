@@ -427,7 +427,8 @@ typedef void (*RDCU_XFER_DONE)(RDCU_XFER *xfer);
  * and is compared modulo 2^32. The packets are spaced by the endpoint's
  * service interval, RDCU_ISO_INFO.IntervalUframes microframes apart.
  * Wide xHCI packets can span several pages. Use the limits from
- * RdcuPipeIsoInfo and the frame axis at submit (record 0063, section 4.4). A position is a frame and a microframe; now's microframe is the
+ * RdcuPipeIsoInfo and the frame axis at submit (record 0063, section 4.4).
+ * A position is a frame and a microframe. Now's microframe is the
  * reading's where the controller counts microframes, else 0, and now + n
  * means n frames on at now's microframe. A transfer of more than
  * MaxPackets packets is refused RDCU_E_PARAM.
