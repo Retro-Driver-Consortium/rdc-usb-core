@@ -355,12 +355,46 @@ ULONG HcdCtlIsoProof(struct _HCD_CONTROLLER *hc, PULONG asked)
     return 0;
 }
 
-/* The event ring's segment: the controller block's own (its layout's
- * event ring), the larger ring of the bus driver's being that host's
- * setting, absent here (question 1231). Context: any. */
+/* The first call is exclusive start work, after the capability recheck
+ * and before ERST is programmed. Reinitialization uses the same choice. */
 ULONG HcdSvcEventRing(PXHCI_EXTENSION ext, volatile XHCI_TRB **va,
                       PULONG pa)
 {
+    PXHCI_CORE hc;
+    RDCU_DEVADDR address;
+    PVOID segment;
+    ULONG i;
+
+    hc = XhciCoreFromExt(ext);
+    if (hc->IsoWideRings) {
+        ext->IsoFenceEnabled = 1;
+        if (!hc->IsoEventTried && ext->HcInfoStatus == XHCI_HC_OK &&
+            ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0) {
+            hc->IsoEventTried = 1;
+            address = 0;
+            segment = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host,
+                         XHCI_EVENT_RING_BIG_BYTES, XHCI_PAGE_SIZE, 0x10000UL,
+                         &address);
+            if (segment != NULL) {
+                if ((address & (XHCI_PAGE_SIZE - 1UL)) != 0 ||
+                    XHCI_EVENT_RING_BIG_BYTES > 0x10000UL - (address & 0xFFFFUL)) {
+                    RdcuSvcDmaFree((RDCU_HOST *)hc->Host, segment,
+                                   XHCI_EVENT_RING_BIG_BYTES);
+                } else {
+                    for (i = 0; i < XHCI_EVENT_RING_BIG_BYTES / sizeof(ULONG); i++) {
+                        ((volatile ULONG *)segment)[i] = 0;
+                    }
+                    hc->IsoEventVa = segment;
+                    hc->IsoEventPa = address;
+                }
+            }
+        }
+        if (hc->IsoEventVa != NULL) {
+            *va = (volatile XHCI_TRB *)hc->IsoEventVa;
+            *pa = hc->IsoEventPa;
+            return XHCI_EVENT_RING_BIG_TRBS;
+        }
+    }
     *va = (volatile XHCI_TRB *)XhciCommonAt(ext, ext->Layout.EventRingOffset);
     *pa = XhciCommonPA(ext, ext->Layout.EventRingOffset);
     return ext->Layout.EventRingTrbs;

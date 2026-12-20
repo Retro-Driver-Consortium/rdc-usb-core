@@ -952,6 +952,12 @@ ULONG XhciXferFrameIdUsable(const XHCI_ISO_FRAME_POLICY *policy,
                             ULONG frameNumber,
                             ULONG *frameId);
 
+typedef struct _XHCI_ISO_RUN {
+    ULONG AddressLo;
+    ULONG AddressHi;
+    ULONG Length;
+} XHCI_ISO_RUN;
+
 /*
  * What SubmitIsoTransfer knows, gathered the way the other two request
  * structures are. Everything comes from the callback's arguments and from the
@@ -959,6 +965,13 @@ ULONG XhciXferFrameIdUsable(const XHCI_ISO_FRAME_POLICY *policy,
  * record later.
  */
 typedef struct _XHCI_ISO_REQUEST {
+    /* A core-owned packet uses Reserved0 to index runs after the two
+     * inline runs. MaxRuns is the normalized per-packet bound chosen at
+     * open. Zero selects the original usbport fragment format. */
+    const XHCI_ISO_RUN *OverflowRuns;
+    ULONG OverflowRunCount;
+    ULONG MaxRuns;
+
     /* usbport's parameter block. Never NULL at the real call site - the
      * allocator sets the pointer and the dispatch flag from one condition in
      * one basic block - and checked anyway, because "the caller cannot produce
@@ -978,6 +991,7 @@ typedef struct _XHCI_ISO_REQUEST {
      * a `shall not`, so a packet above it is refused here rather than sent and
      * left to come back as a Bandwidth Overrun. */
     ULONG MaxEsitPayload;
+    ULONG ExtendedTbc;
     /*
      * **How many of these TDs the endpoint this driver programmed will consume
      * per frame**, from the Endpoint Context's own Interval: `8 >> Interval` for
@@ -1020,6 +1034,7 @@ typedef struct _XHCI_ISO_REQUEST {
     ULONG MaxPackets;
     PULONG TdLengths;
     ULONG BeiInterval;
+    ULONG WrapPadding;              /* wide TDs stay in one segment */
 } XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;
 
 ULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);

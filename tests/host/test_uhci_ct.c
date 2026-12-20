@@ -30,6 +30,7 @@
 #define _XOPEN_SOURCE 600
 #include <ucontext.h>
 #endif
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -765,6 +766,7 @@ static void FillStart(RDCU_U32 irq)
         Settings[i].Id = i;
         Settings[i].State = RDCU_SET_FOUND;
     }
+    Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 3;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -979,6 +981,7 @@ static int CoDone[CO_MAX];
 static LONG CoStatus[CO_MAX];
 static RDCU_XFER CoReq[CO_MAX];
 static UCHAR CoBuf[CO_MAX][64];
+static UCHAR CoLargeBuf[CO_MAX][UHCI_MAX_XFER];
 static int CoOrder[CO_MAX];
 static int CoOrderN;
 static int CoCancelFrom;        /* the transfer whose callback cancels CoCancelOf */
@@ -1002,7 +1005,7 @@ static int CoSubmitBytes(int I, USB_PIPE *P, ULONG Len)
 {
     memset(&CoReq[I], 0, sizeof(CoReq[I]));
     CoReq[I].Pipe = (RDCU_PIPE *)(void *)P;
-    CoReq[I].Buffer = CoBuf[I];
+    CoReq[I].Buffer = Len > sizeof(CoBuf[I]) ? CoLargeBuf[I] : CoBuf[I];
     CoReq[I].Length = Len;
     CoReq[I].Direction = P->DirIn ? RDCU_DIR_IN : RDCU_DIR_OUT;
     CoDone[I] = 0;
@@ -1010,7 +1013,7 @@ static int CoSubmitBytes(int I, USB_PIPE *P, ULONG Len)
     CoOrder[I] = 0;
     memset(&Cox[I], 0, sizeof(Cox[I]));
     Cox[I].Pipe = P;
-    Cox[I].Buf = CoBuf[I];
+    Cox[I].Buf = CoReq[I].Buffer;
     Cox[I].Phys = 0x00120000UL + (ULONG)I * 0x1000UL;
     Cox[I].Length = Len;
     Cox[I].DirIn = P->DirIn;
@@ -1108,6 +1111,7 @@ static void TestCreate(void)
 
 static void TestStart(void)
 {
+    RDCU_SETTING oldSettings[8];
     UHC *u;
     int at = -1, rs = -1;
     int ops;
@@ -1184,7 +1188,28 @@ static void TestStart(void)
     CHECK(DoStart() == RDCU_E_PARAM, "a short structure: RDCU_E_PARAM");
     CHECK(U.IoOps == ops && Host.StepCount == 0 && PciWord(4) == 0x0005, "nothing touched");
     Start.Size = sizeof(RDCU_START);
-    CHECK(DoStart() == RDCU_OK, "started");
+    memcpy(oldSettings, Settings, sizeof(oldSettings));
+    Start.Settings = oldSettings;
+    Start.SettingCount = 8;
+    CHECK(DoStart() == RDCU_E_PARAM &&
+              strstr(FhLogLast, "entry count 00000008/00000009") != NULL,
+          "eight entries refused and logged");
+    Start.Settings = Settings;
+    Start.SettingCount = RDCU_SET_COUNT;
+    Start.SettingsVersion = 3;
+    CHECK(DoStart() == RDCU_E_PARAM &&
+              strstr(FhLogLast, "settings version 00000003/00000004") != NULL,
+          "table version 3 refused and logged");
+    Start.SettingsVersion = RDCU_SET_TABLE_VERSION;
+    Start.Version = 43;
+    CHECK(DoStart() == RDCU_E_PARAM &&
+              strstr(FhLogLast, "contract 0000002b/0000002c") != NULL,
+          "contract 0.43 refused and logged");
+    Start.Version = RDCU_CONTRACT_VERSION;
+    CHECK(U.IoOps == ops && Host.StepCount == 0 && PciWord(4) == 0x0005,
+          "an incompatible settings pin reaches no controller work");
+    CHECK(Settings[8].State == RDCU_SET_ABSENT && DoStart() == RDCU_OK,
+          "nine indexed entries with slot 8 absent start");
     ops = U.IoOps;
     CHECK(DoStart() == RDCU_E_BUSY, "a second start: RDCU_E_BUSY");
     CHECK(U.IoOps == ops && Host.StepCount == 2, "nothing touched");
@@ -6284,6 +6309,483 @@ static void TestQueueIntBurst(int windows)
     QueueFinish(&pipe);
 }
 
+/* Work context. One eligible frame, with enough room to expose a VF link. */
+static unsigned PartsVisit(QFAKE_UHCI *model)
+{
+    FhAdvanceUs(1000);
+    return QfakeUhciVisit(model, 3);
+}
+
+/* Completion context. A synchronously refused request has no callback. */
+static void PartsUnexpectedDone(RDCU_XFER *req)
+{
+    (void)req;
+    CHECK(0, "oversize interrupt never completes asynchronously");
+}
+
+/* Work context. All packets use the same fixture through the normal queue. */
+static void TestInterruptParts(int in, int single, ULONG bytes, int zlp)
+{
+    UCHAR ep[7] = { 7, 5, 3, 3, 8, 0, 1 };
+    USB_PIPE pipe;
+    UQH *q;
+    QFAKE_UHCI model;
+    RDCU_DEV_INFO info;
+    RDCU_XFER invalid;
+    ULONG i, packets, offset;
+    ULONG before[UHCI_INT_TDS][4];
+    int r;
+
+    ep[2] |= in ? 0x80 : 0;
+    q = QueueStart(&pipe, ep, "interrupt parts across eligible frames");
+    if (q != NULL) {
+        Hc->QueueOk = (UCHAR)!single;
+        CHECK(RdcuDevInfo((RDCU_DEV *)pipe.Dev, &info) == RDCU_OK &&
+              info.MaxTransfer == UHCI_MAX_XFER, "device reports the interrupt request limit");
+        if (bytes == UHCI_MAX_XFER)
+            bytes = info.MaxTransfer;
+        memset(&invalid, 0, sizeof(invalid));
+        invalid.Pipe = (RDCU_PIPE *)&pipe;
+        invalid.Buffer = CoLargeBuf[0];
+        invalid.DevAddr = 0x00120000UL;
+        invalid.Complete = PartsUnexpectedDone;
+        invalid.Direction = in ? RDCU_DIR_IN : RDCU_DIR_OUT;
+        invalid.Length = info.MaxTransfer + 1;
+        for (i = 0; i < q->NTd; ++i)
+            memcpy(before[i], q->Td[i], sizeof(before[i]));
+        CHECK(RdcuXferSubmit((RDCU_PIPE *)&pipe, &invalid) == RDCU_E_PARAM, "maximum plus one is refused");
+        for (i = 0; i < q->NTd; ++i)
+            CHECK(!memcmp(before[i], q->Td[i], sizeof(before[i])), "oversize leaves TDs unchanged");
+
+        pipe.Toggle = 1;
+        if (zlp) {
+            CoDone[0] = 0;
+            Xfer(&Cox[0], &pipe, 0x00120000UL, bytes);
+            Cox[0].ZeroPacket = 1;
+            Cox[0].Complete = CoComplete;
+            r = UsbSubmit(&Cox[0]);
+        } else {
+            r = CoSubmitBytes(0, &pipe, bytes);
+        }
+        CHECK(r == USB_OK, bytes == 72 ? "72-byte interrupt request accepted" :
+              "interrupt request accepted up to reported maximum");
+        if (r == USB_OK) {
+            QueueModel(&model, q);
+            packets = (bytes ? (bytes + 7) / 8 : 1) + zlp;
+            for (i = 0, offset = 0; i < packets; ++i) {
+                volatile RDCU_U32 *td = QueueMap(q, q->Qh[1]);
+                ULONG len = bytes - offset;
+                int visited;
+
+                if (len > 8)
+                    len = 8;
+                visited = PartsVisit(&model);
+                CHECK(visited == 1, zlp ? "interrupt ZLP has its own visit" :
+                      "interrupt parts run one packet per expected visit");
+                if (!visited || td == NULL)
+                    break;
+                CHECK(((td[2] >> 19) & 1) == (1 ^ (i & 1)),
+                      "interrupt toggle follows DATA1 across parts");
+                CHECK((((td[2] >> 21) + 1) & 0x7ff) == len &&
+                      td[3] == (len ? Cox[0].Phys + offset : 0),
+                      "interrupt part preserves packet length and buffer offset");
+                CHECK(!!(td[1] & TD_SPD) == (in && i + 1 != packets),
+                      i + 1 == packets ? "final logical TD clears SPD" :
+                      "nonfinal interrupt TD keeps SPD");
+                offset += len;
+                CoDeferred();
+                CHECK(q->Depth == (ULONG)(i + 1 != packets) && q->Peak == 1,
+                      "interrupt depth counts the owner once");
+            }
+            CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK && Cox[0].Actual == bytes,
+                  "interrupt completes once with aggregate Actual");
+        }
+    }
+    QueueFinish(&pipe);
+}
+
+/* Work context. The model can leave the element write pending at a part tail. */
+static void TestInterruptPartEnding(int result, int packet)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, EpInt, "interrupt writeback and partial results");
+    QFAKE_UHCI model;
+    volatile RDCU_U32 *td;
+    ULONG words[4], element, i;
+    ULONG errors = result == USB_ERR_IO ? TD_CRCTO : result == USB_ERR_STALL ? TD_STALLED : 0;
+
+    if (q != NULL && CoSubmitBytes(0, &pipe, packet == 7 ? 72 : 136) == USB_OK) {
+        QueueModel(&model, q);
+        for (i = 0; i < (ULONG)packet; ++i) {
+            CHECK(PartsVisit(&model) == 1, "interrupt parts run one packet per expected visit");
+            CoDeferred();
+        }
+        FhAdvanceUs(1000);
+        CHECK(QfakeUhciFetch(&model), "target interrupt TD fetched");
+        td = model.Fetched;
+        if (td != NULL) {
+            element = q->Qh[1];
+            QfakeUhciStatus(&model, errors ? 0 : packet == 7 ? 8 : 3, errors);
+            if (packet == 7) {
+                for (i = 0; i < 4; ++i)
+                    words[i] = td[i];
+                CoDeferred();
+                CoDeferred();
+                CHECK(q->Qh[1] == element && !CoDone[0] && q->FreeN == 0 &&
+                      td[0] == words[0] && td[1] == words[1] &&
+                      td[2] == words[2] && td[3] == words[3],
+                      "split interrupt writeback prevents premature TD reuse");
+                CHECK(CoSubmitBytes(1, &pipe, 8) == USB_ERR_BUSY,
+                      "solo owner refuses a fresh submit");
+                QfakeUhciElement(&model);
+                CoDeferred();
+                CHECK(Cox[0].Hc[2] == 64 && q->Depth == 1, "split polls count the part once");
+                CHECK(CoSubmitBytes(1, &pipe, 8) == USB_ERR_BUSY,
+                      "final interrupt part still owns the queue");
+                CHECK(PartsVisit(&model) == 1, "last interrupt TD receives its own visit");
+                CoDeferred();
+                CHECK(CoDone[0] == 1 && Cox[0].Actual == 72 &&
+                      CoSubmitBytes(1, &pipe, 8) == USB_OK,
+                      "fresh interrupt is accepted after the final part");
+                QueueFinish(&pipe);
+                return;
+            }
+            if (packet == 16) {
+                CHECK(model.Advance, "final short advances the element");
+                CoDeferred();
+                CoDeferred();
+                CHECK(q->Qh[1] == element && !CoDone[0] && q->Used == 1,
+                      "final short waits for terminate writeback");
+            }
+            QfakeUhciElement(&model);
+            CHECK(q->Qh[1] == (packet == 16 ? LINK_T : element),
+                  packet == 16 ? "final short advances the element" :
+                  "nonfinal interrupt result holds the element");
+            CoDeferred();
+            CHECK(CoDone[0] == 1 && CoStatus[0] == result &&
+                  Cox[0].Actual == (ULONG)packet * 8 + (errors ? 0 : 3) &&
+                  pipe.Toggle == (UCHAR)((packet + !errors) & 1) &&
+                  !!pipe.Halted == (result == USB_ERR_STALL) &&
+                  q->Used == 0 && q->Depth == 0 && q->Qh[1] == LINK_T,
+                  "later interrupt result ends the logical request at the device toggle");
+        }
+    } else {
+        CHECK(0, "interrupt request admitted for result injection");
+    }
+    QueueFinish(&pipe);
+}
+
+
+/* Work context. Suspend can harvest a complete part with its element idle. */
+enum {
+    PART_HELD, PART_ABORT, PART_CANCEL_ONE, PART_RESUME, PART_CANCEL_ASLEEP,
+    PART_ABORT_ASLEEP, PART_FAIL_UNLINK, PART_STOP, PART_LOST, PART_MARK_DURING_SLEEP
+};
+
+/* Deferred context. A marked owner can reach the part boundary as suspend halts. */
+static void PartsMarkDuringSleep(RDCU_HOST *host, void *context)
+{
+    USB_PIPE *pipe = context;
+
+    if (Hc->Sleeping) {
+        CHECK(UsbDlXferCancelOne((RDCU_PIPE *)pipe, &CoReq[0]),
+              "cancel-one races interrupt suspend");
+        host->WaitHook = Hook;
+    }
+    Hook(host, context);
+}
+
+/* Work context. */
+static void TestInterruptPartLifetime(int action, int boundary)
+{
+    UCHAR ep[7] = { 7, 5, 0x83, 3, 8, 0, 1 };
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, ep, "interrupt part lifetime");
+    QFAKE_UHCI model;
+    RDCU_U32 nb = 0;
+    int i;
+
+    if (q != NULL) {
+        CHECK(CoSubmitBytes(1, &pipe, 8) == USB_OK, "short interrupt precedes long admission");
+        QueueModel(&model, q);
+        CHECK(CoSubmitBytes(0, &pipe, 72) == USB_ERR_BUSY && q->Depth == 1 &&
+              q->Used == 1 && q->Qh[1] == q->TdPhys[q->Chain[0]],
+              "long interrupt behind a short request leaves its queue unchanged");
+        CHECK(PartsVisit(&model) == 1, "short interrupt takes one frame");
+        CoDeferred();
+        if (CoSubmitBytes(0, &pipe, 72) != USB_OK) {
+            CHECK(0, "72-byte interrupt request accepted");
+            QueueFinish(&pipe);
+            return;
+        }
+        CHECK(CoSubmitBytes(2, &pipe, 8) == USB_ERR_BUSY,
+              "solo owner refuses a fresh submit");
+        if (action == PART_HELD) {
+            ++pipe.Gate;
+            CHECK(CoSubmitBytes(2, &pipe, 8) == USB_OK, "gate holds a request behind interrupt parts");
+            --pipe.Gate;
+        }
+        for (i = 0; i < (boundary ? 8 : 3); ++i) {
+            CHECK(PartsVisit(&model) == 1, "interrupt parts run one packet per expected visit");
+            if (i != 7)
+                CoDeferred();
+        }
+        if (action == PART_HELD) {
+            CoDeferred();
+            {
+                USB_XFER next;
+                OS_IRQL irql;
+                int stillHeld, result;
+
+                stillHeld = pipe.HeldHead == &Cox[2] && !CoDone[2] && q->Depth == 1;
+                CHECK(stillHeld, "held interrupt stays ordered through the final part");
+                CHECK(q->Depth == 1, "interrupt depth counts the owner once");
+                /* A caller reaching hardware admission must still see BUSY. */
+                Xfer(&next, &pipe, 0x00124000UL, 8);
+                irql = HsLock(Hc);
+                result = UhciSubmit(&next);
+                HsUnlock(Hc, irql);
+                CHECK(result == USB_ERR_BUSY, "final part refuses a fresh hardware submit");
+                if (!stillHeld || result != USB_ERR_BUSY)
+                    exit(1);
+            }
+            CHECK(PartsVisit(&model) == 1, "final interrupt part runs");
+            CoDeferred();
+            CHECK(CoDone[0] == 1 && pipe.HeldHead == NULL && q->Depth == 1,
+                  "owner completion gives the held interrupt");
+            CHECK(PartsVisit(&model) == 1, "held interrupt runs after the owner");
+            CoDeferred();
+            CHECK(CoDone[2] == 1 && CoOrder[0] < CoOrder[2], "held interrupt ends in order");
+        } else if (action == PART_ABORT || action == PART_CANCEL_ONE) {
+            if (action == PART_ABORT) {
+                UsbCancelPipe(&pipe);
+            } else {
+                CHECK(UsbDlXferCancelOne((RDCU_PIPE *)&pipe, &CoReq[0]), "marked interrupt owner");
+                UsbCtlWork(Hc, &nb);
+            }
+            CoDeferred();
+            CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED && !Cox[0].Actual &&
+                  q->Used == 0 && q->Depth == 0 && q->Qh[1] == LINK_T &&
+                  Cox[0].Hc[2] == (boundary ? 64UL : 0UL) &&
+                  (!boundary || Cox[0].Hc[1] == 0),
+                  "interrupt cancel aborts once without a new part");
+        } else {
+            if (action == PART_MARK_DURING_SLEEP) {
+                Host.WaitHook = PartsMarkDuringSleep;
+                Host.WaitHookContext = &pipe;
+            }
+            CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK, "suspend keeps interrupt owner");
+            CHECK(!CoDone[0] && q->Used == 0 && q->Depth == 1 &&
+                  Cox[0].Hc[2] == 64 && Cox[0].Hc[1] == 0 && q->Qh[1] == LINK_T,
+                  "sleep preserves an empty interrupt boundary");
+            {
+                USB_XFER next;
+                OS_IRQL irql;
+                int result;
+
+                /* The shared sleep gate holds clients before core admission. */
+                Xfer(&next, &pipe, 0x00124000UL, 8);
+                irql = HsLock(Hc);
+                result = UhciSubmit(&next);
+                HsUnlock(Hc, irql);
+                CHECK(result == USB_ERR_BUSY && !q->Used && q->Depth == 1 && q->Qh[1] == LINK_T,
+                      "empty interrupt boundary still refuses a hardware submit");
+            }
+            if (action == PART_MARK_DURING_SLEEP) {
+                CHECK(Cox[0].Marked, "interrupt owner was marked before suspend finished");
+                Host.WaitHook = Hook;
+                Host.WaitHookContext = NULL;
+                UsbCtlWork(Hc, &nb);
+            }
+            if (action == PART_CANCEL_ASLEEP || action == PART_FAIL_UNLINK) {
+                if (action == PART_FAIL_UNLINK) {
+                    CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "wake before failure in the unlink wait");
+                    Host.WaitHook = QueueFailWait;
+                    Host.WaitHookContext = q;
+                }
+                CHECK(UsbDlXferCancelOne((RDCU_PIPE *)&pipe, &CoReq[0]), "marked owner between parts");
+                UsbCtlWork(Hc, &nb);
+            } else if (action == PART_ABORT_ASLEEP) {
+                UsbCancelPipe(&pipe);
+            }
+            if (action == PART_FAIL_UNLINK) {
+                Host.WaitHook = Hook;
+                Host.WaitHookContext = NULL;
+                CoDeferred();
+                CHECK(Hc->Failed && !q->Linked && !q->Depth && !q->Used &&
+                      CoDone[0] == 1 && CoStatus[0] == USB_ERR_IO && !Cox[0].Actual,
+                      "unlink failure ends the empty interrupt owner once");
+                QueueFinish(&pipe);
+                return;
+            }
+            if (action == PART_STOP || action == PART_LOST) {
+                if (action == PART_LOST) {
+                    U.Dead = 1;
+                    CHECK(RdcuCtlResume(Ctl) == RDCU_E_GONE, "lost interrupt resume observed");
+                } else {
+                    DoStop(RDCU_FALSE);
+                }
+                CoDeferred();
+                CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED && !Cox[0].Actual &&
+                      Cox[0].Hc[1] == 0 && Cox[0].Hc[2] == 64,
+                      "retirement ends the boundary owner without issuing another part");
+                Finish();
+                NoViolation();
+                return;
+            }
+            CHECK(RdcuCtlResume(Ctl) == RDCU_OK, "resumed interrupt controller");
+            CoDeferred();
+            if (action == PART_RESUME) {
+                volatile RDCU_U32 *td = QueueMap(q, q->Qh[1]);
+
+                CHECK(td != NULL && td[3] == Cox[0].Phys + 64 && ((td[2] >> 19) & 1),
+                      "resumed interrupt starts at the carried offset and toggle");
+                CHECK(PartsVisit(&model) == 1, "resumed interrupt runs its remaining packet");
+                CoDeferred();
+                CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK && Cox[0].Actual == 72,
+                      "resumed interrupt completes with prior bytes");
+            } else {
+                CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED && !Cox[0].Actual &&
+                      q->Used == 0 && q->Depth == 0 && q->Qh[1] == LINK_T,
+                      "cancel between parts prevents continuation after wake");
+            }
+        }
+        if (action == PART_ABORT || action == PART_CANCEL_ONE ||
+            action == PART_CANCEL_ASLEEP || action == PART_ABORT_ASLEEP) {
+            volatile RDCU_U32 *td;
+
+            CHECK(pipe.Toggle == boundary, "interrupt cancel preserves the next device toggle");
+            CHECK(q->Depth == 0 && CoSubmitBytes(3, &pipe, 8) == USB_OK,
+                  "new interrupt accepted once the owner leaves");
+            td = QueueMap(q, q->Qh[1]);
+            CHECK(td != NULL && ((td[2] >> 19) & 1) == (ULONG)boundary,
+                  "first TD after interrupt cancel uses the next device toggle");
+        } else {
+            CHECK(q->Depth == 0 && CoSubmitBytes(3, &pipe, 8) == USB_OK,
+                  "new interrupt accepted once the owner leaves");
+        }
+    }
+    QueueFinish(&pipe);
+}
+
+
+/* The wait runs outside the controller lock. Submit once while unlinked. */
+static void PartsSubmitDuringCancel(RDCU_HOST *host, void *context)
+{
+    USB_PIPE *pipe = context;
+    UQH *q = pipe->HcPriv;
+
+    (void)host;
+    CHECK(q->Cancelling && !q->Linked, "cancel admission runs during the unlink wait");
+    if (q->Depth == 0) {
+        CHECK(CoSubmitBytes(1, pipe, 72) == USB_ERR_BUSY && q->Depth == 0 && !Cox[1].Busy,
+              "cancel wait refuses a new multipart interrupt");
+    } else {
+        CHECK(CoSubmitBytes(1, pipe, 8) == USB_OK && q->Depth == 2 &&
+              Cox[0].QNext == &Cox[1] && !CoDone[1],
+              "cancel wait queues an interrupt that fits");
+    }
+    Host.WaitHook = Hook;
+    Host.WaitHookContext = NULL;
+}
+
+/* Work context. An earlier completion can leave the core cancel with
+   an empty queue. Exercise admission there without the shared early return. */
+static void TestInterruptCancelAdmission(void)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, EpInt, "interrupt admission during cancel");
+
+    if (q != NULL) {
+        Host.WaitHook = PartsSubmitDuringCancel;
+        Host.WaitHookContext = &pipe;
+        UhciCancel(&pipe);
+        CHECK(q->Depth == 0 && q->Used == 0 && pipe.Cur == NULL,
+              "multipart refusal leaves the cancelled queue empty");
+
+        CHECK(CoSubmitBytes(0, &pipe, 8) == USB_OK, "interrupt queued before whole-pipe cancel");
+        Host.WaitHook = PartsSubmitDuringCancel;
+        Host.WaitHookContext = &pipe;
+        UsbCancelPipe(&pipe);
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED &&
+              CoDone[1] == 1 && CoStatus[1] == USB_ERR_ABORTED && !Cox[1].Actual &&
+              pipe.Cur == NULL && q->Depth == 0 && q->Used == 0,
+              "whole-pipe cancel aborts the fitting interrupt once");
+    }
+    QueueFinish(&pipe);
+}
+
+/* Work context. Inspect the queue after retirement, before detach frees it. */
+static void TestInterruptProvenRetire(void)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, EpInt, "proven interrupt retire");
+
+    if (q != NULL) {
+        CHECK(CoSubmitBytes(0, &pipe, 72) == USB_OK && q->Solo && q->Depth == 1,
+              "proven retire starts with a live interrupt owner");
+        UhciStop(Hc);
+        CHECK(!Hc->DmaKept && U.Halted, "interrupt stop proves the halt");
+        UsbCtlRetire(Hc, (BOOLEAN)!Hc->DmaKept);
+        CHECK(q->Solo == 0 && q->Depth == 0, "proven retire clears interrupt owner and depth");
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED,
+              "proven retire aborts the interrupt owner once");
+    }
+    QueueFinish(&pipe);
+}
+
+/* Report a fault at the call under test as a named fixture failure. */
+static void DetachedInterruptFault(int sig)
+{
+    (void)sig;
+    CHECK(0, "failure leaves the detached interrupt queue alone");
+    exit(1);
+}
+
+/* Directly exercise the failure helper with the pipe state left by an
+   unproven retire. The modeled halt is still available for cleanup. */
+static void TestInterruptFailDetached(void)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, EpInt, "failure after unproven interrupt retire");
+    volatile RDCU_U32 *td;
+    RDCU_U32 status;
+    OS_IRQL irql;
+
+    if (q != NULL) {
+        CHECK(CoSubmitBytes(0, &pipe, 72) == USB_OK, "detached interrupt owner queued");
+        td = QueueMap(q, q->Qh[1]);
+        CHECK(td != NULL, "detached interrupt first TD present");
+        if (td != NULL) {
+            void *ep0 = pipe.Dev->Ep0.HcPriv;
+
+            status = td[1];
+            UhciRetire(Hc, FALSE);
+            CHECK(pipe.HcPriv == NULL && q->Linked && q->Solo && q->Depth == 1,
+                  "unproven retire detaches the pipe and keeps its queue");
+            FhSetContext(FH_CTX_DEFERRED);
+            irql = HsLock(Hc);
+            signal(SIGSEGV, DetachedInterruptFault);
+            UhciFailPipe(&pipe);
+            signal(SIGSEGV, SIG_DFL);
+            HsUnlock(Hc, irql);
+            FhSetContext(FH_CTX_WORK);
+            CHECK(pipe.HcPriv == NULL && q->Linked && q->Solo && q->Depth == 1 &&
+                  q->Used == 8 && td[1] == status,
+                  "failure leaves the detached interrupt queue alone");
+            /* Restore the fixture's links so its normal teardown can free both QHs. */
+            pipe.Dev->Ep0.HcPriv = ep0;
+            pipe.HcPriv = q;
+            CoDeferred();
+            CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_IO && pipe.Cur == NULL,
+                  "failure ends the detached interrupt once with IO");
+        }
+    }
+    QueueFinish(&pipe);
+}
+
 int main(void)
 {
     TestContractWatch();
@@ -6347,6 +6849,46 @@ int main(void)
     TestQueueDepth(EpInt);
     TestQueueIntBurst(0);
     TestQueueIntBurst(1);
+    TestInterruptPartLifetime(PART_HELD, 1);
+    TestInterruptParts(1, 0, 64, 0);
+    TestInterruptParts(1, 0, 72, 0);
+    TestInterruptParts(1, 0, 100, 0);
+    TestInterruptParts(1, 0, UHCI_MAX_XFER, 0);
+    TestInterruptParts(0, 0, 64, 0);
+    TestInterruptParts(0, 0, 72, 0);
+    TestInterruptParts(0, 0, 100, 0);
+    TestInterruptParts(0, 0, UHCI_MAX_XFER, 0);
+    TestInterruptParts(1, 1, 64, 0);
+    TestInterruptParts(1, 1, 72, 0);
+    TestInterruptParts(1, 1, 100, 0);
+    TestInterruptParts(1, 1, UHCI_MAX_XFER, 0);
+    TestInterruptParts(0, 1, 64, 0);
+    TestInterruptParts(0, 1, 72, 0);
+    TestInterruptParts(0, 1, 100, 0);
+    TestInterruptParts(0, 1, UHCI_MAX_XFER, 0);
+    TestInterruptParts(0, 0, 64, 1);
+    TestInterruptParts(0, 1, 72, 1);
+    TestInterruptParts(0, 0, 0, 0);
+    TestInterruptPartEnding(USB_OK, 7);
+    TestInterruptPartEnding(USB_OK, 9);
+    TestInterruptPartEnding(USB_OK, 15);
+    TestInterruptPartEnding(USB_OK, 16);
+    TestInterruptPartEnding(USB_ERR_IO, 9);
+    TestInterruptPartEnding(USB_ERR_STALL, 9);
+    TestInterruptPartLifetime(PART_ABORT, 0);
+    TestInterruptPartLifetime(PART_ABORT, 1);
+    TestInterruptPartLifetime(PART_CANCEL_ONE, 0);
+    TestInterruptPartLifetime(PART_CANCEL_ONE, 1);
+    TestInterruptPartLifetime(PART_RESUME, 1);
+    TestInterruptPartLifetime(PART_CANCEL_ASLEEP, 1);
+    TestInterruptPartLifetime(PART_ABORT_ASLEEP, 1);
+    TestInterruptPartLifetime(PART_FAIL_UNLINK, 1);
+    TestInterruptPartLifetime(PART_STOP, 1);
+    TestInterruptPartLifetime(PART_LOST, 1);
+    TestInterruptPartLifetime(PART_MARK_DURING_SLEEP, 1);
+    TestInterruptCancelAdmission();
+    TestInterruptProvenRetire();
+    TestInterruptFailDetached();
     TestQueueCapacity(8);
     TestQueueCapacity(16);
     TestQueueCapacity(64);

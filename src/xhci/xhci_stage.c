@@ -96,6 +96,16 @@ ULONG XhciStageIsoShare(ULONG packets, ULONG payload)
     return packets * payload;
 }
 
+/* The staged wide-pipe limit, ceil(38 guaranteed intervals / 8 records)
+ * full packets, bounded by the ring's request count. Context: any. */
+ULONG XhciStageIsoSharePacked(ULONG packets, ULONG payload)
+{
+    if (payload <= XHCI_STAGE_PAGE || payload > 0x80000UL) {
+        return 0;
+    }
+    return (packets < 5UL ? packets : 5UL) * payload;
+}
+
 ULONG XhciStageLedgerFits(ULONG live, ULONG kept, ULONG bytes, ULONG cap)
 {
     if (live > cap || kept > cap - live) {

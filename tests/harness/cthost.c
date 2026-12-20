@@ -1018,7 +1018,8 @@ static const struct {
     { "RdcUsbUsb3Hubs", RDCU_SET_USB3_HUBS_DEFAULT },
     { "RdcUsbVendorConfig", RDCU_SET_VENDOR_CONFIG_DEFAULT },
     { "RdcUsbAmdSmbusRev", RDCU_SET_AMD_SMBUS_REV_DEFAULT },
-    { "RdcUsbMaxPciBus", RDCU_SET_MAX_PCI_BUS_DEFAULT }
+    { "RdcUsbMaxPciBus", RDCU_SET_MAX_PCI_BUS_DEFAULT },
+    { "RdcUsbXhciExtendedTbc", RDCU_SET_XHCI_EXTENDED_TBC_DEFAULT }
 };
 
 static RDCU_SETTING Settings[RDCU_SET_COUNT];

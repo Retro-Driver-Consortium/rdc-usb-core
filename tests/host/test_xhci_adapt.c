@@ -3842,15 +3842,9 @@ static RDCU_U32 LRegs[1024];
  * window, the interrupt mode asked. */
 static void lifeStartInit(RDCU_U32 irq)
 {
-    ULONG i;
-
     LRegs[XHCI_CAP_HCSPARAMS2 / 4] = 0;
     memset(&LStart, 0, sizeof(LStart));
-    for (i = 0; i < RDCU_SET_COUNT; i++) {
-        LSettings[i].Id = (RDCU_U32)i;
-        LSettings[i].Value = 0;
-        LSettings[i].State = RDCU_SET_ABSENT;
-    }
+    FhSettingsAbsent(LSettings);
     LSettings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 7000;
     LSettings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].State = RDCU_SET_FOUND;
     LStart.Version = RDCU_CONTRACT_VERSION;
@@ -4248,8 +4242,38 @@ static void testStageLife(void)
     caseEnd();
 }
 
+static void testExtendedTbcSetting(void)
+{
+    static const RDCU_U32 states[] = {
+        RDCU_SET_ABSENT, RDCU_SET_INVALID, RDCU_SET_FOUND,
+        RDCU_SET_FOUND, RDCU_SET_FOUND
+    };
+    static const RDCU_U32 values[] = { 1, 1, 0, 1, 2 };
+    RDCU_CTL *ctl;
+    PXHCI_ADAPT_CTL obj;
+    ULONG i;
+
+    caseStart("Extended TBC start setting");
+    ctl = create(&HostA);
+    obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
+    for (i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
+        lifeStartInit(RDCU_IRQ_LINE);
+        LSettings[RDCU_SET_XHCI_EXTENDED_TBC].State = states[i];
+        LSettings[RDCU_SET_XHCI_EXTENDED_TBC].Value = values[i];
+        CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK,
+              "start with supplied setting state");
+        CHECK(obj->Core->Hc.IsoTbcRequested == (i == 3 ? 1UL : 0UL),
+              "only FOUND with value one opts in");
+        CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped");
+        RdcuCtlRelease(ctl);
+    }
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+}
+
 static void testLife(void)
 {
+    RDCU_SETTING oldSettings[8];
     RDCU_CTL *ctl;
     PXHCI_ADAPT_CTL obj;
     PXHCI_CORE core;
@@ -4268,9 +4292,24 @@ static void testLife(void)
     LStart.Size = (RDCU_U32)sizeof(RDCU_START) - 4;
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM, "a smaller start");
     LStart.Size = (RDCU_U32)sizeof(RDCU_START);
-    LStart.SettingCount = RDCU_SET_COUNT - 1;
-    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM, "a setting short");
+    memcpy(oldSettings, LSettings, sizeof(oldSettings));
+    LStart.Settings = oldSettings;
+    LStart.SettingCount = 8;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM &&
+              strstr(FhLogLast, "entry count 00000008/00000009") != NULL,
+          "eight entries refused and logged");
+    LStart.Settings = LSettings;
     LStart.SettingCount = RDCU_SET_COUNT;
+    LStart.SettingsVersion = 3;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM &&
+              strstr(FhLogLast, "settings version 00000003/00000004") != NULL,
+          "table version 3 refused and logged");
+    LStart.SettingsVersion = RDCU_SET_TABLE_VERSION;
+    LStart.Version = 43;
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM &&
+              strstr(FhLogLast, "contract 0000002b/0000002c") != NULL,
+          "contract 0.43 refused and logged");
+    LStart.Version = RDCU_CONTRACT_VERSION;
     saved = LSettings[3];
     LSettings[3].Id = 4;
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM, "a setting out of place");
@@ -4306,7 +4345,12 @@ static void testLife(void)
     HostA.Pci[0x09] = 0x30;
     dma = FhDmaLive;
     XaCommonPaNotes = 0;
-    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
+    CHECK(LSettings[8].State == RDCU_SET_ABSENT &&
+              RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK &&
+              obj->Core->IsoWideRings && obj->Core->Hc.IsoFenceEnabled &&
+              !obj->Core->Hc.IsoTbcRequested &&
+              !obj->Core->Hc.IsoTbcEnabled,
+          "nine indexed entries with slot 8 absent start with legacy TBC");
     CHECK(XaCommonPaNotes == 1 && XaCommonPaValue == (unsigned long)core->Hc.StartPA,
           "start.common.pa noted once at the address rung, the block's address (record 0072, section 8)");
     CHECK(FhDmaLive == dma + 2, "the controller block and the scratch allocated");
@@ -5882,11 +5926,19 @@ static void testIso(void)
     CHECK(info.Lead == 2 && info.Ahead == 895 && info.Behind == 1024 &&
               info.Span == 0 && info.Flags == RDCU_ISOF_MOVES,
           "IST + 1, the Frame ID window, no span, the start may move");
-    iso->Ep.MaxEsitPayload = 6144;
     iso->Ep.Interval = 0;
-    CHECK(RdcuPipeIsoInfo(isoH, &info) == RDCU_OK &&
-              info.MaxPacketBytes == 4096 && info.IntervalUframes == 1,
-          "a payload above a page answered a page");
+    for (k = 0; k < 3; k++) {
+        static const ULONG payloads[3] = { 49152, 65536, 524288 };
+        static const ULONG counts[3] = { 3, 2, 1 };
+
+        iso->Ep.MaxEsitPayload = payloads[k];
+        iso->IsoMaxPackets = counts[k];
+        CHECK(RdcuPipeIsoInfo(isoH, &info) == RDCU_OK &&
+                  info.MaxPacketBytes == payloads[k] &&
+                  info.MaxPackets == counts[k] && info.IntervalUframes == 1,
+              "wide limits report the actual ESIT and admitted packet count");
+    }
+    iso->IsoMaxPackets = 62;
     iso->Ep.MaxEsitPayload = 1023;
     iso->Ep.Interval = 3;
     CHECK(RdcuPipeIsoInfo(isoH, RDCU_NULL) == RDCU_E_PARAM, "no storage");
@@ -7598,6 +7650,7 @@ int main(void)
     testStageLife();
     testScratchpadDma();
     testLife();
+    testExtendedTbcSetting();
     testCancelledNonHaltWaits();
     testCancelledStopWait(0, 0);
     testCancelledStopWait(1, 0);

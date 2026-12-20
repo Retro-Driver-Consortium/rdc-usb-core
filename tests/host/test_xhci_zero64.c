@@ -161,6 +161,8 @@ static ULONG wholeNoStale;      /* the whole start: no high half left */
 static USHORT wholeCommand;     /* the whole start: Command, when not 0 */
 static ULONG wholeGrant;        /* the whole start: the host's grant */
 static ULONG wholeStuck;        /* the whole start: pciStuck */
+static ULONG wholeIsoTbc;
+static ULONG wholeHcc2;
 static ULONG wholeRuns;         /* model HCH and USBSTS write-one-to-clear */
 static ULONG wholeAmd149c;      /* the whole start: replay PCI 0f:00.3 */
 static XHCI_INIT_EVIDENCE amdMapEvidence;
@@ -186,6 +188,7 @@ static ULONG capRead(ULONG off)
     case 0x10: return wholeAmd149c ? 0x0278FFE5UL : 0x03000000UL; /* HCCPARAMS1 */
     case 0x14: return capDbOff;         /* DBOFF */
     case 0x18: return RTS;              /* RTSOFF */
+    case XHCI_CAP_HCCPARAMS2: return wholeHcc2;
     default:   return 0;
     }
 }
@@ -899,6 +902,7 @@ static ULONG startWholeLayout(ULONG withBuffer)
     if (wholeRuns) {
         gExt.Signature = XHCI_EXTENSION_SIGNATURE;
     }
+    gExt.IsoTbcRequested = wholeIsoTbc;
     gExt.ResourceBase = 0x1000UL;
     gExt.EventDelivery = XHCI_POLL_DELIVERY_POLL;
     pciAllOnes = wholeAllOnes;
@@ -1256,6 +1260,43 @@ static void test_amd149c_start(void)
     CHECK_EQ(amdMapEvidence.StepWord[XHCI_INIT_MAP_TRIMMED], 0, "AMD map trimmed");
 }
 
+static void test_extended_tbc_start(void)
+{
+    static const ULONG caps[] = { 0x50, 0x10, 0x40, 0x50, 0xD0, 0xFFFFFFFFUL };
+    ULONG i;
+    ULONG j;
+    ULONG run;
+    ULONG before;
+    ULONG expected;
+
+    wholeRuns = wholeNoStale = 1;
+    for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        wholeHcc2 = caps[i];
+        wholeIsoTbc = i != 0;
+        expected = (i == 3 || i == 4) ? XHCI_USBCMD_ETE : 0UL;
+        CHECK_EQ(startWhole(), MP_STATUS_SUCCESS, "ETE mode start succeeds");
+        run = runWrite();
+        CHECK(run < WLOG_MAX, "R/S write observed");
+        before = WLOG_MAX;
+        for (j = 0; j < run; j++) {
+            if (wlogOff[j] == R_USBCMD && (wlogVal[j] & XHCI_USBCMD_ETE)) {
+                before = j;
+            }
+        }
+        CHECK((before < run) == (expected != 0), "ETE set while halted before R/S");
+        CHECK_EQ(bar[R_USBCMD / 4] & (XHCI_USBCMD_ETE | XHCI_USBCMD_TSC_EN),
+                 expected, "run mode agrees with ETC and opt-in, TSC_EN clear");
+        XhciSuspendController(&gExt);
+        CHECK_EQ(bar[R_USBCMD / 4] & XHCI_USBCMD_ETE,
+                 expected, "halt preserves the selected ETE mode");
+        gExt.SavedStateValid = i == 4;
+        CHECK_EQ(XhciResumeController(&gExt), MP_STATUS_SUCCESS, "ETE mode resume succeeds");
+        CHECK_EQ(bar[R_USBCMD / 4] & (XHCI_USBCMD_ETE | XHCI_USBCMD_TSC_EN),
+                 expected, "resume preserves the selected ETE mode");
+    }
+    wholeRuns = wholeNoStale = wholeIsoTbc = wholeHcc2 = 0;
+}
+
 int main(void)
 {
     test_nothing_stale();
@@ -1275,6 +1316,7 @@ int main(void)
     test_whole_start();
     test_bme_grant();
     test_bme_core_resume();
+    test_extended_tbc_start();
     test_amd149c_start();
 
     printf("test_xhci_zero64: %d checks, %d failures\n", checks, failures);

@@ -611,12 +611,13 @@ ULONG XhciRingSumTrbLengths(const XHCI_RING *ring,
  * On a Command Ring the xHC ignores the Link TRB's CH bit entirely, so the
  * same code is correct there without a special case.
  */
-ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
+static ULONG xhciRingEnqueueGroup(PXHCI_RING ring,
                              const XHCI_TRB *trbs,
                              ULONG count,
                              const ULONG *tdLengths,
                              ULONG tdCount,
-                             PXHCI_TD_GROUP_PLACEMENT placement)
+                             PXHCI_TD_GROUP_PLACEMENT placement,
+                             ULONG padWrap)
 {
     volatile XHCI_TRB *slot;
     volatile XHCI_TRB *link;
@@ -629,6 +630,14 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
     ULONG td;
     ULONG i;
     ULONG n;
+    ULONG padBefore;
+    ULONG padCount;
+    ULONG padIndex;
+    ULONG distance;
+    ULONG firstCycle;
+    ULONG written;
+    XHCI_TRB noop;
+    const XHCI_TRB *source;
 
     if (ring == NULL || ring->Base == NULL || trbs == NULL || count == 0) {
         return XHCI_RING_BAD_PARAM;
@@ -644,10 +653,22 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
      * run into the next TD; a TD boundary the caller declared but did not mark
      * would make one TD out of two.
      */
+    padBefore = count;
+    padCount = 0;
+    padIndex = 0;
+    distance = ring->Trbs - 1 - ring->Enqueue;
     i = 0;
     for (td = 0; td < tdCount; td++) {
         if (tdLengths[td] == 0 || tdLengths[td] > count - i) {
             return XHCI_RING_BAD_CHAIN;
+        }
+        if (padWrap && tdLengths[td] > ring->Trbs - 1) {
+            return XHCI_RING_FULL;
+        }
+        if (padWrap && i < distance && tdLengths[td] > distance - i) {
+            padBefore = i;
+            padCount = distance - i;
+            padIndex = ring->Enqueue + i;
         }
         for (n = 0; n < tdLengths[td]; n++) {
             ULONG chained;
@@ -664,32 +685,44 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
     }
     /* The whole group or nothing: a partial TD on the ring is not something the
      * hardware can be told to ignore later. */
-    if (!XhciRingHasRoom(ring, count)) {
+    if (!XhciRingHasRoom(ring, count) ||
+        !XhciRingHasRoom(ring, count + padCount)) {
         return XHCI_RING_FULL;
     }
 
     firstIndex = ring->Enqueue;
     lastIndex = firstIndex;
     index = firstIndex;
-    cycle = ring->Cycle;
+    firstCycle = cycle = ring->Cycle;
+    noop.Param0 = 0;
+    noop.Param1 = 0;
+    noop.Status = 0;
+    noop.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_NOOP);
 
-    firstControl = (trbs[0].Control & ~XHCI_TRB_CYCLE);
+    source = (padBefore == 0) ? &noop : trbs;
+    firstControl = source->Control & ~XHCI_TRB_CYCLE;
     if (cycle) {
         firstControl |= XHCI_TRB_CYCLE;
     }
 
-    for (i = 0; i < count; i++) {
+    i = 0;
+    for (written = 0; written < count + padCount; written++) {
+        if (written >= padBefore && written - padBefore < padCount) {
+            source = &noop;
+        } else {
+            source = &trbs[i++];
+        }
         slot = &ring->Base[index];
 
-        slot->Param0 = trbs[i].Param0;
-        slot->Param1 = trbs[i].Param1;
-        slot->Status = trbs[i].Status;
+        slot->Param0 = source->Param0;
+        slot->Param1 = source->Param1;
+        slot->Status = source->Status;
 
-        control = (trbs[i].Control & ~XHCI_TRB_CYCLE);
+        control = (source->Control & ~XHCI_TRB_CYCLE);
         if (cycle) {
             control |= XHCI_TRB_CYCLE;
         }
-        if (i == 0) {
+        if (written == 0) {
             /* Hold the head of the group invalid until the tail exists. */
             control = control ^ XHCI_TRB_CYCLE;
         }
@@ -708,7 +741,7 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
             if (cycle) {
                 control |= XHCI_TRB_CYCLE;
             }
-            if (trbs[i].Control & XHCI_TRB_CH) {
+            if (source->Control & XHCI_TRB_CH) {
                 control |= XHCI_TRB_CH;
             }
             link->Control = control;
@@ -726,13 +759,32 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
         placement->FirstIndex = firstIndex;
         placement->FirstTrbPA = ring->BasePA + firstIndex * XHCI_TRB_BYTES;
         placement->LastIndex = lastIndex;
-        placement->TrbCount = count;
+        placement->TrbCount = count + padCount;
+        placement->FirstCycle = firstCycle;
+        placement->PadIndex = padIndex;
+        placement->PadCount = padCount;
     }
 
     /* The publishing store. Nothing above this line is visible to the
      * hardware as work; nothing below it may be added to this group. */
     ring->Base[firstIndex].Control = firstControl;
     return XHCI_RING_OK;
+}
+
+ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring, const XHCI_TRB *trbs,
+                             ULONG count, const ULONG *tdLengths,
+                             ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement)
+{
+    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,
+                                placement, 0);
+}
+
+ULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,
+                              ULONG count, const ULONG *tdLengths,
+                              ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement)
+{
+    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,
+                                placement, 1);
 }
 
 /*

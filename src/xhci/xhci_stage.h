@@ -84,6 +84,7 @@ ULONG XhciStageChunk(ULONG remaining, ULONG room, ULONG mps, ULONG control);
  * XHCI_STAGE_ISO_SHARE_MAX; 0 for a payload of 0 or above a slab, or a
  * packet count of 0. */
 ULONG XhciStageIsoShare(ULONG packets, ULONG payload);
+ULONG XhciStageIsoSharePacked(ULONG packets, ULONG payload);
 
 /* Whether `bytes` more fit beside `live` and `kept` under `cap`, the sum
  * checked against overflow. */

@@ -312,6 +312,7 @@ static ULONG hcdPipeResult(PXHCI_CORE hc, PHCD_PIPE pipe,
                            const XHCI_XFER_EVENT_RESULT *result)
 {
     PXHCI_TRANSFER t;
+    PXHCI_TRANSFER next;
 
     if (result->Fatal) {
         return 1;
@@ -338,7 +339,21 @@ static ULONG hcdPipeResult(PXHCI_CORE hc, PHCD_PIPE pipe,
         RdcuSvcWakeWork((RDCU_HOST *)hc->Host);
     }
     if (result->Action == XHCI_XFER_ACTION_COMPLETE) {
-        for (t = result->Completed; t != NULL; t = t->Next) {
+        for (t = result->Completed; t != NULL; t = next) {
+            next = t->Next;
+            if (hc->Hc.IsoDrainPending &&
+                (t->Flags & XHCI_XFER_FLAG_ISOCH) != 0) {
+                /* Keep the result away from both deferred copy and
+                 * callbacks until the drain can vouch for the events. */
+                t->Next = NULL;
+                if (hc->Hc.IsoDrainTail != NULL) {
+                    hc->Hc.IsoDrainTail->Next = t;
+                } else {
+                    hc->Hc.IsoDrainHead = t;
+                }
+                hc->Hc.IsoDrainTail = t;
+                continue;
+            }
             if (t == &pipe->Device->HubXfer) {
                 /* A hub's status-change report: the thread's, not a URB's
                  * (xhci_hubctl.c). */
@@ -866,7 +881,8 @@ static ULONG hcdSettlePipe(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG dci,
     ULONG settled;
 
     settled = 0;
-    if (pipe == NULL || !XhciXferDeferralsArmed(pipe->Queue)) {
+    if (pipe == NULL || (pipe->IsoWideRing && !passed) ||
+        !XhciXferDeferralsArmed(pipe->Queue)) {
         return 0;
     }
     for (guard = 0; guard < 8; guard++) {
@@ -970,6 +986,68 @@ VOID XhciSlotDrainSettled(PXHCI_EXTENSION ext)
                 continue;
             }
             (VOID)hcdSettlePipe(hc, pipe, dci, 0);
+        }
+    }
+}
+
+/* Deferred context, controller lock held. Retirement before this point
+ * proved which transfer owned the event, but only the complete drain
+ * proves its result can be handed to the client. */
+VOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext)
+{
+    PXHCI_CORE hc;
+    PXHCI_TRANSFER t;
+    PXHCI_TRANSFER next;
+    PHCD_PIPE pipe;
+    ULONG slot;
+    ULONG dci;
+
+    hc = XhciCoreFromExt(ext);
+    for (t = ext->IsoDrainHead; t != NULL; t = next) {
+        next = t->Next;
+        if (ext->IsoLossLatched) {
+            t->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+            XhciXferIsoFinalise(t);
+            t->Next = ext->IsoLostHead;
+            ext->IsoLostHead = t;
+        } else {
+            t->Next = NULL;
+            hc->Counters.TransfersCompleted++;
+            HcdIoRetired(hc, t);
+        }
+    }
+    ext->IsoDrainHead = NULL;
+    ext->IsoDrainTail = NULL;
+    if (!ext->IsoLossLatched) {
+        if (hc->IsoWideRings && !ext->RemovedLatch) {
+            /* A pipe can queue its return after stop cleared the ledger. */
+            hc->IsoCapOut = (hc->IsoCapOut >= hc->IsoCreditsPending)
+                               ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;
+            hc->IsoWideCapOut = (hc->IsoWideCapOut >= hc->IsoWideCreditsPending)
+                                   ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;
+            hc->IsoCreditsPending = 0;
+            hc->IsoWideCreditsPending = 0;
+        }
+        HcdIoRefillFlush(hc);
+        return;
+    }
+
+    /* The stop/reset path still owns the outstanding records and their
+     * DMA. Mark their results here even if it must retain those records. */
+    for (slot = 1; slot <= XHCI_MAX_SLOTS; slot++) {
+        if (hc->SlotDevice[slot] == NULL) {
+            continue;
+        }
+        for (dci = 2; dci < 32; dci++) {
+            pipe = hcdEventPipe(hc, slot, dci);
+            if (pipe == NULL || pipe->TransferType != XHCI_PIPE_XFER_ISOCH ||
+                pipe->Queue == NULL) {
+                continue;
+            }
+            for (t = pipe->Queue->Head; t != NULL; t = t->Next) {
+                t->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+                XhciXferIsoFinalise(t);
+            }
         }
     }
 }

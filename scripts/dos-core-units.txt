@@ -102,6 +102,7 @@ src/common/rdcuclock.h
 src/common/rdcuhcwin.h
 src/common/rdcukept.h
 src/common/rdcupsw.h
+src/common/rdcustart.h
 src/common/usblogw.h
 src/common/usblogx.h
 src/include/rdcucore.h

@@ -1383,6 +1383,32 @@ static void test_interval_for_speed(void)
              XHCI_CTX_OK, "and 10 accepted at both");
 }
 
+static void test_wide_iso_context(void)
+{
+    static const ULONG payloads[] = { 49152, 65535, 65536, 65537, 524288 };
+    XHCI_EP_PARAMS ep;
+    ULONG i;
+
+    CHECK_EQ(XhciBuildEp0Params(64, 0x00201000UL, 1, &ep),
+             XHCI_CTX_OK, "initialize endpoint context arguments");
+    ep.EpType = XHCI_EP_TYPE_ISOCH_IN;
+    ep.MaxPacketSize = 1024;
+    ep.ErrorCount = 0;
+    ep.MaxBurstSize = 15;
+    ep.Mult = 0;
+    ep.Interval = 3;
+    ep.AverageTrbLength = 3072;
+    for (i = 0; i < sizeof(payloads) / sizeof(payloads[0]); i++) {
+        ep.MaxEsitPayload = payloads[i];
+        CHECK_EQ(XhciBuildEndpointContext(block, &ep), XHCI_CTX_OK,
+                 "wide payload fits endpoint context");
+        CHECK_EQ(block[0] >> 24, payloads[i] >> 16, "Max ESIT Payload Hi");
+        CHECK_EQ(block[4] >> 16, payloads[i] & 0xFFFFUL, "Max ESIT Payload Lo");
+        CHECK_EQ(block[0] & 0x300UL, 0, "Mult reserved under LEC");
+        CHECK_EQ(block[4] & 0xFFFFUL, 3072, "Average TRB Length");
+    }
+}
+
 int main(void)
 {
     test_slot_context_by_speed();
@@ -1392,6 +1418,7 @@ int main(void)
     test_ep0_params_refusals();
     test_endpoint_context_refusals();
     test_endpoint_field_ranges();
+    test_wide_iso_context();
     test_input_control_context();
     test_both_strides();
     test_interval_from_period();

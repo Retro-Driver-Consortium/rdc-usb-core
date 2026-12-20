@@ -117,6 +117,7 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
 
+#include "rdcustart.h"
 #include "xhci_adapt.h"
 #include "usbhsvc.h"
 #include "xhci_botctl.h"
@@ -504,7 +505,8 @@ static VOID xhciAdaptGo(PXHCI_ADAPT_CTL obj, PHCD_XFER x)
             ? (RDCU_UPTR)(PVOID)x->Host->IsoUsbd
             : 0;
     usbd = hcdIoFill(core, x);
-    if (usbd == XHCI_USBD_STATUS_SUCCESS && x->Length != 0) {
+    if (usbd == XHCI_USBD_STATUS_SUCCESS && x->Length != 0 &&
+        !HCD_ISO_WIDE(x)) {
         x->StagePage = (t->Pages != RDCU_NULL)
                            ? (ULONG)t->PageOffset
                            : (ULONG)t->DevAddr & (RDCU_PAGE_SIZE - 1UL);
@@ -608,7 +610,9 @@ static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
     p = ph->Pipe;
     if (xfer->Complete == (RDCU_XFER_DONE)0 ||
         (xfer->Length != 0 && xfer->Pages == RDCU_NULL &&
-         xfer->DevAddr == 0)) {
+         xfer->DevAddr == 0 &&
+         (p->TransferType != XHCI_PIPE_XFER_ISOCH ||
+          p->Ep.MaxEsitPayload <= RDCU_PAGE_SIZE))) {
         return RDCU_E_PARAM;
     }
     /* The limits RdcuDevInfo states (step 4), and an isochronous
@@ -1705,19 +1709,12 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
     core = obj->Core;
     ext = &core->Hc;
-    if (start == RDCU_NULL || started == RDCU_NULL ||
-        start->Size < (RDCU_U32)sizeof(RDCU_START) ||
-        start->Settings == RDCU_NULL || start->SettingCount < RDCU_SET_COUNT ||
+    if (started == RDCU_NULL || !RdcuStartSettingsValid(start) ||
         start->IrqMode > RDCU_IRQ_MESSAGE ||
         start->Windows[0].Kind != RDCU_WINDOW_MEMORY ||
         start->Windows[0].Base == RDCU_NULL ||
         start->Windows[0].Length == 0) {
         return RDCU_E_PARAM;
-    }
-    for (i = 0; i < RDCU_SET_COUNT; i++) {
-        if (start->Settings[i].Id != i) {
-            return RDCU_E_PARAM;
-        }
     }
     if (obj->Started || (obj->Mapped && !core->PswOwed)) {
         return RDCU_E_BUSY;
@@ -1818,6 +1815,11 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     HcdEnumInit(core);
     HcdEnumLeaveClear(core, HCD_LEAVE_STOP);
     HcdCtlStartSettings((struct _HCD_CONTROLLER *)(PVOID)obj->Host, start);
+    core->IsoWideRings = 1;
+    ext->IsoFenceEnabled = 1;
+    ext->IsoTbcRequested =
+        start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].State == RDCU_SET_FOUND &&
+        start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].Value == 1;
     core->GoneTicketPoll = obj->RemovalNotSignalled;
     ext->EventDelivery = (start->IrqMode == RDCU_IRQ_NONE)
                              ? XHCI_POLL_DELIVERY_POLL
@@ -2205,7 +2207,6 @@ static RDCU_STATUS xhciAdaptPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
     PXHCI_ADAPT_CTL obj = xhciAdaptPipeObj(ph);
     PHCD_PIPE p = ph->Pipe;
     ULONG uf;
-    ULONG bytes;
 
     if (info == RDCU_NULL || p->TransferType != XHCI_PIPE_XFER_ISOCH) {
         return RDCU_E_PARAM;
@@ -2217,8 +2218,7 @@ static RDCU_STATUS xhciAdaptPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
     info->Microframe = (RDCU_U32)uf;
     info->IntervalUframes = 1UL << p->Ep.Interval;
     info->MaxPackets = p->IsoMaxPackets;
-    bytes = p->Ep.MaxEsitPayload;
-    info->MaxPacketBytes = (bytes > RDCU_PAGE_SIZE) ? RDCU_PAGE_SIZE : bytes;
+    info->MaxPacketBytes = p->Ep.MaxEsitPayload;
     info->Lead = obj->Core->Hc.HcInfo.IstFrames + 1UL;
     info->Ahead = XHCI_FRAME_ID_WINDOW_END;
     info->Behind = XHCI_PIPE_ISO_START_RANGE;
@@ -3330,6 +3330,9 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
     }
     core = obj->Core;
     if (!core->CommonBufferPinned) {
+        if (core->IsoEventVa != NULL) {
+            RdcuSvcDmaFree(obj->Host, core->IsoEventVa, XHCI_EVENT_RING_BIG_BYTES);
+        }
         if (core->ConfigDmaVa != NULL) {
             RdcuSvcDmaFree(obj->Host, core->ConfigDmaVa, HCD_CONFIG_DMA_BYTES);
         }
@@ -3339,6 +3342,15 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
         if (obj->Common != NULL) {
             RdcuSvcDmaFree(obj->Host, obj->Common, obj->CommonBytes);
         }
+    }
+    core->IsoEventVa = NULL;
+    core->IsoEventPa = 0;
+    core->IsoEventTried = 0;
+    if (core->IsoWideRings) {
+        core->IsoCapOut = 0;
+        core->IsoWideCapOut = 0;
+        core->IsoCreditsPending = 0;
+        core->IsoWideCreditsPending = 0;
     }
     core->ConfigDmaVa = NULL;
     core->ConfigDmaPa = 0;

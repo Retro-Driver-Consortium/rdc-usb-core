@@ -380,6 +380,12 @@ static VOID xhciWriteUsbCmdFrom(PXHCI_EXTENSION ext,
                                 ULONG usbcmd,
                                 ULONG definedBits)
 {
+    /* ETE belongs to the ring lifetime. Reset clears the register. */
+    definedBits &= ~(XHCI_USBCMD_ETE | XHCI_USBCMD_TSC_EN);
+    if (ext->IsoTbcEnabled &&
+        (definedBits & (XHCI_USBCMD_HCRST | XHCI_USBCMD_LHCRST)) == 0) {
+        definedBits |= XHCI_USBCMD_ETE;
+    }
     XhciWriteOp(ext, XHCI_OP_USBCMD,
                 (usbcmd & XHCI_USBCMD_RSVDP_MASK) |
                     (definedBits & XHCI_USBCMD_DEFINED_MASK));
@@ -1525,6 +1531,7 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
     ULONG status;
     ULONG segmentPA;
     ULONG trbs;
+    PXHCI_TRANSFER held;
 
     layout = &ext->Layout;
 
@@ -1539,6 +1546,20 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
         return status;
     }
 
+    /* A clean event ring starts a new drain. Records retained with an
+     * unfenced old ring still belong to that ring's recovery, and a result
+     * the old ring's drain still held can no longer reach its verdict: it
+     * joins them as lost (record 0063, section 14.5). */
+    while ((held = ext->IsoDrainHead) != NULL) {
+        ext->IsoDrainHead = held->Next;
+        held->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+        XhciXferIsoFinalise(held);
+        held->Next = ext->IsoLostHead;
+        ext->IsoLostHead = held;
+    }
+    ext->IsoDrainTail = NULL;
+    ext->IsoDrainPending = 0;
+    ext->IsoLossLatched = 0;
     segmentPA = ext->EventRing.BasePA;
 
     erst = XhciCommonAt(ext, layout->ErstOffset);
@@ -1736,6 +1757,9 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,
      * nothing was written at all.
      */
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
+    if (ext->IsoTbcEnabled && !xhciWriteUsbCmd(ext, 0, evidence)) {
+        return 0;
+    }
     previous = XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RUNNING);
     if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_RS, evidence)) {
         /*
@@ -5875,6 +5899,9 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
         return xhciInitFailed(ext, XHCI_INIT_STEP_RECHECK, XHCI_HC_CHANGED,
                               MP_STATUS_HW_ERROR);
     }
+
+    ext->IsoTbcEnabled = ext->IsoTbcRequested && ext->HcInfo.Etc;
+    XhciLogNote(ext, "iso.extended-tbc", ext->IsoTbcEnabled);
 
     /*
      * Acknowledge whatever status the reset and the firmware left behind, now

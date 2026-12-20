@@ -243,12 +243,18 @@ ULONG XhciStreamDoorbell(ULONG dci, ULONG streamId) { (VOID)dci; (VOID)streamId;
 ULONG XhciTdSizeFormOf(ULONG hciVersion) { (VOID)hciVersion; return 0; }
 ULONG XhciTolSavePublish(ULONG initialized) { (VOID)initialized; Stray++; return 0; }
 VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value) { (VOID)ext; (VOID)slot; (VOID)value; Stray++; }
-PXHCI_TRANSFER XhciXferQueueDrain(PXHCI_TRANSFER_QUEUE queue, LONG usbdStatus, ULONG *count)
+PXHCI_TRANSFER XhciXferQueueDrain(PXHCI_TRANSFER_QUEUE queue, LONG status, PULONG count)
 {
-    (VOID)queue; (VOID)usbdStatus; (VOID)count;
-    Stray++;
-    return NULL;
+    PXHCI_TRANSFER head;
+
+    (VOID)status;
+    head = queue->Head;
+    *count = queue->Count;
+    queue->Head = queue->Tail = NULL;
+    queue->Count = 0;
+    return head;
 }
+
 ULONG XhciXferSubmitControlEx(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
                               const XHCI_CONTROL_REQUEST *request,
                               PXHCI_TRANSFER transfer, PVOID transferParameters,
@@ -670,6 +676,16 @@ static VOID TestComplete(VOID)
     ULONG bytes;
     LONG st;
 
+    Case = "publication waits for the event verdict";
+    x = Reset(1, 192, 1, 0);
+    Core.Hc.IsoDrainPending = 1;
+    CHECK(hcdIsoPublish(&Core, x->Pipe, x) == XHCI_XFER_BUSY,
+          "a provisional retirement cannot supply ring space");
+    Core.Hc.IsoDrainPending = 0;
+    Core.Hc.IsoLossLatched = 1;
+    CHECK(hcdIsoPublish(&Core, x->Pipe, x) == XHCI_XFER_BUSY,
+          "loss keeps ring space frozen until recovery");
+
     Case = "the end: engine answers, IN";
     x = Reset(4, 4 * 192, 1, 0);
     blk = hcdIsoBlock(x);
@@ -715,6 +731,19 @@ static VOID TestComplete(VOID)
     CHECK(st == HCD_USBD_ISOCH_REQUEST_FAILED, "the request failed");
     CHECK(UsbdList[1] == 0xC0000012UL, "each exact status kept");
 
+    Case = "the end: lost events";
+    x = Reset(2, 2 * 192, 1, 0);
+    blk = hcdIsoBlock(x);
+    x->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    blk->Packet[0].Status = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    blk->Packet[1].Status = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    st = hcdIsoComplete(x, 1, XHCI_USBD_STATUS_INTERNAL_HC_ERROR, &bytes);
+    CHECK(st == XHCI_USBD_STATUS_INTERNAL_HC_ERROR && bytes == 0,
+          "controller failure and no bytes");
+    CHECK(Packets[0].Actual == 0 && Packets[1].Actual == 0 &&
+          Packets[0].Status == RDCU_E_IO && Packets[1].Status == RDCU_E_IO,
+          "no bytes in either failed interval");
+
     Case = "the end: cancelled on the ring";
     x = Reset(2, 2 * 192, 1, 0);
     blk = hcdIsoBlock(x);
@@ -748,6 +777,215 @@ static VOID TestComplete(VOID)
           "the exact USBD status kept");
 }
 
+/* The two pipes of the drain cases: the fixture's own (records 1 and 2)
+ * and another isochronous pipe of the same device (record 0). */
+static HCD_PIPE Other;
+static XHCI_TRANSFER_QUEUE OtherQueue;
+
+static VOID DrainReset(VOID)
+{
+    (VOID)Reset(1, 192, 1, 0);
+    memset(&Other, 0, sizeof(Other));
+    memset(&OtherQueue, 0, sizeof(OtherQueue));
+    /* The fixture's HCD_PIPE has HCD_PIPE_XFERS records, not an isochronous
+     * pipe's longer allocation. */
+    Pipe.XferCount = HCD_PIPE_XFERS;
+    Other.Device = &Device;
+    Other.Queue = &OtherQueue;
+    Other.XferCount = 1;
+    Other.Xfers[0].Pipe = &Other;
+    Pipe.Xfers[1].State = HCD_XFER_ON_RING;
+    Pipe.Xfers[2].Pipe = &Pipe;
+    Pipe.Xfers[2].State = HCD_XFER_ON_RING;
+    Pipe.Xfers[2].Isoch = 1;
+    Other.Xfers[0].State = HCD_XFER_ON_RING;
+    Other.Xfers[0].Isoch = 1;
+    Pipe.Xfers[1].Xfer.TransferParameters = &Pipe.Xfers[1];
+    Pipe.Xfers[2].Xfer.TransferParameters = &Pipe.Xfers[2];
+    Other.Xfers[0].Xfer.TransferParameters = &Other.Xfers[0];
+    InitializeListHead(&Core.DoneList);
+    InitializeListHead(&Pipe.Held);
+    InitializeListHead(&Other.Held);
+    Finalised = 0;
+}
+
+/* Context: the test's. Whether `x` is on the done list, and how often. */
+static ULONG DoneCount(PHCD_XFER x)
+{
+    PLIST_ENTRY e;
+    ULONG n;
+
+    n = 0;
+    for (e = Core.DoneList.Flink; e != &Core.DoneList; e = e->Flink) {
+        n += (e == &x->Link);
+    }
+    return n;
+}
+
+/*
+ * A drain (cancel, close or device gone) between two passes of one event
+ * drain whose results the fence still holds (record 0063, section 14.5):
+ * the drained pipe's records leave the provisional list, its tail repaired,
+ * and are released once as lost; the other pipe's record stays held for the
+ * verdict. Then records already on the lost list: this pipe's released with
+ * the loss status, the other pipe's left until its own drain.
+ */
+static VOID TestDrain(VOID)
+{
+    static const LONG Ends[3] = {
+        HCD_USBD_CANCELED, HCD_USBD_CANCELED, HCD_USBD_DEVICE_GONE
+    };
+    static const char *Names[3] = {
+        "cancel between drain passes", "close between drain passes",
+        "device gone between drain passes"
+    };
+    PHCD_XFER x;
+    PHCD_XFER y;
+    PHCD_XFER z;
+    ULONG k;
+
+    for (k = 0; k < 3; k++) {
+        Case = Names[k];
+        DrainReset();
+        x = &Pipe.Xfers[1];
+        z = &Pipe.Xfers[2];
+        y = &Other.Xfers[0];
+        Pipe.Closed = (k == 1);
+        Core.Hc.IsoDrainPending = 1;
+        Core.Hc.IsoDrainHead = &x->Xfer;
+        x->Xfer.Next = &y->Xfer;
+        y->Xfer.Next = &z->Xfer;
+        Core.Hc.IsoDrainTail = &z->Xfer;
+        HcdIoDrainPipe(&Core, &Pipe, Ends[k]);
+        CHECK(Core.Hc.IsoDrainHead == &y->Xfer &&
+              Core.Hc.IsoDrainTail == &y->Xfer && y->Xfer.Next == NULL,
+              "the pipe's provisional records unlinked, the tail repaired");
+        CHECK(DoneCount(x) == 1 && DoneCount(z) == 1 &&
+              x->State == HCD_XFER_DONE && z->State == HCD_XFER_DONE,
+              "the pipe's provisional records released once");
+        CHECK((x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0 &&
+              (z->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0 &&
+              Finalised == 2,
+              "the pipe's provisional results discarded as lost");
+        CHECK(x->StageEvent == 0 && z->StageEvent == 0,
+              "no staged copy for a discarded result");
+        CHECK(Core.Hc.IsoLostHead == NULL,
+              "the released records leave no lost link");
+        CHECK(y->State == HCD_XFER_ON_RING && DoneCount(y) == 0 &&
+              (y->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) == 0,
+              "the other pipe's provisional record still held");
+        CHECK(Core.Hc.IsoDrainPending == 1, "the verdict still owed");
+        /* A later record of the pipe appended after the repair. */
+        HcdIoDrainPipe(&Core, &Other, Ends[k]);
+        CHECK(Core.Hc.IsoDrainHead == NULL && Core.Hc.IsoDrainTail == NULL,
+              "an emptied provisional list has no tail");
+        CHECK(DoneCount(y) == 1 && DoneCount(x) == 1 && DoneCount(z) == 1,
+              "each record released once over both drains");
+    }
+
+    Case = "drain of the provisional list's middle and head";
+    DrainReset();
+    x = &Pipe.Xfers[1];
+    z = &Pipe.Xfers[2];
+    y = &Other.Xfers[0];
+    Core.Hc.IsoDrainPending = 1;
+    Core.Hc.IsoDrainHead = &y->Xfer;
+    y->Xfer.Next = &x->Xfer;
+    x->Xfer.Next = &z->Xfer;
+    Core.Hc.IsoDrainTail = &z->Xfer;
+    HcdIoDrainPipe(&Core, &Pipe, HCD_USBD_CANCELED);
+    CHECK(Core.Hc.IsoDrainHead == &y->Xfer &&
+          Core.Hc.IsoDrainTail == &y->Xfer && y->Xfer.Next == NULL,
+          "the tail repaired to the surviving head");
+
+    Case = "lost records on two pipes";
+    DrainReset();
+    x = &Pipe.Xfers[1];
+    z = &Pipe.Xfers[2];
+    y = &Other.Xfers[0];
+    x->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    y->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    x->Xfer.UsbdStatus = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    y->Xfer.UsbdStatus = XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    Core.Hc.IsoLostHead = &y->Xfer;
+    y->Xfer.Next = &x->Xfer;
+    /* An outstanding record the loss marked, still on the engine's queue. */
+    z->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    Queue.Head = Queue.Tail = &z->Xfer;
+    Queue.Count = 1;
+    HcdIoDrainPipe(&Core, &Pipe, HCD_USBD_DEVICE_GONE);
+    CHECK(Core.Hc.IsoLostHead == &y->Xfer && y->Xfer.Next == NULL &&
+          y->State == HCD_XFER_ON_RING && DoneCount(y) == 0,
+          "the other pipe's lost record left linked");
+    CHECK(DoneCount(x) == 1 && x->State == HCD_XFER_DONE &&
+          x->Xfer.Next == NULL && x->StageEvent == 0,
+          "this pipe's lost record released once");
+    CHECK(x->Xfer.UsbdStatus == XHCI_USBD_STATUS_INTERNAL_HC_ERROR,
+          "the released lost record keeps the loss status");
+    CHECK(DoneCount(z) == 1 &&
+          z->Xfer.UsbdStatus == XHCI_USBD_STATUS_INTERNAL_HC_ERROR,
+          "an outstanding lost record drained with the loss status");
+    HcdIoDrainPipe(&Core, &Other, HCD_USBD_CANCELED);
+    CHECK(Core.Hc.IsoLostHead == NULL && DoneCount(y) == 1 &&
+          y->Xfer.UsbdStatus == XHCI_USBD_STATUS_INTERNAL_HC_ERROR,
+          "the other pipe releases its own lost record with the loss status");
+    CHECK(DoneCount(x) == 1 && DoneCount(z) == 1,
+          "the second drain releases nothing of the first pipe again");
+
+    /* The DevAddr hold's software retirement of one record
+     * (HcdIoRetireLocked) between two passes: the held record leaves the
+     * provisional list and is retired once, never by the verdict. */
+    Case = "hold retirement of a held record";
+    DrainReset();
+    x = &Pipe.Xfers[1];
+    z = &Pipe.Xfers[2];
+    y = &Other.Xfers[0];
+    x->Client = &Xfer;
+    Core.Hc.IsoDrainPending = 1;
+    Core.Hc.IsoDrainHead = &y->Xfer;
+    y->Xfer.Next = &x->Xfer;
+    x->Xfer.Next = &z->Xfer;
+    Core.Hc.IsoDrainTail = &z->Xfer;
+    HcdIoRetireLocked(&Core, x);
+    CHECK(Core.Hc.IsoDrainHead == &y->Xfer && y->Xfer.Next == &z->Xfer &&
+          Core.Hc.IsoDrainTail == &z->Xfer,
+          "the retired record leaves the provisional list");
+    CHECK(DoneCount(x) == 1 && x->State == HCD_XFER_DONE,
+          "the retired record on the done list once");
+    CHECK((x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0 && Finalised == 1,
+          "its provisional bytes discarded");
+    CHECK(Core.Hc.IsoLostHead == NULL, "and not left on the lost records");
+    Core.Hc.IsoDrainHead = &z->Xfer;
+    Core.Hc.IsoDrainTail = &z->Xfer;
+    HcdIoRetireLocked(&Core, z);
+    CHECK(Core.Hc.IsoDrainHead == NULL && Core.Hc.IsoDrainTail == NULL,
+          "the last held record leaves no tail");
+
+    Case = "hold retirement of a lost record";
+    DrainReset();
+    x = &Pipe.Xfers[1];
+    y = &Other.Xfers[0];
+    x->Client = &Xfer;
+    x->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    Core.Hc.IsoLostHead = &y->Xfer;
+    y->Xfer.Next = &x->Xfer;
+    HcdIoRetireLocked(&Core, x);
+    CHECK(Core.Hc.IsoLostHead == &y->Xfer && y->Xfer.Next == NULL,
+          "the retired record leaves the lost records");
+    /* A stale lost link would make the drain retry the same record. */
+    if (y->Xfer.Next != NULL) {
+        return;
+    }
+    HcdIoDrainPipe(&Core, &Pipe, HCD_USBD_DEVICE_GONE);
+    CHECK(DoneCount(x) == 1, "the pipe's drain does not release it again");
+    CHECK(Core.Hc.IsoLostHead == &y->Xfer && DoneCount(y) == 0,
+          "the other pipe's lost record untouched");
+
+    /* The drain's own host calls (the waiting list, the deferred pass),
+     * stubs counted as stray by the earlier cases. */
+    Stray = 0;
+}
+
 int main(void)
 {
     TestPacketsEquivalence();
@@ -756,6 +994,7 @@ int main(void)
     TestPublish();
     TestComplete();
     CHECK(Stray == 0, "nothing else reached");
+    TestDrain();
     if (Fails != 0) {
         printf("test_xhci_iso: %d failures\n", Fails);
         return 1;

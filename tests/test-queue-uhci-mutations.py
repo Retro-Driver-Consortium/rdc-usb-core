@@ -26,8 +26,8 @@ MUTATIONS = (
      "        UsbXferDone(x, status, actual);\n        x = next;",
      "one successful callback per request in order"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
-     "    if (!q->Used)\n        q->Stopped = 0;\n    QueueRestart(q);",
-     "    if (!q->Used)\n        q->Stopped = 0;",
+     "    if (!q->Depth)\n        q->Stopped = 0;\n    QueueRestart(q);",
+     "    if (!q->Depth)\n        q->Stopped = 0;",
      "poll restarts a lost append"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
      "q->TogQ = QueueRetoggle(q, end, q->Used, p->Toggle);",
@@ -53,9 +53,9 @@ MUTATIONS = (
      "    irql = HsLock(hc);\n    if (UnlinkedFail",
      "cancel unlinks during its single retirement wait"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
-     "        QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));",
+     "        QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));\n        first = end;",
      "        if (!shorted && status == USB_OK)\n            *element = LINK_T;\n"
-     "        QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));",
+     "        QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));\n        first = end;",
      "poll leaves split element writeback alone"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
      "    q->Qh[1] = q->Stopped ? LINK_T : FirstActive(q);\n    HsOrder();\n    QhLinkLocked(u, q);",
@@ -64,7 +64,7 @@ MUTATIONS = (
     ("src/uhci/hcuhci.c", "test_uhci_ct",
      "return q->TdPhys[slot] | (q->Kind == 2 ? LINK_VF : 0);",
      "return q->TdPhys[slot] | LINK_VF;",
-     "interrupt visit advances one TD"),
+     ("interrupt visit advances one TD", "interrupt parts run one packet per expected visit")),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
      "    HsOrder();\n    if (start) {\n        volatile ULONG *prev = q->Td[q->Chain[start - 1]];\n"
      "        prev[0] = QueueLink(q, q->Chain[start]);\n    }",
@@ -88,8 +88,8 @@ MUTATIONS = (
      "    q->Qh[1] = q->Stopped || !kept ? LINK_T : q->TdPhys[q->Chain[0]];",
      "survivor reachable after cancellation"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
-     "        QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));",
-     "        QueueReturn(q, first, end, FALSE);",
+     "        QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));\n        first = end;",
+     "        QueueReturn(q, first, end, FALSE);\n        first = end;",
      "an interior short makes the transfer's unrun TDs inactive"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
      "            q->TogQ = QueueRetoggle(q, end, q->Used, p->Toggle);",
@@ -124,11 +124,11 @@ MUTATIONS = (
      "q->Stopped = 0;",
      "error leaves younger requests stopped"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
-     "    q->Used = kept;\n    if (!kept)\n        q->Stopped = 0;",
+     "    q->Used = kept;\n    if (!q->Depth)\n        q->Stopped = 0;",
      "    q->Used = kept;\n    q->Stopped = 0;",
      "partial cancellation keeps the pipe stopped"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
-     "    q->Used = kept;\n    if (!kept)\n        q->Stopped = 0;",
+     "    q->Used = kept;\n    if (!q->Depth)\n        q->Stopped = 0;",
      "    q->Used = kept;",
      "cancel that empties the queue clears Stopped"),
     ("src/uhci/hcuhci.c", "test_uhci_ct",
@@ -146,12 +146,65 @@ MUTATIONS = (
      "        }\n"
      "    }\n}\n\nconst HCD_OPS UhciOps",
      "queued stop does not send a kept notice as well as a callback"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (q->Kind != 0)\n            return USB_ERR_PARAM;",
+     "if (n > q->NTd)\n            return USB_ERR_PARAM;",
+     "72-byte interrupt request accepted"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "                    QueueBuild(q, x, n, total, x->Hc[2]);",
+     "                    if (!n)\n                        QueueBuild(q, x, n, total, x->Hc[2]);",
+     "interrupt parts run one packet per expected visit"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "&& !unlinked && *element != LINK_T)", "&& !unlinked && *element == 0)",
+     "split interrupt writeback prevents premature TD reuse"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "ULONG toggle = start ? q->TogQ : p->Toggle;",
+     "ULONG toggle = done ? 0 : start ? q->TogQ : p->Toggle;",
+     "interrupt toggle follows DATA1 across parts"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "        q->Solo = 1;", "        q->Solo = 0;",
+     ("held interrupt stays ordered through the final part",
+      "final part refuses a fresh hardware submit")),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (p->DirIn && i + 1 < total)",
+     "if (p->DirIn && i + 1 < total && i + 1 < n)",
+     "nonfinal interrupt result holds the element"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (p->DirIn && i + 1 < total)",
+     "if (p->DirIn && (i + 1 < total || (q->Solo && i + 1 == total)))",
+     "final short advances the element"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (!q->Cancelling && !x->Marked && hc->Running",
+     "if (!x->Marked && hc->Running",
+     "interrupt cancel aborts once without a new part"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "                    QueueBuild(q, x, n, total, x->Hc[2]);",
+     "                    ++q->Depth;\n                    QueueBuild(q, x, n, total, x->Hc[2]);",
+     "interrupt depth counts the owner once"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "            x->Hc[2] += actual;",
+     "            x->Hc[2] += actual;\n            if (x->Hc[2] == x->Length)\n                x->Hc[3] = 0;",
+     "interrupt ZLP has its own visit"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "            if (q->Solo) {\n                q->Pipe->Toggle = (UCHAR)toggle;",
+     "            if (q->Solo) {\n                q->Pipe->Toggle = 0;",
+     ("interrupt cancel preserves the next device toggle",
+      "first TD after interrupt cancel uses the next device toggle")),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (q->Depth || q->Cancelling)", "if (q->Depth)",
+     "cancel wait refuses a new multipart interrupt"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "                    q->Depth = 0;\n                    q->Solo = 0;",
+     "                    q->Depth = 0;",
+     "proven retire clears interrupt owner and depth"),
+    ("src/uhci/hcuhci.c", "test_uhci_ct",
+     "if (q != NULL && q->Solo)", "if (q->Solo)",
+     "failure leaves the detached interrupt queue alone"),
 )
 
 
 def main():
-    build = ROOT / "out"
-    build.mkdir(exist_ok=True)
+    build = Path(tempfile.gettempdir())
     env = os.environ.copy()
     for variable, fallback in (("RDCU_MSVC6", "MSVC600"), ("WATCOM", "watcom"),
                                ("RDCU_NASM", "nasm/nasm.exe")):
@@ -180,14 +233,25 @@ def main():
                 )
             finally:
                 path.write_bytes(clean)
-            both_failed = all(f"{kit} {suite}: exit 1, 0 build warnings" in run.stdout
-                              for kit in ("msvc6", "ow"))
-            if (run.returncode != 1 or not both_failed or
-                    sum(expected in line and "FAIL" in line
-                        for line in run.stdout.splitlines()) < 2):
+            cases = (expected,) if isinstance(expected, str) else expected
+            readings = run.stdout.splitlines()
+            start = 0
+            both_failed = run.returncode == 1
+            for kit in ("msvc6", "ow"):
+                summary = f"{kit} {suite}: exit 1, 0 build warnings"
+                if summary not in readings[start:]:
+                    both_failed = False
+                    break
+                end = readings.index(summary, start)
+                if any(not any(case in line and "FAIL" in line
+                               for line in readings[start:end]) for case in cases):
+                    both_failed = False
+                    break
+                start = end + 1
+            if not both_failed:
                 print(run.stdout, run.stderr)
-                raise RuntimeError("Alteration survived or failed outside its case: " + expected)
-            print("Rejected in both host builds: " + expected)
+                raise RuntimeError("Alteration survived or failed outside its case: " + ", ".join(cases))
+            print("Rejected in both host builds: " + ", ".join(cases), flush=True)
     return 0
 
 

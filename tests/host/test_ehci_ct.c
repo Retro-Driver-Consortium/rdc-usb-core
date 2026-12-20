@@ -839,6 +839,7 @@ static void FillStart(RDCU_U32 Vendor, RDCU_U32 Device)
         Settings[i].State = RDCU_SET_FOUND;
         Settings[i].Value = 0;
     }
+    Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 1;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;

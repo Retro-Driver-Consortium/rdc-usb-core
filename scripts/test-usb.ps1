@@ -269,6 +269,9 @@ $Tests["test_xhci_gate"] = @("tests\host\test_xhci_gate.c")
 # The xHCI core's staging copies through the host's mapping (design record
 # 0047, slice 4): the test includes staging's file and its pure half, as
 # test_xhci_dmakeep does.
+$Tests["test_xhci_isofill"] = @("tests\host\test_xhci_isofill.c", "src\xhci\xhci_pipe.c")
+$Tests["test_xhci_isostageopen"] = @("tests\host\test_xhci_isostageopen.c")
+$Tests["test_xhci_isostage"] = @("tests\host\test_xhci_isostage.c")
 $Tests["test_xhci_stagecopy"] = @("tests\host\test_xhci_stagecopy.c")
 # The xHCI core's claim and start of a record (design record 0047, slice
 # 5), on test_xhci_iso.c's stubs.
@@ -415,7 +418,7 @@ $Defines["test_x98_ehci"] = @("RDCU_ON_CONTRACT")
 # src\xhci, so that a suite includes the files of tiers A and P by bare name.
 $XhciIncs = @("src\xhci", "src\usb4")
 $XhciIncsAfter = @("src\common")
-$XhciTests = @("test_xhci_waitbudget", "test_xhci_msg4", "test_xhci_msg4ctl", "test_xhci_tickctl", "test_xhci_timers", "test_xhci_dmakeep", "test_xhci_poller", "test_xhci_pages", "test_xhci_corestate", "test_xhci_ep0ctl", "test_xhci_xfermark", "test_xhci_iso", "test_xhci_isopub", "test_xhci_frameax","test_xhci_fill", "test_xhci_claim", "test_xhci_done", "test_xhci_ringagain", "test_xhci_gone", "test_xhci_plan", "test_xhci_promote", "test_xhci_wideopen", "test_xhci_stageopen", "test_xhci_stageopen_qemu", "test_xhci_stagecopy", "test_xhci_ctl", "test_xhci_adapt", "test_xhci_logx")
+$XhciTests = @("test_xhci_waitbudget", "test_xhci_msg4", "test_xhci_msg4ctl", "test_xhci_tickctl", "test_xhci_timers", "test_xhci_dmakeep", "test_xhci_poller", "test_xhci_pages", "test_xhci_corestate", "test_xhci_ep0ctl", "test_xhci_xfermark", "test_xhci_iso", "test_xhci_isopub", "test_xhci_frameax","test_xhci_fill", "test_xhci_claim", "test_xhci_done", "test_xhci_ringagain", "test_xhci_gone", "test_xhci_plan", "test_xhci_promote", "test_xhci_wideopen", "test_xhci_stageopen", "test_xhci_stageopen_qemu", "test_xhci_stagecopy", "test_xhci_isofill", "test_xhci_isostage", "test_xhci_isostageopen", "test_xhci_ctl", "test_xhci_adapt", "test_xhci_logx")
 $cmSuites = @{
     "test_cm" = @("cm\cm_vals.c")
     "test_tbt_ring" = @("cm\tbt_ring.c")
@@ -635,6 +638,40 @@ $Tests["test_xhci_adapt"] += @("src\xhci\xhci_logx.c", "src\xhci\xhci_log.c", "s
 $Tests["test_xadapt_dev"] = @("tests\host\test_xadapt_dev.c", "tests\host\fakehost.c", "src\common\rdcufront.c")
 $Defines["test_xadapt_dev"] = @("RDCU_ON_CONTRACT")
 $XhciTests += @("test_xadapt_dev")
+$Tests["test_xhci_isomap"] = @($Tests["test_xhci_adapt"] | Where-Object {
+    $_ -ne "tests\host\xadapt_rest.c" -and $_ -ne "tests\host\test_xhci_adapt.c"
+}) + @("tests\host\test_xhci_isomap.c", "tests\host\xisofill_rest.c", "tests\host\xisofill_engine.c")
+$Defines["test_xhci_isomap"] = @("RDCU_ON_CONTRACT", "XHCI_HOST_TEST")
+$XhciTests += "test_xhci_isomap"
+$Tests["test_xhci_isobudget"] = @($Tests["test_xhci_cfgctl"] | Where-Object {
+    $_ -ne "tests\host\test_xhci_cfgctl.c"
+}) + @("tests\host\test_xhci_isobudget.c")
+$Defines["test_xhci_isobudget"] = @("XHCI_ISOBUDGET_TEST")
+$Tests["test_xhci_isobudget"] += "src\xhci\xhci_stage.c"
+$XhciTests += "test_xhci_isobudget"
+$Tests["test_xhci_isowrap"] = @("tests\host\test_xhci_isowrap.c",
+    "src\xhci\xhci_xfer.c", "src\xhci\xhci_ring.c", "src\xhci\xhci_tol.c")
+$XhciTests += "test_xhci_isowrap"
+$Tests["test_xhci_isoevent"] = @($Tests["test_xhci_adapt"] | Where-Object {
+    $_ -ne "tests\host\test_xhci_adapt.c"
+}) + @("tests\host\test_xhci_isoevent.c")
+$Defines["test_xhci_isoevent"] = @($Defines["test_xhci_adapt"])
+$XhciTests += "test_xhci_isoevent"
+# The isochronous event-loss fence through a cancel, a stop, a reset and a
+# restart (design record 0063, section 14.5): the test includes xhci_evt.c,
+# xhci_init.c, xhci_devev.c and xhci_xferio.c, the engine and pipe units
+# linked.
+$Tests["test_xhci_fencestop"] = @("tests\host\test_xhci_fencestop.c",
+    "src\xhci\xhci_xfer.c", "src\xhci\xhci_ring.c", "src\xhci\xhci_tol.c",
+    "src\xhci\xhci_xpipe.c", "src\xhci\xhci_stream.c", "src\xhci\xhci_devcall.c",
+    "src\xhci\xhci_pipe.c")
+$Defines["test_xhci_fencestop"] = @("XHCI_HOST_TEST")
+$XhciTests += "test_xhci_fencestop"
+$Tests["test_xhci_isoerdp"] = @($Tests["test_xhci_fencestop"] | Where-Object {
+    $_ -ne "tests\host\test_xhci_fencestop.c"
+}) + @("tests\host\test_xhci_isoerdp.c")
+$Defines["test_xhci_isoerdp"] = @($Defines["test_xhci_fencestop"])
+$XhciTests += "test_xhci_isoerdp"
 # Design record 0071's members of the same unit (section 3): the test
 # includes it, on the fake host through the front, the configuration's
 # functions and the cycle its fakes, the descriptor's walk and the endpoint

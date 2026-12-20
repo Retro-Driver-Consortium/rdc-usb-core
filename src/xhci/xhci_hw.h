@@ -943,6 +943,8 @@ VOID XhciDeviceNotificationEvent(PXHCI_EXTENSION ext, const XHCI_TRB *event);
  * IRQL: DISPATCH_LEVEL, controller lock held.
  */
 VOID XhciSlotDrainSettled(PXHCI_EXTENSION ext);
+/* Deferred context, controller lock held, after publishing ERDP. */
+VOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext);
 
 /*
  * The command engine's three notifications (src/xhci_cmd.c).

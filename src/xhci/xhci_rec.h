@@ -68,6 +68,7 @@
  * has handed over, so a stream of short requests is held on the ring
  * rather than waiting unmapped. The event budget counts one underrun for
  * each (XHCI_ISO_EVENTS_OVER_TRBS). */
+#define HCD_ISO_WIDE(x) ((x)->Isoch && (x)->Pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)
 #define HCD_ISO_PIPE_XFERS  8UL
 
 /* Data elements per chunk (xhci_pipe.h XHCI_PIPE_CHUNK_ELEMENTS), and the
@@ -216,6 +217,7 @@ typedef struct _HCD_XFER {
     PUCHAR SysVa;
     PUCHAR SmallVa;
     ULONG SmallPa;
+    ULONG IsoRunCount;              /* populated runs beyond inline pairs */
     ULONG StagePage;
     /* Held by the core (record 0038's helper; record 0039): set under the
      * controller lock when the core holds the record's transfer (Client,
@@ -368,6 +370,8 @@ typedef struct _HCD_PIPE {
     PVOID IsoPageVa;
     RDCU_DEVADDR IsoPagePa;
     ULONG IsoPageBytes;
+    ULONG IsoWideRing;
+    ULONG IsoPublished;             /* producer needs an ERDP fence on close */
     ULONG IsoCount;
     ULONG IsoNext;                  /* the frame after the last queued
                                      * packet's; controller lock          */

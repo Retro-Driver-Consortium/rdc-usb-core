@@ -112,6 +112,7 @@ typedef struct _UQH {
     ULONG       Peak;
     ULONG       TogQ;
     UCHAR       Stopped;
+    UCHAR       Solo;          /* interrupt owner, including between parts */
     ULONG       StatusTd;       /* control: index of status TD */
     UCHAR       Linked;
     UCHAR       Kind;           /* 0 int, 1 control, 2 bulk */
@@ -1241,40 +1242,17 @@ static void QueueRestart(UQH *q)
         *element = FirstActive(q);
 }
 
-/* Controller lock held. */
-static int UhciSubmit(USB_XFER *X)
+/* Controller lock held. A solo refill starts at the harvested offset. */
+static void QueueBuild(UQH *q, USB_XFER *X, ULONG n, ULONG total, ULONG done)
 {
     USB_PIPE *p = X->Pipe;
-    UQH *q = (UQH *)p->HcPriv;
     UHC *u = UHCP(p->Dev->Hc);
     ULONG mp = p->MaxPacket ? p->MaxPacket : 8;
-    ULONG n, i, toggle, start, done;
-    UCHAR pid;
+    ULONG start = q->Used;
+    ULONG toggle = start ? q->TogQ : p->Toggle;
+    ULONG i;
+    UCHAR pid = p->DirIn ? PID_IN : PID_OUT;
 
-    if (q == NULL) {
-        return USB_ERR_NODEV;
-    }
-    if (p->Type == USB_EP_ISOCH) {
-        return IsoSubmit(u, X);
-    }
-    if (p->Type == USB_EP_CONTROL) {
-        X->Hc[0] = 0;
-        X->Hc[1] = 0;
-        QueueControl(u, q, X);
-        return USB_OK;
-    }
-    n = X->Length ? 1 + (X->Length - 1) / mp : 1;
-    if (UsbXferZlp(X))
-        ++n;
-    if (n > q->NTd)
-        return USB_ERR_PARAM;
-    if (n > q->FreeN)
-        return USB_ERR_BUSY;
-
-    start = q->Used;
-    toggle = start ? q->TogQ : p->Toggle;
-    pid = p->DirIn ? PID_IN : PID_OUT;
-    done = 0;
     X->Hc[0] = start;
     X->Hc[1] = n;
     X->HwOff = 0;
@@ -1289,20 +1267,20 @@ static int UhciSubmit(USB_XFER *X)
         q->Chain[start + i] = (USHORT)slot;
         /* A short on the last TD must advance the element on its own
            (UHCI 1.1, section 3.2.2). */
-        if (i + 1 < n) {
+        if (p->DirIn && i + 1 < total)
+            flags = TD_SPD;
+        if (i + 1 < n)
             link = QueueLink(q, q->Free[q->FreeN - 1]);
-            flags = p->DirIn ? TD_SPD : 0;
-        } else if (u->IrqBuilt) {
-            flags = TD_IOC;
-        }
+        else if (u->IrqBuilt)
+            flags |= TD_IOC;
+        if (q->Solo && len == 0)
+            X->Hc[3] = 0;
         FillTd(q, p, slot, pid, X->Phys + done, len, toggle, link, flags);
         toggle ^= 1;
         done += len;
     }
     q->TogQ = toggle;
     q->Used += n;
-    if (++q->Depth > q->Peak)
-        q->Peak = q->Depth;
     HsOrder();
     if (start) {
         volatile ULONG *prev = q->Td[q->Chain[start - 1]];
@@ -1311,6 +1289,53 @@ static int UhciSubmit(USB_XFER *X)
     QueueRestart(q);
     UsbLog(LOG_TRACE, "uhci submit ep%u n=%u tog=%u frnum=%u\n",
            p->Endpoint, n, p->Toggle, Rd16(u, UR_FRNUM));
+}
+
+/* Controller lock held. */
+static int UhciSubmit(USB_XFER *X)
+{
+    USB_PIPE *p = X->Pipe;
+    UQH *q = (UQH *)p->HcPriv;
+    UHC *u = UHCP(p->Dev->Hc);
+    ULONG mp = p->MaxPacket ? p->MaxPacket : 8;
+    ULONG n, total;
+    BOOLEAN zlp;
+
+    if (q == NULL)
+        return USB_ERR_NODEV;
+    if (p->Type == USB_EP_ISOCH)
+        return IsoSubmit(u, X);
+    if (p->Type == USB_EP_CONTROL) {
+        X->Hc[0] = 0;
+        X->Hc[1] = 0;
+        QueueControl(u, q, X);
+        return USB_OK;
+    }
+    if (X->Length > p->Dev->Hc->MaxXfer)
+        return USB_ERR_PARAM;
+    zlp = UsbXferZlp(X);
+    total = (X->Length ? 1 + (X->Length - 1) / mp : 1) + zlp;
+    n = total;
+    if (n > q->NTd) {
+        if (q->Kind != 0)
+            return USB_ERR_PARAM;
+        if (q->Depth || q->Cancelling)
+            return USB_ERR_BUSY;
+        n = q->NTd;
+    }
+    if (q->Solo)
+        return USB_ERR_BUSY;
+    if (n > q->FreeN)
+        return USB_ERR_BUSY;
+
+    if (total > n) {
+        q->Solo = 1;
+        X->Hc[2] = 0;
+        X->Hc[3] = zlp;
+    }
+    if (++q->Depth > q->Peak)
+        q->Peak = q->Depth;
+    QueueBuild(q, X, n, total, 0);
     return USB_OK;
 }
 
@@ -1411,7 +1436,7 @@ static ULONG QueueRetoggle(UQH *q, ULONG first, ULONG end, ULONG toggle)
 /* Controller lock held. Harvest oldest first. A successful last TD's
    status can be visible before its element writeback (UHCI 1.1, section
    3.4.1.3). Leave the element to the controller in that case. */
-static void CheckQueue(UQH *q)
+static void CheckQueue(UQH *q, BOOLEAN unlinked)
 {
     USB_PIPE *p = q->Pipe;
     USB_XFER *x = p->Cur;
@@ -1419,11 +1444,12 @@ static void CheckQueue(UQH *q)
     ULONG i;
     volatile ULONG *element = &q->Qh[1];
 
-    while (!q->Stopped && first < q->Used && x != NULL) {
+    while (!q->Stopped && (first < q->Used || q->Solo) && x != NULL) {
         ULONG actual = 0;
         ULONG end;
         int status = USB_OK;
         BOOLEAN shorted = FALSE;
+        BOOLEAN endedShort = FALSE;
 
         USB_XFER *next = x->QNext;
 
@@ -1450,13 +1476,48 @@ static void CheckQueue(UQH *q)
             p->Toggle ^= 1;
             got = ((ctl & 0x7FF) + 1) & 0x7FF;
             actual += got;
-            if (got < q->TdLen[slot] && i + 1 < end) {
-                shorted = TRUE;
-                break;
+            if (got < q->TdLen[slot]) {
+                endedShort = TRUE;
+                if (i + 1 < end || (q->Solo && (ctl & TD_SPD))) {
+                    shorted = TRUE;
+                    break;
+                }
             }
         }
         if (i < end && !shorted && status == USB_OK)
             break;
+        if (q->Solo) {
+            USB_HC *hc = p->Dev->Hc;
+
+            /* A full part can still own the element after status writeback. */
+            if (!shorted && status == USB_OK && !unlinked && *element != LINK_T)
+                break;
+            if (shorted || status != USB_OK || unlinked)
+                *element = LINK_T;
+            QueueReturn(q, first, end, (BOOLEAN)(shorted || status != USB_OK));
+            q->Used = 0;
+            x->Hc[0] = 0;
+            x->Hc[1] = 0;
+            x->Hc[2] += actual;
+            if (!endedShort && status == USB_OK &&
+                (x->Hc[2] < x->Length || x->Hc[3])) {
+                if (!q->Cancelling && !x->Marked && hc->Running && !hc->Sleeping &&
+                    !hc->Shut && !hc->Closed && !hc->Removed && !hc->Failed &&
+                    !hc->Retired && !UHCP(hc)->HostHalt && p->Opened && !p->Closing &&
+                    !p->Dev->Gone) {
+                    ULONG mp = p->MaxPacket ? p->MaxPacket : 8;
+                    ULONG total = (x->Length - x->Hc[2] + mp - 1) / mp + x->Hc[3];
+                    ULONG n = total > q->NTd ? q->NTd : total;
+
+                    QueueBuild(q, x, n, total, x->Hc[2]);
+                }
+                break;
+            }
+            q->Solo = 0;
+            --q->Depth;
+            UsbXferDone(x, status, x->Hc[2]);
+            break;
+        }
         if (shorted || status != USB_OK) {
             *element = LINK_T;
             q->TogQ = QueueRetoggle(q, end, q->Used, p->Toggle);
@@ -1479,7 +1540,7 @@ static void CheckQueue(UQH *q)
                 x->Hc[0] -= first;
         }
     }
-    if (!q->Used)
+    if (!q->Depth)
         q->Stopped = 0;
     QueueRestart(q);
 }
@@ -1490,7 +1551,7 @@ static void CheckQh(UQH *q)
     if (q->Kind == 1)
         CheckControl(q);
     else
-        CheckQueue(q);
+        CheckQueue(q, FALSE);
 }
 
 /*
@@ -1507,6 +1568,14 @@ static void CheckQh(UQH *q)
  */
 static void UhciFailPipe(USB_PIPE *p)
 {
+    if (p->Type == USB_EP_INTERRUPT) {
+        UQH *q = (UQH *)p->HcPriv;
+
+        if (q != NULL && q->Solo) {
+            q->Solo = 0;
+            --q->Depth;
+        }
+    }
     while (p->Cur != NULL) {
         UsbXferDone(p->Cur, USB_ERR_IO, 0);
     }
@@ -1767,7 +1836,7 @@ static void CancelQueue(UHC *u, UQH *q, BOOLEAN marked)
         HsUnlock(hc, irql);
         return;
     }
-    CheckQueue(q);
+    CheckQueue(q, TRUE);
     for (x = q->Pipe->Cur; x != NULL; x = x->QNext) {
         ULONG first = x->Hc[0];
         ULONG end = first + x->Hc[1];
@@ -1777,6 +1846,7 @@ static void CancelQueue(UHC *u, UQH *q, BOOLEAN marked)
             continue;
         if (!marked || x->Marked) {
             if (!retoggle) {
+                toggle = q->Pipe->Toggle;
                 /* The first still active packet was never accepted. */
                 for (i = first; i < end; ++i) {
                     ULONG *td = q->Td[q->Chain[i]];
@@ -1786,6 +1856,10 @@ static void CancelQueue(UHC *u, UQH *q, BOOLEAN marked)
                     }
                 }
                 retoggle = TRUE;
+            }
+            if (q->Solo) {
+                q->Pipe->Toggle = (UCHAR)toggle;
+                q->Solo = 0;
             }
             QueueReturn(q, first, end, TRUE);
             x->HwOff = 1;
@@ -1807,7 +1881,7 @@ static void CancelQueue(UHC *u, UQH *q, BOOLEAN marked)
     if (retoggle)
         q->TogQ = toggle;
     q->Used = kept;
-    if (!kept)
+    if (!q->Depth)
         q->Stopped = 0;
     q->Qh[1] = q->Stopped ? LINK_T : FirstActive(q);
     HsOrder();
@@ -2265,6 +2339,7 @@ static void UhciRetire(USB_HC *Hc, BOOLEAN Proven)
                 } else {
                     QueueReturn(q, 0, q->Used, TRUE);
                     q->Depth = 0;
+                    q->Solo = 0;
                     q->Stopped = 0;
                 }
                 q->Used = 0;
