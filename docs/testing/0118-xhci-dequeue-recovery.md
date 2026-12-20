@@ -69,3 +69,44 @@ and Windows x86 target modes.
 
 All 44 selected host suites passed in the 32-bit C89 host build and
 in both Windows host builds.
+
+## Stop settlement and command ordering
+
+RESET_PORT's quiet step drained the pipe when the last bounded Stop
+answered Context State Error. An aborted or left Stop kept the transfer
+queue for recovery and requested CMD_KEPT. A TRB error kept the queue
+and requested CFG_FAULT. The missing PDO group case with a disappeared
+hub path reached the location cycle service without requesting a
+controller reset. That service does not queue a cycle for group zero.
+
+The doorbell writer recorded a write to the command's slot between
+submission and completion. The command fixture verified that a successful
+Stop Endpoint or Reset Endpoint kept the affected DCI's evidence in that
+case and that the next submission started with an empty witness.
+Configure Endpoint kept all evidence on refusal and cleared just the
+dropped DCI on successful replacement. Successful deconfigure cleared
+the remaining endpoints' evidence and kept EP0's.
+
+The pure policy spent 100 waits on a Stopped context with an outstanding
+doorbell and repeated Context State Error, and three waits on a true
+Running context even with a doorbell. The suspend replay checked the
+long bound with SP=1, then released its Stop watch. The cancel fixture
+modeled hardware restarting independently of the software doorbell
+bitmap. Its ordinary and fault-injection builds passed 125 and 128 checks.
+The suspend fixture passed 7,585 checks and the pure tolerance fixture
+passed 4,274 checks.
+
+All 44 selected suites passed under 32-bit C89 GCC in WSL, including the
+isochronous mapping fixture with the scratch adjustment described above.
+The three altered copies built and exited 1 again, each with eight
+failed checks. Three further copies also built and exited 1. Rejecting a
+Stop that ended in Context State Error failed the RESET_PORT drain
+checks. Consulting the dequeue mark before departure failed the zero
+PDO group case. Retaining evidence when Configure Endpoint dropped a
+context failed the replacement and deconfigure checks.
+
+The WDK 7.1 amd64 build found no symbols outside the host contract. Open Watcom compiled all nine affected controller units in
+both the DOS and Windows x86 target modes.
+
+All 44 selected suites passed with MSVC 6.0 and Open Watcom, with zero
+build warnings. The final dequeue fixture passed again on both compilers.

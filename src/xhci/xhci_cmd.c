@@ -1102,6 +1102,7 @@ static ULONG xhciCommandSubmitEx(PXHCI_EXTENSION ext,
             ext->CommandResetDeferred = 0;
             ext->CommandType = type;
             ext->CommandControl = command->Control;
+            ext->CommandRungDcis = 0;
             ext->CommandsIssued++;
 
             /*
@@ -1345,6 +1346,9 @@ static ULONG xhciCommandCompleted(PXHCI_EXTENSION ext,
                 break;
             case XHCI_TRB_TYPE_STOP_EP:
             case XHCI_TRB_TYPE_RESET_EP:
+                if (ext->CommandRungDcis & (1UL << XHCI_TRB_GET_EP_ID(command))) {
+                    break;
+                }
                 ext->EndpointDoorbells[slot] &=
                     ~(1UL << XHCI_TRB_GET_EP_ID(command));
                 break;

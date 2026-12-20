@@ -30,12 +30,19 @@ doorbells for one endpoint share the same bit.
 
 At a matched successful command completion, use the submitted command's
 Slot ID and Endpoint ID to clear the bit for Stop Endpoint or Reset Endpoint.
+If the same endpoint was rung after submission, retain its bit: the write
+could restart it after the command took effect. The command engine has one
+outstanding TRB, so a mask reset at submission records the slot's later
+doorbells without a wrapping generation counter.
 Use the completion event's assigned Slot ID for Enable Slot. Clear the
 whole slot for Enable Slot, Disable Slot and Reset Device. A refused or
 unmatched command proves no stop. Apply these changes under the controller
 lock before publishing the completion to its waiter. Clear the bitmap on
 slot forget and controller initialization or HCRST, before new endpoint
-doorbells can be issued. A state-preserving resume keeps its evidence.
+doorbells can be issued. A successful Configure Endpoint also clears the
+bits for contexts it drops, including when the same DCI is added again
+(xHCI 4.6.6). Configuration has already quieted the old pipes and has yet
+to publish their replacements. A state-preserving resume keeps its evidence.
 
 A single accessor reads the bit under the controller lock. A pure tolerance
 helper maps Stopped with the bit set to Running for Stop decisions. All
@@ -51,10 +58,15 @@ other states keep their meaning. Use the effective state in these decisions:
 
 Retain the QEMU state override before applying the helper. Use the existing
 bounded Stop policy in these paths, keeping each Stop's command flags and
-settlement. Stop retries can also use the evidence to distinguish a Stopped
-read with a doorbell still outstanding from one without. If no successful
-Stop clears that evidence and the bound expires, give up instead of
-proceeding as though the endpoint stopped.
+settlement. A Stop that answers Context State Error while the context reads
+Stopped with a doorbell outstanding gets up to 100 one-millisecond waits.
+A true Running read keeps the existing short bound. The host may round the
+waits to its timer resolution. The wait count is a total across both states,
+so changing states cannot replenish the budget.
+An outstanding bit at the bound still means the endpoint may be running.
+RESET_PORT tolerates a Stop ending in Context State Error and proceeds
+with the drain toward Reset Device (xHCI 4.6.11). An aborted or left Stop
+still requests CMD_KEPT before any drain.
 
 ## 3. Limit recovery to the device
 
@@ -67,8 +79,12 @@ read-back, repair and QEMU counters.
 
 Generalize the device mark and its cycle latch to cover a terminal dequeue
 refusal or a Stop given up during the retry. `hcdCfgFault` uses that mark to
-queue one device cycle for a presented non-hub device. Frozen devices keep
-their existing settlement. A hub, an unpresented device, and a Stop that was
+queue one device cycle for a presented non-hub device with a PDO group.
+Departure takes precedence over the dequeue mark. If a presented device
+with no PDO group has lost its hub path, keep the previous location cycle
+path. The cycle service discards a zero PDO group and hub teardown still
+owns departure. Frozen devices keep their existing settlement. A hub, an
+unpresented device, and a Stop that was
 aborted or left outstanding keep their existing controller recovery policy.
 Keep the retry, refusal and cycle notes, using stream ID zero for a
 non-stream pipe where the note carries a stream ID. The host contract
@@ -101,9 +117,13 @@ independent of the dequeue recovery changes.
   device, including a repeated fault, and no controller reset. Verify
   the hub, missing PDO, Halted, and frozen cases retain their policy.
 - Exercise the doorbell writer and matched command completion for each
-  bitmap transition, including unsuccessful commands, slot reuse and
-  reset. Check the pure decision helper for every endpoint state, with
-  and without the doorbell bit. Re-run the existing stream cases.
+  bitmap transition, including unsuccessful commands, slot and endpoint
+  reuse, a doorbell between submission and successful completion, and
+  reset. Check the pure decision helper for every endpoint state and
+  exercise both restop bounds. Re-run the existing stream cases.
+- Check that RESET_PORT drains a pipe after a Stop ends in Context State
+  Error and keeps the queue after an aborted or left Stop. Verify the
+  departure path for a marked device without a PDO group.
 - In the strict checker suite, verify refusal and violation de-duplication
   within one lifetime and fresh notes after slot forget, without
   restarting the checker.

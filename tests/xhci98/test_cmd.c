@@ -1857,6 +1857,16 @@ static void test_endpoint_doorbell_completion(void)
         CHECK_EQ(gExt.EndpointDoorbells[slot], mask, "matched refusal proves nothing");
         CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),
                  XHCI_CMD_OK, "submit for a matched success");
+        if (i < 2) {
+            gExt.CommandRungDcis = 1UL << 4;
+            postEvent(pa, CC_SUCCESS, 6);
+            (void)drain();
+            CHECK_EQ(gExt.EndpointDoorbells[slot], mask,
+                     "success preserves a doorbell rung after submission");
+            CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),
+                     XHCI_CMD_OK, "submit a command with no later doorbell");
+            CHECK_EQ(gExt.CommandRungDcis, 0, "submission starts a new witness");
+        }
         postEvent(pa, CC_SUCCESS, 6);
         (void)drain();
         CHECK_EQ(gExt.EndpointDoorbells[slot], i < 2 ? (1UL << 9) : 0,

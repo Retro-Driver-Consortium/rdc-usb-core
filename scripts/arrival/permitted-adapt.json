@@ -8158,6 +8158,142 @@
       "count": 1,
       "reason": "Exercise doorbell evidence on matched successes, refusals, unmatched events and state-preserving restore.",
       "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG CommandTrbPA;             /* the outstanding TRB, 0 when resolved */\n    ULONG CommandType;              /* TRB type of the outstanding command  */\n    ULONG EndpointDoorbells[XHCI_MAX_SLOTS + 1]; /* DCIs rung since Stop */\n    ULONG CommandControl;           /* its control dword (slot, endpoint):\n                                     * the cmd.timeout.trb note            */\n    ULONG LastCommandTrbPA;         /* the last event this driver matched   */\n",
+      "arrived": "    ULONG CommandTrbPA;             /* the outstanding TRB, 0 when resolved */\n    ULONG CommandType;              /* TRB type of the outstanding command  */\n    ULONG EndpointDoorbells[XHCI_MAX_SLOTS + 1]; /* DCIs rung since Stop */\n    ULONG CommandRungDcis;          /* slot DCIs rung after command issue */\n    ULONG CommandControl;           /* its control dword (slot, endpoint):\n                                     * the cmd.timeout.trb note            */\n    ULONG LastCommandTrbPA;         /* the last event this driver matched   */\n",
+      "count": 1,
+      "reason": "Track doorbells rung after the outstanding command was submitted.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "source": "            ext->CommandResetDeferred = 0;\n            ext->CommandType = type;\n            ext->CommandControl = command->Control;\n            ext->CommandsIssued++;\n\n            /*\n",
+      "arrived": "            ext->CommandResetDeferred = 0;\n            ext->CommandType = type;\n            ext->CommandControl = command->Control;\n            ext->CommandRungDcis = 0;\n            ext->CommandsIssued++;\n\n            /*\n",
+      "count": 1,
+      "reason": "Arm the doorbell witness with command submission and retain later doorbells at a matched Stop or Reset Endpoint success.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_cmd.c",
+      "source": "                break;\n            case XHCI_TRB_TYPE_STOP_EP:\n            case XHCI_TRB_TYPE_RESET_EP:\n                ext->EndpointDoorbells[slot] &=\n                    ~(1UL << XHCI_TRB_GET_EP_ID(command));\n                break;\n",
+      "arrived": "                break;\n            case XHCI_TRB_TYPE_STOP_EP:\n            case XHCI_TRB_TYPE_RESET_EP:\n                if (ext->CommandRungDcis & (1UL << XHCI_TRB_GET_EP_ID(command))) {\n                    break;\n                }\n                ext->EndpointDoorbells[slot] &=\n                    ~(1UL << XHCI_TRB_GET_EP_ID(command));\n                break;\n",
+      "count": 1,
+      "reason": "Arm the doorbell witness with command submission and retain later doorbells at a matched Stop or Reset Endpoint success.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "source": "    dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */\n    if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {\n        ext->EndpointDoorbells[slot] |= 1UL << dci;\n    }\n    HcdSvcDoorbell(ext, slot, value);\n}\n",
+      "arrived": "    dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */\n    if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {\n        ext->EndpointDoorbells[slot] |= 1UL << dci;\n        if (ext->CommandTrbPA != 0 &&\n            slot == XHCI_TRB_GET_SLOT_ID(ext->CommandControl)) {\n            ext->CommandRungDcis |= 1UL << dci;\n        }\n    }\n    HcdSvcDoorbell(ext, slot, value);\n}\n",
+      "count": 1,
+      "reason": "Record the DCI for a doorbell rung while a command for that slot is outstanding.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "               ? XHCI_EP_STATE_RUNNING : state;\n}\n\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops)\n{\n    ULONG code;\n    ULONG s;\n    ULONG again;\n\n    *restops = 0;\n",
+      "arrived": "               ? XHCI_EP_STATE_RUNNING : state;\n}\n\n/* Context: any, no lock needed. */\nULONG XhciTolStopLimit(ULONG code, ULONG state, ULONG doorbell, ULONG ordinary)\n{\n    if (code == XHCI_CC_CONTEXT_STATE_ERROR &&\n        state == XHCI_EP_STATE_STOPPED && doorbell) {\n        return XHCI_TOL_STOP_RESTART_WAITS;\n    }\n    return ordinary;\n}\n\n/* Context: powered work, controller lock not held. */\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops)\n{\n    ULONG code;\n    ULONG s;\n    ULONG raw;\n    ULONG doorbell;\n    ULONG again;\n\n    *restops = 0;\n",
+      "count": 1,
+      "reason": "Allow the longer budget only for evidence of a restart and distinguish a Stop given up on Context State Error.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "            *state = XHCI_EP_STATE_RUNNING;\n            return XHCI_TOL_STOP_ABORTED;\n        }\n        s = io->State(io->Context);\n        *state = s;\n        if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {\n            return XHCI_TOL_STOP_GIVEUP;\n",
+      "arrived": "            *state = XHCI_EP_STATE_RUNNING;\n            return XHCI_TOL_STOP_ABORTED;\n        }\n        raw = io->State(io->Context, &doorbell);\n        s = XhciTolStopState(raw, doorbell);\n        *state = s;\n        if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {\n            return XHCI_TOL_STOP_GIVEUP;\n",
+      "count": 1,
+      "reason": "Allow the longer budget only for evidence of a restart and distinguish a Stop given up on Context State Error.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.c",
+      "source": "        if (!again) {\n            return XHCI_TOL_STOP_REST;\n        }\n        if (*restops >= XHCI_TOL_STOP_RESTOPS) {\n            return (s == XHCI_EP_STATE_RUNNING) ? XHCI_TOL_STOP_GIVEUP\n                                                : XHCI_TOL_STOP_REST;\n        }\n        (*restops)++;\n        io->Wait(io->Context);\n",
+      "arrived": "        if (!again) {\n            return XHCI_TOL_STOP_REST;\n        }\n        if (*restops >= XhciTolStopLimit(code, raw, doorbell,\n                                         XHCI_TOL_STOP_RESTOPS)) {\n            if (s != XHCI_EP_STATE_RUNNING) {\n                return XHCI_TOL_STOP_REST;\n            }\n            return code == XHCI_CC_CONTEXT_STATE_ERROR ? XHCI_TOL_STOP_REFUSED\n                                                       : XHCI_TOL_STOP_GIVEUP;\n        }\n        (*restops)++;\n        io->Wait(io->Context);\n",
+      "count": 1,
+      "reason": "Allow the longer budget only for evidence of a restart and distinguish a Stop given up on Context State Error.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": " * Endpoint Context reads Running, or one answered Context State Error, raced\n * a restart: a doorbell rung before the caller's pause (some controllers read\n * Stopped for up to a few ms after one, then run) or a device's ERDY on\n * another stream. The Stop is issued again after a short wait, at most\n * XHCI_TOL_STOP_RESTOPS times. An endpoint still Running then, or a Stop that\n * ended with any other code (0: no completion), is given up: the caller\n * faults the device rather than leave the endpoint paused and its requests\n * held (a cancel that returns with the endpoint Running and nothing owed). A\n",
+      "arrived": " * Endpoint Context reads Running, or one answered Context State Error, raced\n * a restart: a doorbell rung before the caller's pause (some controllers read\n * Stopped for up to a few ms after one, then run) or a device's ERDY on\n * another stream. The Stop is issued again after a short wait, within the\n * bound selected by XhciTolStopLimit. An endpoint still Running then, or a Stop that\n * ended with any other code (0: no completion), is given up: the caller\n * faults the device rather than leave the endpoint paused and its requests\n * held (a cancel that returns with the endpoint Running and nothing owed). A\n",
+      "count": 1,
+      "reason": "Declare the restart-specific wait budget, state evidence and refusal result.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": " * caller's context (the controller thread, PASSIVE_LEVEL).\n */\n#define XHCI_TOL_STOP_RESTOPS   3UL\n\n#define XHCI_TOL_STOP_REST      0UL     /* *state: the context's state now */\n#define XHCI_TOL_STOP_GIVEUP    1UL\n",
+      "arrived": " * caller's context (the controller thread, PASSIVE_LEVEL).\n */\n#define XHCI_TOL_STOP_RESTOPS   3UL\n#define XHCI_TOL_STOP_RESTART_WAITS 100UL\n\n#define XHCI_TOL_STOP_REST      0UL     /* *state: the context's state now */\n#define XHCI_TOL_STOP_GIVEUP    1UL\n",
+      "count": 1,
+      "reason": "Declare the restart-specific wait budget, state evidence and refusal result.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": " * (XHCI_TOL_CMD_LEFT) is not a give-up: answered at once, with no restop and\n * no state read; the caller requests the mandatory reset itself. */\n#define XHCI_TOL_STOP_ABORTED   2UL\n\n/*\n * The result the thread's command wait gives a command it left for a\n",
+      "arrived": " * (XHCI_TOL_CMD_LEFT) is not a give-up: answered at once, with no restop and\n * no state read; the caller requests the mandatory reset itself. */\n#define XHCI_TOL_STOP_ABORTED   2UL\n#define XHCI_TOL_STOP_REFUSED   3UL     /* give-up ending in Context State Error */\n\n/*\n * The result the thread's command wait gives a command it left for a\n",
+      "count": 1,
+      "reason": "Declare the restart-specific wait budget, state evidence and refusal result.",
+      "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci_tol.h",
+      "source": "                            ULONG teardown);\n\ntypedef ULONG (*XHCI_TOL_STOP_CMD)(PVOID context);\ntypedef ULONG (*XHCI_TOL_STOP_STATE)(PVOID context);\ntypedef VOID (*XHCI_TOL_STOP_WAIT)(PVOID context);\n\ntypedef struct _XHCI_TOL_STOP_IO {\n    XHCI_TOL_STOP_CMD Stop;         /* issue Stop Endpoint: its code, or 0 */\n    XHCI_TOL_STOP_STATE State;      /* the Endpoint Context's EP State     */\n    XHCI_TOL_STOP_WAIT Wait;        /* the pause before a restop           */\n    PVOID Context;\n} XHCI_TOL_STOP_IO, *PXHCI_TOL_STOP_IO;\n\n/* Issues the first Stop and any restops; *state is the state last read\n * and *restops how many Stops followed the first. */\n/* Context: any, no lock needed. */\nULONG XhciTolStopState(ULONG state, ULONG doorbell);\n\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops);\n\n",
+      "arrived": "                            ULONG teardown);\n\ntypedef ULONG (*XHCI_TOL_STOP_CMD)(PVOID context);\ntypedef ULONG (*XHCI_TOL_STOP_STATE)(PVOID context, PULONG doorbell);\ntypedef VOID (*XHCI_TOL_STOP_WAIT)(PVOID context);\n\ntypedef struct _XHCI_TOL_STOP_IO {\n    XHCI_TOL_STOP_CMD Stop;         /* issue Stop Endpoint: its code, or 0 */\n    XHCI_TOL_STOP_STATE State;      /* raw state and doorbell evidence */\n    XHCI_TOL_STOP_WAIT Wait;        /* the pause before a restop           */\n    PVOID Context;\n} XHCI_TOL_STOP_IO, *PXHCI_TOL_STOP_IO;\n\n/* Context: any, no lock needed. */\nULONG XhciTolStopState(ULONG state, ULONG doorbell);\n\n/* Context: any, no lock needed. Returns the cumulative restop limit. */\nULONG XhciTolStopLimit(ULONG code, ULONG state, ULONG doorbell, ULONG ordinary);\n\n/* Issues the first Stop and any restops; *state is the effective state last\n * read and *restops how many Stops followed the first. Work, lock released. */\nULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,\n                      PULONG restops);\n\n",
+      "count": 1,
+      "reason": "Declare the restart-specific wait budget, state evidence and refusal result.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_cmd.c",
+      "source": "        CHECK_EQ(gExt.EndpointDoorbells[slot], mask, \"matched refusal proves nothing\");\n        CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),\n                 XHCI_CMD_OK, \"submit for a matched success\");\n        postEvent(pa, CC_SUCCESS, 6);\n        (void)drain();\n        CHECK_EQ(gExt.EndpointDoorbells[slot], i < 2 ? (1UL << 9) : 0,\n",
+      "arrived": "        CHECK_EQ(gExt.EndpointDoorbells[slot], mask, \"matched refusal proves nothing\");\n        CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),\n                 XHCI_CMD_OK, \"submit for a matched success\");\n        if (i < 2) {\n            gExt.CommandRungDcis = 1UL << 4;\n            postEvent(pa, CC_SUCCESS, 6);\n            (void)drain();\n            CHECK_EQ(gExt.EndpointDoorbells[slot], mask,\n                     \"success preserves a doorbell rung after submission\");\n            CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),\n                     XHCI_CMD_OK, \"submit a command with no later doorbell\");\n            CHECK_EQ(gExt.CommandRungDcis, 0, \"submission starts a new witness\");\n        }\n        postEvent(pa, CC_SUCCESS, 6);\n        (void)drain();\n        CHECK_EQ(gExt.EndpointDoorbells[slot], i < 2 ? (1UL << 9) : 0,\n",
+      "count": 1,
+      "reason": "Verify that a later doorbell survives completion and that a new command starts with a fresh witness.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    ULONG Stops;\n    ULONG Reads;\n    ULONG Waits;\n} STOP_SCRIPT;\n\nstatic ULONG stopCmd(PVOID context)\n",
+      "arrived": "    ULONG Stops;\n    ULONG Reads;\n    ULONG Waits;\n    ULONG Doorbell;\n} STOP_SCRIPT;\n\nstatic ULONG stopCmd(PVOID context)\n",
+      "count": 1,
+      "reason": "Verify the longer restart bound and the ordinary bound for a true Running context.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    return s->Codes[i];\n}\n\nstatic ULONG stopState(PVOID context)\n{\n    STOP_SCRIPT *s = (STOP_SCRIPT *)context;\n    ULONG i = (s->Reads < s->NStates) ? s->Reads : s->NStates - 1;\n\n    s->Reads++;\n    return s->States[i];\n}\n\n",
+      "arrived": "    return s->Codes[i];\n}\n\nstatic ULONG stopState(PVOID context, PULONG doorbell)\n{\n    STOP_SCRIPT *s = (STOP_SCRIPT *)context;\n    ULONG i = (s->Reads < s->NStates) ? s->Reads : s->NStates - 1;\n\n    s->Reads++;\n    *doorbell = s->Doorbell;\n    return s->States[i];\n}\n\n",
+      "count": 1,
+      "reason": "Verify the longer restart bound and the ordinary bound for a true Running context.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    }\n    s->NCodes = n;\n    s->NStates = n;\n}\n\nstatic void test_stop_verdict(void)\n",
+      "arrived": "    }\n    s->NCodes = n;\n    s->NStates = n;\n    s->Doorbell = 0;\n}\n\nstatic void test_stop_verdict(void)\n",
+      "count": 1,
+      "reason": "Verify the longer restart bound and the ordinary bound for a true Running context.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "     * handed back as if it were at rest. */\n    stopScript(&s, 1, cCse, sRun);\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_GIVEUP, \"runs on: given up\");\n    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, \"runs on: Running\");\n    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, \"runs on: every restop spent\");\n    CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTOPS + 1, \"runs on: Stops bounded\");\n",
+      "arrived": "     * handed back as if it were at rest. */\n    stopScript(&s, 1, cCse, sRun);\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, \"runs on: given up after refusal\");\n    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, \"runs on: Running\");\n    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, \"runs on: every restop spent\");\n    CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTOPS + 1, \"runs on: Stops bounded\");\n",
+      "count": 1,
+      "reason": "Verify the longer restart bound and the ordinary bound for a true Running context.",
+      "record": "record 0118"
+    },
+    {
+      "file": "tests/xhci98/test_tol.c",
+      "source": "    CHECK_EQ(v, XHCI_TOL_STOP_REST, \"stays stopped: rest\");\n    CHECK_EQ(state, XHCI_EP_STATE_STOPPED, \"stays stopped: Stopped\");\n    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, \"stays stopped: restops spent\");\n\n    /* A Stop that failed outright, or never completed: given up at once,\n     * no restop. */\n",
+      "arrived": "    CHECK_EQ(v, XHCI_TOL_STOP_REST, \"stays stopped: rest\");\n    CHECK_EQ(state, XHCI_EP_STATE_STOPPED, \"stays stopped: Stopped\");\n    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, \"stays stopped: restops spent\");\n\n    stopScript(&s, 1, cCse, sStopped);\n    s.Doorbell = 1;\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, \"restarting: refused at bound\");\n    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, \"restarting: effective Running\");\n    CHECK_EQ(s.Waits, XHCI_TOL_STOP_RESTART_WAITS, \"restarting: full wait budget\");\n    CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTART_WAITS + 1, \"restarting: commands bounded\");\n\n    stopScript(&s, 1, cCse, sRun);\n    s.Doorbell = 1;\n    v = stopRun(&s, &state, &restops);\n    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, \"true Running with a doorbell: refused\");\n    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, \"true Running keeps the short bound\");\n\n    /* A Stop that failed outright, or never completed: given up at once,\n     * no restop. */\n",
+      "count": 1,
+      "reason": "Verify the longer restart bound and the ordinary bound for a true Running context.",
+      "record": "record 0118"
     }
   ]
 }

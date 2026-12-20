@@ -59,7 +59,7 @@ static XHCI_RING Ring;
 static XHCI_TRANSFER_QUEUE Queue;
 static HCD_XFER Requests[3];
 static ULONG Doorbells, CycleLocation, CycleSerial, RefuseRung, Refusals;
-static ULONG OverrideState;
+static ULONG OverrideState, PathPresent, ResetReason, HardwareRestarting;
 static HCD_PIPE Stream;         /* its stream 1                            */
 static int HostToken;
 
@@ -69,7 +69,7 @@ static ULONG Common[256];
 
 /* The scripted commands: for the n-th command its completion code and the
  * endpoint state the context reads after it (0xFF: unchanged). */
-#define MAXCMD 16
+#define MAXCMD (XHCI_TOL_STOP_RESTART_WAITS + 8)
 static ULONG ScriptCode[MAXCMD];
 static ULONG ScriptState[MAXCMD];
 static ULONG Scripted;
@@ -121,6 +121,8 @@ static void reset_fake(ULONG state)
     Ep.Device = &Dev;
     Doorbells = CycleLocation = CycleSerial = RefuseRung = Refusals = 0;
     OverrideState = 0xFFUL;
+    PathPresent = 1;
+    ResetReason = HardwareRestarting = 0;
     Core.Host = (struct _HCD_CONTROLLER *)&HostToken;
     Dev.SlotId = 1;
     Dev.Location = 1;
@@ -168,12 +170,13 @@ ULONG HcdThreadCommand(PXHCI_CORE hc, const XHCI_TRB *trb, PULONG control)
     CmdStream[Cmds] = trb->Status >> 16;
     code = ScriptCode[Cmds];
     if (RefuseRung && CmdType[Cmds] == XHCI_TRB_TYPE_SET_TR_DEQUEUE &&
-        hc->Hc.EndpointDoorbells[Dev.SlotId] != 0) {
+        HardwareRestarting) {
         code = XHCI_CC_CONTEXT_STATE_ERROR;
         Refusals++;
     }
     if (CmdType[Cmds] == XHCI_TRB_TYPE_STOP_EP && code == XHCI_CC_SUCCESS) {
         hc->Hc.EndpointDoorbells[Dev.SlotId] &= ~(1UL << DCI);
+        HardwareRestarting = 0;
     }
     if (ScriptState[Cmds] != 0xFFUL)
         set_state(ScriptState[Cmds]);
@@ -238,6 +241,13 @@ ULONG XhciEndpointContextOffset(const XHCI_HC_LAYOUT *layout, ULONG slotId,
     (void)layout;
     (void)slotId;
     *offset = COMMON_DEVICE + 32UL * dci;
+    return XHCI_LAYOUT_OK;
+}
+
+ULONG XhciInputControlContextOffset(const XHCI_HC_LAYOUT *layout, ULONG *offset)
+{
+    (void)layout;
+    *offset = 0;
     return XHCI_LAYOUT_OK;
 }
 
@@ -306,7 +316,8 @@ VOID HcdTraceCapture(PXHCI_CORE hc, ULONG why)
 VOID HcdSvcRequestResetWhy(PXHCI_EXTENSION ext, ULONG reason, ULONG slot,
                            ULONG port, ULONG extra)
 {
-    (void)ext; (void)reason; (void)slot; (void)port; (void)extra;
+    (void)ext; (void)slot; (void)port; (void)extra;
+    ResetReason = reason;
     Resets++;
 }
 
@@ -324,7 +335,9 @@ VOID HcdEnumCycle(PXHCI_CORE hc, ULONG port, ULONG serial)
     (void)hc;
     CycleLocation = port;
     CycleSerial = serial;
-    Cycles++;
+    if (serial != 0) {
+        Cycles++;
+    }
 }
 
 ULONG HcdEnumFailAlone(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG kind,
@@ -339,7 +352,7 @@ ULONG HcdHubPathPresent(PXHCI_CORE hc, PHCD_PORT q)
 {
     (void)hc;
     (void)q;
-    return 1;
+    return PathPresent;
 }
 
 /* Single-threaded fixture, no lock held. */
@@ -363,6 +376,7 @@ VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
     CHECK(LockDepth == 1 && slot == Dev.SlotId && value == DCI,
           "the survivor's endpoint is rung under the lock");
     ext->EndpointDoorbells[slot] |= 1UL << value;
+    HardwareRestarting = 1;
     Doorbells++;
 }
 
@@ -657,7 +671,7 @@ static void case_iso_retry(void)
         }
         if (giveup) {
             Core.Hc.EndpointDoorbells[Dev.SlotId] = 1UL << DCI;
-            for (i = 1; i <= 1 + XHCI_TOL_STOP_RESTOPS; i++) {
+            for (i = 1; i <= 1 + XHCI_TOL_STOP_RESTART_WAITS; i++) {
                 script(i, XHCI_CC_CONTEXT_STATE_ERROR, 0xFFUL);
             }
         }
@@ -665,7 +679,7 @@ static void case_iso_retry(void)
             script(1, XHCI_CC_COMMAND_ABORTED, 0xFFUL);
         }
         CHECK(hcdCfgSetDequeueOne(&Core, &Dev, &Ep) == 0, "dequeue fails");
-        CHECK(Cmds == (giveup ? 2 + XHCI_TOL_STOP_RESTOPS :
+        CHECK(Cmds == (giveup ? 2 + XHCI_TOL_STOP_RESTART_WAITS :
                        mode == 4 ? 1UL : mode == 5 ? 2UL :
                        1 + 2 * HCD_CFG_DEQ_RETRIES),
               "command count follows settlement and retry bound");
@@ -772,6 +786,84 @@ static void case_stop_state(void)
 }
 
 /* Single-threaded fixture, no lock held. */
+static void case_reset_quiet(void)
+{
+    static const ULONG codes[] = {
+        XHCI_CC_CONTEXT_STATE_ERROR, XHCI_CC_COMMAND_ABORTED, XHCI_TOL_CMD_LEFT,
+        XHCI_CC_TRB_ERROR
+    };
+    ULONG i;
+    ULONG n;
+
+    Case = "RESET_PORT quiet";
+    for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+        reset_fake(XHCI_EP_STATE_RUNNING);
+        seed_requests();
+        Queue.Count = 3;
+        Ep.Paused = 1;
+        for (n = 0; n <= XHCI_TOL_STOP_RESTOPS; n++) {
+            script(n, codes[i], 0xFFUL);
+        }
+        CHECK(hcdCfgResetQuietAs(&Core, &Dev, &Ep, 0) == (i == 0 ? 1UL : 0UL),
+              "only a Context State Error permits the drain");
+        CHECK(Cmds == (i == 0 ? 1 + XHCI_TOL_STOP_RESTOPS : 1),
+              "Stop attempts bounded");
+        CHECK(i == 0 ? Queue.Count == 0 && Resets == 0
+                     : Queue.Count == 3 && Resets == 1,
+              "a failed Stop keeps requests held for controller recovery");
+        CHECK(i == 0 || ResetReason == (i == 3 ? XHCI_WHY_CFG_FAULT
+                                               : XHCI_WHY_CMD_KEPT),
+              "abort and left retain CMD_KEPT");
+        CHECK(CmdOverrun == 0 && Core.EndpointDeqRefused == NULL &&
+              LockDepth == 0 && LockFaults == 0, "quiet leaves no mark or lock");
+    }
+}
+
+/* Single-threaded fixture, no lock held. */
+static void case_departing_mark(void)
+{
+    Case = "marked departing device without PDO group";
+    reset_iso();
+    Dev.PdoGroup = 0;
+    PathPresent = 0;
+    hcdCfgDeqMark(&Core, &Dev);
+    CHECK(!hcdCfgFault(&Core, &Dev) && Cycles == 0 &&
+          CycleLocation == Dev.Location && CycleSerial == 0 && Resets == 0,
+          "departure requests a cycle without resetting or queuing a zero group");
+}
+
+/* Single-threaded fixture, no lock held. */
+static void case_configure_drop(void)
+{
+    XHCI_TRB trb;
+    ULONG control;
+    ULONG mask;
+
+    Case = "Configure Endpoint replaces a DCI";
+    reset_iso();
+    Common[0] = 1UL << DCI;
+    Common[1] = (1UL << DCI) | 1UL;
+    mask = (1UL << DCI) | (1UL << 9) | (1UL << 1);
+    Core.Hc.EndpointDoorbells[Dev.SlotId] = mask;
+    memset(&trb, 0, sizeof(trb));
+    trb.Control = (XHCI_TRB_TYPE_CONFIGURE_EP << XHCI_TRB_TYPE_SHIFT) |
+                  (Dev.SlotId << 24);
+    script(0, XHCI_CC_CONTEXT_STATE_ERROR, 0xFFUL);
+    script(1, XHCI_CC_SUCCESS, 0xFFUL);
+    script(2, XHCI_CC_SUCCESS, 0xFFUL);
+    CHECK(hcdCfgCommand(&Core, &Dev, &trb, &control) == XHCI_CC_CONTEXT_STATE_ERROR &&
+          Core.Hc.EndpointDoorbells[Dev.SlotId] == mask,
+          "a refusal retains the endpoint evidence");
+    CHECK(hcdCfgCommand(&Core, &Dev, &trb, &control) == XHCI_CC_SUCCESS &&
+          Core.Hc.EndpointDoorbells[Dev.SlotId] == ((1UL << 9) | (1UL << 1)),
+          "the replacement starts clean and unchanged endpoints retain evidence");
+    trb.Control |= XHCI_TRB_DC;
+    CHECK(hcdCfgCommand(&Core, &Dev, &trb, &control) == XHCI_CC_SUCCESS &&
+          Core.Hc.EndpointDoorbells[Dev.SlotId] == (1UL << 1),
+          "successful deconfigure leaves only the EP0 evidence");
+}
+
+/* Single-threaded fixture, no lock held. */
 int main(void)
 {
     case_deq_retry();
@@ -782,6 +874,9 @@ int main(void)
     case_iso_retry();
     case_iso_survivors();
     case_stop_state();
+    case_reset_quiet();
+    case_departing_mark();
+    case_configure_drop();
     Case = "stray";
     CHECK(RestStrayCalls == 0, "no call the suite does not drive");
     if (RestStrayCalls != 0)

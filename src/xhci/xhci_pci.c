@@ -214,6 +214,10 @@ VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
     dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */
     if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {
         ext->EndpointDoorbells[slot] |= 1UL << dci;
+        if (ext->CommandTrbPA != 0 &&
+            slot == XHCI_TRB_GET_SLOT_ID(ext->CommandControl)) {
+            ext->CommandRungDcis |= 1UL << dci;
+        }
     }
     HcdSvcDoorbell(ext, slot, value);
 }

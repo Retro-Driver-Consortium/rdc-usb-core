@@ -517,6 +517,15 @@ static void test_doorbell_rung(void)
     gExt.RemovedLatch = 1;
     XhciWriteDoorbell(&gExt, 5, 7);
     CHECK_EQ(gExt.EndpointDoorbells[5], 1UL << 4, "withheld writes record nothing");
+    gExt.RemovedLatch = 0;
+    gExt.CommandTrbPA = 0x10000;
+    gExt.CommandControl = (5UL << 24) | (7UL << 16) |
+                          (XHCI_TRB_TYPE_STOP_EP << XHCI_TRB_TYPE_SHIFT);
+    XhciWriteDoorbell(&gExt, 6, 7);
+    CHECK_EQ(gExt.CommandRungDcis, 0, "another slot cannot change the witness");
+    XhciWriteDoorbell(&gExt, 5, 7 | (2UL << 16));
+    CHECK_EQ(gExt.CommandRungDcis, 1UL << 7,
+             "a real endpoint doorbell after command issue records its DCI");
     lockHeld = 0;
 }
 

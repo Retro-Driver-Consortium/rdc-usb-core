@@ -2279,6 +2279,7 @@ typedef struct _STOP_SCRIPT {
     ULONG Stops;
     ULONG Reads;
     ULONG Waits;
+    ULONG Doorbell;
 } STOP_SCRIPT;
 
 static ULONG stopCmd(PVOID context)
@@ -2290,12 +2291,13 @@ static ULONG stopCmd(PVOID context)
     return s->Codes[i];
 }
 
-static ULONG stopState(PVOID context)
+static ULONG stopState(PVOID context, PULONG doorbell)
 {
     STOP_SCRIPT *s = (STOP_SCRIPT *)context;
     ULONG i = (s->Reads < s->NStates) ? s->Reads : s->NStates - 1;
 
     s->Reads++;
+    *doorbell = s->Doorbell;
     return s->States[i];
 }
 
@@ -2329,6 +2331,7 @@ static void stopScript(STOP_SCRIPT *s, ULONG n, const ULONG *codes,
     }
     s->NCodes = n;
     s->NStates = n;
+    s->Doorbell = 0;
 }
 
 static void test_stop_verdict(void)
@@ -2447,7 +2450,7 @@ static void test_stop_rest(void)
      * handed back as if it were at rest. */
     stopScript(&s, 1, cCse, sRun);
     v = stopRun(&s, &state, &restops);
-    CHECK_EQ(v, XHCI_TOL_STOP_GIVEUP, "runs on: given up");
+    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, "runs on: given up after refusal");
     CHECK_EQ(state, XHCI_EP_STATE_RUNNING, "runs on: Running");
     CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, "runs on: every restop spent");
     CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTOPS + 1, "runs on: Stops bounded");
@@ -2469,6 +2472,20 @@ static void test_stop_rest(void)
     CHECK_EQ(v, XHCI_TOL_STOP_REST, "stays stopped: rest");
     CHECK_EQ(state, XHCI_EP_STATE_STOPPED, "stays stopped: Stopped");
     CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, "stays stopped: restops spent");
+
+    stopScript(&s, 1, cCse, sStopped);
+    s.Doorbell = 1;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, "restarting: refused at bound");
+    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, "restarting: effective Running");
+    CHECK_EQ(s.Waits, XHCI_TOL_STOP_RESTART_WAITS, "restarting: full wait budget");
+    CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTART_WAITS + 1, "restarting: commands bounded");
+
+    stopScript(&s, 1, cCse, sRun);
+    s.Doorbell = 1;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, "true Running with a doorbell: refused");
+    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, "true Running keeps the short bound");
 
     /* A Stop that failed outright, or never completed: given up at once,
      * no restop. */

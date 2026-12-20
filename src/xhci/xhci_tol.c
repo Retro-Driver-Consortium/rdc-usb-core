@@ -271,11 +271,24 @@ ULONG XhciTolStopState(ULONG state, ULONG doorbell)
                ? XHCI_EP_STATE_RUNNING : state;
 }
 
+/* Context: any, no lock needed. */
+ULONG XhciTolStopLimit(ULONG code, ULONG state, ULONG doorbell, ULONG ordinary)
+{
+    if (code == XHCI_CC_CONTEXT_STATE_ERROR &&
+        state == XHCI_EP_STATE_STOPPED && doorbell) {
+        return XHCI_TOL_STOP_RESTART_WAITS;
+    }
+    return ordinary;
+}
+
+/* Context: powered work, controller lock not held. */
 ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
                       PULONG restops)
 {
     ULONG code;
     ULONG s;
+    ULONG raw;
+    ULONG doorbell;
     ULONG again;
 
     *restops = 0;
@@ -285,7 +298,8 @@ ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
             *state = XHCI_EP_STATE_RUNNING;
             return XHCI_TOL_STOP_ABORTED;
         }
-        s = io->State(io->Context);
+        raw = io->State(io->Context, &doorbell);
+        s = XhciTolStopState(raw, doorbell);
         *state = s;
         if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {
             return XHCI_TOL_STOP_GIVEUP;
@@ -296,9 +310,13 @@ ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
         if (!again) {
             return XHCI_TOL_STOP_REST;
         }
-        if (*restops >= XHCI_TOL_STOP_RESTOPS) {
-            return (s == XHCI_EP_STATE_RUNNING) ? XHCI_TOL_STOP_GIVEUP
-                                                : XHCI_TOL_STOP_REST;
+        if (*restops >= XhciTolStopLimit(code, raw, doorbell,
+                                         XHCI_TOL_STOP_RESTOPS)) {
+            if (s != XHCI_EP_STATE_RUNNING) {
+                return XHCI_TOL_STOP_REST;
+            }
+            return code == XHCI_CC_CONTEXT_STATE_ERROR ? XHCI_TOL_STOP_REFUSED
+                                                       : XHCI_TOL_STOP_GIVEUP;
         }
         (*restops)++;
         io->Wait(io->Context);
