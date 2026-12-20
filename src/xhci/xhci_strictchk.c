@@ -72,25 +72,24 @@ static VOID hcdStrictMark(PXHCI_STRICT_RUN hc, ULONG slotId, ULONG enabled)
 VOID HcdStrictStart(PXHCI_STRICT_RUN hc, PXHCI_EXTENSION ext,
                     PXHCIHC_COUNTERS counters)
 {
-    ULONG i;
-
     hc->Hc = ext;
     hc->Counters = counters;
+    HcdStrictForgetSlots(hc);
+}
+
+/* HCRST takes every slot without a Disable Slot (the host's invalidation
+ * and stop). The first violation and refusal of the next lifetime are
+ * reported again. May run before the extension is bound.
+ * Context: work, lock not held. */
+VOID HcdStrictForgetSlots(PXHCI_STRICT_RUN hc)
+{
+    ULONG i;
+
     for (i = 0; i < 64; i++) {
         hc->StrictSeen[i][0] = 0;
         hc->StrictSeen[i][1] = 0;
         hc->StrictRefusalSeen[i] = 0;
     }
-    HcdStrictForgetSlots(hc);
-}
-
-/* HCRST takes every slot without a Disable Slot (the host's invalidation
- * and stop). It touches the slot map only, so it may be called before the
- * first start has bound the extension. Context: work; lock not held. */
-VOID HcdStrictForgetSlots(PXHCI_STRICT_RUN hc)
-{
-    ULONG i;
-
     for (i = 0; i < sizeof(hc->StrictSlotEnabled) / sizeof(ULONG); i++) {
         hc->StrictSlotEnabled[i] = 0;
     }
