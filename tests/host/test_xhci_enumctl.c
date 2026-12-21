@@ -696,7 +696,7 @@ static void case_rkeep(void)
     Dev.Susp.State = XHCI_SUSP_ACTIVE;
     for (i = 0; i < 8; i++) {
         ClientState = i | 0xFFFFFFF8UL;
-        CHECK(hcdRkeepFlags(&Core, &Core.Ports[0], &Dev) ==
+        CHECK(hcdRkeepFlags(&Core, &Core.Ports[0], &Dev, 1) ==
                   (XHCI_RKEEP_F_ROOT | expected[i]),
               "only named neutral bits translate, alongside core flags");
     }
@@ -707,11 +707,11 @@ static void case_rkeep(void)
     Case = "independent core suspend sources";
     ClientState = RDCU_DEV_CLIENT_STARTED;
     Dev.Susp.State = XHCI_SUSP_GONE;
-    CHECK((hcdRkeepFlags(&Core, &Core.Ports[0], &Dev) & XHCI_RKEEP_F_SUSPENDED) != 0,
+    CHECK((hcdRkeepFlags(&Core, &Core.Ports[0], &Dev, 1) & XHCI_RKEEP_F_SUSPENDED) != 0,
           "core suspend state");
     Dev.Susp.State = XHCI_SUSP_ACTIVE;
     Dev.FwArmedAll = 1;
-    CHECK((hcdRkeepFlags(&Core, &Core.Ports[0], &Dev) & XHCI_RKEEP_F_SUSPENDED) != 0,
+    CHECK((hcdRkeepFlags(&Core, &Core.Ports[0], &Dev, 1) & XHCI_RKEEP_F_SUSPENDED) != 0,
           "core function wake state");
 }
 
@@ -727,7 +727,7 @@ static void case_keep_verdicts(void)
     reset_fake();
     Dev.Susp.State = XHCI_SUSP_ACTIVE;
     ClientState = RDCU_DEV_CLIENT_STARTED | RDCU_DEV_CLIENT_BUSY;
-    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev)) == XHCI_RKEEP_KEEP,
+    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev, 1)) == XHCI_RKEEP_KEEP,
           "busy clean non-storage may keep");
     Dev.Config = storage;
     Dev.ConfigLength = sizeof(storage);
@@ -737,18 +737,18 @@ static void case_keep_verdicts(void)
     Dev.XportTransport = XHCI_XPORT_UAS;
     Core.MarkGen = 1;
     Dev.QuietMark = XhciEnumQuietMark(Core.MarkGen);
-    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev)) == XHCI_RKEEP_WHY_BUSY,
+    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev, 1)) == XHCI_RKEEP_WHY_BUSY,
           "otherwise eligible UAS refused busy");
     ClientState = RDCU_DEV_CLIENT_STARTED;
-    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev)) == XHCI_RKEEP_KEEP,
+    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev, 1)) == XHCI_RKEEP_KEEP,
           "quiet and idle UAS may keep");
     Dev.QuietMark = 0;
-    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev)) == XHCI_RKEEP_WHY_NOT_QUIET,
+    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev, 1)) == XHCI_RKEEP_WHY_NOT_QUIET,
           "idle UAS needs a quiet declaration");
     Dev.XportTransport = XHCI_XPORT_BOT;
     BotFlags = XHCI_RKEEP_F_BOT | XHCI_RKEEP_F_BOT_ON | XHCI_RKEEP_F_BOT_SYNC;
     ClientState |= RDCU_DEV_CLIENT_BUSY;
-    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev)) == XHCI_RKEEP_WHY_BUSY,
+    CHECK(XhciEnumResumeKeep(1, hcdRkeepFlags(&Core, port, &Dev, 1)) == XHCI_RKEEP_WHY_BUSY,
           "otherwise eligible BOT refused busy");
 
     Case = "link keep uses the same live snapshot";
@@ -785,7 +785,7 @@ static void case_rkeep_serial(void)
     Dev.SerialState = HCD_SERIAL_OK;
     Dev.SerialId[0] = 'A';
     SerialUniqueAnswer = RDCU_TRUE;
-    f = hcdRkeepFlags(&Core, &Core.Ports[0], &Dev);
+    f = hcdRkeepFlags(&Core, &Core.Ports[0], &Dev, 1);
     CHECK(SerialHolds == 1 && SerialUnholds == 1 && SerialHeld == 0,
           "one hold, balanced by its unhold");
     CHECK(WrongHost == 0 && SerialWrongDev == 0,
@@ -800,7 +800,7 @@ static void case_rkeep_serial(void)
     Dev.SerialState = HCD_SERIAL_OK;
     Dev.SerialId[0] = 'A';
     SerialUniqueAnswer = RDCU_FALSE;
-    f = hcdRkeepFlags(&Core, &Core.Ports[0], &Dev);
+    f = hcdRkeepFlags(&Core, &Core.Ports[0], &Dev, 1);
     CHECK(SerialHolds == 1 && SerialUnholds == 1 && SerialHeld == 0,
           "one hold, balanced by its unhold");
     CHECK((f & XHCI_RKEEP_F_SERIAL) == 0, "a twin's serial does not count");

@@ -62,6 +62,8 @@ VOID HcdCfgCancelService(PXHCI_CORE hc);
 VOID HcdCfgRetryService(PXHCI_CORE hc);
 ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci);
 VOID HcdCfgDeviceGone(PXHCI_CORE hc, PHCD_USB_DEVICE dev);
+/* Work, no lock held. Event ring discarded or controller stopped if stopped. */
+VOID HcdCfgIsoReap(PXHCI_CORE hc, ULONG stopped);
 PHCD_PIPE HcdCfgPipe(PHCD_USB_DEVICE dev, PVOID handle);
 ULONG HcdCfgParentConfigure(PXHCI_CORE hc, PHCD_USB_DEVICE dev);
 struct _HCD_PIPE *HcdCfgHubOpen(PXHCI_CORE hc, PHCD_USB_DEVICE dev,

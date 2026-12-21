@@ -87,11 +87,23 @@ static void *CountDmaAlloc(USB_HC *hc, ULONG size, ULONG *phys)
         FhRecordStartWork(size, 0);
     return p;
 }
+static ULONG CleanupCapTraces;
+
+/* Any context. Track the cleanup trace separately from start diagnostics. */
+static RDCU_BOOL CountCleanupCap(const char *text)
+{
+    if (!strcmp(text, "ehci.op.poll.cap"))
+        CleanupCapTraces++;
+    return RdcuSvcLogLine(text);
+}
+
+#define RdcuSvcLogLine CountCleanupCap
 #define HsDmaAlloc(hc, size, phys) CountDmaAlloc((hc), (size), (phys))
 #define HsDmaFree(hc, p, size) CountDmaFree((hc), (p), (size))
 #include "../../src/ehci/hcehci.c"
 #undef HsDmaFree
 #undef HsDmaAlloc
+#undef RdcuSvcLogLine
 
 /* Work context, as the backend returns private DMA blocks to its pool. */
 static void CountDmaFree(USB_HC *Hc, void *Ptr, ULONG Size)
@@ -827,6 +839,8 @@ static void FillStart(RDCU_U32 Vendor, RDCU_U32 Device)
         Settings[i].State = RDCU_SET_FOUND;
         Settings[i].Value = 0;
     }
+    Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 1;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -3014,6 +3028,196 @@ static void IsoEnd(USB_DEV *D, USB_PIPE *P)
     Ctl = RDCU_NULL;
     Hc = NULL;
     E = NULL;
+}
+
+/* A deferred poll at every unlock of the controller lock, and in every wait,
+   while a cancel runs: the interleavings a cancel must allow. */
+static int StormIn;
+static int StormPolls;
+
+static void StormUnlock(RDCU_HOST *host, void *context)
+{
+    (void)host;
+    (void)context;
+    if (!StormIn) {
+        StormIn = 1;
+        StormPolls++;
+        UsbCtlDeferred(Hc);
+        StormIn = 0;
+    }
+    FhCtlUnlockHook = StormUnlock;
+}
+
+static void StormWait(RDCU_HOST *host, void *context)
+{
+    Frx = (Frx + 100 * 8) & 0x3FFF;
+    StormUnlock(host, context);
+}
+
+/* Every qTD of a request retired by the controller, Left bytes of its data
+   not moved. */
+static void StormRetire(EQH *q, USB_XFER *x, ULONG Left)
+{
+    ULONG i, slot = x->Hc[2];
+
+    if (q->Pipe->Type == USB_EP_CONTROL) {
+        for (i = 0; i < x->Hc[0]; i++) {
+            q->Td[i][2] &= ~(TOK_ACTIVE | (0x7FFFUL << 16));
+        }
+        q->Td[q->DataTd][2] |= Left << 16;
+        return;
+    }
+    q->Td[slot][2] = (q->Td[slot][2] & ~(TOK_ACTIVE | (0x7FFFUL << 16))) | (Left << 16);
+}
+
+/* A cancel of one or two queued requests with polls inside it. Ended: the
+   first one retired in full (1) or short (2) before the cancel, not yet
+   polled, and 3 and 4 the same with no poll inside the
+   cancel at all. Contract: the contract's cancel of each request, its hardware part
+   in the work entry; else the core's own cancel of the pipe. */
+static void CaseCancelStorm(UCHAR Type, int In, int Ended, int Contract, int Split)
+{
+    static USB_XFER iso[2];
+    static USB_ISO_PACKET pk[2][4];
+    USB_DEV *d, *hub = NULL;
+    USB_PIPE pipe;
+    USB_PIPE *p = &pipe;
+    USB_XFER *x[2];
+    ULONG want = 64, i, k;
+    ULONG n = Type != USB_EP_CONTROL ? 2 : 1;
+    RDCU_U32 nb = 0;
+    int quiet = Ended > 2;
+
+    if (quiet) {
+        Ended -= 2;
+    }
+    Fresh("a cancel with deferred polls inside it", 0x8086, 0x293A);
+    CHECK(StartIt() == RDCU_OK, "started");
+    if (Type == USB_EP_CONTROL) {
+        d = MkCtlDev();
+        p = &d->Ep0;
+        p->DirIn = (UCHAR)In;
+    } else {
+        if (Split) {
+            hub = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+        }
+        d = MkDev(2, (UCHAR)(Split ? USB_SPEED_FULL : USB_SPEED_HIGH), 3, hub, (UCHAR)Split);
+        CHECK(OpenEp(d, p, (UCHAR)(In ? 0x81 : 0x01), Type, 64,
+                     (UCHAR)(Type == USB_EP_BULK ? 0 : Split ? 1 : 4)) == USB_OK, "pipe opened");
+    }
+    FrameFreeze = 1;
+    Frx = 0;
+    if (Type == USB_EP_ISOCH) {
+        EISO *ring = (EISO *)p->HcPriv;
+
+        want = 4 * 64;
+        for (i = 0; i < 2; i++) {
+            x[i] = &iso[i];
+            CHECK(IsoGoX(x[i], pk[i], p, 4, RDCU_ISO_ASAP, 0) == USB_OK, "queued");
+        }
+        if (Ended) {
+            for (k = 0; k < 4; k++) {
+                ULONG *t = ring->Td[k];
+                ULONG left = (k == 3 && Ended == 2) ? 16 : 0;
+
+                if (Split) {
+                    t[3] = (t[3] & ~(SITD_ACTIVE | (0x3FFUL << 16))) | (left << 16);
+                } else {
+                    t[1 + SW_SLOT(t)] = (t[1 + SW_SLOT(t)] & ~(ITD_ACTIVE | 0x0FFF0000UL)) | ((64 - left) << 16);
+                }
+            }
+            if (Ended == 2 && (In || Split)) {
+                want -= 16;
+            }
+            /* past the first request's last frame, not the second's */
+            Frx = ((x[0]->IsoFrame + 3 + 2) * 8) & 0x3FFF;
+        }
+    } else {
+        CoOrderN = 0;
+        CoCancelFrom = CoCancelOf = -1;
+        for (i = 0; i < n; i++) {
+            x[i] = &Cox[i];
+            CHECK(CoSubmit((int)i, p) == USB_OK, "queued");
+        }
+        if (Ended) {
+            StormRetire((EQH *)p->HcPriv, x[0], Ended == 2 ? 16 : 0);
+            want -= Ended == 2 ? 16 : 0;
+        }
+    }
+    if (Contract) {
+        for (i = 0; i < n; i++) {
+            (void)UsbDlXferCancelOne((RDCU_PIPE *)(void *)p, &CoReq[i]);
+        }
+    }
+    StormPolls = 0;
+    if (!quiet) {
+        Host.WaitHook = StormWait;
+        FhCtlUnlockHook = StormUnlock;
+    } else {
+        Host.WaitHook = (FH_WAIT_HOOK)0;
+    }
+    if (Contract) {
+        (void)UsbCtlWork(Hc, &nb);
+    } else {
+        UsbCancelPipe(p);
+    }
+    FhCtlUnlockHook = (FH_UNLOCK_HOOK)0;
+    Host.WaitHook = Hook;
+    CoDeferred();
+    CHECK((StormPolls != 0) == !quiet && p->Cur == NULL, "polls ran and the pipe is empty");
+    for (i = 0; i < n; i++) {
+        CHECK(!x[i]->Busy && (Type == USB_EP_ISOCH || CoDone[i] == 1), "ended once");
+        if (i == 0 && Ended) {
+            CHECK(x[i]->Status == USB_OK && x[i]->Actual == want,
+                  "one that ended before the cancel keeps its status and length");
+        } else {
+            CHECK(x[i]->Status == USB_ERR_ABORTED && x[i]->Actual == 0,
+                  "a cancelled request is never reported as moved");
+        }
+    }
+    /* the pipe goes on: the same request object used again completes */
+    if (Type == USB_EP_ISOCH) {
+        CHECK(IsoGoX(x[0], pk[0], p, 1, RDCU_ISO_ASAP, 0) == USB_OK, "queued again");
+        Frx = ((x[0]->IsoFrame + 2) * 8) & 0x3FFF;
+        CoDeferred();
+        CHECK(!x[0]->Busy && x[0]->Status == USB_OK, "ended by its frame");
+    } else {
+        CHECK(CoSubmit(0, p) == USB_OK, "queued again");
+        StormRetire((EQH *)p->HcPriv, x[0], 0);
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && x[0]->Status == USB_OK && x[0]->Actual == 64, "completes");
+    }
+    if (Type == USB_EP_CONTROL) {
+        UsbClosePipe(p);
+        HsPageFree(Hc, d->Page, USB_PAGE_SIZE);
+        d->Page = NULL;
+    }
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "the stop proven");
+    if (Type != USB_EP_CONTROL) {
+        if (hub != NULL) {
+            hub->InUse = 0;
+        }
+        IsoEnd(d, p);
+    } else {
+        EndIt();
+    }
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "all freed");
+    NoViolation();
+}
+
+static void CaseCancelStorms(void)
+{
+    static const UCHAR types[] = { USB_EP_CONTROL, USB_EP_ISOCH, USB_EP_BULK, USB_EP_INTERRUPT };
+    int t, in, ended;
+
+    for (t = 0; t < 4; t++) {
+        for (in = 0; in < 2; in++) {
+            for (ended = 0; ended < 5; ended++) {
+                CaseCancelStorm(types[t], in, ended, 0, 0);
+                CaseCancelStorm(types[t], in, ended, types[t] != USB_EP_ISOCH, types[t] == USB_EP_ISOCH);
+            }
+        }
+    }
 }
 
 static void CaseIso(void)
@@ -5892,6 +6096,197 @@ static void CaseQueueLateMark(void)
     QueueEnd(&p);
 }
 
+static ULONG ProbeStalls, WaitLooks, WaitMaximum, MatchAtProbe, CancelAtProbe;
+static const char *WaitBound;
+static ULONG HaltStalls;
+
+/* Fake host work and deferred contexts. Fail promptly on an unbounded loop. */
+static void BoundWaitLook(void)
+{
+    if (++WaitLooks > WaitMaximum) {
+        CHECK(0, WaitBound);
+        exit(1);
+    }
+}
+
+static void BoundWaitSleep(RDCU_HOST *host, void *context)
+{
+    (void)host;
+    (void)context;
+    BoundWaitLook();
+}
+
+static void BoundWaitStall(RDCU_U32 us, void *context)
+{
+    (void)context;
+    BoundWaitLook();
+    if (us == 100)
+        HaltStalls++;
+    if (us == 50 && ++ProbeStalls == CancelAtProbe)
+        Host.Cancel = MatchAtProbe;
+}
+
+static ULONG ReadBoundWait(void *context, ULONG reg)
+{
+    (void)context;
+    (void)reg;
+    return CancelAtProbe == 0 && MatchAtProbe != 0 &&
+           ProbeStalls >= MatchAtProbe;
+}
+
+static void ArmWaitFixture(ULONG max, const char *failure)
+{
+    ProbeStalls = WaitLooks = MatchAtProbe = CancelAtProbe = 0;
+    HaltStalls = 0;
+    WaitMaximum = max;
+    WaitBound = failure;
+    Host.WaitHook = BoundWaitSleep;
+    FhStallHook = BoundWaitStall;
+}
+
+/* Work context. A fixed sample can outlive both elapsed sleeps and stalls. */
+static void CaseBoundedStartWaits(void)
+{
+    RDCU_STATUS status;
+    RDCU_U32 start;
+    ULONG mode, logLevel = UsbDebugLevel;
+    BOOLEAN gone;
+    int logs;
+    const char *pollBound = "fixed shared poll reaches its count bound";
+    const char *haltBound = "fixed cleanup halt reaches its count bound";
+    const char *biosBound = "fixed BIOS handoff reaches its count bound";
+
+    static const char *const pollChecks[] = {
+        "fixed shared poll reaches its count bound",
+        "shared poll accepts a match on its final look",
+        "shared poll preserves GONE during verification",
+        "shared poll preserves GONE on its final look",
+        "fixed shared poll reaches its count bound",
+        "shared poll preserves CANCELLED on its final look"
+    };
+
+    for (mode = 0; mode < 6; mode++) {
+        /* Leave the final-look cancel for the poll itself to observe. */
+        RDCU_U32 stallBudget = mode >= 3 ? 100000UL : 0;
+
+        Fresh("fixed shared start poll", 0x8086, 0x293A);
+        ArmWaitFixture(550, pollBound);
+        Host.PumpPeriodMs = 1;
+        FhClockFrozen = 1;
+        if (mode == 1)
+            MatchAtProbe = 320;
+        if (mode == 2 || mode == 3 || mode == 5) {
+            CancelAtProbe = mode == 2 ? 1 : 320;
+            MatchAtProbe = mode == 5 ? RDCU_CANCEL_STOPPING : RDCU_CANCEL_GONE;
+        }
+        logs = FhLogLines;
+        status = HsPollRegOn(&Host, ReadBoundWait, NULL, 0, 1, 1, 1,
+                             stallBudget);
+        CHECK(status == ((mode == 0 || mode == 4) ? RDCU_E_TIMEOUT :
+                         mode == 1 ? RDCU_OK :
+                         mode == 5 ? RDCU_E_CANCELLED : RDCU_E_GONE) &&
+              FhLogLines == logs + (mode == 0 || mode == 4) &&
+              ProbeStalls == (mode == 2 ? 2UL : 320UL), pollChecks[mode]);
+        if (stallBudget != 0) {
+            CHECK(Host.Sleeps == 0, "stall budget counts toward the bound");
+        } else {
+            CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
+                  "qualified shared probe parks within the stall segment");
+        }
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+
+    Fresh("coarse shared poll across wrap", 0x8086, 0x293A);
+    ArmWaitFixture(27000, "coarse poll reaches its elapsed deadline");
+    FhSetClock(0xFFFFFFF0UL);
+    FhClockStep = 16;
+    start = RdcuSvcClockMs();
+    logs = FhLogLines;
+    status = HsPollRegOn(&Host, ReadBoundWait, NULL, 0, 1, 1, 500, 520000UL);
+    CHECK(status == RDCU_E_TIMEOUT && RdcuSvcClockMs() - start == 512 &&
+          RdcuSvcClockMs() < start && FhLogLines == logs && ProbeStalls == 0,
+          "coarse poll reaches its elapsed deadline");
+    RdcuCtlDestroy(Ctl);
+    NoViolation();
+
+    for (mode = 0; mode < 2; mode++) {
+        Fresh("EHCI cleanup halt", 0x8086, 0x293A);
+        HoldStartWait(START_HALT);
+        Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+        Host.CancelAtSleep = 1;
+        Start.ClockResolutionMs = FhClockStep = 16;
+        FhClockFrozen = mode == 0;
+        ArmWaitFixture(662, haltBound);
+        CleanupCapTraces = 0;
+        start = RdcuSvcClockMs();
+        CHECK(RdcuCtlStart(Ctl, &Start, &Started) == RDCU_E_CANCELLED &&
+              Hc->DmaKept && Host.DmaKept == 1 && !Hc->Running &&
+              ProbeStalls == 0 && Host.Sleeps == 1,
+              "failed start keeps DMA when the halt remains unproved");
+        if (mode == 0)
+            CHECK(HaltStalls == 661 && RdcuSvcClockMs() == start &&
+                  CleanupCapTraces == 1,
+                  haltBound);
+        else
+            CHECK(HaltStalls == 640 && RdcuSvcClockMs() - start == 64 &&
+                  CleanupCapTraces == 0,
+                  "coarse cleanup halt waits through its elapsed deadline");
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+
+    UsbDebugLevel = logLevel;
+    for (mode = START_HALT; mode <= START_RUN; mode++) {
+        Fresh("fixed EHCI start register wait", 0x8086, 0x293A);
+        HoldStartWait(mode);
+        Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+        Host.PumpPeriodMs = 1;
+        FhClockFrozen = 1;
+        ArmWaitFixture(2100, "fixed EHCI start register poll terminates");
+        logs = FhLogLines;
+        CHECK(StartIt() == RDCU_E_IO && ProbeStalls == 320 &&
+              Host.Parks >= 160 && FhLogLines > logs,
+              "fixed EHCI start register poll terminates");
+        if (mode != START_HALT)
+            CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
+                  "fixed EHCI start probe stays within its segment");
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+
+    UsbDebugLevel = 0;  /* Count only the cap trace. */
+    for (mode = 0; mode < 3; mode++) {
+        Fresh("fixed EHCI BIOS handoff", 0x8086, 0x293A);
+        R73Firmware(1);
+        FhPciWriteHook = NULL;
+        E->HccParams = Hccp;
+        Host.PumpPeriodMs = 1;
+        FhClockFrozen = 1;
+        ArmWaitFixture(5200, biosBound);
+        if (mode != 0) {
+            /* Deliver cancellation to the final look after a stall-only probe. */
+            Hc->StartPollStallUs = HS_START_POLL_STALL_US;
+            CancelAtProbe = 320;
+            MatchAtProbe = mode == 1 ? RDCU_CANCEL_STOPPING : RDCU_CANCEL_GONE;
+        }
+        logs = FhLogLines;
+        status = EhciHandoff(E, &gone);
+        CHECK(status == (mode == 0 ? USB_OK :
+                        mode == 1 ? RDCU_E_CANCELLED : RDCU_E_GONE) &&
+              !gone && !!Host.Pci[0x6A] == (mode != 0) &&
+              FhLogLines == logs + (mode == 0) && ProbeStalls == 320,
+              mode == 0 ? biosBound :
+              "fixed BIOS handoff preserves cancellation on its final look");
+        if (mode == 0)
+            CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
+                  "qualified BIOS handoff probe parks within the stall segment");
+        RdcuCtlDestroy(Ctl);
+        NoViolation();
+    }
+    UsbDebugLevel = logLevel;
+}
+
 int main(void)
 {
     CaseIntxCommand();
@@ -6026,7 +6421,9 @@ int main(void)
     CaseRegUsersRace();
     CaseRaces();
     CaseIso();
+    CaseCancelStorms();
     CaseCancelOne();
+    CaseBoundedStartWaits();
     printf("test_ehci_ct: %d checks, %d failure(s)\n", Checks, Fails);
     return Fails != 0 ? 1 : 0;
 }

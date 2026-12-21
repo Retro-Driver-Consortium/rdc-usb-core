@@ -190,6 +190,8 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
  */
 VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
 {
+    ULONG dci;
+
     if (slot > ext->HcInfo.MaxSlots) {
         XHCI_DBG_VALUE("doorbell: refused write to slot", slot);
         return;
@@ -209,6 +211,14 @@ VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
     }
 #endif
     XhciWrite32(ext, ext->HcInfo.DoorbellOffset + slot * XHCI_DB_STRIDE, value);
+    dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */
+    if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {
+        ext->EndpointDoorbells[slot] |= 1UL << dci;
+        if (ext->CommandTrbPA != 0 &&
+            slot == XHCI_TRB_GET_SLOT_ID(ext->CommandControl)) {
+            ext->CommandRungDcis |= 1UL << dci;
+        }
+    }
     HcdSvcDoorbell(ext, slot, value);
 }
 

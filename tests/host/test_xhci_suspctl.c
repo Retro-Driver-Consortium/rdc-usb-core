@@ -15,6 +15,7 @@ static XHCI_CORE Core;
 static HCD_USB_DEVICE Device;
 static HCD_PORT Port;
 static HCD_PIPE Pipe;
+static XHCI_TRANSFER_QUEUE Queue, Ep0Queue;
 static HCD_HUB Hub;
 static ULONG Speed;
 static ULONG Depth;
@@ -96,6 +97,9 @@ static RDCU_U32 ClientGeneration = 41;
 static ULONG ReplaceOnRead;
 static ULONG OpenOnRead;
 static UCHAR Scratch[2];
+static ULONG EndpointContext[32];
+static ULONG StopCalls, StopSleeps, StopRefusals, StopFixture;
+static ULONG Doorbells;
 
 #ifndef XHCI_SUSPCTL_C_PATH
 #define XHCI_SUSPCTL_C_PATH "../../src/xhci/xhci_suspctl.c"
@@ -274,19 +278,19 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
 
 VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
 {
-    (void)ext;
-    (void)slot;
-    (void)value;
     CHECK(Depth == 1);
+    if (slot != 0 && (value & 0xFFUL) < 32) {
+        ext->EndpointDoorbells[slot] |= 1UL << (value & 0xFFUL);
+    }
+    Doorbells++;
 }
 
+/* Work or deferred, may hold the fixture controller lock. */
 volatile ULONG *XhciCommonAt(PXHCI_EXTENSION ext, ULONG off)
 {
-    static ULONG context[32];
-
     (void)off;
     CHECK(ext == &Core.Hc);
-    return context;
+    return EndpointContext;
 }
 
 VOID HcdIoPipePause(PXHCI_CORE hc, PHCD_PIPE pipe)
@@ -316,12 +320,30 @@ ULONG HcdThreadControlOutcome(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     return ControlCalls == FailControlAt ? HCD_CTL_STALLED : HCD_CTL_DONE;
 }
 
+/* Work, controller lock not held. */
 ULONG HcdThreadCommand(PXHCI_CORE hc, const XHCI_TRB *trb, PULONG control)
 {
-    (void)trb;
     (void)control;
     CHECK(!Depth && hc == &Core);
+    if (StopFixture) {
+        CHECK(XHCI_TRB_GET_TYPE(trb->Control) == XHCI_TRB_TYPE_STOP_EP &&
+              (trb->Control & XHCI_TRB_SP) != 0 && Pipe.SuspStopWatch);
+        StopCalls++;
+        if (StopCalls <= StopRefusals) {
+            return XHCI_CC_CONTEXT_STATE_ERROR;
+        }
+        Core.Hc.EndpointDoorbells[1] = 0;
+    }
     return XHCI_CC_SUCCESS;
+}
+
+/* Work, controller lock not held. */
+RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
+{
+    (void)host;
+    CHECK(!Depth && ms == 1);
+    StopSleeps++;
+    return 0;
 }
 
 ULONG HcdCfgRewind(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe)
@@ -537,6 +559,79 @@ static void checkReceipts(void)
           Cycles == 1 && CycleGeneration == 41);
 }
 
+/* Single-threaded fixture, no lock held. */
+static void checkDoorbellStop(void)
+{
+    ULONG refusedDci;
+
+    Device.SlotId = 1;
+    Device.Pipes[2] = &Pipe;
+    Core.Hc.Layout.MaxSlotsEn = 1;
+    EndpointContext[0] = XHCI_EP_STATE_STOPPED;
+    StopFixture = 1;
+    StopRefusals = 0;
+    Core.Hc.EndpointDoorbells[1] = 1UL << 2;
+    CHECK(hcdSuspStop(&Core, &Device, 2, &refusedDci) == XHCI_SUSP_RES_OK &&
+          refusedDci == 0);
+    CHECK(StopCalls == 1 && StopSleeps == 0 && !Pipe.SuspStopWatch &&
+          !Core.Hc.EndpointDoorbells[1]);
+
+    StopCalls = StopSleeps = 0;
+    StopRefusals = 1;
+    Core.Hc.EndpointDoorbells[1] = 1UL << 2;
+    CHECK(hcdSuspStop(&Core, &Device, 2, &refusedDci) == XHCI_SUSP_RES_FAILED &&
+          refusedDci == 2);
+    CHECK(StopCalls == 1 && StopSleeps == 0 && !Pipe.SuspStopWatch &&
+          Core.Hc.EndpointDoorbells[1] != 0);
+}
+
+/* Single-threaded fixture, no lock held. */
+static void checkDoorbellStopRollback(ULONG pause, ULONG queued, ULONG rings)
+{
+    ULONG step;
+    ULONG wait;
+    ULONG before;
+    ULONG cycles;
+
+    memset(&Device, 0, sizeof(Device));
+    memset(&Pipe, 0, sizeof(Pipe));
+    XhciSuspDeviceInit(&Device, &Port);
+    Device.Location = 1;
+    Device.SlotId = 1;
+    Device.Pipes[2] = &Pipe;
+    Device.Ep0Pipe.Queue = &Ep0Queue;
+    Pipe.Queue = &Queue;
+    Pipe.Paused = pause;
+    Queue.Count = queued;
+    Port.Device = &Device;
+    EndpointContext[0] = XHCI_EP_STATE_STOPPED;
+    Core.Hc.EndpointDoorbells[1] = 1UL << 2;
+    StopCalls = StopSleeps = 0;
+    StopRefusals = 1;
+    Core.SuspClockMs = 0;
+    before = Doorbells;
+    cycles = Cycles;
+
+    step = XhciSuspBegin(&Device.Susp, XHCI_SUSP_RUN_SUSPEND, 0, 1,
+                         Core.SuspClockMs, &wait);
+    CHECK(step == XHCI_SUSP_STEP_GATE);
+    CHECK(hcdSuspRun(&Core, &Device, step, wait, XHCI_SUSP_ACTIVE,
+                     41, 41) == XHCI_SUSP_OUT_REFUSED);
+    CHECK(Device.Susp.State == XHCI_SUSP_ACTIVE && Cycles == cycles &&
+          Device.Susp.Reason == XHCI_SUSP_WHY_FAILED);
+    CHECK(StopCalls == 1 && StopSleeps == 0 && !Pipe.SuspStopWatch &&
+          !Pipe.SuspendPause && Pipe.Paused == pause);
+    CHECK(Doorbells == before + rings && Queue.Count == queued && !Depth);
+    CHECK(Core.Hc.EndpointDoorbells[1] == (rings ? 1UL << 2 : 0));
+    if (!rings) {
+        ULONG refusedDci;
+
+        CHECK(hcdSuspStop(&Core, &Device, 2, &refusedDci) == XHCI_SUSP_RES_OK);
+        CHECK(StopCalls == 1 && refusedDci == 0);
+    }
+}
+
+/* Single-threaded fixture, no lock held. */
 int main(void)
 {
     XHCI_LOCK_WORD word;
@@ -607,6 +702,10 @@ int main(void)
     checkClientSpeed(RDCU_SPEED_SUPER_PLUS, 1, 1);
     checkClientSpeed(0xFFFFFFFFUL, 0, 0);
 
+    checkDoorbellStop();
+    checkDoorbellStopRollback(0, 1, 1);
+    checkDoorbellStopRollback(1, 1, 0);
+    checkDoorbellStopRollback(0, 0, 0);
     printf("%lu checks, %lu failures\n", Checks, Failures);
     return Failures != 0;
 }

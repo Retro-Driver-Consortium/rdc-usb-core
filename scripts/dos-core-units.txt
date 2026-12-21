@@ -102,6 +102,7 @@ src/common/rdcuclock.h
 src/common/rdcuhcwin.h
 src/common/rdcukept.h
 src/common/rdcupsw.h
+src/common/rdcustart.h
 src/common/usblogw.h
 src/common/usblogx.h
 src/include/rdcucore.h
@@ -117,6 +118,7 @@ src/xhci/hcd_svc.h
 src/xhci/rdcu_streams.h
 src/xhci/xhci.h
 src/xhci/xhci_adapt.h
+src/xhci/xhci_adapt_work.h
 src/xhci/xhci_bot.h
 src/xhci/xhci_botctl.h
 src/xhci/xhci_cfgctl.h
@@ -164,6 +166,7 @@ src/xhci/xhci_sshub.h
 src/xhci/xhci_sshubctl.h
 src/xhci/xhci_stage.h
 src/xhci/xhci_staging.h
+src/xhci/xhci_stopstate.h
 src/xhci/xhci_stream.h
 src/xhci/xhci_strict.h
 src/xhci/xhci_strictchk.h

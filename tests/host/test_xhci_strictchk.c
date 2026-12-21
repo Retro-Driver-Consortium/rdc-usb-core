@@ -694,6 +694,7 @@ static void caseAfter(void)
     CHECK(Notes == 2, "another command's refusal noted on its own");
 }
 
+/* Host test, single thread, no lock held. */
 static void caseStart(void)
 {
     XHCI_TRB t;
@@ -706,6 +707,9 @@ static void caseStart(void)
     HcdStrictBefore(&Run, &t, &s);
     HcdStrictAfter(&Run, &s, XHCI_CC_SLOT_NOT_ENABLED, 0);
     CHECK(Notes == 3, "a violation and a refusal noted");
+    HcdStrictBefore(&Run, &t, &s);
+    HcdStrictAfter(&Run, &s, XHCI_CC_SLOT_NOT_ENABLED, 0);
+    CHECK(Notes == 3, "repeat violation and refusal suppressed");
     enableSlot(9);
     CHECK(Run.StrictSlotEnabled[0] != 0, "a slot marked");
     HcdStrictForgetSlots(&Run);
@@ -714,8 +718,11 @@ static void caseStart(void)
     Notes = 0;
     HcdStrictBefore(&Run, &t, &s);
     HcdStrictAfter(&Run, &s, XHCI_CC_SLOT_NOT_ENABLED, 0);
-    CHECK(Notes == 0, "the pair maps kept by forgetting");
-    CHECK(Counters.StrictViolations == 2, "counted all the same");
+    CHECK(Notes == 3, "forgetting allows both notes again");
+    HcdStrictBefore(&Run, &t, &s);
+    HcdStrictAfter(&Run, &s, XHCI_CC_SLOT_NOT_ENABLED, 0);
+    CHECK(Notes == 3, "repeat notes suppressed in the new lifetime");
+    CHECK(Counters.StrictViolations == 4, "counted all the same");
 
     Run.StrictSlotEnabled[0] = 0xFFFFFFFFUL;
     Run.StrictSlotEnabled[1] = 0xFFFFFFFFUL;

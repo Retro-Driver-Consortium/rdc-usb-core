@@ -280,8 +280,17 @@ VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *label, ULONG value)
     (void)value;
 }
 
+#if defined(XHCI_ISOBUDGET_TEST)
+static ULONG MemAttempts, MemFailAt;
+#endif
+
 void *RdcuSvcMemAlloc(RDCU_SIZE bytes)
 {
+#if defined(XHCI_ISOBUDGET_TEST)
+    if (++MemAttempts == MemFailAt) {
+        return NULL;
+    }
+#endif
     Allocs++;
     return malloc(bytes != 0 ? bytes : 1);
 }
@@ -366,11 +375,13 @@ VOID XhciMemFree(PVOID p)
     }
 }
 
+static ULONG PipeSpeedOverride;
+
 ULONG HcdDevicePipeSpeed(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     (void)hc;
     (void)dev;
-    return XHCI_PIPE_SPEED_HIGH;
+    return PipeSpeedOverride ? PipeSpeedOverride : XHCI_PIPE_SPEED_HIGH;
 }
 
 VOID XhciCfgQueueRun(PXHCI_CORE hc)
@@ -387,6 +398,18 @@ ULONG XhciSuspLinkActive(PHCD_USB_DEVICE dev)
     LinkAsks++;
     LinkAskSeq = ++Seq;
     return 1;
+}
+
+void RdcuSvcKick(RDCU_HOST *host)
+{
+    if (host != RHOST)
+        WrongHost++;
+}
+
+/* Work, controller lock not held. The fixture clock is frozen. */
+RDCU_U32 RdcuSvcClockMs(void)
+{
+    return 0;
 }
 
 RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
@@ -416,9 +439,7 @@ ULONG XhciBarReader(PVOID context, ULONG byteOffset)
 
 ULONG XhciQuirkOn(const XHCI_QUIRK_STATE *st, ULONG quirk)
 {
-    (void)st;
-    (void)quirk;
-    return 0;
+    return st->On[quirk] != 0;
 }
 
 ULONG XhciQuirkStreamsHcc1(ULONG streamsOff, ULONG hccparams1)
@@ -482,28 +503,32 @@ ULONG XhciStreamCompanionExponent(const UCHAR *config, ULONG length,
  * (hcdCfgDeconfigure), which is the path the suite holds; an endpoint the
  * controller still runs is not modelled. */
 
-#define COMMON_WORDS        4096
+#define COMMON_WORDS        (9 * 1024)
 #define COMMON_INPUT        0x0000UL    /* input context                   */
 #define COMMON_DEVICE       0x0800UL    /* the slot's device context       */
 #define COMMON_RINGS        0x1000UL    /* the pool's rings                */
 #define POOL_RING_TRBS      16UL
-#define POOL_RINGS          16UL
+#define POOL_RINGS          32UL
 
 static ULONG Common[COMMON_WORDS];
 static ULONG CommonBad;
 static ULONG PoolHeld;          /* bit per pool index held                  */
 static ULONG PoolTakes, PoolGives, PoolBadGives, PoolFailAt;
+static ULONG PoolLastReserved, PoolCapRejects;
+static XHCI_EP_PARAMS LastEndpoint;
 static ULONG Commands, CommandDc, CommandType, CommandCode, LastAdd, LastDrop;
+static LONG StageOpenStatus;
 static ULONG StageOpens, StageCloses, Drains, PipeWaits, HostInits, Resumes;
 
 /* Called by the opening cases after reset_fake. */
 static void open_reset(void)
 {
     memset(Common, 0, sizeof(Common));
-    PoolHeld = 0;
+    PoolHeld = PoolLastReserved = PoolCapRejects = 0;
     PoolTakes = PoolGives = PoolBadGives = PoolFailAt = 0;
     Commands = CommandDc = CommandType = LastAdd = LastDrop = 0;
     CommandCode = XHCI_CC_SUCCESS;
+    StageOpenStatus = XHCI_USBD_STATUS_SUCCESS;
     StageOpens = StageCloses = Drains = PipeWaits = HostInits = Resumes = 0;
     Core.Hc.Layout.InputContextOffset = COMMON_INPUT;
     Core.Hc.Layout.InputContextBytes = 33UL * 32UL;
@@ -531,12 +556,23 @@ ULONG XhciPoolAcquireReserved(PXHCI_RING_POOL pool, ULONG deviceRef,
                               ULONG *poolIndex)
 {
     ULONG i;
+    ULONG held;
 
     (void)pool;
     (void)deviceRef;
     (void)ringless;
-    (void)reserved;
+    PoolLastReserved = reserved;
     PoolTakes++;
+    held = 0;
+    for (i = 0; i < POOL_RINGS; i++) {
+        if ((PoolHeld & (1UL << i)) != 0) {
+            held++;
+        }
+    }
+    if ((reserved <= held ? held - reserved : held) >= XHCI_POOL_DEVICE_RINGS) {
+        PoolCapRejects++;
+        return XHCI_POOL_AT_CAP;
+    }
     if (PoolTakes == PoolFailAt)
         return XHCI_POOL_EMPTY;
     for (i = 0; i < POOL_RINGS; i++) {
@@ -572,11 +608,10 @@ ULONG XhciPoolRingOffset(const XHCI_HC_LAYOUT *layout, ULONG poolIndex,
 ULONG XhciRingInit(PXHCI_RING ring, volatile XHCI_TRB *base, ULONG basePA,
                    ULONG trbs, ULONG kind)
 {
-    (void)ring;
-    (void)base;
-    (void)basePA;
-    (void)trbs;
-    (void)kind;
+    ring->Base = base;
+    ring->BasePA = basePA;
+    ring->Trbs = trbs;
+    ring->Kind = kind;
     return XHCI_RING_OK;
 }
 
@@ -619,8 +654,13 @@ ULONG HcdPipeHostBytes(ULONG records, ULONG iso)
 VOID HcdPipeHostInit(PHCD_PIPE pipe, PHCD_USB_DEVICE dev, ULONG records,
                      ULONG iso)
 {
-    (void)pipe;
-    (void)records;
+    ULONG i;
+
+    pipe->Device = dev;
+    pipe->XferCount = records;
+    for (i = 0; i < records; i++) {
+        pipe->Xfers[i].Pipe = pipe;
+    }
     (void)iso;
     if (dev != &Dev)
         WrongHost++;
@@ -633,7 +673,7 @@ LONG HcdStagePipeOpen(PXHCI_CORE hc, PHCD_PIPE pipe)
     if (hc != &Core)
         WrongHost++;
     StageOpens++;
-    return XHCI_USBD_STATUS_SUCCESS;
+    return StageOpenStatus;
 }
 
 VOID HcdStagePipeClose(PXHCI_CORE hc, PHCD_PIPE pipe)
@@ -783,7 +823,7 @@ ULONG XhciBuildEndpointContext(volatile ULONG *context,
                                const XHCI_EP_PARAMS *params)
 {
     (void)context;
-    (void)params;
+    LastEndpoint = *params;
     return 0;
 }
 

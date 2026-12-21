@@ -529,6 +529,15 @@ static VOID TestCopyOut(VOID)
     CHECK(Client[400] != 0x88, "a failed packet's bytes not copied");
     CHECK(blk->Packet[1].LengthTransferred == 0, "a failed packet reports none");
     CHECK(Maps == 1, "one mapping, for the good packet");
+
+    Case = "an isochronous IN invalidated before copy-out";
+    x->Xfer.Flags = XHCI_XFER_FLAG_ISO_LOST;
+    x->StageEvent = 1;
+    Seg0[0] = 0x99;
+    CHECK(hcdStageCopyOut(&Core, x) == 1, "no copy owed");
+    CHECK(Maps == 1 && Client[100] == 0x77 &&
+          blk->Packet[0].LengthTransferred == 0,
+          "even a pending copy with old bytes must discard them");
 }
 
 static VOID TestDeferredCopy(VOID)

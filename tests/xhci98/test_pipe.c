@@ -2055,24 +2055,22 @@ static void test_superspeed_endpoints(void)
                                       &ep), XHCI_PIPE_OK, "under LEC");
     CHECK_EQ(ep.Mult, 0, "Mult is reserved under LEC");
     CHECK_EQ(ep.MaxEsitPayload, 4096, "the payload says it instead");
-    /* 48 KiB per interval: a legal SuperSpeed endpoint the transfer path
-     * cannot carry - refused at admission, never truncated. */
     n = ss_config(c, 1, 1024, 1, 15, 2, 49152, 1, 0);
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,
-                                      &ep), XHCI_PIPE_ESIT_REFUSED,
-             "48 KiB refused by the transfer path's range");
+                                      &ep), XHCI_PIPE_OK,
+             "SS 48 KiB without LEC");
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 1,
-                                      &ep), XHCI_PIPE_ESIT_REFUSED,
-             "LEC does not widen the transfer path");
+                                      &ep), XHCI_PIPE_OK,
+             "SS 48 KiB with LEC");
     n = ss_config(c, 1, 1024, 1, 4, 0, 4097, 1, 0);
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,
-                                      &ep), XHCI_PIPE_ESIT_REFUSED,
+                                      &ep), XHCI_PIPE_OK,
              "one byte past a page");
     /* wBytesPerInterval 0 takes the largest the burst allows, which is then
      * judged by the same range. */
     n = ss_config(c, 1, 1024, 1, 7, 0, 0, 1, 0);
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,
-                                      &ep), XHCI_PIPE_ESIT_REFUSED,
+                                      &ep), XHCI_PIPE_OK,
              "8 KiB implied by burst 7");
     n = ss_config(c, 1, 1024, 1, 15, 3, 0, 1, 0);
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER, 0,
@@ -2085,21 +2083,19 @@ static void test_superspeedplus_isoch(void)
     XHCI_PIPE_EP ep;
     ULONG n;
 
-    /* At 48 KiB, LEC clear: the derivation allows three bursts, and the
-     * transfer path's one-page range refuses it. */
     n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 49152);
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,
-                                      0, &ep), XHCI_PIPE_ESIT_REFUSED,
-             "SSP 48 KiB: refused, not truncated");
+                                      0, &ep), XHCI_PIPE_OK,
+             "SSP 48 KiB without LEC");
 
-    /* Just above 48 KiB, LEC clear and set: refused either way. */
+    /* Just above 48 KiB, LEC is required. */
     n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 49153);
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,
                                       0, &ep), XHCI_PIPE_ESIT_REFUSED,
              "49153 without LEC");
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,
-                                      1, &ep), XHCI_PIPE_ESIT_REFUSED,
-             "49153 with LEC: past the transfer path");
+                                      1, &ep), XHCI_PIPE_OK,
+             "49153 with LEC");
 
     /* Within the path, LEC set: Mult 0, the payload in Lo. */
     n = ss_config(c, 1, 1024, 1, 3, 0x80, 0, 1, 4096);
@@ -2138,11 +2134,59 @@ static void test_superspeedplus_isoch(void)
                                       1, &ep), XHCI_PIPE_OK,
              "4 KiB in four bursts of one 1024-byte packet");
 
+    {
+        static const ULONG payloads[] = { 65535, 65536, 65537, 131072, 524288 };
+        ULONG i;
+        ULONG mode = XHCI_PIPE_ISO_LEC | XHCI_PIPE_ISO_ETE;
+
+        for (i = 0; i < sizeof(payloads) / sizeof(payloads[0]); i++) {
+            n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, payloads[i]);
+            CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18,
+                        XHCI_PIPE_SPEED_SUPER_PLUS, mode, &ep),
+                     XHCI_PIPE_OK, "effective ETE admits payload");
+            CHECK_EQ(ep.MaxEsitPayload, payloads[i], "payload retained");
+            CHECK_EQ(ep.Mult, 0, "LEC leaves Mult reserved");
+            CHECK_EQ(ep.AverageTrbLength, 3072, "isoch Average TRB Length");
+            CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18,
+                        XHCI_PIPE_SPEED_SUPER_PLUS, XHCI_PIPE_ISO_LEC, &ep),
+                     i < 2 ? XHCI_PIPE_OK : XHCI_PIPE_ESIT_REFUSED,
+                     "legacy TBC with LEC admits at most four bursts");
+            CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18,
+                        XHCI_PIPE_SPEED_SUPER_PLUS, XHCI_PIPE_ISO_ETE, &ep),
+                     XHCI_PIPE_ESIT_REFUSED, "ETE requires LEC");
+        }
+        n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 524289);
+        CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,
+                                        mode, &ep), XHCI_PIPE_ESIT_REFUSED,
+                 "thirty-third burst refused");
+        n = ss_config(c, 1, 1024, 1, 7, 0, 4097, 1, 0);
+        CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER,
+                                        XHCI_PIPE_ISO_PRE_1_0, &ep),
+                 XHCI_PIPE_ESIT_REFUSED, "pre-1.0 page cap");
+        n = ss_config(c, 1, 1024, 1, 1, 1, 3072, 1, 0);
+        CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER,
+                                        XHCI_PIPE_ISO_PRE_1_0, &ep),
+                 XHCI_PIPE_ESIT_REFUSED, "pre-1.0 one-burst cap");
+    }
+
     /* A payload past the 24-bit field, even with LEC. */
     n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0x01000000UL);
     CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,
                                       1, &ep), XHCI_PIPE_ESIT_REFUSED,
              "2^24 bytes per interval");
+
+    n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0xFFFFFFFFUL);
+    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,
+                                      0, &ep), XHCI_PIPE_ESIT_REFUSED,
+             "raw SSP payload must fit before rounding");
+    c[35] = c[36] = c[37] = c[38] = 0;
+    CHECK_EQ(XhciPipeEndpointParamsAt(c, n, 18, XHCI_PIPE_SPEED_SUPER_PLUS,
+                                      1, &ep), XHCI_PIPE_MALFORMED,
+             "active SSP with zero payload");
+    CHECK_EQ(XhciPipeFunctionEndpointFrom(c, n, 18, NULL, NULL, 0, 0, 0,
+                                        XHCI_PIPE_SPEED_SUPER_PLUS,
+                                        XHCI_PIPE_ISO_LEC, &ep, NULL),
+             XHCI_PIPE_MALFORMED, "selection parser refuses active zero payload");
 
     /* A malformed companion: bit 7 set and no SSP companion after it. */
     n = ss_config(c, 1, 1024, 1, 15, 0x80, 0, 1, 0);

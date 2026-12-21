@@ -206,6 +206,7 @@ typedef struct _XHCI_DEADLINE {
     ULONG PollLimit;
     ULONG PollSample;
     ULONG PollProbeLeft;
+    ULONG PollFinalLook;   /* caller checks again after the last probe stall */
 } XHCI_DEADLINE, *PXHCI_DEADLINE;
 
 VOID XhciDeadlineInit(PXHCI_DEADLINE d);
@@ -215,6 +216,7 @@ VOID XhciDeadlineStop(PXHCI_DEADLINE d);
 VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs);
 ULONG XhciWaitSpent(PXHCI_DEADLINE d, const char *trace);
 ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace);
+ULONG XhciWaitStartPollsSpent(PXHCI_DEADLINE d, ULONG stallUs, const char *trace);
 ULONG XhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, const char *trace);
 
 /*
@@ -501,19 +503,31 @@ typedef struct _XHCI_CORE {
     ULONG DeqErrorExit;             /* the Error exit's one
                                      * send under way (hcdCfgErrorExit);
                                      * thread only                        */
-    struct _HCD_USB_DEVICE *StreamDeqRefused;
-                                    /* the device whose stream's
-                                     * Set TR Dequeue the controller still
-                                     * refused after the retries: its
-                                     * failure cycles it, not the
-                                     * controller (hcdCfgFault). Thread  */
-    ULONG StreamDeqCycled;          /* its cycle already queued */
+    struct _HCD_USB_DEVICE *EndpointDeqRefused;
+                                    /* device whose endpoint would not stop
+                                     * or whose dequeue was refused after
+                                     * retries (hcdCfgFault). Thread only. */
+    ULONG EndpointDeqCycled;        /* its cycle already queued */
     ULONG ThreadCommandDepth;       /* HcdThreadCommand calls in progress:
                                      * the resync runs at the outermost   */
     ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */
     ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */
 
+    ULONG IsoQueueMs;               /* opt-in start setting */
+    ULONG IsoDeepPipes;
+    PHCD_ISO_SCRATCH IsoDeepScratch;
+    ULONG IsoDrainRetry;            /* a mapped group awaits a clean drain */
+    ULONG IsoFenceEpoch;
+    PHCD_PIPE IsoDeepRetiring;
+    PHCD_PIPE IsoDeepReap;
+    ULONG IsoWideRings;             /* active for a contract controller start */
     ULONG IsoCapOut;
+    ULONG IsoWideCapOut;
+    ULONG IsoCreditsPending;
+    ULONG IsoWideCreditsPending;
+    ULONG IsoEventTried;
+    PVOID IsoEventVa;
+    RDCU_DEVADDR IsoEventPa;
     ULONG IsoPagesBuilt;
     ULONG IsoPagesRefusedBudget;
     ULONG IsoPagesRefusedMemory;
@@ -820,6 +834,7 @@ typedef struct _XHCI_CORE {
     ULONG PowerEpoch;
     ULONG PowerDown;
     ULONG WakeSeq;
+    ULONG ClockResolutionMs;    /* Host contract clock, from start */
     ULONG SuspClockMs;
     XHCI_SUSP_FUNC SuspFuncs[XHCI_FUNC_MAX];
     RDCU_XHCI_SUSP_FACTS SuspFacts;
@@ -908,5 +923,12 @@ typedef struct _XHCI_CORE {
 
 PXHCI_CORE XhciCoreCreate(PVOID host);
 VOID XhciCoreFree(PXHCI_CORE core);
+
+/* Read after capability validation, in the same contexts as HcInfo. */
+#define HCD_ISO_PIPE_MODE(hc) \
+    (((hc)->Hc.HcInfo.Lec ? XHCI_PIPE_ISO_LEC : 0UL) | \
+     ((hc)->Hc.IsoTbcEnabled ? XHCI_PIPE_ISO_ETE : 0UL) | \
+     ((hc)->Hc.HcInfo.HciVersion < XHCI_HCIVERSION_1_0 ? \
+          XHCI_PIPE_ISO_PRE_1_0 : 0UL))
 
 #endif

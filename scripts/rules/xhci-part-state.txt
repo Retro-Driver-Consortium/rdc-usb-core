@@ -257,6 +257,8 @@ XHCI_CORE Counters.XportUasOnly w -
 XHCI_CORE Counters.XportUasOnlyForced w -
 XHCI_CORE CtlClosed r -
 XHCI_CORE DoneList r -
+XHCI_CORE EndpointDeqCycled w -
+XHCI_CORE EndpointDeqRefused w -
 XHCI_CORE EnumDetachDone r -
 XHCI_CORE FastPollMode rw -
 XHCI_CORE Hc r -
@@ -458,8 +460,6 @@ XHCI_CORE SsFlapFallback rw -
 XHCI_CORE Staging r -
 XHCI_CORE StopFenced r -
 XHCI_CORE StopPreserve w -
-XHCI_CORE StreamDeqCycled w -
-XHCI_CORE StreamDeqRefused w -
 XHCI_CORE StreamDeqRepair rw -
 XHCI_CORE StreamSetDeqUntrusted r -
 XHCI_CORE Strict r -

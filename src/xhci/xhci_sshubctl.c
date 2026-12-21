@@ -275,7 +275,7 @@ ULONG HcdSsHubConfigure(PXHCI_CORE hc, PHCD_HUB hub)
                                  iface.EndpointOffset[0],
                                  dev->Plus ? XHCI_PIPE_SPEED_SUPER_PLUS
                                            : XHCI_PIPE_SPEED_SUPER,
-                                 hc->Hc.HcInfo.Lec, &ep) != XHCI_PIPE_OK ||
+                                 HCD_ISO_PIPE_MODE(hc), &ep) != XHCI_PIPE_OK ||
         ep.TransferType != XHCI_PIPE_XFER_INTERRUPT || !ep.DirectionIn) {
         XHCI_DBG_VALUE("hcd: SS hub has no status-change endpoint, slot",
                        dev->SlotId);

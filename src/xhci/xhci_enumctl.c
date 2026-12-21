@@ -1095,7 +1095,7 @@ static PHCD_USB_DEVICE hcdDeviceNew(PXHCI_CORE hc, PHCD_PORT port,
 
 /* The record leaves the slot table under the controller lock, so the event
  * DPC, which matches EP0 events through SlotDevice[] (hcd_dev.c), never holds
- * a record being freed. Context: work. */
+ * a record being freed. Context: work, controller lock not held. */
 static VOID hcdDeviceFree(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     XHCI_LOCK_WORD oldIrql;
@@ -1118,6 +1118,7 @@ static VOID hcdDeviceFree(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     if (dev->SlotId != 0 && dev->SlotId <= XHCI_MAX_SLOTS) {
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
         if (hc->SlotDevice[dev->SlotId] == dev) {
+            hc->Hc.EndpointDoorbells[dev->SlotId] = 0;
             hc->SlotDevice[dev->SlotId] = NULL;
         }
         XhciControllerLockRelease(&hc->Hc, oldIrql);
@@ -6809,7 +6810,7 @@ static ULONG hcdSerialUnique(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
  * on entry. Takes short controller and serial holds; observes the host
  * only after releasing them. */
 static ULONG hcdRkeepFlags(PXHCI_CORE hc, PHCD_PORT p,
-                           PHCD_USB_DEVICE dev)
+                           PHCD_USB_DEVICE dev, ULONG allowDeepIso)
 {
     PHCD_PIPE pipe;
     XHCI_LOCK_WORD oldIrql;
@@ -6856,7 +6857,8 @@ static ULONG hcdRkeepFlags(PXHCI_CORE hc, PHCD_PORT p,
     XhciControllerLockRelease(&hc->Hc, oldIrql);
     for (dci = 2; dci < 32; dci++) {
         pipe = dev->Pipes[dci];
-        if (pipe != NULL && pipe->TransferType == XHCI_PIPE_XFER_ISOCH) {
+        if (pipe != NULL && pipe->TransferType == XHCI_PIPE_XFER_ISOCH &&
+            !(allowDeepIso && hc->IsoQueueMs != 0 && HCD_ISO_DEEP(pipe))) {
             flags |= XHCI_RKEEP_F_ISOCH;
         }
     }
@@ -6915,7 +6917,7 @@ ULONG HcdEnumBotCaptureEligible(PXHCI_CORE hc, PHCD_PORT p)
 {
     ULONG flags;
 
-    flags = hcdRkeepFlags(hc, p, p->Device);
+    flags = hcdRkeepFlags(hc, p, p->Device, 1);
     return (flags & XHCI_RKEEP_F_BOT) &&
            XhciEnumResumeKeep(hc->ResumeKeepOn, flags) == XHCI_RKEEP_KEEP;
 }
@@ -6928,7 +6930,7 @@ static ULONG hcdRkeepDecide(PXHCI_CORE hc, PHCD_PORT p)
     ULONG why;
 
     dev = p->Device;
-    flags = hcdRkeepFlags(hc, p, dev);
+    flags = hcdRkeepFlags(hc, p, dev, 1);
     why = XhciEnumResumeKeep(hc->ResumeKeepOn, flags);
     if (why == XHCI_RKEEP_KEEP && (flags & XHCI_RKEEP_F_BOT) != 0 &&
         !XhciBotLatch(hc, dev)) {
@@ -6972,7 +6974,7 @@ static ULONG hcdLinkKeep(PXHCI_CORE hc, PHCD_PORT p)
         return HCD_LKEEP_NONE;
     }
     where = dev->Location << 16;
-    flags = hcdRkeepFlags(hc, p, dev);
+    flags = hcdRkeepFlags(hc, p, dev, 0);
     now = HcdTolNow(hc->Host);
     recent = XhciEnumLinkKeepRecent(dev->LinkKeepCount, dev->LinkKeepFirst,
                                     now);
@@ -7018,7 +7020,7 @@ static ULONG hcdRkeepClaim(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     dev->ResumeRef = ref;
     for (dci = 2; dci < 32 && ok; dci++) {
         pipe = dev->Pipes[dci];
-        if (pipe != NULL &&
+        if (pipe != NULL && pipe->PoolIndex != 0xFFFFFFFFUL &&
             XhciPoolClaim(&ext->RingPool, ref, pipe->PoolIndex) !=
                 XHCI_POOL_OK) {
             ok = 0;
@@ -7264,7 +7266,8 @@ static ULONG hcdRkeepRestore(PXHCI_CORE hc, PHCD_PORT p)
  * completed with a transport error (HcdCfgResumeQuiet), its rings claimed back
  * - and every other device leaves as hcdDropAll takes it. Then each kept
  * device is restored on its port (hcdRkeepRestore), or dropped there when that
- * fails (hcdRkeepDrop). Thread only, the power gate held, powered.
+ * fails (hcdRkeepDrop). Thread only, the power gate held, powered; controller
+ * lock not held on entry.
  */
 static VOID hcdResumeInvalidate(PXHCI_CORE hc)
 {
@@ -7304,6 +7307,7 @@ static VOID hcdResumeInvalidate(PXHCI_CORE hc)
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
         if (dev->SlotId != 0 && dev->SlotId <= XHCI_MAX_SLOTS &&
             hc->SlotDevice[dev->SlotId] == dev) {
+            hc->Hc.EndpointDoorbells[dev->SlotId] = 0;
             hc->SlotDevice[dev->SlotId] = NULL;
         }
         dev->SlotId = 0;
@@ -7470,6 +7474,7 @@ static ULONG hcdRkeepPrepareLive(PXHCI_CORE hc, PHCD_PORT p)
     dev->ResumeRef = ref;
     (VOID)XhciPoolRehome(&hc->Hc.RingPool, slot, ref);
     answer = XhciPoolDeviceCount(&hc->Hc.RingPool, slot) == 0;
+    hc->Hc.EndpointDoorbells[slot] = 0;
     hc->SlotDevice[slot] = NULL;
     dev->SlotId = 0;
     XhciControllerLockRelease(&hc->Hc, oldIrql);

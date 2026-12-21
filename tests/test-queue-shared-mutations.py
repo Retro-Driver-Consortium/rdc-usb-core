@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+# The nested suite build alone can take two minutes; override on a slow host.
+QUEUE_TIMEOUT = int(os.environ.get("RDCU_QUEUE_TEST_TIMEOUT", "600"))
 MUTATIONS = (
     ("src/xhci/xhci_adapt.c", "test_xhci_adapt",
      "== RDCU_WAIT_CANCELLED &&\n        ext->StopHaltWait == XHCI_STOP_HALT_ACTIVE",
@@ -91,7 +93,7 @@ def main():
                     ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                      "-File", str(tree / "scripts/test-usb.ps1"), "-Suite", suite],
                     # Watcom checks relative includes from the working directory first.
-                    cwd=tree / "tests" / "host", env=env, capture_output=True, text=True, timeout=120,
+                    cwd=tree / "tests" / "host", env=env, capture_output=True, text=True, timeout=QUEUE_TIMEOUT,
                 )
             finally:
                 path.write_bytes(clean)

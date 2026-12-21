@@ -27,8 +27,13 @@ extern void (*LifeDropHook)(PXHCI_CORE hc);         /* run by HcdEnumDrop */
 
 /* What the fakes saw. */
 extern ULONG LifeIsrs;
+extern ULONG LifeWorkReaps;
 extern ULONG LifeDrains;
 extern ULONG LifeDrainRearm;            /* the last drain's enableInterrupts */
+extern ULONG LifeEventVersion;
+extern ULONG LifeEventFail;
+extern ULONG LifeEventLogged;
+extern int LifeEventDmaDelta;
 extern ULONG LifeInits;
 extern USBPORT_RESOURCES LifeInitRes;   /* the last start's resource packet */
 extern ULONG LifeCommandInits;

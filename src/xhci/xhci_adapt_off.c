@@ -101,8 +101,8 @@ VOID HcdCtlStartValues(struct _HCD_CONTROLLER *hc)
                                                   ext->PciVendorDevice);
     core->QemuStreamQuirk = XhciTolQemuStreamQuirk(ext->PciVendorDevice);
     core->Counters.QemuStreamQuirk = core->QemuStreamQuirk;
-    core->StreamDeqRefused = NULL;
-    core->StreamDeqCycled = 0;
+    core->EndpointDeqRefused = NULL;
+    core->EndpointDeqCycled = 0;
     mode = (ext->Why.IsolationState >> XHCI_TOL_ISO_MODE_SHIFT) & 0xFFUL;
     listed = XhciIsolationListed(ext->PciVendorDevice);
     applies = XhciTolIsolationApplies(mode, listed);
@@ -355,12 +355,55 @@ ULONG HcdCtlIsoProof(struct _HCD_CONTROLLER *hc, PULONG asked)
     return 0;
 }
 
-/* The event ring's segment: the controller block's own (its layout's
- * event ring), the larger ring of the bus driver's being that host's
- * setting, absent here (question 1231). Context: any. */
+/* The first call is exclusive start work, after the capability recheck
+ * and before ERST is programmed. Reinitialization uses the same choice. */
 ULONG HcdSvcEventRing(PXHCI_EXTENSION ext, volatile XHCI_TRB **va,
                       PULONG pa)
 {
+    PXHCI_CORE hc;
+    RDCU_DEVADDR address;
+    PVOID segment;
+    ULONG i;
+    ULONG trbs;
+    ULONG bytes;
+
+    hc = XhciCoreFromExt(ext);
+    trbs = hc->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_TRBS
+                              : XHCI_EVENT_RING_BIG_TRBS;
+    bytes = trbs * XHCI_TRB_BYTES;
+    if (hc->IsoWideRings || hc->IsoQueueMs != 0) {
+        ext->IsoFenceEnabled = 1;
+        if (!hc->IsoEventTried && ext->HcInfoStatus == XHCI_HC_OK &&
+            (hc->IsoQueueMs != 0 ||
+             ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)) {
+            hc->IsoEventTried = 1;
+            address = 0;
+            segment = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host,
+                         bytes, XHCI_PAGE_SIZE, 0x10000UL,
+                         &address);
+            if (segment != NULL) {
+                if ((hc->IsoQueueMs != 0 && address == 0) ||
+                    (address & (XHCI_PAGE_SIZE - 1UL)) != 0 ||
+                    bytes > 0x10000UL - (address & 0xFFFFUL)) {
+                    RdcuSvcDmaFree((RDCU_HOST *)hc->Host, segment, bytes);
+                } else {
+                    for (i = 0; i < bytes / sizeof(ULONG); i++) {
+                        ((volatile ULONG *)segment)[i] = 0;
+                    }
+                    hc->IsoEventVa = segment;
+                    hc->IsoEventPa = address;
+                }
+            }
+            if (hc->IsoQueueMs != 0 && hc->IsoEventVa == NULL) {
+                (VOID)RdcuSvcLogLine("xHCI: isochronous event segment unavailable, using legacy queue grants");
+            }
+        }
+        if (hc->IsoEventVa != NULL) {
+            *va = (volatile XHCI_TRB *)hc->IsoEventVa;
+            *pa = hc->IsoEventPa;
+            return trbs;
+        }
+    }
     *va = (volatile XHCI_TRB *)XhciCommonAt(ext, ext->Layout.EventRingOffset);
     *pa = XhciCommonPA(ext, ext->Layout.EventRingOffset);
     return ext->Layout.EventRingTrbs;

@@ -51,6 +51,20 @@
         "UhciCtlCreate"
       ],
       "reason": "Retire pooled TDs after a proven halt and advertise the UHCI queue through its contract capability and cancel operation."
+    },
+    {
+      "regions": [
+        "UQH.Solo",
+        "QueueBuild",
+        "UhciSubmit",
+        "CheckQueue",
+        "CheckQh",
+        "UhciFailPipe",
+        "CancelQueue",
+        "UhciRetire"
+      ],
+      "record": "0117, sections 4.1 to 4.4, interrupt parts amendment",
+      "reason": "Reuse the eight interrupt TDs after element writeback, carrying the owner, accepted bytes, toggle and owed ZLP across parts. Block multipart admission during cancellation while retaining normal admission for fitting transfers, and skip solo bookkeeping when failure finds an already detached pipe."
     }
   ]
 }

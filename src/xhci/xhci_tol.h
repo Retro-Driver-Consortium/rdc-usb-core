@@ -255,8 +255,9 @@ ULONG XhciTolHaltConfirmed(ULONG epState);
  * Endpoint Context reads Running, or one answered Context State Error, raced
  * a restart: a doorbell rung before the caller's pause (some controllers read
  * Stopped for up to a few ms after one, then run) or a device's ERDY on
- * another stream. The Stop is issued again after a short wait, at most
- * XHCI_TOL_STOP_RESTOPS times. An endpoint still Running then, or a Stop that
+ * another stream. The Stop is issued again after a short wait, within the
+ * short bound or the clocked restart window. An endpoint still Running then,
+ * or a Stop that
  * ended with any other code (0: no completion), is given up: the caller
  * faults the device rather than leave the endpoint paused and its requests
  * held (a cancel that returns with the endpoint Running and nothing owed). A
@@ -265,6 +266,8 @@ ULONG XhciTolHaltConfirmed(ULONG epState);
  * caller's context (the controller thread, PASSIVE_LEVEL).
  */
 #define XHCI_TOL_STOP_RESTOPS   3UL
+#define XHCI_TOL_STOP_RESTART_MS    100UL
+#define XHCI_TOL_STOP_RESTART_WAITS 100UL
 
 #define XHCI_TOL_STOP_REST      0UL     /* *state: the context's state now */
 #define XHCI_TOL_STOP_GIVEUP    1UL
@@ -272,6 +275,7 @@ ULONG XhciTolHaltConfirmed(ULONG epState);
  * (XHCI_TOL_CMD_LEFT) is not a give-up: answered at once, with no restop and
  * no state read; the caller requests the mandatory reset itself. */
 #define XHCI_TOL_STOP_ABORTED   2UL
+#define XHCI_TOL_STOP_REFUSED   3UL     /* give-up ending in Context State Error */
 
 /*
  * The result the thread's command wait gives a command it left for a
@@ -347,20 +351,27 @@ ULONG XhciTolAdmitOwesReset(ULONG trbType, ULONG hasRecord,
                             ULONG teardown);
 
 typedef ULONG (*XHCI_TOL_STOP_CMD)(PVOID context);
-typedef ULONG (*XHCI_TOL_STOP_STATE)(PVOID context);
-typedef VOID (*XHCI_TOL_STOP_WAIT)(PVOID context);
+typedef ULONG (*XHCI_TOL_STOP_STATE)(PVOID context, PULONG doorbell);
+typedef ULONG (*XHCI_TOL_STOP_WAIT)(PVOID context);
+typedef ULONG (*XHCI_TOL_STOP_CLOCK)(PVOID context);
 
 typedef struct _XHCI_TOL_STOP_IO {
     XHCI_TOL_STOP_CMD Stop;         /* issue Stop Endpoint: its code, or 0 */
-    XHCI_TOL_STOP_STATE State;      /* the Endpoint Context's EP State     */
-    XHCI_TOL_STOP_WAIT Wait;        /* the pause before a restop           */
+    XHCI_TOL_STOP_STATE State;      /* raw state and doorbell evidence */
+    XHCI_TOL_STOP_WAIT Wait;        /* the contract wait result */
+    XHCI_TOL_STOP_CLOCK Clock;      /* the contract clock in ms */
+    ULONG ClockResolutionMs;
     PVOID Context;
 } XHCI_TOL_STOP_IO, *PXHCI_TOL_STOP_IO;
 
-/* Issues the first Stop and any restops; *state is the state last read
- * and *restops how many Stops followed the first. */
+/* Context: any, no lock needed. */
+ULONG XhciTolStopState(ULONG state, ULONG doorbell);
+
+/* Issues the first Stop and any restops. Reports the settled state and how
+ * many Stops followed the first. Sets *forget when the restart bound was
+ * spent with a Context State Error and a raw Stopped read. Work, lock released. */
 ULONG XhciTolStopRest(const XHCI_TOL_STOP_IO *io, PULONG state,
-                      PULONG restops);
+                      PULONG restops, PULONG forget);
 
 /* The event path's one decision: the reason a Transfer Event marks its
  * device, XHCI_TOL_CYCLE_NONE for none. claimed: XhciXferCodeInfo took the

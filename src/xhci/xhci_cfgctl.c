@@ -18,6 +18,7 @@
 #include "xhci_xferio.h"
 #include "xhci_devev.h"
 #include "xhci_staging.h"
+#include "xhci_stage.h"
 #include "hcd_svc.h"
 #include "xhci_hw.h"
 #include "xhci_xfer.h"
@@ -27,6 +28,7 @@
 #include "xhci_own.h"
 #include "xhci_inj.h"
 #include "xhci_dbg.h"
+#include "xhci_stopstate.h"
 
 /* The 1 ms waits a restore gives its device's cancels to settle, all pipes
  * together - at least a second, more at the timer's resolution. */
@@ -233,6 +235,7 @@ VOID HcdCfgCycleAlone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     HcdCfgCycle(hc, dev);
 }
 
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgFault(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     ULONG step;
@@ -265,8 +268,6 @@ static ULONG hcdCfgFault(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
         }
         return 0;
     }
-    /* A hub's own PDO is presentation only: a hub's failed command keeps the
-     * reset it always requested. */
     if (dev->Presented && dev->Hub == NULL &&
         !HcdHubPathPresent(hc, &hc->Ports[dev->Location - 1])) {
         XHCI_DBG_VALUE("hcd: command failed on a departing device, "
@@ -274,29 +275,34 @@ static ULONG hcdCfgFault(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
         HcdCfgCycle(hc, dev);
         return 0;
     }
-    if (hc->StreamDeqRefused == dev) {
-        /* A stream's Set TR Dequeue the controller refused with Context State
+    if (hc->EndpointDeqRefused == dev) {
+        /* An endpoint's Set TR Dequeue the controller refused with Context State
          * Error after the retries (hcdCfgSetDequeueOne). The controller
          * answers every other command, so the failure is this device's
          * endpoint, and the device alone is cycled: a controller reset dropped
          * every device on it, an audio device among them, where Linux only
-         * warns (xhci-ring.c, the Set TR Deq handler). A device with no PDO
-         * yet keeps the reset. The mark stays until the device is gone
+         * warns (xhci-ring.c, the Set TR Deq handler). The mark stays until
+         * the device is gone
          * (HcdCfgDeviceGone), so a caller's second fault for the same failure
          * (hcdCfgReset after hcdCfgQuiesce) finds the cycle already owed and
          * requests no reset; the cycle is queued once. A Stop Endpoint given
          * up is sent the same way (hcdCfgStopBounded). */
-        if (dev->Presented && dev->Hub == NULL) {
-            if (!hc->StreamDeqCycled) {
-                hc->StreamDeqCycled = 1;
-                XHCI_DBG_VALUE("hcd: stream dequeue refused, cycling "
+        /* A zero PDO group implies the device has not been presented. */
+        if (dev->Hub == NULL) {
+            if (!dev->Presented) {
+                (VOID)HcdEnumFailAlone(hc, dev, HCD_ALONE_COMMAND, 0);
+                return 0;
+            }
+            if (!hc->EndpointDeqCycled) {
+                hc->EndpointDeqCycled = 1;
+                XHCI_DBG_VALUE("hcd: endpoint dequeue refused, cycling "
                                "location", dev->Location);
                 XhciLogNote(&hc->Hc, "cfg.deq.cycle", dev->SlotId);
                 HcdCfgCycle(hc, dev);
             }
             return 0;
         }
-        hc->StreamDeqRefused = NULL;
+        hc->EndpointDeqRefused = NULL;
     }
     HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_CFG_FAULT, dev->SlotId, 0, 0);
     return 1;
@@ -371,6 +377,7 @@ static VOID hcdCfgRetiredReclaim(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 static ULONG hcdCfgCommand(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                            const XHCI_TRB *trb, PULONG control)
 {
+    XHCI_LOCK_WORD word;
     ULONG code;
     ULONG icc;
     ULONG dropped;
@@ -394,19 +401,25 @@ static ULONG hcdCfgCommand(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                  (type == XHCI_TRB_TYPE_SET_TR_DEQUEUE) ? trb->Param0 : type,
                  code);
     }
-    if (code == XHCI_CC_SUCCESS &&
-        (dev->StreamsRetired != NULL || dev->Retained != NULL ||
-         dev->IsoPagesRetired != NULL) &&
-        XHCI_TRB_GET_TYPE(trb->Control) == XHCI_TRB_TYPE_CONFIGURE_EP) {
+    if (code == XHCI_CC_SUCCESS && type == XHCI_TRB_TYPE_CONFIGURE_EP) {
         dropped = 0;
         if ((trb->Control & XHCI_TRB_DC) != 0) {
             dropped = XHCI_PIPE_ENDPOINT_MASK;
         } else if (XhciInputControlContextOffset(&hc->Hc.Layout, &icc) ==
                    XHCI_LAYOUT_OK) {
-            dropped = XhciCommonAt(&hc->Hc, icc)[0];
+            dropped = XhciCommonAt(&hc->Hc, icc)[0] & XHCI_PIPE_ENDPOINT_MASK;
         }
-        hcdCfgRetiredReclaim(hc, dev, dropped);
-        hcdCfgRetainedReclaim(hc, dev, dropped);
+        if (dropped != 0 && dev->SlotId != 0 && dev->SlotId <= XHCI_MAX_SLOTS) {
+            /* The old pipes are quiet and any replacements are unpublished. */
+            XhciControllerLockAcquire(&hc->Hc, &word);
+            hc->Hc.EndpointDoorbells[dev->SlotId] &= ~dropped;
+            XhciControllerLockRelease(&hc->Hc, word);
+        }
+        if (dev->StreamsRetired != NULL || dev->Retained != NULL ||
+            dev->IsoPagesRetired != NULL) {
+            hcdCfgRetiredReclaim(hc, dev, dropped);
+            hcdCfgRetainedReclaim(hc, dev, dropped);
+        }
     }
     return code;
 }
@@ -555,7 +568,7 @@ static ULONG hcdCfgFunctionEndpoint(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     answer = XhciPipeFunctionEndpointFrom(
         dev->Selected, dev->SelectedLength, offset, caller,
         recBytes, recLength,
-        number, alternate, HcdDevicePipeSpeed(hc, dev), hc->Hc.HcInfo.Lec,
+        number, alternate, HcdDevicePipeSpeed(hc, dev), HCD_ISO_PIPE_MODE(hc),
         ep, &source);
     *fromRecord = (answer == XHCI_PIPE_OK && source == XHCI_PIPE_FROM_RECORD)
                       ? 1UL
@@ -801,8 +814,12 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
     if (count == 0) {
         return;
     }
-    pipe->IsoCount = 0;
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    pipe->IsoCount = 0;
+    if (pipe->IsoWideRing) {
+        hc->IsoWideCapOut = (hc->IsoWideCapOut >= count)
+                               ? hc->IsoWideCapOut - count : 0UL;
+    }
     hc->IsoCapOut = (hc->IsoCapOut >= count) ? hc->IsoCapOut - count : 0UL;
     XhciControllerLockRelease(&hc->Hc, oldIrql);
     XhciLogNote(&hc->Hc, "iso.page.free",
@@ -838,6 +855,16 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
     XhciControllerLockRelease(&hc->Hc, oldIrql);
 }
 
+/* Work context. Opted-in narrow endpoints must fit packets split over
+ * two DMA runs, including with a page-listed buffer. */
+static ULONG hcdCfgIsoNarrowPackets(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
+                                    ULONG slots)
+{
+    /* The common segment fallback reports the legacy grant. */
+    return hc->IsoQueueMs != 0 && ep->MaxEsitPayload > 1 &&
+           (!hc->IsoEventTried || hc->IsoEventVa != NULL) ? slots / 2 : slots;
+}
+
 /*
  * An isochronous pipe counted into the event budget, with a ring page if its
  * endpoint is a candidate and the budget grants one - `borrow` being the
@@ -845,7 +872,8 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
  * built in the page. Returns 1 with the page; 0 leaves the pipe on its pool
  * ring, counted at the pool ring's capacity plus XHCI_ISO_EVENTS_OVER_TRBS.
  * `iso.page` notes slot 31:24, DCI 23:16, then the allowance, or 0x8000
- * refused by the budget, 0x4000 by memory. Context: work, the controller's
+ * refused by the budget, 0x4000 by memory. A NULL pipe reads the legacy
+ * packet grant without allocating or reserving credits. Context: work, the controller's
  * thread.
  */
 static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
@@ -858,6 +886,13 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     PVOID va;
     ULONG wanted;
     ULONG grant;
+    ULONG wide;
+    ULONG runs;
+    ULONG base;
+    ULONG budget;
+    ULONG available;
+    ULONG eventTrbs;
+    ULONG pad;
     ULONG trbs;
     ULONG bytes;
     ULONG i;
@@ -868,31 +903,111 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 #else
     wanted = XhciPipeIsoPageWanted(ep, 0);
 #endif
+    wide = hc->IsoWideRings && ep->MaxEsitPayload > RDCU_PAGE_SIZE;
+    if (pipe != NULL) {
+        pipe->IsoWideRing = wide;
+    }
+    runs = wide ? HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging) : 1UL;
+    base = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;
+    if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {
+        wanted = 1;
+    }
     /* Point 2: a controller that may answer one TRB twice breaks the
      * bound the budget rests on. */
     if (XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {
         wanted = 0;
+        if (hc->IsoWideRings || hc->IsoQueueMs != 0) {
+            base += XHCI_XFER_MAX_ISO_TRBS;
+        }
     }
     grant = 0;
     trbs = 0;
     bytes = 0;
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-    if (wanted) {
-        grant = XhciPipeIsoGrant(ext->EventRing.Trbs, hc->IsoCapOut,
-                                 borrow, XHCI_XFER_MAX_ISO_TRBS);
+    eventTrbs = ext->EventRing.Trbs;
+    if (wide) {
+        budget = eventTrbs > XHCI_ISO_EVENT_RESERVE
+                     ? eventTrbs - XHCI_ISO_EVENT_RESERVE : 0UL;
+        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;
+        if (wanted && available >= 2UL * base + XHCI_ISO_PAGE_MIN_GRANT) {
+            grant = available - 2UL * base;
+            if (grant > XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS) {
+                grant = XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS;
+            }
+            trbs = XHCI_XFER_MAX_ISO_TRBS + grant + 2UL;
+        }
+        if (base + grant > available ||
+            2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS + grant) {
+            if (pipe != NULL) {
+                hc->IsoPagesRefusedBudget++;
+            }
+            XhciControllerLockRelease(&hc->Hc, oldIrql);
+            return 0;
+        }
+    } else if (wanted) {
+        if (hc->IsoEventVa != NULL && hc->IsoQueueMs == 0) {
+            eventTrbs = XHCI_EVENT_RING_TRBS;
+        }
+        grant = XhciPipeIsoGrant(eventTrbs, hc->IsoQueueMs != 0 ? hc->IsoCapOut
+                                                     : hc->IsoCapOut - hc->IsoWideCapOut,
+                                 hc->IsoQueueMs != 0 ? 0UL : borrow,
+                                 XHCI_XFER_MAX_ISO_TRBS);
         trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);
-        bytes = XhciPipeIsoPageBytes(
-            trbs, XhciQuirkOn(&ext->Quirk, XHCI_QK_RING_PAD), XHCI_HOST_PAGE_BYTES);
-        if (grant == 0 || trbs == 0 || bytes == 0) {
-            grant = 0;
-            hc->IsoPagesRefusedBudget++;
+    }
+    /* Opt-in controllers use one ledger for every producer. Legacy
+     * replacement borrow cannot spend events a stopped producer may
+     * still have on the ring. */
+    if (hc->IsoQueueMs != 0 && !wide &&
+        !XhciPipeZeroBandwidth(ep)) {
+        budget = ext->EventRing.Trbs > XHCI_ISO_EVENT_RESERVE
+                     ? ext->EventRing.Trbs - XHCI_ISO_EVENT_RESERVE : 0UL;
+        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;
+        if (base > available) {
+            XhciControllerLockRelease(&hc->Hc, oldIrql);
+            return pipe == NULL ? XHCI_XFER_MAX_ISO_PACKETS : 0UL;
+        }
+        if (grant > available - base) {
+            grant = available - base;
+            if (grant < XHCI_ISO_PAGE_MIN_GRANT) {
+                grant = 0;
+            }
+            trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);
         }
     }
-    /* Counted now, at the allowance asked for, so a concurrent open sees
-     * it; the pool ring's count if no page comes of it. */
-    pipe->IsoCount = ((grant != 0) ? trbs - 2UL : XHCI_XFER_MAX_ISO_TRBS) +
-                     XHCI_ISO_EVENTS_OVER_TRBS;
-    hc->IsoCapOut += pipe->IsoCount;
+    if (pipe == NULL) {
+        ULONG capacity;
+        ULONG packets;
+
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
+        capacity = grant != 0 ? trbs - 2UL : XHCI_XFER_MAX_ISO_TRBS;
+        packets = wide ? (capacity - (runs - 1UL)) / runs :
+                         hcdCfgIsoNarrowPackets(hc, ep, capacity);
+        if (packets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {
+            packets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;
+        }
+        if (wide && hc->Staging) {
+            packets = XhciStageIsoSharePacked(packets, ep->MaxEsitPayload) /
+                      ep->MaxEsitPayload;
+        }
+        return packets;
+    }
+    if (grant != 0) {
+        pad = XhciQuirkOn(&ext->Quirk, XHCI_QK_RING_PAD);
+        bytes = wide ? XhciPipeIsoWidePageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES)
+                     : XhciPipeIsoPageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES);
+    } else if (wanted) {
+        hc->IsoPagesRefusedBudget++;
+    }
+
+    /* Reserve before the allocator can release work to another open. */
+    if ((!hc->IsoWideRings && hc->IsoQueueMs == 0) ||
+        !XhciPipeZeroBandwidth(ep)) {
+        pipe->IsoCount = base + grant;
+        hc->IsoCapOut += pipe->IsoCount;
+        if (wide) {
+            hc->IsoWideCapOut += pipe->IsoCount;
+        }
+    }
     XhciControllerLockRelease(&hc->Hc, oldIrql);
     if (!wanted) {
         return 0;
@@ -903,7 +1018,20 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                         0x8000UL);
         return 0;
     }
-    va = HcdDmaStreamAlloc(hc->Host, bytes, &pa);
+    pa = 0;
+    if (wide) {
+        va = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes,
+                             XHCI_HOST_PAGE_BYTES, 0x10000UL, &pa);
+        /* Validate the full extent, including any quirk padding. */
+        if (va != NULL &&
+            ((pa & (XHCI_HOST_PAGE_BYTES - 1UL)) != 0 ||
+             bytes > 0x10000UL - (pa & 0xFFFFUL))) {
+            HcdDmaStreamFree(hc->Host, bytes, pa, va);
+            va = NULL;
+        }
+    } else {
+        va = HcdDmaStreamAlloc(hc->Host, bytes, &pa);
+    }
     if (va != NULL) {
         for (i = 0; i < bytes / sizeof(ULONG); i++) {
             ((volatile ULONG *)va)[i] = 0;
@@ -916,9 +1044,19 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     if (va == NULL) {
-        hc->IsoCapOut -= pipe->IsoCount - (XHCI_XFER_MAX_ISO_TRBS +
-                                           XHCI_ISO_EVENTS_OVER_TRBS);
-        pipe->IsoCount = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;
+        ULONG returned;
+
+        if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {
+            base = 0;
+        }
+        returned = pipe->IsoCount - base;
+        hc->IsoCapOut = (hc->IsoCapOut >= returned)
+                           ? hc->IsoCapOut - returned : 0UL;
+        if (wide) {
+            hc->IsoWideCapOut = (hc->IsoWideCapOut >= returned)
+                                   ? hc->IsoWideCapOut - returned : 0UL;
+        }
+        pipe->IsoCount = base;
         hc->IsoPagesRefusedMemory++;
     } else {
         hc->IsoPagesBuilt++;
@@ -936,6 +1074,218 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     XhciLogNote(ext, "iso.page",
                 (dev->SlotId << 24) | ((ep->Dci & 0xFFUL) << 16) |
                     ((trbs - 2UL) & 0x3FFFUL));
+    return 1;
+}
+
+/* Minimum storage requested for a nonempty isoch endpoint. Work context. */
+static ULONG hcdCfgIsoMinimum(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)
+{
+    ULONG interval;
+    ULONG uframes;
+    ULONG packets;
+
+    if (hc->IsoQueueMs == 0 || ep->TransferType != XHCI_PIPE_XFER_ISOCH ||
+        XhciPipeZeroBandwidth(ep)) {
+        return 0;
+    }
+    interval = 1UL << ep->Interval;
+    /* Decoded isoch intervals are at most 15. Clamp before multiplying
+     * the host setting so even the largest setting cannot wrap. */
+    if (hc->IsoQueueMs >= interval * (XHCI_XFER_MAX_ISO_QUEUE_PACKETS / 8UL)) {
+        packets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;
+    } else {
+        uframes = hc->IsoQueueMs * 8UL;
+        packets = (uframes + interval - 1UL) / interval + 8UL;
+        if (packets > XHCI_XFER_MAX_ISO_QUEUE_PACKETS) {
+            packets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;
+        }
+    }
+    return packets;
+}
+
+/* CPU-only builder scratch is detached under the publication lock before
+ * it can be freed. Work context. */
+static VOID hcdCfgIsoScratchDrop(PXHCI_CORE hc)
+{
+    XHCI_LOCK_WORD oldIrql;
+    PHCD_ISO_SCRATCH scratch;
+
+    scratch = NULL;
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    if (hc->IsoDeepPipes != 0 && --hc->IsoDeepPipes == 0) {
+        scratch = hc->IsoDeepScratch;
+        hc->IsoDeepScratch = NULL;
+    }
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    XhciMemFree(scratch);
+}
+
+/* After the producer has stopped, wait for a new loss-free ERDP publication
+ * before removing its cancelled records or reusing their ring positions.
+ * Context: work, no lock held, endpoint paused. */
+static ULONG hcdCfgIsoFence(PXHCI_CORE hc, PHCD_PIPE pipe)
+{
+    XHCI_LOCK_WORD lock;
+    ULONG epoch;
+    ULONG rounds;
+    ULONG done;
+    ULONG failed;
+
+    if (!HCD_ISO_DEEP(pipe) || !pipe->IsoPublished) {
+        return 1;
+    }
+    XhciControllerLockAcquire(&hc->Hc, &lock);
+    epoch = hc->IsoFenceEpoch;
+    XhciControllerLockRelease(&hc->Hc, lock);
+    /* The command completion's drain can have ended before the snapshot. */
+    RdcuSvcKick((RDCU_HOST *)hc->Host);
+    for (rounds = 0; rounds < HCD_RESET_SETTLE_ROUNDS; rounds++) {
+        if (RdcuSvcSleep((RDCU_HOST *)hc->Host, 1) == RDCU_WAIT_CANCELLED) {
+            return 0;
+        }
+        XhciControllerLockAcquire(&hc->Hc, &lock);
+        done = hc->IsoFenceEpoch != epoch;
+        failed = hc->Hc.IsoLossLatched || hc->Hc.ControllerFailed ||
+                 hc->Hc.RemovedLatch;
+        XhciControllerLockRelease(&hc->Hc, lock);
+        if (done || failed) {
+            return done && !failed;
+        }
+    }
+    return 0;
+}
+
+/* A clean drain moves fenced pipes to the reap list. At a proven stop or
+ * HCRST their events are discarded instead. Free only in work context. */
+VOID HcdCfgIsoReap(PXHCI_CORE hc, ULONG stopped)
+{
+    XHCI_LOCK_WORD lock;
+    PHCD_PIPE pipe;
+    PHCD_PIPE next;
+    PHCD_PIPE pending;
+
+    XhciControllerLockAcquire(&hc->Hc, &lock);
+    pipe = hc->IsoDeepReap;
+    hc->IsoDeepReap = NULL;
+    pending = NULL;
+    if (stopped) {
+        pending = hc->IsoDeepRetiring;
+        hc->IsoDeepRetiring = NULL;
+        hc->IsoCapOut = hc->IsoCapOut >= hc->IsoCreditsPending
+                       ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;
+        hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending
+                           ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;
+        hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;
+    }
+    XhciControllerLockRelease(&hc->Hc, lock);
+    if (pipe == NULL) {
+        pipe = pending;
+        pending = NULL;
+    }
+    while (pipe != NULL) {
+        next = pipe->RetainNext;
+        HcdDmaStreamFree(hc->Host, pipe->IsoPageBytes, pipe->IsoPagePa,
+                         pipe->IsoPageVa);
+        hcdCfgIsoScratchDrop(hc);
+        XhciMemFree(pipe->Iso);
+        XhciMemFree(pipe);
+        pipe = next;
+        if (pipe == NULL) {
+            pipe = pending;
+            pending = NULL;
+        }
+    }
+}
+
+/* No endpoint context can see the ring until open succeeds. The caller
+ * unwinds the arena, ring and ledger on failure. Work context. */
+static ULONG hcdCfgIsoDeepOpen(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG packets)
+{
+    PHCD_ISO_ARENA arena;
+    PHCD_ISO_SCRATCH scratch;
+    XHCI_LOCK_WORD oldIrql;
+    RDCU_DEVADDR pa;
+    PVOID va;
+    ULONG trbs, charge, events, bytes, i;
+
+    if (hc->Staging || !hc->Hc.IsoFenceEnabled ||
+        pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE ||
+        XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {
+        return 0;
+    }
+    trbs = pipe->Ep.MaxEsitPayload == 1 ? packets + 2UL : 2UL * packets + 3UL;
+    if (trbs > HCD_ISO_DEEP_TRBS) {
+        return 0;
+    }
+    charge = trbs - 2UL + HCD_ISO_DEEP_XFERS + 1UL;
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    events = hc->Hc.EventRing.Trbs;
+    if (events <= XHCI_EVENT_RING_TRBS ||
+        charge + XHCI_ISO_EVENT_RESERVE > events ||
+        hc->IsoCapOut > events - charge - XHCI_ISO_EVENT_RESERVE) {
+        hc->IsoPagesRefusedBudget++;
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
+        return 0;
+    }
+    pipe->IsoCount = charge;
+    hc->IsoCapOut += charge;
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
+
+    bytes = trbs * XHCI_TRB_BYTES;
+    if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD)) {
+        bytes *= 2UL;
+    }
+    bytes = (bytes + XHCI_HOST_PAGE_BYTES - 1UL) & ~(XHCI_HOST_PAGE_BYTES - 1UL);
+    pa = 0;
+    va = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes, XHCI_HOST_PAGE_BYTES,
+                         0x10000UL, &pa);
+    if (va == NULL) {
+        return 0;
+    }
+    pipe->IsoPageVa = va;
+    pipe->IsoPagePa = pa;
+    pipe->IsoPageBytes = bytes;
+    if ((pa & (XHCI_HOST_PAGE_BYTES - 1UL)) != 0 ||
+        bytes > 0x10000UL - (pa & 0xFFFFUL)) {
+        return 0;
+    }
+    for (i = 0; i < bytes / sizeof(ULONG); i++) {
+        ((volatile ULONG *)va)[i] = 0;
+    }
+    if (XhciRingInit(&pipe->OwnRing, (volatile XHCI_TRB *)va, pa, trbs,
+                     XHCI_RING_KIND_ISOCH) != XHCI_RING_OK) {
+        return 0;
+    }
+
+    arena = (PHCD_ISO_ARENA)RdcuSvcMemAlloc(XHCI_OFFSET_OF(HCD_ISO_ARENA, Slots) +
+                                           packets * sizeof(XHCI_ISO_SLOT));
+    if (arena == NULL) {
+        return 0;
+    }
+    pipe->Iso = (PHCD_ISO_BLOCK)(PVOID)arena;
+    HcdIsoSlotsInit(arena, packets);
+
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    if (hc->IsoDeepScratch == NULL) {
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
+        scratch = (PHCD_ISO_SCRATCH)RdcuSvcMemAlloc(sizeof(*scratch));
+        XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+        if (hc->IsoDeepScratch == NULL) {
+            hc->IsoDeepScratch = scratch;
+            scratch = NULL;
+        }
+    } else {
+        scratch = NULL;
+    }
+    if (hc->IsoDeepScratch == NULL) {
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
+        return 0;
+    }
+    hc->IsoDeepPipes++;
+    hc->IsoPagesBuilt++;
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    XhciMemFree(scratch);
+    pipe->IsoMaxPackets = packets;
     return 1;
 }
 
@@ -996,9 +1346,9 @@ static VOID hcdCfgIsoPagesReclaim(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 }
 
 /* A new pipe for one endpoint, on a pool ring of its own - for an isochronous
- * endpoint granted a ring page (hcdCfgIsoPage) the pool entry is taken all the
- * same and its ring left unused, so the pool still bounds the endpoint
- * contexts (point 1). NULL when the pool or the pool allocator has nothing;
+ * endpoint granted a legacy ring page (hcdCfgIsoPage) the pool entry remains
+ * reserved (point 1). Deep pipes use only their private ring.
+ * NULL when the requested resources cannot be reserved;
  * *usbd says which. `reserved` is how many of the device's rings an interface
  * switch's own command will drop, outside the per-device cap
  * (XhciPoolAcquireReserved), and `isoBorrow` the event-budget counts it drops
@@ -1014,15 +1364,30 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG index;
     ULONG offset;
     ULONG records;
+    ULONG minimum;
+    ULONG deep;
+    ULONG legacyIso;
+    ULONG runs;
+    ULONG capacity;
+    ULONG share;
     ULONG bytes;
     ULONG i;
 
     ext = &hc->Hc;
-    /* An isochronous pipe carries more records. */
-    records = (ep->TransferType == XHCI_PIPE_XFER_ISOCH) ? HCD_ISO_PIPE_XFERS
-                                                         : HCD_PIPE_XFERS;
-    bytes = XhciPipeRecordBytes(records) +
-            HcdPipeHostBytes(records, ep->TransferType == XHCI_PIPE_XFER_ISOCH);
+    minimum = hcdCfgIsoMinimum(hc, ep);
+    deep = minimum != 0 && minimum > hcdCfgIsoPage(hc, dev, NULL, ep, 0)
+               ? minimum : 0UL;
+    /* Only failure of the controller's opt-in segment permits a reduced
+     * grant. Per-pipe allocation or budget failures still refuse it. */
+    if (deep != 0 && hc->IsoEventTried && hc->IsoEventVa == NULL &&
+        !XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {
+        minimum = 0;
+        deep = 0;
+    }
+    legacyIso = deep == 0 && ep->TransferType == XHCI_PIPE_XFER_ISOCH;
+    records = deep != 0 ? HCD_ISO_DEEP_XFERS
+                        : legacyIso ? HCD_ISO_PIPE_XFERS : HCD_PIPE_XFERS;
+    bytes = XhciPipeRecordBytes(records) + HcdPipeHostBytes(records, legacyIso);
     pipe = (PHCD_PIPE)RdcuSvcMemAlloc(bytes);
     if (pipe == NULL) {
         *usbd = HCD_USBD_NO_MEMORY;
@@ -1034,8 +1399,7 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     /* The host's parts, after the records, and an isochronous pipe's
      * packet lists after them, set up by the host (rdc-usb-core's record
      * 0047, slice 2). */
-    HcdPipeHostInit(pipe, dev, records,
-                    ep->TransferType == XHCI_PIPE_XFER_ISOCH);
+    HcdPipeHostInit(pipe, dev, records, legacyIso);
     pipe->Ep = *ep;
     pipe->Dci = ep->Dci;
     pipe->EndpointAddress = ep->Address;
@@ -1054,6 +1418,16 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         (ep->TransferType == XHCI_PIPE_XFER_BULK ||
          ep->TransferType == XHCI_PIPE_XFER_INTERRUPT) ? 1UL : 0UL,
         dev->TtSlot != 0 ? 1UL : 0UL);
+
+    pipe->PoolIndex = 0xFFFFFFFFUL;
+    if (deep != 0) {
+        if (!hcdCfgIsoDeepOpen(hc, pipe, deep)) {
+            *usbd = HCD_USBD_NO_MEMORY;
+            goto refused;
+        }
+        *usbd = XHCI_USBD_STATUS_SUCCESS;
+        return pipe;
+    }
 
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     answer = XhciPoolAcquireReserved(&ext->RingPool, dev->SlotId,
@@ -1078,18 +1452,59 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     pipe->PoolIndex = index;
     hcdCfgZero(ext, offset, ext->Layout.PoolRingTrbs * XHCI_TRB_BYTES);
 
-    if (ep->TransferType == XHCI_PIPE_XFER_ISOCH) {
+    if (legacyIso) {
         /* A page's request bound is its allowance's, at most
          * XHCI_XFER_MAX_ISO_PAGE_PACKETS; the blocks are allocated at the
          * pipe's bound, a stride apart. */
         pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PACKETS;
         if (hcdCfgIsoPage(hc, dev, pipe, ep, isoBorrow)) {
             pipe->IsoMaxPackets = XhciRingCapacity(&pipe->OwnRing);
+        }
+        if (hc->IsoQueueMs != 0 && pipe->IsoCount == 0 &&
+            !pipe->IsoWideRing && !XhciPipeZeroBandwidth(ep)) {
+            *usbd = HCD_USBD_NO_MEMORY;
+            goto refused;
+        }
+        if (pipe->IsoWideRing) {
+            runs = HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging);
+            if (pipe->IsoCount == 0) {
+                capacity = XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)
+                             ? XHCI_XFER_MAX_ISO_TRBS : XHCI_XFER_MAX_ISO_PAGE_TRBS;
+                if (2UL * runs - 1UL > capacity) {
+                    hcdCfgCountEndpoint(hc, XHCI_PIPE_ESIT_REFUSED);
+                    *usbd = HCD_USBD_INVALID_PARAMETER;
+                } else {
+                    *usbd = HCD_USBD_NO_MEMORY;
+                }
+                goto refused;
+            }
+            capacity = pipe->IsoPageVa != NULL ? XhciRingCapacity(&pipe->OwnRing)
+                                               : XHCI_XFER_MAX_ISO_TRBS;
+            pipe->IsoMaxPackets = (capacity - (runs - 1UL)) / runs;
             if (pipe->IsoMaxPackets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {
                 pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;
             }
+            if (hc->Staging) {
+                share = XhciStageIsoSharePacked(pipe->IsoMaxPackets,
+                                               ep->MaxEsitPayload);
+                pipe->IsoMaxPackets = share / ep->MaxEsitPayload;
+            }
+            pipe->IsoBlockBytes = hcdIsoRunBlockBytes(pipe->IsoMaxPackets,
+                                                      ep->MaxEsitPayload,
+                                                      hc->Staging);
+        } else {
+            pipe->IsoMaxPackets = hcdCfgIsoNarrowPackets(hc, ep,
+                                                         pipe->IsoMaxPackets);
+            if (pipe->IsoMaxPackets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {
+                pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;
+            }
+            pipe->IsoBlockBytes = XhciXferIsoBlockBytes(pipe->IsoMaxPackets);
         }
-        pipe->IsoBlockBytes = XhciXferIsoBlockBytes(pipe->IsoMaxPackets);
+        if (pipe->IsoMaxPackets < minimum ||
+            (pipe->IsoWideRing && pipe->IsoBlockBytes == 0)) {
+            *usbd = HCD_USBD_NO_MEMORY;
+            goto refused;
+        }
         pipe->Iso = (PHCD_ISO_BLOCK)RdcuSvcMemAlloc(pipe->XferCount *
                                                     pipe->IsoBlockBytes);
         if (pipe->Iso == NULL) {
@@ -1127,10 +1542,12 @@ refused:
     HcdStagePipeClose(hc, pipe);
     hcdCfgIsoCountReturn(hc, pipe);
     hcdCfgIsoPageRelease(hc, dev, pipe, 1);
-    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-    (VOID)XhciPoolRelease(&ext->RingPool, dev->SlotId, index);
-    dev->PoolRings--;
-    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    if (pipe->PoolIndex != 0xFFFFFFFFUL) {
+        XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+        (VOID)XhciPoolRelease(&ext->RingPool, dev->SlotId, pipe->PoolIndex);
+        dev->PoolRings--;
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
+    }
     XhciMemFree(pipe->Iso);
     XhciMemFree(pipe);
     return NULL;
@@ -1159,6 +1576,29 @@ static VOID hcdCfgStreamsFree(PXHCI_CORE hc, PHCD_STREAMS st)
 static ULONG hcdCfgEpState(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                            ULONG dci);
 
+/* Context: powered work, controller lock not held. Takes the lock. */
+static ULONG hcdCfgReadStopState(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                                 ULONG dci, PULONG doorbell)
+{
+    ULONG state;
+
+    state = hcdCfgEpState(hc, dev, dci);
+    *doorbell = state == XHCI_EP_STATE_STOPPED
+                  ? xhciEndpointRung(&hc->Hc, dev->SlotId, dci) : 0;
+    return state;
+}
+
+/* Context: powered work, controller lock not held. Takes the lock. */
+static ULONG hcdCfgEffectiveState(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                                  ULONG dci)
+{
+    ULONG doorbell;
+    ULONG state;
+
+    state = hcdCfgReadStopState(hc, dev, dci, &doorbell);
+    return XhciTolStopState(state, doorbell);
+}
+
 /* Give a pipe's ring back and free it, and its streams with it; every
  * record is free and the controller owns none of its TRBs. A select of one
  * interface closes its pipes before the Configure Endpoint that drops their
@@ -1177,12 +1617,52 @@ static ULONG hcdCfgEpState(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * (xhci_own.c's FREE_NEW and FREE_OLD), or a held pipe's release - so its ring
  * page is freed at once; without one the page follows the stream block's rule.
  * hcdCfgPipeFree is the call without. */
+/* Retire the reservation after an empty drain publishes ERDP. The pipe can
+ * be freed before that drain, so keep the credit count on the controller.
+ * An uncertain producer keeps its charge until the controller stops. Work. */
+static VOID hcdCfgIsoCountFence(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG proven)
+{
+    XHCI_LOCK_WORD oldIrql;
+    ULONG kick;
+
+    if ((!hc->IsoWideRings && hc->IsoQueueMs == 0) || !pipe->IsoPublished) {
+        hcdCfgIsoCountReturn(hc, pipe);
+        return;
+    }
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    kick = proven && pipe->IsoCount != 0;
+    if (kick) {
+        hc->IsoCreditsPending += pipe->IsoCount;
+        if (pipe->IsoWideRing) {
+            hc->IsoWideCreditsPending += pipe->IsoCount;
+        }
+    }
+    pipe->IsoCount = 0;
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    if (kick && (hc->IsoQueueMs != 0 || HCD_ISO_DEEP(pipe))) {
+        RdcuSvcKick((RDCU_HOST *)hc->Host);
+    }
+}
+
 static VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                              PHCD_PIPE pipe, ULONG released)
 {
     PHCD_STREAMS st;
     XHCI_LOCK_WORD oldIrql;
+    ULONG deep;
 
+    deep = HCD_ISO_DEEP(pipe);
+    if (deep) {
+        if (hc->CommonBufferPinned) {
+            HcdDmaStreamKeep(hc->Host, pipe->IsoPageBytes);
+            return;
+        }
+        if (!released && !dev->Gone &&
+            hcdCfgEpState(hc, dev, pipe->Dci) != XHCI_EP_STATE_DISABLED) {
+            hcdCfgRetain(hc, dev, pipe, 0);
+            return;
+        }
+    }
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     st = pipe->Streams;
     pipe->Streams = NULL;
@@ -1198,28 +1678,49 @@ static VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 
     /* A ring page follows the stream block's rule, since unlike a pool ring it
      * does not stay in the controller's own block. */
-    hcdCfgIsoCountReturn(hc, pipe);
-    if (pipe->IsoPageVa != NULL) {
-        hcdCfgIsoPageRelease(
-            hc, dev, pipe,
-            (released || dev->Gone ||
-             hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_DISABLED)
-                ? 1UL
-                : 0UL);
+    if (!deep || !pipe->IsoPublished) {
+        hcdCfgIsoCountFence(hc, pipe, !pipe->IsoPublished || released ||
+                            dev->Gone ||
+                            hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_DISABLED);
+        if (pipe->IsoPageVa != NULL) {
+            hcdCfgIsoPageRelease(
+                hc, dev, pipe,
+                (released || dev->Gone ||
+                 hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_DISABLED)
+                    ? 1UL
+                    : 0UL);
+        }
     }
 
-    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-    (VOID)XhciPoolRelease(&hc->Hc.RingPool, dev->SlotId, pipe->PoolIndex);
-    if (dev->PoolRings != 0) {
-        dev->PoolRings--;
+    if (pipe->PoolIndex != 0xFFFFFFFFUL) {
+        XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+        (VOID)XhciPoolRelease(&hc->Hc.RingPool, dev->SlotId, pipe->PoolIndex);
+        if (dev->PoolRings != 0) {
+            dev->PoolRings--;
+        }
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
     }
-    XhciControllerLockRelease(&hc->Hc, oldIrql);
     /* Every record free, so no TD names its staging. */
     HcdStagePipeClose(hc, pipe);
     /* Retired, the object publishes nothing again; its debt and contract end
      * with it, nothing released. */
     XhciStreamDebtClosed(&pipe->DeqDebt);
     pipe->StreamContract = 0;
+    if (deep) {
+        if (pipe->IsoPublished) {
+            /* Queue the storage and its credits in the same lock hold.
+             * Reusing its DMA address could make an old event name a new TD. */
+            XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+            hc->IsoCreditsPending += pipe->IsoCount;
+            pipe->IsoCount = 0;
+            pipe->RetainNext = hc->IsoDeepRetiring;
+            hc->IsoDeepRetiring = pipe;
+            XhciControllerLockRelease(&hc->Hc, oldIrql);
+            RdcuSvcKick((RDCU_HOST *)hc->Host);
+            return;
+        }
+        hcdCfgIsoScratchDrop(hc);
+    }
     XhciMemFree(pipe->Iso);
     XhciMemFree(pipe);
 }
@@ -1302,9 +1803,11 @@ static VOID hcdCfgRetain(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     pipe->Closed = 1;
     XhciControllerLockRelease(&hc->Hc, oldIrql);
-    /* Closed and holding no TD: its event-budget count goes back now, its ring
-     * stays with it (point 3). */
-    hcdCfgIsoCountReturn(hc, pipe);
+    /* A published opt-in producer keeps its credits until endpoint release
+     * and a clean ERDP fence. Unpublished pipes have no events to retire. */
+    if ((!hc->IsoWideRings && hc->IsoQueueMs == 0) || !pipe->IsoPublished) {
+        hcdCfgIsoCountReturn(hc, pipe);
+    }
     pipe->Pinned = pinned;
     pipe->RetainNext = dev->Retained;
     dev->Retained = pipe;
@@ -1373,7 +1876,7 @@ static ULONG hcdCfgRetainedCount(PHCD_USB_DEVICE dev)
 
     n = 0;
     for (pipe = dev->Retained; pipe != NULL; pipe = pipe->RetainNext) {
-        if (!pipe->Pinned) {
+        if (!pipe->Pinned && pipe->PoolIndex != 0xFFFFFFFFUL) {
             n++;
         }
     }
@@ -1401,9 +1904,9 @@ VOID HcdCfgDeviceGone(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
         hcdCfgStreamsFree(hc, st);
     }
     hcdCfgIsoPagesReclaim(hc, dev, 0xFFFFFFFFUL);
-    if (hc->StreamDeqRefused == dev) {
-        hc->StreamDeqRefused = NULL;    /* Never a stale match */
-        hc->StreamDeqCycled = 0;
+    if (hc->EndpointDeqRefused == dev) {
+        hc->EndpointDeqRefused = NULL;    /* Never a stale match */
+        hc->EndpointDeqCycled = 0;
     }
 }
 
@@ -1710,7 +2213,7 @@ LONG hcdCfgSelectOnce(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             answer = XhciPipeEndpointParamsAt(cd, total,
                                               iface.EndpointOffset[e],
                                               HcdDevicePipeSpeed(hc, dev),
-                                              hc->Hc.HcInfo.Lec, &ep);
+                                              HCD_ISO_PIPE_MODE(hc), &ep);
             if (answer != XHCI_PIPE_OK || add[ep.Dci] != NULL) {
                 XHCI_DBG_VALUE("hcd: select refused, endpoint index/speed",
                                (e << 8) | dev->Speed);
@@ -1968,11 +2471,14 @@ static ULONG hcdCfgSwitchReserved(PHCD_USB_DEVICE dev,
                                   const HCD_CFG_SWITCH *sw)
 {
     ULONG n;
-    ULONG mask;
+    ULONG dci;
 
     n = 0;
-    for (mask = sw->OldMask; mask != 0; mask &= mask - 1) {
-        n++;
+    for (dci = 2; dci < 32; dci++) {
+        if ((sw->OldMask & (1UL << dci)) != 0 &&
+            sw->Old[dci]->PoolIndex != 0xFFFFFFFFUL) {
+            n++;
+        }
     }
     return n + hcdCfgRetainedCount(dev);
 }
@@ -1986,7 +2492,8 @@ static ULONG hcdCfgSwitchIsoBorrow(const HCD_CFG_SWITCH *sw)
 
     n = 0;
     for (dci = 2; dci < 32; dci++) {
-        if ((sw->OldMask & (1UL << dci)) != 0 && sw->Old[dci] != NULL) {
+        if ((sw->OldMask & (1UL << dci)) != 0 && sw->Old[dci] != NULL &&
+            !sw->Old[dci]->IsoWideRing && !HCD_ISO_DEEP(sw->Old[dci])) {
             n += sw->Old[dci]->IsoCount;
         }
     }
@@ -2003,6 +2510,13 @@ static VOID hcdCfgSwitchReattach(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG id;
 
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    if (HCD_ISO_DEEP(pipe)) {
+        /* The switch fenced the stopped producer before detaching it.
+         * Its final drain may also have released records queued meanwhile. */
+        for (id = 0; id < pipe->XferCount; id++) {
+            HcdIsoSlotsGiveLocked(&pipe->Xfers[id]);
+        }
+    }
     pipe->Closed = 0;
     dev->Pipes[pipe->Dci] = pipe;
     if (pipe->Streams != NULL && sw->OldLive[pipe->Dci]) {
@@ -2455,7 +2969,7 @@ LONG hcdCfgSelectInterface(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                               dev->SelectedLength,
                                               iface.EndpointOffset[e],
                                               HcdDevicePipeSpeed(hc, dev),
-                                              hc->Hc.HcInfo.Lec, &ep);
+                                              HCD_ISO_PIPE_MODE(hc), &ep);
         if (code != XHCI_PIPE_OK || sw.New[ep.Dci] != NULL ||
             (sw.Keep & (1UL << ep.Dci)) != 0) {
             XHCI_DBG_VALUE("hcd: select interface refused, endpoint/speed",
@@ -3167,19 +3681,19 @@ static ULONG hcdCfgSetDequeueCode(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * Error. */
 #define HCD_CFG_DEQ_RETRIES 2UL
 
-/* A device whose stream's dequeue the controller refused, or whose endpoint
+/* A device whose endpoint's dequeue the controller refused, or whose endpoint
  * would not be brought to rest, is marked, so that its failure cycles the
  * device alone and not the controller (hcdCfgFault). Not a device an aborted
  * or left command marked - its own mark decides hcdCfgFault's step, and a Stop
- * that aborted has requested the reset itself. Thread only. */
-static VOID hcdCfgStreamMark(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
+ * that aborted has requested the reset itself. Thread only, lock released. */
+static VOID hcdCfgDeqMark(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     if (HCD_DEV_FROZEN(dev)) {
         return;
     }
-    if (hc->StreamDeqRefused != dev) {
-        hc->StreamDeqRefused = dev;
-        hc->StreamDeqCycled = 0;
+    if (hc->EndpointDeqRefused != dev) {
+        hc->EndpointDeqRefused = dev;
+        hc->EndpointDeqCycled = 0;
     }
 }
 
@@ -3205,22 +3719,30 @@ static ULONG hcdCfgStopCmd(PVOID context)
     return hcdCfgCommand(s->Hc, s->Dev, &trb, &control);
 }
 
-static ULONG hcdCfgStopState(PVOID context)
+/* Context: powered work, controller lock not held. */
+static ULONG hcdCfgStopState(PVOID context, PULONG doorbell)
 {
     PHCD_CFG_STOP s;
 
     s = (PHCD_CFG_STOP)context;
-    return hcdCfgEpState(s->Hc, s->Dev, s->Dci);
+    return hcdCfgReadStopState(s->Hc, s->Dev, s->Dci, doorbell);
 }
 
 /* One millisecond: Linux allows a restarting endpoint up to 100 ms over
  * its retries (xhci-ring.c, the Stop Endpoint completion). */
-static VOID hcdCfgStopWait(PVOID context)
+static ULONG hcdCfgStopWait(PVOID context)
 {
     PHCD_CFG_STOP s;
 
     s = (PHCD_CFG_STOP)context;
-    (VOID)RdcuSvcSleep((RDCU_HOST *)s->Hc->Host, 1);
+    return (ULONG)RdcuSvcSleep((RDCU_HOST *)s->Hc->Host, 1);
+}
+
+/* Context: powered work, controller lock not held. */
+static ULONG hcdCfgStopClock(PVOID context)
+{
+    (VOID)context;
+    return (ULONG)RdcuSvcClockMs();
 }
 
 /*
@@ -3228,22 +3750,27 @@ static VOID hcdCfgStopWait(PVOID context)
  * endpoint reads after it, or XHCI_EP_STATE_RUNNING when it was given up - a
  * Stop that failed, or an endpoint that kept running - which the caller treats
  * as a failed command (hcdCfgFault); the device is marked first, so that only
- * it is cycled, not the controller, as for a stream's refused dequeue.
+ * it is cycled, not the controller, unless the caller takes the verdict
+ * and settles the failure itself.
  * Unbounded, one Stop answered Context State Error with the context then
  * Running left a cancel paused with nothing owed, and every later transfer on
  * the endpoint held: a UAS drive's reads timed out until it was unplugged.
- * Thread only, powered.
+ * Thread only, powered, controller lock not held.
  */
 static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
-                               ULONG dci)
+                               ULONG dci, PULONG outcome)
 {
     HCD_CFG_STOP ctx;
     XHCI_TOL_STOP_IO io;
     ULONG state;
     ULONG restops;
+    ULONG forget;
     ULONG verdict;
     ULONG value;
 
+    if (outcome != NULL) {
+        *outcome = XHCI_TOL_STOP_GIVEUP;
+    }
     if (HCD_DEV_FROZEN(dev)) {
         /* No Stop but the teardown's goes to a frozen device, so none is
          * issued and nothing reached the controller to owe a reset; read as
@@ -3259,10 +3786,19 @@ static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     io.Stop = hcdCfgStopCmd;
     io.State = hcdCfgStopState;
     io.Wait = hcdCfgStopWait;
+    io.Clock = hcdCfgStopClock;
+    io.ClockResolutionMs = hc->ClockResolutionMs;
     io.Context = &ctx;
-    verdict = XhciTolStopRest(&io, &state, &restops);
+    verdict = XhciTolStopRest(&io, &state, &restops, &forget);
+    if (forget) {
+        xhciEndpointForget(&hc->Hc, dev->SlotId, dci);
+    }
+    if (outcome != NULL) {
+        *outcome = verdict;
+    }
+    /* Keep the four-bit count saturated for the existing log layout. */
     value = (dev->SlotId << 16) | ((dci & 0xFFUL) << 8) |
-            ((restops & 0xFUL) << 4) | (state & 0xFUL);
+            ((restops > 15 ? 15 : restops) << 4) | (state & 0xFUL);
     if (restops != 0) {
         XhciLogNote(&hc->Hc, "cfg.stop.again", value);
     }
@@ -3276,9 +3812,11 @@ static ULONG hcdCfgStopBounded(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                               XHCI_TRB_TYPE_STOP_EP);
         return XHCI_EP_STATE_RUNNING;
     }
-    if (verdict == XHCI_TOL_STOP_GIVEUP) {
+    if (verdict != XHCI_TOL_STOP_REST) {
         XhciLogNote(&hc->Hc, "cfg.stop.giveup", value);
-        hcdCfgStreamMark(hc, dev);
+        if (outcome == NULL) {
+            hcdCfgDeqMark(hc, dev);
+        }
         return XHCI_EP_STATE_RUNNING;
     }
     return state;
@@ -3300,6 +3838,7 @@ PHCD_PIPE hcdCfgEndpointOf(PHCD_PIPE pipe);
 #define HCD_DEQ_V_UNSETTLED     6UL     /* c2: holdable, the settle UNREAD */
 #define HCD_DEQ_RESENDS         2UL
 #define HCD_DEQ_RESTOPS         2UL     /* c1's stops after a restart     */
+#define HCD_DEQ_READ_PASSES     (2UL + HCD_DEQ_RESTOPS + HCD_DEQ_RESENDS)
 
 /* A stream's saved dequeue, its context's first two words, read under the
  * controller lock. 0 when the endpoint has no array for it. */
@@ -3393,6 +3932,7 @@ static ULONG hcdCfgDeqGiveUp(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     return 0;
 }
 
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                PHCD_PIPE pipe)
 {
@@ -3413,11 +3953,10 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     differed = 0;
     resends = 0;
     restops = 0;
-    /* Every pass either returns, sends (resends, at most HCD_DEQ_RESENDS) or
-     * stops the endpoint again (restops, at most HCD_DEQ_RESTOPS), so the loop
-     * ends. */
-    for (reads = 0;; reads++) {
-        state = hcdCfgEpState(hc, dev, pipe->Dci);
+    /* The endpoint can change between the two state reads without spending
+     * a restop or resend. Bound those passes as well. */
+    for (reads = 0; reads < HCD_DEQ_READ_PASSES; reads++) {
+        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
         if (state != XHCI_EP_STATE_STOPPED) {
             XhciLogNote(&hc->Hc, "cfg.deq.readback",
                         HCD_DEQ_NOTE(dev, pipe, HCD_DEQ_RB_RUNNING));
@@ -3442,7 +3981,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
              * that faulted while it was pending (Halted, Error) is given up,
              * as one that would not stop. */
             if (!XhciStreamAfterRestop(
-                    hcdCfgStopBounded(hc, dev, pipe->Dci))) {
+                    hcdCfgStopBounded(hc, dev, pipe->Dci, NULL))) {
                 return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_RUNNING);
             }
             if (differed) {
@@ -3506,7 +4045,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         XhciTestRepairRace(hc, dev, pipe);    /* The test build's fault
                                                    * 1F. */
 #endif
-        state = hcdCfgEpState(hc, dev, pipe->Dci);
+        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
         if (!XhciStreamMayResend(queued, state)) {
             continue;
         }
@@ -3518,7 +4057,7 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         switch (XhciStreamResendAfter(
                     code,
                     (code == XHCI_CC_CONTEXT_STATE_ERROR)
-                        ? hcdCfgEpState(hc, dev, pipe->Dci)
+                        ? hcdCfgEffectiveState(hc, dev, pipe->Dci)
                         : 0UL,
                     XhciTolCmdVerdict(code))) {
         case XHCI_STREAM_RS_AGAIN:
@@ -3539,26 +4078,13 @@ static ULONG hcdCfgDeqReadBack(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_GIVEUP);
         }
     }
+    return hcdCfgDeqGiveUp(hc, dev, pipe, HCD_DEQ_RB_RUNNING);
 }
 
-/*
- * hcdCfgSetDequeueCode as success or failure. A stream's command refused with
- * Context State Error is retried by the state the endpoint reads now, on every
- * controller:
- * - Running: restarted since its stop. QEMU's own device wakeup does it
- *   (xhci_wakeup_endpoint kicks it), and a user's FL1100 refused one
- *   with the endpoint read Stopped just before, which fits a device's ERDY
- *   restarting it. One more Stop Endpoint - whose stream resync runs as
- *   for any - and the command again.
- * Halted, Stopped or Error read again: no retry. A Halted endpoint's
- *   reset is the whole endpoint's and owes every stream's settling and
- *   repair (hcdCfgQuiesce: hcdCfgRetrySettleAll, hcdCfgRecoverDequeue),
- *   which a retry inside one stream's dequeue cannot give; the device's
- *   cycle below recovers it instead.
- *   At most HCD_CFG_DEQ_RETRIES, each with its position read again.
- *   Still refused, the device is marked so that its failure cycles it, not
- *   the controller (hcdCfgFault). Thread only.
- */
+/* A Context State Error can mean the endpoint restarted before its context
+ * changed. Stop before each retry, except on Halted, whose recovery must
+ * settle the whole endpoint and every stream (hcdCfgQuiesce).
+ * Context: powered work, controller lock not held. */
 static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                  PHCD_PIPE pipe)
 {
@@ -3566,21 +4092,22 @@ static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG verdict;
     ULONG state;
     ULONG tries;
+    ULONG stop;
 
+    stop = XHCI_TOL_STOP_REST;
     if (pipe->StreamId != 0) {
         /* Never a stream's Set TR Dequeue on an endpoint read Running - a
          * conforming controller refuses it (xHCI 4.6.10), and one that took it
          * could keep its own dequeue for the stream. The endpoint is stopped
          * again first, bounded; one that will not stay stopped fails the
          * command, and its device alone is cycled. */
-        state = hcdCfgEpState(hc, dev, pipe->Dci);
+        state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
         if (state == XHCI_EP_STATE_RUNNING) {
             XhciLogNote(&hc->Hc, "cfg.deq.running",
                         (dev->SlotId << 16) | (pipe->Dci << 8) |
                         (pipe->StreamId << 4) | (state & 0xFUL));
-            if (hcdCfgStopBounded(hc, dev, pipe->Dci) ==
+            if (hcdCfgStopBounded(hc, dev, pipe->Dci, NULL) ==
                 XHCI_EP_STATE_RUNNING) {
-                hcdCfgStreamMark(hc, dev);
                 return 0;
             }
         }
@@ -3593,31 +4120,32 @@ static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 #endif
     code = hcdCfgSetDequeueCode(hc, dev, pipe);
     for (tries = 0; code == XHCI_CC_CONTEXT_STATE_ERROR &&
-                    pipe->StreamId != 0 && tries < HCD_CFG_DEQ_RETRIES;
+                    tries < HCD_CFG_DEQ_RETRIES;
          tries++) {
         state = hcdCfgEpState(hc, dev, pipe->Dci);
         XhciLogNote(&hc->Hc, "cfg.deq.retry",
                     (dev->SlotId << 16) | (pipe->Dci << 8) |
                     (pipe->StreamId << 4) | (state & 0xFUL));
-        if (state == XHCI_EP_STATE_RUNNING) {
-            if (hc->QemuStreamQuirk) {
-                hc->Counters.QemuStreamRestops++;
-            }
-            if (hcdCfgStopBounded(hc, dev, pipe->Dci) !=
-                XHCI_EP_STATE_STOPPED) {
-                break;
-            }
-        } else {
+        if (state == XHCI_EP_STATE_HALTED) {
+            break;
+        }
+        if (pipe->StreamId != 0 && hc->QemuStreamQuirk) {
+            hc->Counters.QemuStreamRestops++;
+        }
+        state = hcdCfgStopBounded(hc, dev, pipe->Dci, &stop);
+        if (state != XHCI_EP_STATE_STOPPED) {
             break;
         }
         code = hcdCfgSetDequeueCode(hc, dev, pipe);
     }
-    if (code == XHCI_CC_CONTEXT_STATE_ERROR && pipe->StreamId != 0) {
+    if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
         XhciLogNote(&hc->Hc, "cfg.deq.refused",
                     (dev->SlotId << 16) | (pipe->Dci << 8) |
                     (pipe->StreamId << 4) |
                     (hcdCfgEpState(hc, dev, pipe->Dci) & 0xFUL));
-        hcdCfgStreamMark(hc, dev);
+        if (stop != XHCI_TOL_STOP_ABORTED) {
+            hcdCfgDeqMark(hc, dev);
+        }
     }
     if (code == XHCI_CC_SUCCESS && pipe->StreamId != 0) {
         /* What the controller saved is what was sent, or the device is given
@@ -3627,7 +4155,7 @@ static ULONG hcdCfgSetDequeueOne(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             return 0;
         }
         if (!verdict) {
-            hcdCfgStreamMark(hc, dev);
+            hcdCfgDeqMark(hc, dev);
             return 0;
         }
         /* The stream's own failure, if it had one, is discharged: a later halt
@@ -3791,9 +4319,9 @@ static VOID hcdCfgStreamsRestart(PXHCI_CORE hc, PHCD_PIPE pipe)
  * own device wakeup can restart a Stopped endpoint behind every pause
  * (xhci_wakeup_endpoint kicks it): Running again, before a command or as
  * the reason a command was refused with Context State Error, costs one more
- * Stop Endpoint and the whole resync again, at most HCD_CFG_QEMU_RESTOPS
- * times. Anything else - another refusal, a command with no completion, a
- * third restart, an endpoint neither Stopped nor Running - is treated as a
+ * Stop Endpoint and the whole resync again, up to HCD_CFG_QEMU_RESTOPS
+ * Stops. This can run within suspend, so it adds no restart waits.
+ * Other failures and an exhausted retry budget are treated as a
  * command that never completed: the controller reset requested
  * (HcdSvcRequestReset, as hcdCommand requests it), and HCD_RESYNC_FAILED,
  * on which HcdThreadCommand reports no completion (0) for the Stop or Reset
@@ -3856,7 +4384,7 @@ ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci)
     restops = 0;
     id = 1;
     while (ep->Streams != NULL && id <= ep->Streams->Count) {
-        state = hcdCfgEpState(hc, dev, dci);
+        state = hcdCfgEffectiveState(hc, dev, dci);
         code = XHCI_CC_SUCCESS;
         if (state == XHCI_EP_STATE_STOPPED) {
             p = ep->Streams->Pipe[id];
@@ -3875,7 +4403,7 @@ ULONG HcdCfgQemuStreamResync(PXHCI_CORE hc, ULONG slotId, ULONG dci)
                 if (code == XHCI_CC_SUCCESS) {
                     hc->Counters.QemuStreamResyncs++;
                 } else if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
-                    state = hcdCfgEpState(hc, dev, dci);
+                    state = hcdCfgEffectiveState(hc, dev, dci);
                 }
             }
             if (code == XHCI_CC_SUCCESS) {
@@ -4147,18 +4675,19 @@ static VOID hcdCfgRetrySettleAll(PXHCI_CORE hc, PHCD_PIPE pipe)
  * failed - the controller reset is then already requested, unless the device
  * has left (hcdCfgFault), whose departure then settles it.
  */
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgQuiesce(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                            PHCD_PIPE pipe, ULONG kind)
 {
     XHCI_LOCK_WORD oldIrql;
     ULONG state;
 
-    state = hcdCfgEpState(hc, dev, pipe->Dci);
+    state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
     if (state == XHCI_EP_STATE_RUNNING) {
         /* Bounded, and never Running back to the caller without the fault that
          * makes the device's teardown or the controller's recovery settle what
          * the caller paused. */
-        state = hcdCfgStopBounded(hc, dev, pipe->Dci);
+        state = hcdCfgStopBounded(hc, dev, pipe->Dci, NULL);
         if (state == XHCI_EP_STATE_RUNNING) {
             (VOID)hcdCfgFault(hc, dev);
             return XHCI_EP_STATE_RUNNING;
@@ -4493,6 +5022,10 @@ static LONG hcdCfgAbortPaused(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         /* The quiesce kept Error and set the debt; only a Reset Device leaves
          * it without the command, so no replacement follows. */
         return HCD_CFG_REPLACE_REFUSED;
+    }
+    if (!hcdCfgIsoFence(hc, pipe)) {
+        (VOID)hcdCfgFault(hc, dev);
+        return HCD_USBD_INTERNAL_HC_ERROR;
     }
     HcdIoDrainPipe(hc, pipe, usbd);
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
@@ -4945,6 +5478,7 @@ static ULONG hcdCfgSavedDequeue(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * not a position the controller can hold and RdcUsbXhciStreamDequeueRepair is
  * 1: the caller gives the device up. Thread only, controller lock not held.
  */
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                  PHCD_PIPE pipe, ULONG set)
 {
@@ -4963,14 +5497,14 @@ static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
      * let the controller run the endpoint again (the device's wakeup). Stopped
      * again first, bounded, where the checks act; at
      * RdcUsbXhciStreamDequeueRepair 0 a running endpoint is not read. */
-    state = hcdCfgEpState(hc, dev, pipe->Dci);
+    state = hcdCfgEffectiveState(hc, dev, pipe->Dci);
     if (state == XHCI_EP_STATE_RUNNING) {
         XhciLogNote(&hc->Hc, "cfg.deq.verify",
                     HCD_DEQ_NOTE(dev, pipe, HCD_DEQ_RB_RUNNING));
         if (!hc->StreamDeqRepair) {
             return 1;
         }
-        state = hcdCfgStopBounded(hc, dev, pipe->Dci);
+        state = hcdCfgStopBounded(hc, dev, pipe->Dci, NULL);
         if (state == XHCI_EP_STATE_RUNNING) {
             return 0;
         }
@@ -4991,7 +5525,7 @@ static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
     /* Still Stopped after the reads, or they were not authoritative. */
     if (unplaced != 0 && hc->StreamDeqRepair &&
-        hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_STOPPED) {
+        hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_STOPPED) {
         hc->Counters.StreamDeqGiveUps++;
         HcdTraceCapture(hc, XHCI_TRACE_CAP_GIVEUP);
         XhciLogNote(&hc->Hc, "cfg.deq.giveup",
@@ -5015,15 +5549,13 @@ static ULONG hcdCfgStreamsPlaced(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * (xhciEpPlaceDequeue). A Disabled endpoint gets neither the Set TR Dequeue (a
  * Context State Error there, xHCI 4.6.10) nor a doorbell: its software ring
  * alone moves, for the context that adds it again.
+ * Context: powered work, controller lock not held.
  */
 static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                              PHCD_PIPE pipe)
 {
-    /* Two TDs a record: three one-TD records and a pipelined fourth fit the
-     * ring together (point 6). An isochronous record is one TD group, so its
-     * pipe's eight records (HCD_ISO_PIPE_XFERS) fit as well (hcd.h,
-     * hcd_cancel_tds). */
-    PXHCI_TRANSFER cancelled[2 * HCD_PIPE_XFERS];
+    /* A deep isochronous record contributes one group. */
+    PXHCI_TRANSFER cancelled[HCD_ISO_DEEP_XFERS];
     PXHCI_TRANSFER t;
     PXHCI_TRANSFER head;
     PLIST_ENTRY entry;
@@ -5046,6 +5578,10 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     state = hcdCfgQuiesce(hc, dev, pipe, XHCI_STREAM_KIND_KEEP);
     if (state == XHCI_EP_STATE_RUNNING) {
         return;                 /* left paused, as hcdCfgAbort */
+    }
+    if (!hcdCfgIsoFence(hc, pipe)) {
+        (VOID)hcdCfgFault(hc, dev);
+        return;
     }
     contract = hcdCfgContract(pipe);
 
@@ -5085,7 +5621,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
          * truncated with its outcome kept. */
         if (t != &dev->Ep0Xfer && t != &dev->HubXfer && t != &dev->BotXfer &&
             (HcdIoXferOf(t)->CancelRequested || HcdIoTruncating(t))) {
-            if (count < 2 * HCD_PIPE_XFERS) {
+            if (count < HCD_ISO_DEEP_XFERS) {
                 cancelled[count++] = t;
             }
         }
@@ -5170,7 +5706,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
      * controller could not hold gives the device up, never a rewind. */
     if (state == XHCI_EP_STATE_STOPPED && pipe->StreamId != 0 &&
         !contract && !hcdCfgStreamsPlaced(hc, dev, pipe, move)) {
-        hcdCfgStreamMark(hc, dev);
+        hcdCfgDeqMark(hc, dev);
         (VOID)hcdCfgFault(hc, dev);
         HcdIoDeferred(hc->Host);
         return;                 /* left paused, as hcdCfgAbort */
@@ -5221,6 +5757,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * pipe is drained, so every pipe is quieted first and only then is each
  * settled (hcdCfgResetSettle), as a resume's quiet and settle are split.
  */
+/* Context: powered work, controller lock not held. */
 static ULONG hcdCfgResetQuietAs(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                 PHCD_PIPE pipe, LONG usbd)
 {
@@ -5230,31 +5767,38 @@ static ULONG hcdCfgResetQuietAs(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG code;
 
     (VOID)HcdIoPipeCancelAll(hc, pipe, usbd);
-    if (HCD_DEV_FROZEN(dev) &&
-        hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING) {
-        /* A frozen device gets no Stop but its teardown's; nothing issued,
-         * nothing owed - its own mark fails it alone (hcdCfgFault). */
-        (VOID)hcdCfgFault(hc, dev);
-        return 0;
-    }
-    if (hcdCfgEpState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING) {
+    if (hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING) {
+        if (HCD_DEV_FROZEN(dev)) {
+            (VOID)hcdCfgFault(hc, dev);
+            return 0;
+        }
         code = 0;
         if (XhciTrbStopEndpoint(&trb, dev->SlotId, pipe->Dci, 0) ==
             XHCI_RING_OK) {
             code = hcdCfgCommand(hc, dev, &trb, &control);
         }
-        if (code != XHCI_CC_SUCCESS && code != XHCI_CC_CONTEXT_STATE_ERROR) {
-            if (XhciTolCmdVerdict(code)) {
-                /* An aborted or left Stop keeps the reset, requested here
-                 * before any drain or ring emptying, whatever marks the device
-                 * carries. */
-                HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_CMD_KEPT,
-                                      dev->SlotId, 0, XHCI_TRB_TYPE_STOP_EP);
+        if (code == XHCI_CC_CONTEXT_STATE_ERROR) {
+            /* The failure path cycles the device. Keep its queue and ring
+             * intact while the controller may still own the transfers. */
+            if (hcdCfgEffectiveState(hc, dev, pipe->Dci) ==
+                XHCI_EP_STATE_RUNNING) {
                 return 0;
             }
-            (VOID)hcdCfgFault(hc, dev);
+        } else if (code != XHCI_CC_SUCCESS) {
+            if (XhciTolCmdVerdict(code)) {
+                HcdSvcRequestResetWhy(&hc->Hc, XHCI_WHY_CMD_KEPT,
+                                      dev->SlotId, 0, XHCI_TRB_TYPE_STOP_EP);
+            } else {
+                (VOID)hcdCfgFault(hc, dev);
+            }
             return 0;
         }
+    }
+    if (HCD_ISO_DEEP(pipe) &&
+        (hcdCfgEffectiveState(hc, dev, pipe->Dci) == XHCI_EP_STATE_RUNNING ||
+         !hcdCfgIsoFence(hc, pipe))) {
+        (VOID)hcdCfgFault(hc, dev);
+        return 0;
     }
     HcdIoDrainPipe(hc, pipe, usbd);
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
@@ -5702,17 +6246,38 @@ ULONG HcdCfgResumeReplay(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         if (add[dci] == NULL) {
             continue;
         }
-        if (XhciPoolRingOffset(&ext->Layout, add[dci]->PoolIndex, &offset) !=
-            XHCI_LAYOUT_OK) {
+        offset = 0;
+        if (add[dci]->PoolIndex != 0xFFFFFFFFUL) {
+            if (XhciPoolRingOffset(&ext->Layout, add[dci]->PoolIndex, &offset) !=
+                XHCI_LAYOUT_OK) {
+                return 0;
+            }
+            hcdCfgZero(ext, offset, ext->Layout.PoolRingTrbs * XHCI_TRB_BYTES);
+        }
+        if (!hcdCfgIsoFence(hc, add[dci])) {
             return 0;
         }
-        hcdCfgZero(ext, offset, ext->Layout.PoolRingTrbs * XHCI_TRB_BYTES);
         XhciControllerLockAcquire(ext, &oldIrql);
-        ok = add[dci]->OwnQueue.Count == 0 &&
-             XhciRingInit(&add[dci]->OwnRing,
-                          (volatile XHCI_TRB *)XhciCommonAt(ext, offset),
-                          XhciCommonPA(ext, offset), ext->Layout.PoolRingTrbs,
-                          XHCI_RING_KIND_ENDPOINT) == XHCI_RING_OK;
+        if (add[dci]->IsoPageVa != NULL &&
+            (hc->IsoQueueMs != 0 || HCD_ISO_DEEP(add[dci]))) {
+            /* The old slot is gone. Keep the private segment, and
+             * restart with the new context's DCS. */
+            ok = add[dci]->OwnQueue.Count == 0 &&
+                 XhciRingInit(&add[dci]->OwnRing,
+                              (volatile XHCI_TRB *)add[dci]->IsoPageVa,
+                              add[dci]->IsoPagePa, add[dci]->OwnRing.Trbs,
+                              XHCI_RING_KIND_ISOCH) == XHCI_RING_OK;
+        } else {
+            ok = add[dci]->PoolIndex != 0xFFFFFFFFUL &&
+                 add[dci]->OwnQueue.Count == 0 &&
+                 XhciRingInit(&add[dci]->OwnRing,
+                              (volatile XHCI_TRB *)XhciCommonAt(ext, offset),
+                              XhciCommonPA(ext, offset), ext->Layout.PoolRingTrbs,
+                              hc->IsoQueueMs != 0 &&
+                              add[dci]->TransferType == XHCI_PIPE_XFER_ISOCH
+                                  ? XHCI_RING_KIND_ISOCH
+                                  : XHCI_RING_KIND_ENDPOINT) == XHCI_RING_OK;
+        }
         if (ok) {
             (VOID)XhciXferQueueRestart(&add[dci]->OwnQueue);
         }

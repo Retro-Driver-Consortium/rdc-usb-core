@@ -380,6 +380,12 @@ static VOID xhciWriteUsbCmdFrom(PXHCI_EXTENSION ext,
                                 ULONG usbcmd,
                                 ULONG definedBits)
 {
+    /* ETE belongs to the ring lifetime. Reset clears the register. */
+    definedBits &= ~(XHCI_USBCMD_ETE | XHCI_USBCMD_TSC_EN);
+    if (ext->IsoTbcEnabled &&
+        (definedBits & (XHCI_USBCMD_HCRST | XHCI_USBCMD_LHCRST)) == 0) {
+        definedBits |= XHCI_USBCMD_ETE;
+    }
     XhciWriteOp(ext, XHCI_OP_USBCMD,
                 (usbcmd & XHCI_USBCMD_RSVDP_MASK) |
                     (definedBits & XHCI_USBCMD_DEFINED_MASK));
@@ -1231,6 +1237,22 @@ static ULONG xhciRenesasNoRomId(ULONG vendorDevice)
                ? 1UL : 0UL;
 }
 
+/* Context: initialization or hand-back, delivery quiesced. Takes the
+ * controller lock. */
+static VOID xhciForgetEndpointDoorbells(PXHCI_EXTENSION ext)
+{
+    ULONG slot;
+    XHCI_LOCK_WORD word;
+
+    XhciControllerLockAcquire(ext, &word);
+    for (slot = 1; slot <= XHCI_MAX_SLOTS; slot++) {
+        ext->EndpointDoorbells[slot] = 0;
+    }
+    XhciControllerLockRelease(ext, word);
+}
+
+/* Context: initialization or hand-back, delivery quiesced and controller
+ * lock released on entry. */
 static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
                        ULONG startWait)
 {
@@ -1270,6 +1292,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
         }
         (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
         ext->InterruptDeliverySuppressed = 1;
+        xhciForgetEndpointDoorbells(ext);
         ext->RecoverResetsAdopted++;
         XhciLogNote(ext, "reset.adopted", usbsts);
         return 1;
@@ -1335,6 +1358,7 @@ static ULONG xhciReset(PXHCI_EXTENSION ext, XHCI_INIT_EVIDENCE *evidence,
     if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_HCRST, evidence)) {
         return 0;
     }
+    xhciForgetEndpointDoorbells(ext);
     /* From here until this reset is seen complete, a refusal on
      * the recovery path leaves the reset owed to the controller thread. */
     if (ext->InitBelowPassive) {
@@ -1525,6 +1549,10 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
     ULONG status;
     ULONG segmentPA;
     ULONG trbs;
+    PXHCI_TRANSFER held;
+    PXHCI_CORE hc;
+    PHCD_PIPE pipe;
+    XHCI_LOCK_WORD lock;
 
     layout = &ext->Layout;
 
@@ -1539,6 +1567,40 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
         return status;
     }
 
+    /* A clean event ring starts a new drain. Records retained with an
+     * unfenced old ring still belong to that ring's recovery, and a result
+     * the old ring's drain still held can no longer reach its verdict: it
+     * joins them as lost (record 0063, section 14.5). */
+    while ((held = ext->IsoDrainHead) != NULL) {
+        ext->IsoDrainHead = held->Next;
+        held->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+        XhciXferIsoFinalise(held);
+        held->Next = ext->IsoLostHead;
+        ext->IsoLostHead = held;
+    }
+    ext->IsoDrainTail = NULL;
+    ext->IsoDrainPending = 0;
+    ext->IsoLossLatched = 0;
+    hc = XhciCoreFromExt(ext);
+    if (hc->IsoQueueMs != 0) {
+        /* HCRST discarded the events from producers retired before it.
+         * Free their memory in work context, including on recovery. */
+        XhciControllerLockAcquire(ext, &lock);
+        while ((pipe = hc->IsoDeepRetiring) != NULL) {
+            hc->IsoDeepRetiring = pipe->RetainNext;
+            pipe->RetainNext = hc->IsoDeepReap;
+            hc->IsoDeepReap = pipe;
+        }
+        hc->IsoCapOut = hc->IsoCapOut >= hc->IsoCreditsPending
+                           ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;
+        hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending
+                           ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;
+        hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;
+        if (hc->IsoDeepReap != NULL) {
+            RdcuSvcWakeWork((RDCU_HOST *)hc->Host);
+        }
+        XhciControllerLockRelease(ext, lock);
+    }
     segmentPA = ext->EventRing.BasePA;
 
     erst = XhciCommonAt(ext, layout->ErstOffset);
@@ -1736,6 +1798,9 @@ static ULONG xhciRunController(PXHCI_EXTENSION ext, ULONG *usbstsOut,
      * nothing was written at all.
      */
     (VOID)XhciControllerUpdateFlags(ext, XHCI_EXT_FLAG_RS_CONFIRMED, 0);
+    if (ext->IsoTbcEnabled && !xhciWriteUsbCmd(ext, 0, evidence)) {
+        return 0;
+    }
     previous = XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_RUNNING);
     if (!xhciWriteUsbCmd(ext, XHCI_USBCMD_RS, evidence)) {
         /*
@@ -2535,8 +2600,9 @@ static ULONG xhciCountPortsWanting(PXHCI_EXTENSION ext,
  * The loop costs nothing when there is nothing to wait for: a pass where every
  * port already reports the wanted state exits before its first delay.
  *
- * IRQL: PASSIVE_LEVEL, or DISPATCH_LEVEL with `ext->InitBelowPassive` set,
- * where the delays are stalls.
+ * Context: start in work context, no contract lock held. Outside start,
+ * work context, or deferred context with ext->InitBelowPassive set and
+ * delays supplied by stalls.
  */
 static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
                                  ULONG want,
@@ -2549,7 +2615,9 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
     ULONG portsc;
     ULONG reached;
     ULONG pending;
-    ULONG start;
+    ULONG start = 0;
+    XHCI_DEADLINE bound;
+    RDCU_HOST *host = startWait ? (RDCU_HOST *)XhciCoreFromExt(ext)->Host : NULL;
 
     map = &ext->PortMap;
 
@@ -2561,7 +2629,11 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
         }
     }
 
-    start = startWait ? OsTimeMs() : 0;
+    if (startWait) {
+        XhciWaitArm(&bound, XHCI_PORT_POWER_SETTLE_MS, XHCI_PORT_POWER_POLL_MS);
+        bound.PollFinalLook = 1;
+        start = bound.Due - XHCI_PORT_POWER_SETTLE_MS;
+    }
     waited = 0;
     for (;;) {
         reached = 0;
@@ -2581,11 +2653,22 @@ static ULONG xhciSettlePortPower(PXHCI_EXTENSION ext,
                                        port);
             }
         }
+        if (startWait && RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
+            ext->InitStartCancel = HsAbandonOn(host);
+            return reached;
+        }
         if (pending == 0 || waited >= XHCI_PORT_POWER_SETTLE_MS) {
             break;
         }
         if (startWait) {
-            if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS)) return reached;
+            if (XhciWaitStartPollsSpent(&bound, ext->StartPollStallUs, "port.power.poll.cap"))
+                break;
+            if (bound.PollProbeLeft == 0) {
+                if (!xhciStartSleep(ext, XHCI_PORT_POWER_POLL_MS))
+                    return reached;
+            } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 1)) {
+                return reached;
+            }
             waited = OsTimeMs() - start;
         } else {
             XhciDelayMs(ext, XHCI_PORT_POWER_POLL_MS);
@@ -2940,13 +3023,14 @@ static ULONG xhciClearBusMaster(PXHCI_EXTENSION ext)
  * Returns 1 to go on to the reset, 0 to refuse the start. Only on a start
  * (XhciInitController given resources), never on a resume's or a
  * recovery's reinitialization, which find a controller this driver ran.
- * IRQL: PASSIVE_LEVEL.
+ * Context: work, no contract lock held.
  */
 static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
 {
     RDCU_HOST *host;
     ULONG slept;
     ULONG start;
+    XHCI_DEADLINE bound;
     ULONG usbcmd;
     ULONG usbsts;
     XHCI_INIT_EVIDENCE *evidence = &ext->InitEvidence;
@@ -2954,7 +3038,9 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
     xhciInitWord(evidence, XHCI_INIT_WAIT_CONDITION, XHCI_INIT_WAIT_FW_SETTLE);
     xhciInitDelayEvidence(evidence, 0);
     host = (RDCU_HOST *)XhciCoreFromExt(ext)->Host;
-    start = OsTimeMs();
+    XhciWaitArm(&bound, XHCI_FW_HALT_WAIT_MS, XHCI_FW_HALT_STEP_MS);
+    bound.PollFinalLook = 1;
+    start = bound.Due - XHCI_FW_HALT_WAIT_MS;
     for (slept = 0; slept < XHCI_FW_HALT_WAIT_MS; slept = OsTimeMs() - start) {
         if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
             (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);
@@ -2962,7 +3048,15 @@ static ULONG xhciFirmwareWait(PXHCI_EXTENSION ext)
             XhciLogNote(ext, "fwwait.cancelled", slept);
             return 0;
         }
-        XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);
+        if (XhciWaitStartPollsSpent(&bound, ext->StartPollStallUs, "fw.settle.poll.cap"))
+            break;
+        if (bound.PollProbeLeft == 0) {
+            XhciDelayMs(ext, XHCI_FW_HALT_STEP_MS);
+        } else if (ext->StartPollStallUs == 0 && !xhciStartSleep(ext, 1)) {
+            (VOID)XhciControllerUpdateFlags(ext, 0, XHCI_EXT_FLAG_HW_RUNNING);
+            XhciLogNote(ext, "fwwait.cancelled", slept);
+            return 0;
+        }
     }
     xhciInitDelayEvidence(evidence, slept * 1000UL);
     if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE) {
@@ -5846,6 +5940,9 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
         return xhciInitFailed(ext, XHCI_INIT_STEP_RECHECK, XHCI_HC_CHANGED,
                               MP_STATUS_HW_ERROR);
     }
+
+    ext->IsoTbcEnabled = ext->IsoTbcRequested && ext->HcInfo.Etc;
+    XhciLogNote(ext, "iso.extended-tbc", ext->IsoTbcEnabled);
 
     /*
      * Acknowledge whatever status the reset and the firmware left behind, now

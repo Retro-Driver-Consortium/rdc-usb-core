@@ -1005,8 +1005,7 @@ static ULONG ParseNum(const char **p)
     return v;
 }
 
-/* The table of settings (rdcuhost.h, version 3), under the names the seam
-   reads them by and with the defaults rdcuhost.h states. */
+/* The host settings table, in contract order with the contract defaults. */
 static const struct {
     const char *Name;
     ULONG Default;
@@ -1018,7 +1017,9 @@ static const struct {
     { "RdcUsbUsb3Hubs", RDCU_SET_USB3_HUBS_DEFAULT },
     { "RdcUsbVendorConfig", RDCU_SET_VENDOR_CONFIG_DEFAULT },
     { "RdcUsbAmdSmbusRev", RDCU_SET_AMD_SMBUS_REV_DEFAULT },
-    { "RdcUsbMaxPciBus", RDCU_SET_MAX_PCI_BUS_DEFAULT }
+    { "RdcUsbMaxPciBus", RDCU_SET_MAX_PCI_BUS_DEFAULT },
+    { "RdcUsbXhciExtendedTbc", RDCU_SET_XHCI_EXTENDED_TBC_DEFAULT },
+    { "RdcUsbIsoQueueMs", RDCU_SET_ISO_QUEUE_MS_DEFAULT }
 };
 
 static RDCU_SETTING Settings[RDCU_SET_COUNT];

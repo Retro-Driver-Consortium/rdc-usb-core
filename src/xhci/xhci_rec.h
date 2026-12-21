@@ -68,7 +68,33 @@
  * has handed over, so a stream of short requests is held on the ring
  * rather than waiting unmapped. The event budget counts one underrun for
  * each (XHCI_ISO_EVENTS_OVER_TRBS). */
+#define HCD_ISO_WIDE(x) ((x)->Isoch && (x)->Pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)
 #define HCD_ISO_PIPE_XFERS  8UL
+#define HCD_ISO_DEEP_XFERS  24UL
+#define HCD_ISO_DEEP_TRBS   1024UL
+#define HCD_ISO_DEEP(pipe) ((pipe)->XferCount == HCD_ISO_DEEP_XFERS)
+/* An opted-in, unstaged narrow pipe reads only the DMA pages its packets
+ * touch, including when gaps make the request span exceed the SG table. */
+#define HCD_ISO_NARROW_DIRECT(hc, x) \
+    ((hc)->IsoQueueMs != 0 && !(hc)->Staging && (x)->Isoch && \
+     (x)->Pipe->Ep.MaxEsitPayload <= RDCU_PAGE_SIZE && \
+     ((x)->Client->Pages != RDCU_NULL || (x)->Client->DevAddr != 0))
+
+typedef struct _HCD_ISO_SCRATCH {
+    XHCI_TRB Trbs[HCD_ISO_DEEP_TRBS - 2UL];
+    ULONG TdLengths[XHCI_XFER_MAX_ISO_QUEUE_PACKETS];
+} HCD_ISO_SCRATCH, *PHCD_ISO_SCRATCH;
+
+typedef struct _HCD_ISO_ARENA {
+    ULONG Free;
+    USHORT Head;
+    XHCI_ISO_INDEXED Records[HCD_ISO_DEEP_XFERS];
+    XHCI_ISO_SLOT Slots[1];
+} HCD_ISO_ARENA, *PHCD_ISO_ARENA;
+
+#define HCD_ISO_ARENA_OF(pipe) ((PHCD_ISO_ARENA)(PVOID)(pipe)->Iso)
+#define HCD_ISO_RECORD(x) \
+    (&HCD_ISO_ARENA_OF((x)->Pipe)->Records[(x) - (x)->Pipe->Xfers])
 
 /* Data elements per chunk (xhci_pipe.h XHCI_PIPE_CHUNK_ELEMENTS), and the
  * one slot the SG list's own declaration already holds beyond them. */
@@ -216,6 +242,7 @@ typedef struct _HCD_XFER {
     PUCHAR SysVa;
     PUCHAR SmallVa;
     ULONG SmallPa;
+    ULONG IsoRunCount;              /* populated runs beyond inline pairs */
     ULONG StagePage;
     /* Held by the core (record 0038's helper; record 0039): set under the
      * controller lock when the core holds the record's transfer (Client,
@@ -368,6 +395,8 @@ typedef struct _HCD_PIPE {
     PVOID IsoPageVa;
     RDCU_DEVADDR IsoPagePa;
     ULONG IsoPageBytes;
+    ULONG IsoWideRing;
+    ULONG IsoPublished;             /* producer needs an ERDP fence on close */
     ULONG IsoCount;
     ULONG IsoNext;                  /* the frame after the last queued
                                      * packet's; controller lock          */
@@ -442,13 +471,13 @@ typedef struct _HCD_PIPE {
     ULONG XferCount;                /* records in Xfers: a stream's pipe is
                                      * allocated short (HCD_STREAM_XFERS),
                                      * an isochronous one long
-                                     * (HCD_ISO_PIPE_XFERS)               */
+                                     * (eight or 24 records)              */
     HCD_XFER Xfers[HCD_PIPE_XFERS]; /* last: see XferCount                */
 } HCD_PIPE, *PHCD_PIPE;
 
 /* hcdCfgCancelPipe's walk holds two TDs a record of an ordinary pipe; an
  * isochronous record is one TD group. */
-XHCI_C_ASSERT(hcd_cancel_tds, 2UL * HCD_PIPE_XFERS >= HCD_ISO_PIPE_XFERS);
+XHCI_C_ASSERT(hcd_cancel_tds, HCD_ISO_DEEP_XFERS >= 2UL * HCD_PIPE_XFERS);
 
 /* A retired isochronous ring page: the allocation of a pipe freed while
  * its endpoint's context may still name the ring, on its device's
@@ -818,5 +847,75 @@ typedef struct _HCD_STAGE_SLAB {
 #define HCD_STAGE_HOLD_IDLE      0UL
 #define HCD_STAGE_HOLD_HELD      1UL
 #define HCD_STAGE_HOLD_SPENT     2UL
+
+/* Set up the arena before exposing its pipe. Work context. */
+static __inline VOID HcdIsoSlotsInit(PHCD_ISO_ARENA arena, ULONG packets)
+{
+    ULONG i;
+
+    arena->Free = packets;
+    arena->Head = 0;
+    for (i = 0; i < packets; i++) {
+        arena->Slots[i].Next = (USHORT)(i + 1UL);
+    }
+    arena->Slots[packets - 1UL].Next = XHCI_ISO_SLOT_END;
+    for (i = 0; i < HCD_ISO_DEEP_XFERS; i++) {
+        arena->Records[i].Block.Signature = XHCI_ISO_INDEXED_SIGNATURE;
+        arena->Records[i].Slots = arena->Slots;
+        arena->Records[i].Head = XHCI_ISO_SLOT_END;
+        arena->Records[i].CursorIndex = 0;
+        arena->Records[i].CursorSlot = XHCI_ISO_SLOT_END;
+        arena->Records[i].Block.SgElementCount = 0;
+        arena->Records[i].Block.Reserved = 0;
+    }
+}
+
+/* Reserve a chain in submission order before releasing the lock. The
+ * caller has already checked PacketCount against the pipe's grant.
+ * Controller lock held. */
+static __inline VOID HcdIsoSlotsTakeLocked(PHCD_XFER x, ULONG count)
+{
+    PHCD_ISO_ARENA arena;
+    PXHCI_ISO_INDEXED record;
+    USHORT tail;
+    ULONG i;
+
+    arena = HCD_ISO_ARENA_OF(x->Pipe);
+    record = HCD_ISO_RECORD(x);
+    record->Head = tail = arena->Head;
+    record->CursorIndex = 0;
+    record->CursorSlot = record->Head;
+#if defined(XHCI_HOST_TEST)
+    record->CursorLinkReads = 0;
+#endif
+    for (i = 1; i < count; i++) {
+        tail = arena->Slots[tail].Next;
+    }
+    record->Tail = tail;
+    record->Block.NumberOfPackets = count;
+    arena->Head = arena->Slots[tail].Next;
+    arena->Slots[tail].Next = XHCI_ISO_SLOT_END;
+    arena->Free -= count;
+}
+
+/* Called after packet status writeback and before giving the record to
+ * another request. Cancellation can return any chain. Controller lock held. */
+static __inline VOID HcdIsoSlotsGiveLocked(PHCD_XFER x)
+{
+    PHCD_ISO_ARENA arena;
+    PXHCI_ISO_INDEXED record;
+
+    arena = HCD_ISO_ARENA_OF(x->Pipe);
+    record = HCD_ISO_RECORD(x);
+    if (record->Head == XHCI_ISO_SLOT_END) {
+        return;
+    }
+    arena->Slots[record->Tail].Next = arena->Head;
+    arena->Head = record->Head;
+    arena->Free += record->Block.NumberOfPackets;
+    record->Head = XHCI_ISO_SLOT_END;
+    record->CursorIndex = 0;
+    record->CursorSlot = XHCI_ISO_SLOT_END;
+}
 
 #endif

@@ -952,13 +952,28 @@ ULONG XhciXferFrameIdUsable(const XHCI_ISO_FRAME_POLICY *policy,
                             ULONG frameNumber,
                             ULONG *frameId);
 
+typedef struct _XHCI_ISO_RUN {
+    ULONG AddressLo;
+    ULONG AddressHi;
+    ULONG Length;
+} XHCI_ISO_RUN;
+
 /*
  * What SubmitIsoTransfer knows, gathered the way the other two request
  * structures are. Everything comes from the callback's arguments and from the
  * Endpoint Context this driver programmed; nothing is read back out of usbport's
  * record later.
  */
+#define XHCI_XFER_MAX_ISO_QUEUE_PACKETS 512UL
+
 typedef struct _XHCI_ISO_REQUEST {
+    /* A core-owned packet uses Reserved0 to index runs after the two
+     * inline runs. MaxRuns is the normalized per-packet bound chosen at
+     * open. Zero selects the original usbport fragment format. */
+    const XHCI_ISO_RUN *OverflowRuns;
+    ULONG OverflowRunCount;
+    ULONG MaxRuns;
+
     /* usbport's parameter block. Never NULL at the real call site - the
      * allocator sets the pointer and the dispatch flag from one condition in
      * one basic block - and checked anyway, because "the caller cannot produce
@@ -978,6 +993,7 @@ typedef struct _XHCI_ISO_REQUEST {
      * a `shall not`, so a packet above it is refused here rather than sent and
      * left to come back as a Bandwidth Overrun. */
     ULONG MaxEsitPayload;
+    ULONG ExtendedTbc;
     /*
      * **How many of these TDs the endpoint this driver programmed will consume
      * per frame**, from the Endpoint Context's own Interval: `8 >> Interval` for
@@ -1009,7 +1025,7 @@ typedef struct _XHCI_ISO_REQUEST {
      * zeroes the request, which keeps the pool ring's bounds.
      *
      * MaxPackets: the request's packet bound, 0 meaning
-     * XHCI_XFER_MAX_ISO_PACKETS, never above XHCI_XFER_MAX_ISO_PAGE_PACKETS.
+     * XHCI_XFER_MAX_ISO_PACKETS, never above XHCI_XFER_MAX_ISO_QUEUE_PACKETS.
      * TdLengths: where the build writes each TD's TRB count, MaxPackets
      * entries; NULL means the layout's own array, and then MaxPackets may not
      * exceed XHCI_XFER_MAX_ISO_PACKETS. BeiInterval: BEI on the last TRB of
@@ -1020,6 +1036,7 @@ typedef struct _XHCI_ISO_REQUEST {
     ULONG MaxPackets;
     PULONG TdLengths;
     ULONG BeiInterval;
+    ULONG WrapPadding;              /* wide TDs stay in one segment */
 } XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;
 
 ULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);
@@ -1028,6 +1045,62 @@ ULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);
  * `interval`: never the last, never every interval-th, never at interval 0.
  * Pure. */
 ULONG XhciXferIsoBei(ULONG i, ULONG packets, ULONG interval);
+
+/* Core-owned packet chains. A separate signature preserves the usbport
+ * request layout and the inline packet path. A record owns its chain
+ * whenever the builder or event consumer reads it. */
+#define XHCI_ISO_INDEXED_SIGNATURE 0x584F7349UL
+#define XHCI_ISO_SLOT_END 0xFFFFU
+
+typedef struct _XHCI_ISO_SLOT {
+    USBPORT_ISO_PACKET Packet;
+    ULONG Usbd;
+    USHORT Next;
+} XHCI_ISO_SLOT, *PXHCI_ISO_SLOT;
+
+typedef struct _XHCI_ISO_INDEXED {
+    USBPORT_ISO_TRANSFER Block;
+    PXHCI_ISO_SLOT Slots;
+    USHORT Head;
+    USHORT Tail;
+    USHORT CursorIndex;
+    USHORT CursorSlot;
+#if defined(XHCI_HOST_TEST)
+    ULONG CursorLinkReads;
+#endif
+} XHCI_ISO_INDEXED, *PXHCI_ISO_INDEXED;
+
+/* The record owns packet index. The caller serializes access to its
+ * chain and cursor. A new sequential pass starts at the head. */
+static __inline PXHCI_ISO_SLOT XhciIsoSlotAt(PXHCI_ISO_INDEXED record,
+                                              ULONG index)
+{
+    USHORT slot;
+
+    ULONG at;
+
+    slot = record->CursorSlot;
+    at = record->CursorIndex;
+    if (index < at) {
+        at = 0;
+        slot = record->Head;
+    }
+    while (at < index) {
+        slot = record->Slots[slot].Next;
+        at++;
+#if defined(XHCI_HOST_TEST)
+        record->CursorLinkReads++;
+#endif
+    }
+    record->CursorIndex = (USHORT)index;
+    record->CursorSlot = slot;
+    return &record->Slots[slot];
+}
+
+#define XhciIsoPacketAt(iso, index) \
+    ((iso)->Signature == XHCI_ISO_INDEXED_SIGNATURE \
+        ? &XhciIsoSlotAt((PXHCI_ISO_INDEXED)(iso), (index))->Packet \
+        : &(iso)->Packet[(index)])
 
 /* A pipe's request blocks (hcd.h HCD_ISO_BLOCK's shape): the bytes of one at
  * `packets` packets, rounded to 8 so every block of an array starts aligned, 0

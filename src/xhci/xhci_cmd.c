@@ -1102,6 +1102,7 @@ static ULONG xhciCommandSubmitEx(PXHCI_EXTENSION ext,
             ext->CommandResetDeferred = 0;
             ext->CommandType = type;
             ext->CommandControl = command->Control;
+            ext->CommandRungDcis = 0;
             ext->CommandsIssued++;
 
             /*
@@ -1326,6 +1327,34 @@ static ULONG xhciCommandCompleted(PXHCI_EXTENSION ext,
                                pointer);
     }
 
+    /* xHCI 4.6: use the command's IDs, except that Enable Slot returns
+     * the newly assigned slot in the event. Publish the proof before waking
+     * the thread. */
+    if (code == XHCI_CC_SUCCESS) {
+        ULONG command = ext->CommandControl;
+        ULONG slot = XHCI_TRB_GET_SLOT_ID(command);
+
+        if (ext->CommandType == XHCI_TRB_TYPE_ENABLE_SLOT) {
+            slot = XHCI_TRB_GET_SLOT_ID(control);
+        }
+        if (slot != 0 && slot <= XHCI_MAX_SLOTS) {
+            switch (ext->CommandType) {
+            case XHCI_TRB_TYPE_ENABLE_SLOT:
+            case XHCI_TRB_TYPE_DISABLE_SLOT:
+            case XHCI_TRB_TYPE_RESET_DEVICE:
+                ext->EndpointDoorbells[slot] = 0;
+                break;
+            case XHCI_TRB_TYPE_STOP_EP:
+            case XHCI_TRB_TYPE_RESET_EP:
+                if (ext->CommandRungDcis & (1UL << XHCI_TRB_GET_EP_ID(command))) {
+                    break;
+                }
+                ext->EndpointDoorbells[slot] &=
+                    ~(1UL << XHCI_TRB_GET_EP_ID(command));
+                break;
+            }
+        }
+    }
     ext->LastCommandTrbPA = pointer;
     ext->CommandCompletionCode = code;
     ext->CommandSlotId = XHCI_TRB_GET_SLOT_ID(control);

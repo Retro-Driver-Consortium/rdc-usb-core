@@ -356,6 +356,7 @@ struct _USB_PIPE {
     UCHAR           Reserve;
     UCHAR           Iface;
     UCHAR           Alt;
+    ULONG           IsoMaxPackets;  /* granted pipe count, 0 uses USB_HC.IsoMaxPackets */
 };
 
 /* Whether transfer X takes one zero-length packet after its data (design
@@ -886,10 +887,10 @@ struct _USB_HC {
        running), and never set back; read and moved under the lock by
        UsbIsoFrameNow (src/common/usbiso.c) alone, which a core's own
        submit calls (rdcuiso.h); meaningful only for a core whose table has
-       FrameRead. IsoMaxPackets: the most
-       packets of one transfer and the least the core's pipe holds queued
-       across its transfers (section 5), set by such a core at its start; 0
-       for a core without FrameRead. Appended, so that no member moves */
+       FrameRead. IsoMaxPackets: the default grant for a pipe, set at the
+       core's start, or 0 without FrameRead. The grant bounds one transfer
+       and is the least held across the pipe's transfers (record 0063,
+       section 5). USB_PIPE.IsoMaxPackets can override the default. Appended, so that no member moves */
     RDCU_ISO_AXIS   IsoAxis;
     ULONG           IsoMaxPackets;
     /* design record 0074: FrameWatch, the core's poll's watch of its
@@ -1135,7 +1136,12 @@ int     UsbFrame(USB_HC *Hc, ULONG *Frame, ULONG *Uf);
    not isochronous, or a table without FrameRead; USB_ERR_NODEV, nothing
    written, for a device gone (Gone; in the contract build, once its
    absence notice has begun, Absent, as RdcuPipeIsoInfo states it).
-   MaxPackets is USB_HC.IsoMaxPackets; only
+   MaxPackets is the pipe's granted figure, using USB_HC.IsoMaxPackets
+   when USB_PIPE.IsoMaxPackets is 0. A narrow xHCI ring uses one TRB per
+   packet, and a packet needing two TRBs counts twice against ring capacity.
+   With RdcUsbIsoQueueMs zero the grant is based on one TRB per packet.
+   The opt-in narrow grant budgets for two TRBs per packet when a packet
+   may split in contiguous or page-listed DMA. Only
    Frame and Microframe change between two calls on one pipe. Deferred or
    work context, no lock held: takes the lock. Never waits. */
 int     UsbIsoInfo(USB_PIPE *Pipe, USB_ISO_INFO *Info);

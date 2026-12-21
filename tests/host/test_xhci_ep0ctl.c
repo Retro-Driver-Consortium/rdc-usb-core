@@ -101,6 +101,8 @@ static ULONG WithdrawPending, WithdrawReads, ReleasedRef;
 static ULONG SuspGone, SuspSamples;
 static ULONG LocalResume, LocalQuiet, LocalSettle, RetainedOwner, LoggedWhy;
 static HCD_USB_DEVICE Sibling;
+static HCD_PIPE KeptPool, KeptDeep;
+static ULONG ResetKeep;
 static UCHAR RestoreDescriptor[18];
 static UCHAR SavedConfig[] = { 9, HCD_DESC_CONFIGURATION, 9, 0, 0, 1, 0, 128, 50 };
 static UCHAR RestoreConfig[sizeof(SavedConfig)];
@@ -236,6 +238,7 @@ static void reset_fake(void)
     WithdrawPending = WithdrawReads = ReleasedRef = 0;
     SuspGone = SuspSamples = 0;
     LocalResume = LocalQuiet = LocalSettle = RetainedOwner = LoggedWhy = 0;
+    ResetKeep = 0;
     memset(&Sibling, 0, sizeof(Sibling));
     Core.ScratchPa = 0x00123000UL;
     Core.Hc.CommandState = XHCI_CMD_STATE_IDLE;
@@ -774,14 +777,14 @@ RDCU_U32 RdcuSvcDevClientState(RDCU_HOST *h, RDCU_DEV *d)
 {
     host_is(h);
     (void)d;
-    CHECK(LocalResume && !LockDepth, "observe the client outside locks");
+    CHECK((LocalResume || ResetKeep) && !LockDepth, "observe the client outside locks");
     return RDCU_DEV_CLIENT_STARTED;
 }
 
 /* Context: powered work, no lock held. */
 ULONG XhciBotFlags(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
-    CHECK(LocalResume && hc == &Core && dev == &Dev,
+    CHECK((LocalResume || ResetKeep) && hc == &Core && dev == &Dev,
           "resume eligibility asks only the changed device");
     return 0;
 }
@@ -789,6 +792,13 @@ ULONG XhciBotFlags(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 /* Context: powered work, no lock held. */
 VOID HcdCfgResumeQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
+    if (ResetKeep) {
+        CHECK(hc == &Core && dev == &Dev && !LockDepth &&
+              !dev->SlotId && !Core.SlotDevice[3] && !Core.Hc.RingPool.InUse,
+              "HCRST already freed the slot and pool before quiet");
+        LocalQuiet++;
+        return;
+    }
     CHECK(LocalResume && hc == &Core && dev == &Dev &&
           CmdTypes[0] == XHCI_TRB_TYPE_DISABLE_SLOT && Submits == 1 &&
           Common[6] == 0 && !LockDepth, "disable proof precedes quiet and DCBAA release");
@@ -799,6 +809,13 @@ VOID HcdCfgResumeQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 /* Context: powered work, no lock held. */
 VOID HcdCfgResumeSettle(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
+    if (ResetKeep) {
+        CHECK(hc == &Core && dev == &Dev && !LockDepth &&
+              LocalQuiet == 1 && !Core.Hc.RingPool.InUse,
+              "settle before reserving any pool ring");
+        LocalSettle++;
+        return;
+    }
     CHECK(LocalResume && hc == &Core && dev == &Dev &&
           LocalQuiet == 1 && RetainedOwner == 3 && !LockDepth,
           "settle while the old slot still owns its pool index");
@@ -808,7 +825,7 @@ VOID HcdCfgResumeSettle(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 /* Context: powered work, controller lock held. Non-storage fixture. */
 VOID XhciBotReplayPauseLocked(PHCD_USB_DEVICE dev)
 {
-    CHECK(LocalResume && dev == &Dev && LockDepth == 1, "no capture pause");
+    CHECK((LocalResume || ResetKeep) && dev == &Dev && LockDepth == 1, "no capture pause");
 }
 
 /* Context: powered work, controller lock held. */
@@ -817,6 +834,25 @@ VOID HcdIoPipeUnpauseLocked(PHCD_PIPE pipe)
     CHECK(LocalResume && LockDepth == 1 && pipe == &Dev.Ep0Pipe && pipe->Paused == 2,
           "replay retains its own reference");
     pipe->Paused--;
+}
+
+VOID HcdStrictForgetSlots(PXHCI_STRICT_RUN strict)
+{
+    CHECK(ResetKeep && strict == &Core.Strict && !LockDepth,
+          "forget slot state after reset");
+}
+
+ULONG XhciPoolClaim(PXHCI_RING_POOL pool, ULONG ref, ULONG index)
+{
+    CHECK(ResetKeep && pool == &Core.Hc.RingPool && LockDepth == 1 &&
+          LocalSettle == 1 && ref == HCD_RKEEP_REF_BASE,
+          "claim after settle under the temporary owner");
+    if (index >= XHCI_MAX_POOL_RINGS || pool->Owner[index] != 0) {
+        return XHCI_POOL_BAD_PARAM;
+    }
+    pool->Owner[index] = ref;
+    pool->PeakInUse = ++pool->InUse;
+    return XHCI_POOL_OK;
 }
 
 /* Context: work under the controller lock. */
@@ -832,6 +868,11 @@ ULONG XhciPoolRehome(PXHCI_RING_POOL pool, ULONG from, ULONG to)
               from == HCD_RKEEP_REF_BASE && to == 1 &&
               Dev.SlotId == to && Core.SlotDevice[to] == &Dev,
           "rehome the reservation after installing the new slot");
+    if (ResetKeep && pool->Owner[KeptPool.PoolIndex] == from) {
+        CHECK(pool->InUse == 1, "rehome exactly one ring");
+        pool->Owner[KeptPool.PoolIndex] = to;
+        return 1;
+    }
     return 0;
 }
 
@@ -844,7 +885,7 @@ ULONG XhciPoolDeviceCount(const XHCI_RING_POOL *pool, ULONG ref)
     }
     CHECK(RestoreTest && pool == &Core.Hc.RingPool && LockDepth == 1 &&
               ref == HCD_RKEEP_REF_BASE, "inspect the reservation under lock");
-    return 0;
+    return ResetKeep && pool->Owner[KeptPool.PoolIndex] == ref;
 }
 
 /* Context: work, no lock held. */
@@ -1075,6 +1116,12 @@ ULONG HcdCfgResumeReplay(PXHCI_CORE hc, PHCD_USB_DEVICE dev, ULONG storage)
     CHECK(RestoreTest && hc == &Core && dev == &Dev && !LockDepth &&
               !storage && Submits0 == (Dev.Config ? 2UL : 1UL) && Acked == 1,
           "replay follows identity with no hold");
+    if (ResetKeep) {
+        CHECK(dev->Pipes[2] == &KeptPool && dev->Pipes[3] == &KeptDeep &&
+              !dev->ResumeRef && hc->Hc.RingPool.InUse == 1 &&
+              hc->Hc.RingPool.Owner[KeptPool.PoolIndex] == dev->SlotId,
+              "both open pipes reach replay with one ring rehomed");
+    }
     ReplayCalls++;
     Portsc = FinalPortsc;
     return 1;
@@ -1126,6 +1173,10 @@ ULONG XhciPoolReleaseDevice(PXHCI_RING_POOL pool, ULONG ref)
               ref == HCD_RKEEP_REF_BASE,
           "release the leftover claim under the controller lock");
     ReleasedRef = ref;
+    if (ResetKeep && pool->Owner[KeptPool.PoolIndex] == ref) {
+        pool->Owner[KeptPool.PoolIndex] = 0;
+        pool->InUse--;
+    }
     return 1;
 }
 
@@ -1905,6 +1956,54 @@ static void case_empty_config(void)
           XHCI_FUNC_NO_SPLIT && split.Count == 0, "empty configuration stays whole");
 }
 
+/* Context: powered work under the power gate. */
+static void case_reset_keep_mixed(void)
+{
+    PHCD_PORT port;
+    PXHCI_RING_POOL pool;
+
+    Case = "HCRST resume keep with a private deep ring";
+    setup_restore(XHCI_SPEED_HIGH, XHCI_PLS_U0, 10);
+    ResetKeep = 1;
+    port = &Core.Ports[0];
+    pool = &Core.Hc.RingPool;
+    memset(&KeptPool, 0, sizeof(KeptPool));
+    memset(&KeptDeep, 0, sizeof(KeptDeep));
+    KeptPool.PoolIndex = 7;
+    KeptPool.TransferType = XHCI_PIPE_XFER_BULK;
+    KeptDeep.PoolIndex = 0xFFFFFFFFUL;
+    KeptDeep.TransferType = XHCI_PIPE_XFER_ISOCH;
+    KeptDeep.XferCount = HCD_ISO_DEEP_XFERS;
+    Dev.Pipes[2] = &KeptPool;
+    Dev.Pipes[3] = &KeptDeep;
+    Dev.PoolRings = 1;
+    Dev.ResumeRef = 0;
+    Dev.SlotId = 3;
+    Dev.Presented = 1;
+    port->Enum.PdoExists = 1;
+    Core.SlotDevice[3] = &Dev;
+    Core.ResumeKeepOn = 1;
+    CHECK(hcdRkeepDecide(&Core, port) == XHCI_RKEEP_WHY_ISOCH,
+          "setting zero keeps the previous eligibility");
+    Core.IsoQueueMs = 320;
+    KeptDeep.XferCount = HCD_ISO_PIPE_XFERS;
+    CHECK(hcdRkeepDecide(&Core, port) == XHCI_RKEEP_WHY_ISOCH,
+          "the legacy grant still refuses resume keep");
+    KeptDeep.XferCount = HCD_ISO_DEEP_XFERS;
+    CHECK((hcdRkeepFlags(&Core, port, &Dev, 0) & XHCI_RKEEP_F_ISOCH) != 0,
+          "link recovery still sees an isochronous pipe");
+
+    hcdResumeInvalidate(&Core);
+    CHECK(port->Device == &Dev && Dev.Presented && !Dev.Gone &&
+          Core.ResumeKept == 1 && !Core.ResumeKeepFailed &&
+          !Core.ResumeKeepRefused && Dev.ResumeEpoch == 1 && ReplayCalls == 1,
+          "the mixed device survives the invalidation walk and reaches replay");
+    CHECK(Dev.SlotId == 1 && Dev.ResumeRef == 0 && !ReleasedRef &&
+          Dev.PoolRings == 1 && pool->InUse == 1 && pool->PeakInUse == 1 &&
+          pool->Owner[KeptPool.PoolIndex] == Dev.SlotId,
+          "the sole pool ring belongs to the new slot and the temporary owner is clear");
+}
+
 /* Context: powered work, no lock held. */
 static PHCD_PORT setup_live_restore(void)
 {
@@ -2117,6 +2216,7 @@ int main(void)
     case_restore_identity_and_change();
     case_restore_quarantine();
     case_live_restore();
+    case_reset_keep_mixed();
     Case = "the rest of the enumeration";
     CHECK(RestStrayCalls == 0, "no stray call of the calls this suite does not drive");
     if (RestStrayCalls != 0)

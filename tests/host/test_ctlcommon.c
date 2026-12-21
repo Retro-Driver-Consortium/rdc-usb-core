@@ -416,6 +416,8 @@ static void FillStart(void)
         Settings[i].Id = i;
         Settings[i].State = RDCU_SET_FOUND;
     }
+    Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_OHCI_OUT_PACKETS].Value = 0;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 3;

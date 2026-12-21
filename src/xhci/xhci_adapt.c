@@ -117,6 +117,7 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
 
+#include "rdcustart.h"
 #include "xhci_adapt.h"
 #include "usbhsvc.h"
 #include "xhci_botctl.h"
@@ -504,7 +505,9 @@ static VOID xhciAdaptGo(PXHCI_ADAPT_CTL obj, PHCD_XFER x)
             ? (RDCU_UPTR)(PVOID)x->Host->IsoUsbd
             : 0;
     usbd = hcdIoFill(core, x);
-    if (usbd == XHCI_USBD_STATUS_SUCCESS && x->Length != 0) {
+    if (usbd == XHCI_USBD_STATUS_SUCCESS && x->Length != 0 &&
+        !HCD_ISO_WIDE(x) && !HCD_ISO_DEEP(x->Pipe) &&
+        !HCD_ISO_NARROW_DIRECT(core, x)) {
         x->StagePage = (t->Pages != RDCU_NULL)
                            ? (ULONG)t->PageOffset
                            : (ULONG)t->DevAddr & (RDCU_PAGE_SIZE - 1UL);
@@ -550,7 +553,9 @@ static VOID xhciAdaptPlaceLocked(PHCD_PIPE_HOST ph, PXHCI_ADAPT_NODE node,
     PHCD_XFER x;
 
     x = NULL;
-    if (IsListEmpty(&ph->Waiting)) {
+    if (IsListEmpty(&ph->Waiting) &&
+        (!HCD_ISO_DEEP(ph->Pipe) ||
+         node->Xfer->PacketCount <= HCD_ISO_ARENA_OF(ph->Pipe)->Free)) {
         x = XhciXferClaimLocked(ph->Pipe);
     }
     if (x == NULL) {
@@ -559,6 +564,9 @@ static VOID xhciAdaptPlaceLocked(PHCD_PIPE_HOST ph, PXHCI_ADAPT_NODE node,
         return;
     }
     x->Client = node->Xfer;
+    if (HCD_ISO_DEEP(x->Pipe)) {
+        HcdIsoSlotsTakeLocked(x, node->Xfer->PacketCount);
+    }
     node->State = XHCI_ADAPT_N_RECORD;
     InsertTailList(go, &x->Link);
 }
@@ -608,7 +616,9 @@ static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
     p = ph->Pipe;
     if (xfer->Complete == (RDCU_XFER_DONE)0 ||
         (xfer->Length != 0 && xfer->Pages == RDCU_NULL &&
-         xfer->DevAddr == 0)) {
+         xfer->DevAddr == 0 &&
+         (p->TransferType != XHCI_PIPE_XFER_ISOCH ||
+          p->Ep.MaxEsitPayload <= RDCU_PAGE_SIZE))) {
         return RDCU_E_PARAM;
     }
     /* The limits RdcuDevInfo states (step 4), and an isochronous
@@ -1373,85 +1383,7 @@ static void xhciAdaptCtlDeferred(RDCU_CTL *ctl)
     }
 }
 
-/*
- * RdcuCtlWork's core part: the hardware parts the request-form cancels owe,
- * each pipe's run once for every cancel it owes (step 2); then, as
- * rdc-usb-windows's controller thread makes its pass inside its power gate
- * (step 3): the core's pre-pass (XhciCtlPrePass: the health poll, the
- * recovery, the containment) and the enumeration's service (HcdEnumService),
- * told powered while the controller's started flag is set (the power
- * entries, which add a suspended state, are the second part's), and only
- * from a start that answered RDCU_OK, as that thread runs. The host
- * holds its power gate across the call (rdcuhost.h, RdcuCtlWork). With the
- * cancel word set nothing is run or sent: RDCU_CANCEL_GONE latched under
- * the controller lock (xhciAdaptGoneLocked), the enumeration's command waits
- * told the stop (HCD_LEAVE_STOP, as the bus driver's stop tells them)
- * and the entry answering idle at once; what a request-form cancel still owes
- * the stop's drain of the devices drops (hcdWaitingFlush). Every pass ends
- * idle: the core's own waits are inside it. Context: work; no lock held.
- * May wait.
- */
-static RDCU_U32 xhciAdaptCtlWork(RDCU_CTL *ctl, RDCU_U32 *not_before)
-{
-    PXHCI_ADAPT_CTL obj;
-    PHCD_PIPE_HOST ph;
-    PLIST_ENTRY entry;
-    XHCI_LOCK_WORD w;
-    ULONG count;
-    RDCU_U32 cancel;
-
-    (void)not_before;
-    obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
-    cancel = RdcuSvcWaitCancelled(obj->Host);
-#if defined(XHCI_FLAVOUR_QEMU)
-    if (cancel == RDCU_CANCEL_NONE && obj->Started) {
-        XhciTestPrePass(obj->Core, obj->Mapped && !obj->Suspended &&
-                        obj->Core->QuirkPowerAllowed);
-        /* A route can arrive while the rendezvous holds the gate. */
-        cancel = RdcuSvcWaitCancelled(obj->Host);
-    }
-#endif
-    if (cancel != RDCU_CANCEL_NONE) {
-        if (cancel == RDCU_CANCEL_GONE) {
-            xhciAdaptLock(obj, &w);
-            xhciAdaptGoneLocked(obj);
-            xhciAdaptUnlock(obj, w);
-        }
-        HcdEnumLeaveRaise(obj->Core, HCD_LEAVE_STOP);
-        return RDCU_WORK_IDLE;
-    }
-    for (;;) {
-        xhciAdaptLock(obj, &w);
-        if (IsListEmpty(&obj->HwOwed)) {
-            xhciAdaptUnlock(obj, w);
-            break;
-        }
-        entry = RemoveHeadList(&obj->HwOwed);
-        ph = CONTAINING_RECORD(entry, HCD_PIPE_HOST, Owed);
-        ph->OwedLinked = 0;
-        count = ph->HwCount;
-        ph->HwCount = 0;
-        ph->Users++;
-        xhciAdaptUnlock(obj, w);
-        (VOID)xhciAdaptHardware(obj, ph, count);
-        xhciAdaptLock(obj, &w);
-        ph->Users--;
-        xhciAdaptUnlock(obj, w);
-    }
-    if (!obj->Started) {
-        return RDCU_WORK_IDLE;
-    }
-    XhciCtlPrePass(obj->Core);
-    /* Powered as the bus driver's thread tells it: started, and not
-     * suspended (step 3's second part, HcdCtlPowered). */
-    HcdEnumService(obj->Core,
-                   ((obj->Core->Hc.Flags & XHCI_EXT_FLAG_STARTED) != 0 &&
-                    !obj->Suspended)
-                       ? 1UL
-                       : 0UL);
-    return RDCU_WORK_IDLE;
-}
-
+#include "xhci_adapt_work.h"
 /* ---- Step 3: the lifecycle (record 0061, "Step 3 as built") --------- */
 
 /* The DMA blocks the start makes: page-aligned, the controller block's
@@ -1705,19 +1637,12 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     obj = (PXHCI_ADAPT_CTL)(PVOID)ctl;
     core = obj->Core;
     ext = &core->Hc;
-    if (start == RDCU_NULL || started == RDCU_NULL ||
-        start->Size < (RDCU_U32)sizeof(RDCU_START) ||
-        start->Settings == RDCU_NULL || start->SettingCount < RDCU_SET_COUNT ||
+    if (started == RDCU_NULL || !RdcuStartSettingsValid(start) ||
         start->IrqMode > RDCU_IRQ_MESSAGE ||
         start->Windows[0].Kind != RDCU_WINDOW_MEMORY ||
         start->Windows[0].Base == RDCU_NULL ||
         start->Windows[0].Length == 0) {
         return RDCU_E_PARAM;
-    }
-    for (i = 0; i < RDCU_SET_COUNT; i++) {
-        if (start->Settings[i].Id != i) {
-            return RDCU_E_PARAM;
-        }
     }
     if (obj->Started || (obj->Mapped && !core->PswOwed)) {
         return RDCU_E_BUSY;
@@ -1757,6 +1682,7 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     core->QuirkMapped = core->QuirkStarted = 0;
     core->QuirkPowerAllowed = core->QuirkPowerOwned = 0;
     XhciCtlStartReset(core);
+    core->ClockResolutionMs = start->ClockResolutionMs;
     /* Record 0108: a host that owns PCI configuration may hand over a
      * function with Bus Master Enable clear (a DOS host restoring its
      * BARs) and grant the set. After the reset above, so the grant is
@@ -1818,6 +1744,15 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     HcdEnumInit(core);
     HcdEnumLeaveClear(core, HCD_LEAVE_STOP);
     HcdCtlStartSettings((struct _HCD_CONTROLLER *)(PVOID)obj->Host, start);
+    core->IsoWideRings = 1;
+    core->IsoQueueMs =
+        start->Settings[RDCU_SET_ISO_QUEUE_MS].State == RDCU_SET_FOUND
+            ? start->Settings[RDCU_SET_ISO_QUEUE_MS].Value
+            : RDCU_SET_ISO_QUEUE_MS_DEFAULT;
+    ext->IsoFenceEnabled = 1;
+    ext->IsoTbcRequested =
+        start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].State == RDCU_SET_FOUND &&
+        start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].Value == 1;
     core->GoneTicketPoll = obj->RemovalNotSignalled;
     ext->EventDelivery = (start->IrqMode == RDCU_IRQ_NONE)
                              ? XHCI_POLL_DELIVERY_POLL
@@ -2205,7 +2140,6 @@ static RDCU_STATUS xhciAdaptPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
     PXHCI_ADAPT_CTL obj = xhciAdaptPipeObj(ph);
     PHCD_PIPE p = ph->Pipe;
     ULONG uf;
-    ULONG bytes;
 
     if (info == RDCU_NULL || p->TransferType != XHCI_PIPE_XFER_ISOCH) {
         return RDCU_E_PARAM;
@@ -2217,8 +2151,7 @@ static RDCU_STATUS xhciAdaptPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
     info->Microframe = (RDCU_U32)uf;
     info->IntervalUframes = 1UL << p->Ep.Interval;
     info->MaxPackets = p->IsoMaxPackets;
-    bytes = p->Ep.MaxEsitPayload;
-    info->MaxPacketBytes = (bytes > RDCU_PAGE_SIZE) ? RDCU_PAGE_SIZE : bytes;
+    info->MaxPacketBytes = p->Ep.MaxEsitPayload;
     info->Lead = obj->Core->Hc.HcInfo.IstFrames + 1UL;
     info->Ahead = XHCI_FRAME_ID_WINDOW_END;
     info->Behind = XHCI_PIPE_ISO_START_RANGE;
@@ -2285,6 +2218,20 @@ static RDCU_STATUS xhciAdaptCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
     need->Boundary = XHCI_ADAPT_DMA_BOUNDARY;
     need->Margin = commonPages + scratchPages + slabs * slabPages +
                    configPages + streamPages + streamStagePages + slabPages + pipePages;
+    if (obj->Started && core->IsoQueueMs != 0) {
+        ULONG isoPages;
+        ULONG eventPages;
+
+        /* Provision one aligned, 64 KiB-bounded run for each candidate
+         * periodic endpoint. The ring-pad quirk can double the extent.
+         * The builder workspace and packet arena use MemAlloc. */
+        isoPages = xhciDmaPages(2UL * HCD_ISO_DEEP_TRBS * XHCI_TRB_BYTES);
+        eventPages = xhciDmaPages(XHCI_EVENT_RING_ISO_BYTES);
+        need->Base += 2UL * eventPages - 1UL;
+        /* The contract exposes periodic pipe provisioning as PerIntPipe. */
+        need->PerIntPipe += 2UL * isoPages - 1UL;
+        need->Margin += isoPages + eventPages;
+    }
     return RDCU_OK;
 }
 
@@ -2825,7 +2772,16 @@ VOID HcdIoXferEnding(struct _HCD_CONTROLLER *hc, PHCD_XFER x,
         return;
     }
     usbd = xhciAdaptUsbdOf(x->Pipe, x->Client);
-    if (usbd != RDCU_NULL && x->Host != NULL && x->Host->IsoUsbd != NULL) {
+    if (usbd != RDCU_NULL && HCD_ISO_DEEP(x->Pipe)) {
+        PXHCI_ISO_INDEXED record;
+        USHORT slot;
+
+        record = HCD_ISO_RECORD(x);
+        for (slot = record->Head, i = 0; slot != XHCI_ISO_SLOT_END;
+             slot = record->Slots[slot].Next, i++) {
+            usbd[i] = record->Slots[slot].Usbd;
+        }
+    } else if (usbd != RDCU_NULL && x->Host != NULL && x->Host->IsoUsbd != NULL) {
         for (i = 0; i < (ULONG)x->Client->PacketCount; i++) {
             usbd[i] = (RDCU_U32)x->Host->IsoUsbd[i];
         }
@@ -2885,13 +2841,27 @@ ULONG HcdIoRecordReleaseLocked(PHCD_PIPE pipe, PHCD_XFER x)
     x->CancelRequested = 0;
     x->CancelStatus = 0;
     x->Mapped = 0;
+    /* A detached producer's chain stays in the retired arena through
+     * the same fence as the ring. No new request can claim this record. */
+    if (HCD_ISO_DEEP(pipe) && !pipe->Closed && !pipe->Device->Gone) {
+        HcdIsoSlotsGiveLocked(x);
+    }
     if (pipe->Closed || pipe->Device->Gone || IsListEmpty(&ph->Waiting)) {
         x->Client = NULL;
         x->State = HCD_XFER_FREE;
         return 0;
     }
-    entry = RemoveHeadList(&ph->Waiting);
+    entry = ph->Waiting.Flink;
     node = CONTAINING_RECORD(entry, XHCI_ADAPT_NODE, Queue);
+    if (HCD_ISO_DEEP(pipe)) {
+        if (node->Xfer->PacketCount > HCD_ISO_ARENA_OF(pipe)->Free) {
+            x->Client = NULL;
+            x->State = HCD_XFER_FREE;
+            return 0;
+        }
+        HcdIsoSlotsTakeLocked(x, node->Xfer->PacketCount);
+    }
+    RemoveEntryList(entry);
     node->State = XHCI_ADAPT_N_RECORD;
     x->Client = node->Xfer;
     x->State = HCD_XFER_MAPPING;
@@ -3330,6 +3300,11 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
     }
     core = obj->Core;
     if (!core->CommonBufferPinned) {
+        if (core->IsoEventVa != NULL) {
+            RdcuSvcDmaFree(obj->Host, core->IsoEventVa,
+                           core->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_BYTES
+                                                 : XHCI_EVENT_RING_BIG_BYTES);
+        }
         if (core->ConfigDmaVa != NULL) {
             RdcuSvcDmaFree(obj->Host, core->ConfigDmaVa, HCD_CONFIG_DMA_BYTES);
         }
@@ -3339,6 +3314,19 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
         if (obj->Common != NULL) {
             RdcuSvcDmaFree(obj->Host, obj->Common, obj->CommonBytes);
         }
+    }
+    if (core->IsoQueueMs != 0 && !core->CommonBufferPinned) {
+        HcdCfgIsoReap(core, 1);
+    }
+    core->IsoEventVa = NULL;
+    core->IsoEventPa = 0;
+    core->IsoEventTried = 0;
+    if ((core->IsoWideRings || core->IsoQueueMs != 0) &&
+        (core->IsoQueueMs == 0 || !core->CommonBufferPinned)) {
+        core->IsoCapOut = 0;
+        core->IsoWideCapOut = 0;
+        core->IsoCreditsPending = 0;
+        core->IsoWideCreditsPending = 0;
     }
     core->ConfigDmaVa = NULL;
     core->ConfigDmaPa = 0;

@@ -270,24 +270,86 @@ HS_INLINE RDCU_U32 HsStartPollStallUs(RDCU_U32 caps)
     return (caps & RDCU_CAP_SEGMENT_BOUNDED) ? 0 : HS_START_POLL_STALL_US;
 }
 
+typedef struct HS_WAIT_BOUND {
+    RDCU_U32 Limit;
+    RDCU_U32 Left;
+    RDCU_U32 Sample;
+    RDCU_U32 ProbeLeft;
+} HS_WAIT_BOUND;
+
+#define HS_WAIT_PACE  0
+#define HS_WAIT_PROBE 1
+#define HS_WAIT_SPENT 2
+
+/* Work context, no lock. Limit and nonzero step use the same units. */
+HS_INLINE void HsWaitBoundInit(HS_WAIT_BOUND *bound, RDCU_U32 limit,
+                                RDCU_U32 step, RDCU_U32 sample)
+{
+    RDCU_U32 polls = limit / step + (limit % step != 0);
+
+    bound->Limit = polls > (0xFFFFFFFFUL - 64UL) / 4UL ?
+                   0xFFFFFFFFUL : polls * 4UL + 64UL;
+    bound->Left = bound->Limit;
+    bound->Sample = sample;
+    bound->ProbeLeft = 0;
+}
+
+/* Work context, no lock. The caller checks completion and cancellation
+   before each look and leaves on HS_WAIT_SPENT. A probe replaces the
+   usual delay and leaves one final look after 16 ms of guaranteed stalls. */
+HS_INLINE int HsWaitBoundSpent(HS_WAIT_BOUND *bound, RDCU_U32 sample,
+                               RDCU_U32 probe_stalls, const char *trace)
+{
+    if (sample != bound->Sample) {
+        bound->Sample = sample;
+        bound->Left = bound->Limit;
+        bound->ProbeLeft = 0;
+    }
+    if (bound->Left != 0) {
+        if (--bound->Left != 0)
+            return HS_WAIT_PACE;
+        bound->ProbeLeft = 16000UL / (50UL * probe_stalls);
+    }
+    if (bound->ProbeLeft != 0) {
+        while (probe_stalls-- != 0)
+            RdcuSvcStall(50);
+        bound->ProbeLeft--;
+        return HS_WAIT_PROBE;
+    }
+    (void)RdcuSvcLogLine(trace);
+    return HS_WAIT_SPENT;
+}
+
 /* Work context, no lock. The reader performs one register read, with no
    wait. Test once even at a zero timeout, and once after the last wake:
    a sleep may resume after the deadline. Unsigned elapsed time handles
-   a wrap of the host's millisecond clock. Only stall before the first
-   sleep, and only with a budget granted for this start. */
+   a wrap of the host's millisecond clock. The initial spin uses only
+   the budget granted for this start. A stopped-clock probe has its own
+   stall bound. */
 HS_INLINE RDCU_STATUS HsPollRegOn(RDCU_HOST *host, HS_POLL_READ read, void *context,
                                    ULONG reg, ULONG mask, ULONG value,
                                    RDCU_U32 timeout_ms, RDCU_U32 stall_us)
 {
     RDCU_U32 start = OsTimeMs();
+    HS_WAIT_BOUND bound;
+    RDCU_U32 now;
+    RDCU_U32 probe_stalls = stall_us == 0 ? 2 : 1;
+    int count;
 
+    HsWaitBoundInit(&bound, timeout_ms, 1, start);
     for (;;) {
         if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE)
             return HsAbandonOn(host);
         if ((read(context, reg) & mask) == value)
             return RDCU_OK;
-        if ((RDCU_U32)(OsTimeMs() - start) >= timeout_ms)
+        now = OsTimeMs();
+        if ((RDCU_U32)(now - start) >= timeout_ms)
             return RDCU_E_TIMEOUT;
+        count = HsWaitBoundSpent(&bound, now, probe_stalls, "start.reg.poll.cap");
+        if (count == HS_WAIT_SPENT)
+            return RDCU_E_TIMEOUT;
+        if (count == HS_WAIT_PROBE && probe_stalls == 1)
+            continue;
         if (stall_us != 0) {
             RdcuSvcStall(HS_POLL_STEP_US);
             stall_us = stall_us > HS_POLL_STEP_US ? stall_us - HS_POLL_STEP_US : 0;

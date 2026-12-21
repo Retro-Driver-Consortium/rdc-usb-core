@@ -236,6 +236,12 @@ VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *label, ULONG value)
     XhciLogNote(ext, label, value);
 }
 
+/* Work, controller lock not held. The fixture clock is frozen. */
+RDCU_U32 RdcuSvcClockMs(void)
+{
+    return 0;
+}
+
 RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
 {
     (void)host;

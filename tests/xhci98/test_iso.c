@@ -2753,8 +2753,6 @@ static void test_page_bounds(void)
     page_request(fix, 0, 100, 0, 0);
     CHECK_EQ(page_build(fix), XHCI_XFER_BAD_PARAM,
              "100 without an array: bad param");
-    page_request(fix, 0, 129, 1, 0);
-    CHECK_EQ(page_build(fix), XHCI_XFER_BAD_PARAM, "MaxPackets 129: bad param");
     /* 128 with an array: accepted, the layout's own array untouched. */
     for (i = 0; i < XHCI_XFER_MAX_ISO_PACKETS; i++) {
         fix->layout.TdLengths[i] = 0xA5A5A5A5UL;
@@ -2777,6 +2775,186 @@ static void test_page_bounds(void)
     fix->req.Frames.Allowed = 1;
     CHECK_EQ(XhciXferIsoUsesFrameIds(&fix->req), 0,
              "100 packets at the pool bound: no Frame IDs");
+}
+
+#define QUEUE_PACKETS 512UL
+#define QUEUE_GROUPS 24UL
+
+typedef struct _QUEUE_BUFFER {
+    USBPORT_ISO_TRANSFER Block;
+    USBPORT_ISO_PACKET More[QUEUE_PACKETS];
+} QUEUE_BUFFER;
+
+typedef struct _QUEUE_GROUP_BUFFER {
+    USBPORT_ISO_TRANSFER Block;
+    USBPORT_ISO_PACKET More[21];
+} QUEUE_GROUP_BUFFER;
+
+/* The engine has no dependency on the controller's inline scratch. */
+static struct {
+    XHCI_RING Ring;
+    XHCI_TRANSFER_QUEUE Queue;
+    XHCI_TRB RingMemory[1024];
+    XHCI_TRB Scratch[1022];
+    ULONG Lengths[QUEUE_PACKETS];
+    XHCI_ISO_LAYOUT Layout;
+    XHCI_ISO_REQUEST Request;
+    XHCI_TRANSFER Transfer[QUEUE_GROUPS];
+    QUEUE_BUFFER Single;
+    QUEUE_GROUP_BUFFER Groups[QUEUE_GROUPS];
+} iso_queue;
+
+static void queue_init(ULONG trbs, ULONG packets)
+{
+    ULONG i;
+    PUCHAR bytes;
+
+    bytes = (PUCHAR)&iso_queue;
+    for (i = 0; i < sizeof(iso_queue); i++) {
+        bytes[i] = 0;
+    }
+    CHECK_EQ(XhciRingInit(&iso_queue.Ring, iso_queue.RingMemory, RING_PA,
+                          trbs, XHCI_RING_KIND_ISOCH), XHCI_RING_OK,
+             "reserved queue segment initializes");
+    XhciXferQueueInit(&iso_queue.Queue);
+    iso_queue.Request.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
+    iso_queue.Request.DirectionIn = 1;
+    iso_queue.Request.MaxPacketSize = 1023;
+    iso_queue.Request.MaxEsitPayload = 1023;
+    iso_queue.Request.PacketsPerFrame = 1;
+    iso_queue.Request.MaxPackets = packets;
+    iso_queue.Request.TdLengths = iso_queue.Lengths;
+}
+
+static void queue_packets(PUSBPORT_ISO_TRANSFER iso, ULONG count, ULONG split)
+{
+    ULONG i;
+    PUSBPORT_ISO_PACKET p;
+
+    iso->Signature = USBPORT_ISO_SIGNATURE;
+    iso->NumberOfPackets = count;
+    for (i = 0; i < count; i++) {
+        p = &iso->Packet[i];
+        p->Length = 192;
+        p->FrameNumber = 700 + i;
+        p->FragmentCount = split ? 2 : 1;
+        p->Fragment0AddressLo = split ? 0xD00FFC0UL : 0xD000000UL;
+        p->Fragment0Length = split ? 64 : 192;
+        p->Fragment1AddressLo = split ? 0xD010000UL : 0;
+        p->Fragment1Length = split ? 128 : 0;
+    }
+}
+
+static ULONG queue_submit(PUSBPORT_ISO_TRANSFER iso, ULONG index)
+{
+    iso_queue.Request.Iso = iso;
+    return XhciXferSubmitIso(&iso_queue.Queue, &iso_queue.Ring,
+                             &iso_queue.Request, 1,
+                             &iso_queue.Transfer[index], NULL,
+                             iso_queue.Scratch, XhciRingCapacity(&iso_queue.Ring),
+                             &iso_queue.Layout);
+}
+
+static void test_reserved_queue_single(ULONG packets, ULONG split)
+{
+    XHCI_XFER_EVENT_RESULT result;
+    PUSBPORT_ISO_TRANSFER iso;
+    ULONG trbs;
+    ULONG link;
+    ULONG index;
+    ULONG i;
+
+    trbs = split ? 2 * packets + 3 : packets + 2;
+    queue_init(trbs, packets);
+    iso = &iso_queue.Single.Block;
+    iso_queue.Request.WrapPadding = split;
+    iso->NumberOfPackets = packets + 1;
+    iso->Signature = USBPORT_ISO_SIGNATURE;
+    iso_queue.Request.MaxPackets = QUEUE_PACKETS + 1;
+    CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_BAD_PARAM,
+             "builder refuses a bound above the external limit");
+    iso_queue.Request.MaxPackets = packets;
+    CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_ISO_TOO_LARGE,
+             "one packet over the grant refused before reading packets");
+    CHECK_EQ(iso_queue.Queue.Count, 0, "oversize request leaves queue empty");
+    CHECK_EQ(iso_queue.Ring.Enqueue, 0, "oversize request leaves ring empty");
+    if (split) {
+        /* Leave an odd enqueue index so the second full group needs padding. */
+        queue_packets(iso, 1, 0);
+        CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_OK, "prime odd split position");
+        CHECK_EQ(XhciXferIsoEvent(&iso_queue.Queue, &iso_queue.Ring,
+                                  ISO_FIX_SLOT, ISO_FIX_DCI, RING_PA,
+                                  event_dw2(WANT_CC_SUCCESS, 0),
+                                  event_dw3(ISO_FIX_SLOT, ISO_FIX_DCI), &result),
+                 XHCI_XFER_OK, "retire the priming group");
+    }
+    queue_packets(iso, packets, split);
+    CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_OK, "entire packet grant publishes");
+    CHECK_EQ(iso_queue.Layout.TdCount, packets, "one TD per packet");
+    CHECK_EQ(iso_queue.Lengths[packets - 1], split ? 2UL : 1UL,
+             "caller stores the last TD length past index 255");
+    CHECK_EQ(iso_queue.Transfer[0].TrbCount, split ? 2 * packets : packets,
+             "ring charges all data TRBs");
+
+    /* Retire the first pass, then publish from just before the Link. */
+    link = trbs - 1;
+    for (i = 0; i < packets; i++) {
+        index = split ? 2 * i + 2 : i;
+        CHECK_EQ(XhciXferIsoEvent(&iso_queue.Queue, &iso_queue.Ring,
+                                  ISO_FIX_SLOT, ISO_FIX_DCI,
+                                  RING_PA + index * 16UL,
+                                  event_dw2(WANT_CC_SUCCESS, 0),
+                                  event_dw3(ISO_FIX_SLOT, ISO_FIX_DCI), &result),
+                 XHCI_XFER_OK, "tail event before wrap");
+    }
+    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, "first group retires");
+    CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_OK, "entire grant crosses Link");
+    CHECK_EQ(iso_queue.Ring.Cycle, 0, "producer toggles at wrap");
+    CHECK_EQ(iso_queue.RingMemory[link].Control &
+             (XHCI_TRB_LINK_TC | XHCI_TRB_CYCLE),
+             XHCI_TRB_LINK_TC | XHCI_TRB_CYCLE, "Link carries TC and outgoing cycle");
+    CHECK_EQ(iso_queue.RingMemory[link].Param0, RING_PA, "Link returns to base");
+    CHECK_EQ(iso_queue.RingMemory[0].Control & XHCI_TRB_CYCLE, 0,
+             "first wrapped data uses the incoming cycle");
+    CHECK_EQ(iso_queue.Transfer[0].IsoPadCount, split,
+             "a split TD at the last data slot needs one wrap pad");
+    for (i = 0; i < packets; i++) {
+        index = split ? 2 * i + 1 : (i == 0 ? link - 1 : i - 1);
+        CHECK_EQ(XhciXferIsoEvent(&iso_queue.Queue, &iso_queue.Ring,
+                                  ISO_FIX_SLOT, ISO_FIX_DCI,
+                                  RING_PA + index * 16UL,
+                                  event_dw2(i == 256 ? WANT_CC_SHORT_PACKET :
+                                                       WANT_CC_SUCCESS,
+                                            i == 256 ? 2 : 0),
+                                  event_dw3(ISO_FIX_SLOT, ISO_FIX_DCI), &result),
+                 XHCI_XFER_OK, "tail event after wrap");
+    }
+    CHECK_EQ(iso->Packet[255].LengthTransferred, 192, "packet 255 full");
+    CHECK_EQ(iso->Packet[256].LengthTransferred, 190, "packet 256 short");
+    CHECK_EQ(iso->Packet[packets - 1].LengthTransferred, 192, "last packet full");
+    CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, "wrapped group retires");
+    CHECK_EQ(XhciRingFree(&iso_queue.Ring), trbs - 2, "all ring entries recovered");
+}
+
+static void test_reserved_queue_groups(ULONG groups)
+{
+    ULONG i;
+    ULONG count;
+    ULONG queued;
+
+    queue_init(QUEUE_PACKETS + 2, QUEUE_PACKETS);
+    queued = 0;
+    for (i = 0; i < groups; i++) {
+        count = groups == 20 ? 16 : (i < 8 ? 22 : 21);
+        queue_packets(&iso_queue.Groups[i].Block, count, 0);
+        CHECK_EQ(queue_submit(&iso_queue.Groups[i].Block, i), XHCI_XFER_OK,
+                 "group publishes before any completion");
+        queued += count;
+    }
+    CHECK_EQ(iso_queue.Queue.Count, groups, "all groups live");
+    CHECK_EQ(queued, groups == 20 ? 320UL : 512UL, "queued packet total");
+    CHECK_EQ(XhciRingFree(&iso_queue.Ring), QUEUE_PACKETS - queued,
+             "one occupied TRB for every queued packet");
 }
 
 static void test_page_bei(void)
@@ -2920,9 +3098,237 @@ static void test_page_publish(void)
     CHECK_EQ(fix->iso[1].Block.Packet[39].LengthTransferred, 192, "full");
 }
 
+static void test_normalized_runs(void)
+{
+    ISO_BUFFER iso;
+    XHCI_ISO_REQUEST req;
+    XHCI_ISO_RUN run[4] = {
+        {0, 1, 1}, {0x23000, 0, 512}, {0x25000, 0, 512}, {0x26000, 0, 512}
+    };
+    XHCI_TRB out[8];
+    XHCI_ISO_LAYOUT layout;
+    PUSBPORT_ISO_PACKET packet;
+    ULONG flags;
+    ULONG i;
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x10000, 4096, 4096, 700);
+    iso_add(&iso, 0x38000, 0, 701);
+    iso_request(&req, &iso, 1, 1024, 15);
+    req.MaxEsitPayload = 65536;
+    req.MaxRuns = 17;
+    req.BeiInterval = 8;
+    req.OverflowRuns = run;
+    req.OverflowRunCount = 2;
+    packet = &iso.Block.Packet[0];
+    packet->Fragment1AddressLo = 0x21000;
+    packet->FragmentCount = 3;
+    packet->Reserved0 = 1;
+    packet->Length = 8704;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "three runs with a nonzero overflow index");
+    if (layout.TrbCount == 4) {
+        CHECK_EQ(out[2].Param0, run[1].AddressLo, "selected overflow run");
+        flags = XHCI_TRB_ISP | XHCI_TRB_CH | XHCI_TRB_IOC | XHCI_TRB_BEI;
+        CHECK_EQ(out[0].Control & flags, XHCI_TRB_ISP | XHCI_TRB_CH, "head flags");
+        CHECK_EQ(out[1].Control & flags, XHCI_TRB_ISP | XHCI_TRB_CH, "middle flags");
+        CHECK_EQ(out[2].Control & flags, XHCI_TRB_ISP | XHCI_TRB_IOC | XHCI_TRB_BEI,
+                 "first packet tail flags");
+        CHECK_EQ(out[3].Control & flags, XHCI_TRB_ISP | XHCI_TRB_IOC, "empty tail flags");
+        CHECK_EQ(out[0].Control & XHCI_TRB_SIA, XHCI_TRB_SIA, "ASAP head");
+        CHECK_EQ(out[3].Status & XHCI_TRB_LENGTH_MASK, 0, "empty packet has a TRB");
+        CHECK_EQ(out[3].Param0, 0, "empty packet carries no DMA address");
+    }
+    CHECK_EQ(layout.TrbCount, 4, "three runs plus an empty packet");
+    out[0].Param0 = 0xABCDEFUL;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 3, &layout), XHCI_XFER_ISO_TOO_LARGE,
+             "capacity counts all runs and the empty interval");
+    CHECK_EQ(out[0].Param0, 0xABCDEFUL, "capacity refusal leaves output intact");
+    iso.Block.Packet[1].Fragment0Length = 1;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_ISO_MALFORMED,
+             "later malformed packet prevents emission");
+    CHECK_EQ(out[0].Param0, 0xABCDEFUL, "later refusal leaves output intact");
+    iso.Block.Packet[1].Fragment0Length = 0;
+
+    for (i = 0; i < 10; i++) {
+        packet->Reserved0 = (i == 0) ? 3 : 1;
+        packet->FragmentCount = (i == 1) ? 4 : 3;
+        packet->Length = (i == 1) ? 9216 : 8704;
+        req.OverflowRuns = (i == 2) ? NULL : run;
+        req.MaxRuns = (i == 3) ? 2 : 17;
+        run[1].AddressHi = (i == 4) ? 1 : 0;
+        run[1].Length = (i == 5) ? 511 : (i == 6) ? 0xFFFFE200UL : 512;
+        run[1].AddressLo = (i == 7) ? 0xFFFFFF00UL :
+                           (i == 8) ? 0x2FF00UL : (i == 9) ? 0x22000UL : 0x23000UL;
+        out[0].Param0 = 0xABCDEFUL;
+        CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout),
+                 XHCI_XFER_ISO_MALFORMED, "bad overflow range, extent or normalization");
+        CHECK_EQ(out[0].Param0, 0xABCDEFUL, "refusal leaves output intact");
+    }
+
+    iso_init(&iso);
+    iso_add(&iso, 0x10000, 65536, 700);
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "aligned 64 KiB fits one Isoch TRB");
+    CHECK_EQ(layout.TrbCount, 1, "one aligned TRB");
+    CHECK_EQ(out[0].Status & XHCI_TRB_LENGTH_MASK, 65536, "17-bit length");
+    CHECK_EQ(out[0].Status & XHCI_TRB_TD_SIZE(31), 0, "single TRB TD Size");
+    CHECK_EQ(out[0].Control & (XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15)),
+             XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15), "legacy 3/15 burst fields");
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x11000, 61440, 4096, 700);
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "runs adjacent across a window stay separate");
+    CHECK_EQ(layout.TrbCount, 2, "two unaligned normalized TRBs");
+    req.MaxRuns = 0;
+    iso_init(&iso);
+    iso_add(&iso, 0x11000, 65536, 700);
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "legacy fragment is split by the emitter");
+    CHECK_EQ(layout.TrbCount, 2, "two unaligned legacy TRBs");
+    CHECK_EQ(out[0].Status & XHCI_TRB_LENGTH_MASK, 61440, "split at the window");
+    CHECK_EQ(out[1].Status & XHCI_TRB_LENGTH_MASK, 4096, "rest of split");
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x10400, 2048, 1024, 700);
+    req.MaxEsitPayload = 3072;
+    req.MaxBurstSize = 2;
+    req.TdSizeForm = XHCI_TD_SIZE_FORM_KIB;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 8, &layout), XHCI_XFER_OK,
+             "pre-1.0 legacy TD at 3 KiB builds");
+    CHECK_EQ(out[0].Status & XHCI_TRB_TD_SIZE(31), XHCI_TRB_TD_SIZE(3),
+             "KiB head includes the current TRB");
+    CHECK_EQ(out[1].Status & XHCI_TRB_TD_SIZE(31), XHCI_TRB_TD_SIZE(1),
+             "KiB tail includes its own length");
+    CHECK_EQ(out[0].Control & (XHCI_TRB_TBC(3) | XHCI_TRB_TLBPC(15)), 0,
+             "pre-1.0 burst fields remain clear");
+}
+
+/* The completion entry runs under the same ownership as the event drain. */
+static void test_iso_tail_measurement(void)
+{
+    ISO_FIXTURE fix;
+    XHCI_XFER_EVENT_RESULT result;
+    ULONG i;
+
+    for (i = 0; i < 3; i++) {
+        iso_fixture_init(&fix, 32);
+        iso_init(&fix.iso[0]);
+        iso_add_split(&fix.iso[0], 0xC000D44UL, 700, 324, 700);
+        iso_request(&fix.req, &fix.iso[0], 1, 1024, 0);
+        CHECK_EQ(XhciXferSubmitIso(&fix.queue, &fix.ring, &fix.req, 1,
+                                 &fix.transfers[0], (PVOID)0x2000UL,
+                                 fix.scratch, XHCI_XFER_MAX_ISO_TRBS, &fix.layout),
+                 XHCI_XFER_OK, "page-crossing TD submitted");
+        if (i == 2) {
+            CHECK_EQ(iso_event(&fix, 0, WANT_CC_SHORT_PACKET, 700, &result),
+                     XHCI_XFER_OK, "first event answers the TD");
+        }
+        CHECK_EQ(iso_event(&fix, 1, WANT_CC_SHORT_PACKET,
+                           (i == 0) ? 100 : (i == 1) ? 325 : 1025, &result),
+                 XHCI_XFER_OK, "tail event consumed");
+        CHECK_EQ(fix.iso[0].Block.Packet[0].LengthTransferred,
+                 (i == 0) ? 924UL : 0UL, "genuine tail or already answered TD");
+        CHECK_EQ(fix.queue.ResidualRejects, (i == 1) ? 1UL : 0UL,
+                 "only the bad fresh residual is rejected");
+        CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, "owned tail retires");
+    }
+}
+
+static void test_wide_iso_tail(void)
+{
+    ISO_FIXTURE fix;
+    XHCI_ISO_RUN run = {0x23000, 0, 512};
+    XHCI_XFER_EVENT_RESULT result;
+    PUSBPORT_ISO_PACKET p;
+    ULONG i;
+
+    for (i = 0; i < 2; i++) {
+        iso_fixture_init(&fix, 32);
+        iso_init(&fix.iso[0]);
+        iso_add_split(&fix.iso[0], 0x10000, 4096, 4096, 700);
+        p = &fix.iso[0].Block.Packet[0];
+        p->Fragment1AddressLo = 0x21000;
+        p->FragmentCount = 3;
+        p->Reserved0 = 0;
+        p->Length = 8704;
+        iso_request(&fix.req, &fix.iso[0], 1, 1024, 15);
+        fix.req.MaxRuns = 5;
+        fix.req.OverflowRuns = &run;
+        fix.req.OverflowRunCount = 1;
+        CHECK_EQ(XhciXferSubmitIso(&fix.queue, &fix.ring, &fix.req, 1,
+                                 &fix.transfers[0], (PVOID)0x2000UL,
+                                 fix.scratch, XHCI_XFER_MAX_ISO_TRBS, &fix.layout),
+                 XHCI_XFER_OK, "three-run TD submitted");
+        if (i == 0) {
+            CHECK_EQ(iso_event(&fix, 1, WANT_CC_SHORT_PACKET, 128, &result),
+                     XHCI_XFER_OK, "middle short event consumed");
+            CHECK_EQ(p->LengthTransferred, 8064, "middle short stops at named TRB");
+            CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, "waits for IOC");
+        }
+        CHECK_EQ(iso_event(&fix, 2, WANT_CC_SHORT_PACKET, i ? 128 : 700, &result),
+                 XHCI_XFER_OK, "tail short event consumed");
+        CHECK_EQ(result.Action, XHCI_XFER_ACTION_COMPLETE, "retires at IOC");
+        CHECK_EQ(p->LengthTransferred, i ? 8576 : 8064,
+                 "genuine tail measured, duplicate preserves first result");
+        CHECK_EQ((ULONG)p->Status, WANT_USBD_DATA_UNDERRUN, "short keeps its interval status");
+        CHECK_EQ(fix.queue.ResidualRejects, 0, "duplicate residual was not judged");
+        CHECK_EQ(iso_event(&fix, 2, WANT_CC_SHORT_PACKET, 700, &result),
+                 XHCI_XFER_OK, "event after retirement consumed");
+        CHECK_EQ(result.Action, XHCI_XFER_ACTION_NONE, "never retires twice");
+    }
+}
+
+static void test_extended_tbc(void)
+{
+    ISO_BUFFER iso;
+    XHCI_ISO_REQUEST req;
+    XHCI_TRB out[12];
+    XHCI_ISO_LAYOUT layout;
+    static const ULONG lengths[] = { 1024, 4096, 4097, 524288 };
+    static const ULONG bursts[] = { 0, 3, 4, 31 };
+    ULONG i;
+
+    for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        iso_init(&iso);
+        iso_add(&iso, 0x10000, lengths[i], 700);
+        iso_request(&req, &iso, 1, 1024, i == 3 ? 15 : 0);
+        req.MaxEsitPayload = lengths[i];
+        req.ExtendedTbc = 1;
+        CHECK_EQ(XhciXferBuildIso(&req, 1, out, 12, &layout), XHCI_XFER_OK,
+                 "extended TD builds");
+        CHECK_EQ((out[0].Status >> 17) & 31, bursts[i],
+                 "extended TBC stays in the head, including a single-TRB TD");
+        CHECK_EQ((out[0].Control >> 7) & 3, 0, "legacy TBC bits clear");
+        if (i == 3) {
+            CHECK_EQ(layout.TrbCount, 8, "512 KiB TD has eight TRBs");
+            CHECK_EQ((out[0].Control >> 16) & 15, 15, "last burst is full");
+            CHECK_EQ((out[1].Status >> 17) & 31, 31, "Normal TRB carries TD Size");
+            CHECK_EQ((out[7].Status >> 17) & 31, 0, "Normal tail TD Size clear");
+        }
+    }
+
+    iso_init(&iso);
+    iso_add_split(&iso, 0x1FC00, 2048, 2049, 700);
+    iso_request(&req, &iso, 1, 1024, 0);
+    req.MaxEsitPayload = 4097;
+    req.ExtendedTbc = 1;
+    CHECK_EQ(XhciXferBuildIso(&req, 1, out, 12, &layout), XHCI_XFER_OK,
+             "partial last burst and three TRBs build");
+    CHECK_EQ(layout.TrbCount, 3, "first fragment crosses a window");
+    CHECK_EQ((out[0].Status >> 17) & 31, 4, "head carries fifth burst");
+    CHECK_EQ((out[1].Status >> 17) & 31, 3, "Normal continuation carries ordinary TD Size");
+    CHECK_EQ((out[2].Status >> 17) & 31, 0, "Normal tail clears ordinary TD Size");
+}
+
 int main(void)
 {
     test_spurious_success();
+    test_normalized_runs();
+    test_iso_tail_measurement();
+    test_wide_iso_tail();
+    test_extended_tbc();
     test_iso_code_info();
     test_frame_window();
     test_build_one_packet();
@@ -2956,6 +3362,10 @@ int main(void)
     test_event_stopped_family_refused();
     test_submit_across_the_link();
     test_page_bounds();
+    test_reserved_queue_single(512, 0);
+    test_reserved_queue_single(328, 1);
+    test_reserved_queue_groups(20);
+    test_reserved_queue_groups(24);
     test_page_bei();
     test_page_publish();
 

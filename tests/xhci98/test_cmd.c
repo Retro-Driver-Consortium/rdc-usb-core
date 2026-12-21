@@ -1271,6 +1271,7 @@ static void test_lifetime_start_rebuild(void)
 }
 
 /* The restore's rebuild clears it (xhciRestoreState), the marker with it. */
+/* Single-threaded fixture, no lock held. */
 static void test_lifetime_restore(void)
 {
     ULONG a;
@@ -1290,11 +1291,13 @@ static void test_lifetime_restore(void)
     hwCrr = 0;
     hwUsbsts = XHCI_USBSTS_HCH;
     gExt.SavedStateValid = 1;
+    gExt.EndpointDoorbells[5] = 1UL << 4;
     CHECK_EQ(xhciRestoreState(&gExt), 1, "restore: the restore succeeds");
     CHECK_EQ(gExt.CommandAbortedPA, 0, "restore: cleared by the rebuild");
     CHECK_EQ(gExt.CommandNoOpRewrittenPA, 0, "restore: the marker cleared");
     CHECK_EQ(gExt.CommandRing.Enqueue, 0, "restore: the ring rebuilt");
     CHECK_EQ(hwDeq, 0, "restore: the controller at the base");
+    CHECK_EQ(gExt.EndpointDoorbells[5], 1UL << 4, "restore preserves doorbell evidence");
 }
 
 /* The generation: a kept address from another generation is not taken.
@@ -1820,8 +1823,63 @@ static void test_waiter_keeps_window(void)
     hwMfindex = 0;
 }
 
+/* Single-threaded fixture, no lock held. */
+static void test_endpoint_doorbell_completion(void)
+{
+    static const ULONG types[] = {
+        XHCI_TRB_TYPE_STOP_EP, XHCI_TRB_TYPE_RESET_EP,
+        XHCI_TRB_TYPE_ENABLE_SLOT, XHCI_TRB_TYPE_DISABLE_SLOT,
+        XHCI_TRB_TYPE_RESET_DEVICE
+    };
+    ULONG i;
+    ULONG pa;
+    ULONG slot;
+    ULONG mask;
+    XHCI_TRB trb;
+
+    for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        reset();
+        hwWedged = 1;
+        slot = types[i] == XHCI_TRB_TYPE_ENABLE_SLOT ? 6UL : 5UL;
+        mask = (1UL << 4) | (1UL << 9);
+        gExt.EndpointDoorbells[5] = mask;
+        gExt.EndpointDoorbells[6] = mask;
+        memset(&trb, 0, sizeof(trb));
+        trb.Control = (types[i] << XHCI_TRB_TYPE_SHIFT) | (5UL << 24) |
+                      (4UL << 16);
+        CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),
+                 XHCI_CMD_OK, "submit for the refusal");
+        postEvent(pa + 16, CC_SUCCESS, 6);
+        (void)drain();
+        CHECK_EQ(gExt.EndpointDoorbells[slot], mask, "unmatched success proves nothing");
+        postEvent(pa, XHCI_CC_CONTEXT_STATE_ERROR, 6);
+        (void)drain();
+        CHECK_EQ(gExt.EndpointDoorbells[slot], mask, "matched refusal proves nothing");
+        CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),
+                 XHCI_CMD_OK, "submit for a matched success");
+        if (i < 2) {
+            gExt.CommandRungDcis = 1UL << 4;
+            postEvent(pa, CC_SUCCESS, 6);
+            (void)drain();
+            CHECK_EQ(gExt.EndpointDoorbells[slot], mask,
+                     "success preserves a doorbell rung after submission");
+            CHECK_EQ(XhciCommandSubmit(&gExt, &trb, &pa, XHCI_ARM_UNLOCKED),
+                     XHCI_CMD_OK, "submit a command with no later doorbell");
+            CHECK_EQ(gExt.CommandRungDcis, 0, "submission starts a new witness");
+        }
+        postEvent(pa, CC_SUCCESS, 6);
+        (void)drain();
+        CHECK_EQ(gExt.EndpointDoorbells[slot], i < 2 ? (1UL << 9) : 0,
+                 "success clears its DCI or the whole slot");
+        CHECK_EQ(gExt.EndpointDoorbells[slot == 5 ? 6 : 5], mask,
+                 "no other slot is changed");
+    }
+}
+
+/* Single-threaded fixture, no lock held. */
 int main(void)
 {
+    test_endpoint_doorbell_completion();
     test_abort_age_origin();
     test_age_bad_sample();
     test_event_origin_stop();

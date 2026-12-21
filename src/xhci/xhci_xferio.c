@@ -88,6 +88,11 @@ ULONG hcdPlanChunk(PXHCI_CORE hc, PHCD_XFER x)
  * RdcUsbDmaStaging 0, its first chunk short of its length. IRQL: any. */
 ULONG hcdMulti(PXHCI_CORE hc, PHCD_XFER x)
 {
+    if (x->Isoch && (x->Pipe->IsoWideRing || HCD_ISO_DEEP(x->Pipe) ||
+                     HCD_ISO_NARROW_DIRECT(hc, x))) {
+        /* The request publishes one atomic group and has no map chunks. */
+        return 0;
+    }
     if (hc->Staging) {
         return HcdStageMulti(x);
     }
@@ -541,12 +546,17 @@ static VOID hcdWideRetired(PXHCI_CORE hc, PHCD_XFER x, PXHCI_TRANSFER t,
  * path that retires TDs calls it before dropping the lock. Controller lock
  * held.
  */
+static VOID hcdIsoRetryDrained(PXHCI_CORE hc);
+
 VOID HcdIoRefillFlush(PXHCI_CORE hc)
 {
     PHCD_XFER x;
     ULONG before;
     ULONG flags;
 
+    if (hc->IsoDrainRetry && !hc->Hc.IsoDrainPending) {
+        hcdIsoRetryDrained(hc);
+    }
     while ((x = hc->RefillHead) != NULL) {
         hc->RefillHead = x->RefillNext;
         x->RefillNext = NULL;
@@ -723,6 +733,39 @@ static VOID hcdIoDirectMap(PXHCI_CORE hc, PHCD_XFER x)
 }
 
 /*
+ * The results the isochronous loss fence still holds for a drain between its
+ * passes (record 0063, section 14.5) that a pipe's end or a record's own
+ * retirement overtakes: `pipe`'s, or the one record `only`. Each leaves the
+ * provisional list, the tail repaired, marked lost with its bytes discarded,
+ * and goes to the lost records, so the drain's verdict can neither retire it
+ * nor hand its bytes on. Controller lock held.
+ */
+static VOID hcdIsoHeldLose(PXHCI_CORE hc, PHCD_PIPE pipe, PXHCI_TRANSFER only)
+{
+    PXHCI_TRANSFER t;
+    PXHCI_TRANSFER prev;
+    PXHCI_TRANSFER *link;
+
+    prev = NULL;
+    link = &hc->Hc.IsoDrainHead;
+    while ((t = *link) != NULL) {
+        if (only != NULL ? t != only : HcdIoXferOf(t)->Pipe != pipe) {
+            prev = t;
+            link = &t->Next;
+            continue;
+        }
+        *link = t->Next;
+        if (hc->Hc.IsoDrainTail == t) {
+            hc->Hc.IsoDrainTail = prev;
+        }
+        t->Flags |= XHCI_XFER_FLAG_ISO_LOST;
+        XhciXferIsoFinalise(t);
+        t->Next = hc->Hc.IsoLostHead;
+        hc->Hc.IsoLostHead = t;
+    }
+}
+
+/*
  * A record whose transfer names DevAddr, asked to be held after an
  * unproven halt (XhciCtlHoldLocked; record 0061, section 6, the retention
  * of the two kinds): the contract ends such a transfer rather than holding
@@ -738,6 +781,7 @@ static VOID hcdIoDirectMap(PXHCI_CORE hc, PHCD_XFER x)
 VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)
 {
     LONG usbd;
+    PXHCI_TRANSFER *link;
 
     x->CancelRequested = 1;
     usbd = HCD_XFER_CANCEL_STATUS(x);
@@ -753,6 +797,21 @@ VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)
         if (x->Promoted) {
             HcdIoWideStop(hc, x, usbd);
             return;
+        }
+        if (x->Isoch) {
+            /* A retired isochronous TD the fence holds or has turned over
+             * to recovery is on neither the engine's queue nor the done
+             * list: it leaves the fence's lists here, so it is retired once
+             * and its untrusted bytes are not reported. */
+            hcdIsoHeldLose(hc, NULL, &x->Xfer);
+            for (link = &hc->Hc.IsoLostHead; *link != NULL;
+                 link = &(*link)->Next) {
+                if (*link == &x->Xfer) {
+                    *link = x->Xfer.Next;
+                    x->Xfer.Next = NULL;
+                    break;
+                }
+            }
         }
         (VOID)XhciXferQueueRemove(x->Pipe->Queue, &x->Xfer);
         hc->Counters.TransfersCancelled++;
@@ -771,7 +830,13 @@ VOID HcdIoRetireLocked(PXHCI_CORE hc, PHCD_XFER x)
  * <= DISPATCH_LEVEL, no lock held. */
 VOID hcdIoStart(PXHCI_CORE hc, PHCD_XFER x)
 {
-    if (!hc->Staging) {
+    if (HCD_ISO_DEEP(x->Pipe) || !hc->Staging) {
+        if (HCD_ISO_WIDE(x) || HCD_ISO_DEEP(x->Pipe) ||
+            HCD_ISO_NARROW_DIRECT(hc, x)) {
+            /* The packet walker reads the contract DMA source directly. */
+            HcdIoMapped(hc, x, 1);
+            return;
+        }
         /* RdcUsbDmaStaging 0: the map pump. */
         if (x->Length == 0) {
             HcdIoMapped(hc, x, 1);
@@ -787,7 +852,7 @@ VOID hcdIoStart(PXHCI_CORE hc, PHCD_XFER x)
     }
     x->State = HCD_XFER_MAPPING;
     if (x->Isoch) {
-        if (x->Length == 0) {
+        if (x->Length == 0 && !HCD_ISO_WIDE(x)) {
             HcdIoMapped(hc, x, 1);
             return;
         }
@@ -865,7 +930,8 @@ static ULONG hcdIsoPackets(RDCU_XFER *t, ULONG bufferLength, ULONG maxCount,
 
     p = t->Packets;
     count = t->PacketCount;
-    if (p == NULL || count == 0 || count > maxCount || bufferLength == 0) {
+    if (p == NULL || count == 0 || count > maxCount ||
+        (bufferLength == 0 && maxPacket <= RDCU_PAGE_SIZE)) {
         return XHCI_PIPE_BAD_PARAM;
     }
     for (i = 0; i < count; i++) {
@@ -909,6 +975,9 @@ static RDCU_I32 hcdIsoRdcuStatus(LONG status)
  * its own packet bound. */
 PUSBPORT_ISO_TRANSFER hcdIsoBlock(PHCD_XFER x)
 {
+    if (HCD_ISO_DEEP(x->Pipe)) {
+        return &HCD_ISO_RECORD(x)->Block;
+    }
     return XhciXferIsoBlockAt(x->Pipe->Iso, (ULONG)(x - x->Pipe->Xfers),
                               x->Pipe->IsoBlockBytes);
 }
@@ -993,6 +1062,267 @@ static ULONG hcdSgPa(const USBPORT_SCATTER_GATHER_LIST *sg, ULONG offset,
     return 0;
 }
 
+/* The exact worst-offset run count at the endpoint maximum (record 0063,
+ * section 14.3). An aligned page cannot itself cross a 64 KiB window.
+ * Context: any, with the caller's sizing parameters. */
+ULONG HcdIsoMaxRuns(ULONG payload, ULONG staged)
+{
+    return (payload < 2) ? 1UL :
+           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;
+}
+
+/* The packet array and tail table must agree at open, fill and publication.
+ * Context: any, with the caller's sizing parameters. */
+static ULONG hcdIsoPacketBytes(ULONG packets)
+{
+    return ((ULONG)XHCI_OFFSET_OF(USBPORT_ISO_TRANSFER, Packet) +
+            packets * (ULONG)sizeof(USBPORT_ISO_PACKET) + 7UL) & ~7UL;
+}
+
+ULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged)
+{
+    ULONG runs;
+
+    if (packets == 0 || packets > XHCI_XFER_MAX_ISO_PAGE_PACKETS ||
+        payload <= RDCU_PAGE_SIZE || payload > 0x80000UL) {
+        return 0;
+    }
+    runs = HcdIsoMaxRuns(payload, staged);
+    return hcdIsoPacketBytes(packets) +
+           packets * (runs > 2 ? runs - 2 : 0) * (ULONG)sizeof(XHCI_ISO_RUN);
+}
+
+/* Controller lock held, with the filled record and its packet block. */
+static VOID hcdIsoUseRuns(PHCD_XFER x, XHCI_ISO_REQUEST *request)
+{
+    request->MaxRuns = HcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload,
+                                    x->Pipe->IsoShareBytes != 0);
+    request->OverflowRunCount = x->IsoRunCount;
+    if (x->IsoRunCount != 0) {
+        request->OverflowRuns = (const XHCI_ISO_RUN *)
+            ((PUCHAR)request->Iso + hcdIsoPacketBytes(x->Pipe->IsoMaxPackets));
+    }
+}
+
+/* The caller owns the record. A packet is read only within its own source
+ * extent. A completed table is exposed only after every packet is checked.
+ * Context: deferred or work, no lock held. */
+static ULONG hcdIsoFillRuns(PHCD_XFER x)
+{
+    const RDCU_XFER *t;
+    PUSBPORT_ISO_TRANSFER blk;
+    PUSBPORT_ISO_PACKET p;
+    XHCI_ISO_RUN *table;
+    XHCI_ISO_RUN *run;
+    ULONG i, off, left, packed, used, needed, limit, capacity, staged;
+    ULONG pa, piece, window, index, inPage, next, address, len;
+
+    t = x->Client;
+    x->IsoRunCount = 0;
+    staged = x->Pipe->IsoShareBytes != 0;
+    needed = hcdIsoRunBlockBytes(x->Pipe->IsoMaxPackets,
+                                x->Pipe->Ep.MaxEsitPayload, staged);
+    if (needed == 0 || needed > x->Pipe->IsoBlockBytes ||
+        t->Packets == NULL || t->PacketCount == 0 ||
+        t->PacketCount > x->Pipe->IsoMaxPackets || x->Pipe->Iso == NULL) {
+        return 0;
+    }
+    blk = hcdIsoBlock(x);
+    capacity = hcdIsoPacketBytes(x->Pipe->IsoMaxPackets);
+    table = (XHCI_ISO_RUN *)((PUCHAR)blk + capacity);
+    capacity = (needed - capacity) / (ULONG)sizeof(*table);
+    limit = HcdIsoMaxRuns(x->Pipe->Ep.MaxEsitPayload, staged);
+    blk->Signature = USBPORT_ISO_SIGNATURE;
+    blk->NumberOfPackets = t->PacketCount;
+    blk->SgElementCount = 0;
+    blk->Reserved = 0;
+    packed = used = 0;
+    for (i = 0; i < t->PacketCount; i++) {
+        p = &blk->Packet[i];
+        for (index = 0; index < sizeof(*p); index++) {
+            ((PUCHAR)p)[index] = 0;
+        }
+        off = t->Packets[i].Offset;
+        left = t->Packets[i].Length;
+        if (off > x->Length || left > x->Length - off ||
+            left > x->Pipe->Ep.MaxEsitPayload) {
+            return 0;
+        }
+        p->Length = left;
+        if (left == 0) {
+            p->FragmentCount = 1;
+            continue;
+        }
+        if (staged) {
+            if (left > x->Pipe->IsoShareBytes - packed ||
+                x->StageKind != HCD_STAGE_K_ISO) {
+                return 0;
+            }
+            off = packed;
+            packed += left;
+        } else if (t->Pages != NULL) {
+            if (t->PageOffset >= RDCU_PAGE_SIZE ||
+                off > 0xFFFFFFFFUL - t->PageOffset) {
+                return 0;
+            }
+            off += t->PageOffset;
+            if (left - 1UL > 0xFFFFFFFFUL - off) {
+                return 0;
+            }
+        }
+
+        address = len = 0;
+        p->Reserved0 = used;
+        while (left != 0) {
+            piece = left;
+            if (!staged && t->Pages != NULL) {
+                index = off / RDCU_PAGE_SIZE;
+                inPage = off & (RDCU_PAGE_SIZE - 1UL);
+                if (index >= t->PageCount ||
+                    (t->Pages[index] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
+                    return 0;
+                }
+                pa = t->Pages[index] + inPage;
+                next = RDCU_PAGE_SIZE - inPage;
+                if (piece > next) {
+                    piece = next;
+                }
+            } else {
+                pa = staged ? x->StageSegPa[0] : t->DevAddr;
+                if ((!staged && pa == 0) || off > 0xFFFFFFFFUL - pa ||
+                    left - 1UL > 0xFFFFFFFFUL - pa - off) {
+                    return 0;
+                }
+                pa += off;
+            }
+            window = 0x10000UL - (pa & 0xFFFFUL);
+            if (piece > window) {
+                piece = window;
+            }
+            if (len != 0 && len <= 0xFFFFFFFFUL - address &&
+                address + len == pa && (address >> 16) == (pa >> 16)) {
+                len += piece;
+            } else {
+                address = pa;
+                len = piece;
+                if (p->FragmentCount >= limit) {
+                    return 0;
+                }
+                p->FragmentCount++;
+                if (p->FragmentCount > 2) {
+                    if (used == capacity) {
+                        return 0;
+                    }
+                    used++;
+                }
+            }
+            if (p->FragmentCount == 1) {
+                p->Fragment0AddressLo = address;
+                p->Fragment0Length = len;
+            } else if (p->FragmentCount == 2) {
+                p->Fragment1AddressLo = address;
+                p->Fragment1Length = len;
+            } else {
+                run = &table[used - 1UL];
+                run->AddressLo = address;
+                run->AddressHi = 0;
+                run->Length = len;
+            }
+            left -= piece;
+            if (left != 0) {
+                off += piece;
+            }
+        }
+        if (p->FragmentCount <= 2) {
+            p->Reserved0 = 0;
+        }
+    }
+    x->IsoRunCount = used;
+    return 1;
+}
+
+/* Direct narrow DMA can split once at a host page or 64 KiB boundary.
+ * Pages supplied by a contract caller must be page-aligned. The record
+ * owns its block or indexed chain. Deferred or work context, no lock held. */
+static ULONG hcdIsoFillDirect(PHCD_XFER x)
+{
+    const RDCU_XFER *t;
+    PXHCI_ISO_INDEXED record;
+    PUSBPORT_ISO_TRANSFER block;
+    PUSBPORT_ISO_PACKET packet;
+    USHORT slot;
+    ULONG off, page, pa, first, second, len, i;
+    ULONG b;
+
+    t = x->Client;
+    block = hcdIsoBlock(x);
+    record = NULL;
+    slot = 0;
+    if (HCD_ISO_DEEP(x->Pipe)) {
+        record = HCD_ISO_RECORD(x);
+        slot = record->Head;
+    } else {
+        block->Signature = USBPORT_ISO_SIGNATURE;
+        block->NumberOfPackets = t->PacketCount;
+        block->SgElementCount = 0;
+        block->Reserved = 0;
+    }
+    for (i = 0; i < t->PacketCount; i++) {
+        if (record != NULL) {
+            packet = &record->Slots[slot].Packet;
+            slot = record->Slots[slot].Next;
+        } else {
+            packet = &block->Packet[i];
+        }
+        for (b = 0; b < sizeof(*packet); b++) {
+            ((PUCHAR)packet)[b] = 0;
+        }
+        len = t->Packets[i].Length;
+        packet->Length = len;
+        packet->FragmentCount = 1;
+        if (len == 0) {
+            continue;
+        }
+        off = t->Packets[i].Offset;
+        if (t->Pages != NULL) {
+            off += t->PageOffset;
+            page = off / RDCU_PAGE_SIZE;
+            if (page >= t->PageCount ||
+                (t->Pages[page] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
+                return 0;
+            }
+            pa = t->Pages[page] + (off & (RDCU_PAGE_SIZE - 1UL));
+            first = RDCU_PAGE_SIZE - (off & (RDCU_PAGE_SIZE - 1UL));
+            if (len > first) {
+                if (page + 1UL >= t->PageCount ||
+                    (t->Pages[page + 1UL] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
+                    return 0;
+                }
+                second = t->Pages[page + 1UL];
+            } else {
+                second = 0;
+            }
+        } else {
+            if (t->DevAddr == 0 || off > 0xFFFFFFFFUL - t->DevAddr ||
+                len - 1UL > 0xFFFFFFFFUL - t->DevAddr - off) {
+                return 0;
+            }
+            pa = t->DevAddr + off;
+            first = 0x10000UL - (pa & 0xFFFFUL);
+            second = len > first ? pa + first : 0UL;
+        }
+        packet->Fragment0AddressLo = pa;
+        packet->Fragment0Length = len;
+        if (len > first) {
+            packet->Fragment0Length = first;
+            packet->Fragment1AddressLo = second;
+            packet->Fragment1Length = len - first;
+            packet->FragmentCount = 2;
+        }
+    }
+    return 1;
+}
+
 /*
  * The record's block from its transfer's packets and its staged share, each
  * packet one or two page-bounded fragments at the client's own offsets in
@@ -1014,6 +1344,12 @@ ULONG hcdIsoFill(PHCD_XFER x)
     ULONG i;
     ULONG b;
 
+    if (HCD_ISO_DEEP(x->Pipe)) {
+        return hcdIsoFillDirect(x);
+    }
+    if (HCD_ISO_WIDE(x)) {
+        return hcdIsoFillRuns(x);
+    }
     t = x->Client;
     blk = hcdIsoBlock(x);
     n = t->PacketCount;
@@ -1058,6 +1394,26 @@ ULONG hcdIsoFill(PHCD_XFER x)
     return 1;
 }
 
+/* Attach the record-owned table without changing the frame policy or the
+ * loss fence in the publication function. Context: controller lock held. */
+static ULONG hcdIsoSubmit(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
+                          XHCI_ISO_REQUEST *request, ULONG direction,
+                          PXHCI_TRANSFER transfer, PVOID parameters,
+                          PXHCI_TRB scratch, ULONG scratchCount,
+                          PXHCI_ISO_LAYOUT layout)
+{
+    PHCD_XFER x;
+
+    x = (PHCD_XFER)parameters;
+    if (HCD_ISO_WIDE(x)) {
+        hcdIsoUseRuns(x, request);
+    }
+    return XhciXferSubmitIso(queue, ring, request, direction, transfer,
+                             parameters, scratch, scratchCount, layout);
+}
+
+/* Scope the adapter to the existing ISO publication function. */
+#define XhciXferSubmitIso hcdIsoSubmit
 /*
  * Publish an isochronous record. ASAP is always SIA: SIA is "after the last
  * queued TD" by definition, where an explicit Frame ID from an estimate of
@@ -1092,9 +1448,28 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     ULONG now;
     ULONG before;
     ULONG i;
+    ULONG scratchCount;
+    PXHCI_TRB scratch;
     XHCI_XSTAT_STAMP stamp;
+    PXHCI_TRANSFER held;
 
     ext = &hc->Hc;
+    if (ext->IsoLossLatched ||
+        (ext->IsoDrainPending && !pipe->IsoWideRing)) {
+        return XHCI_XFER_BUSY;
+    }
+    if (ext->IsoDrainPending) {
+        /* An empty pipe with no provisional results has all its credits.
+         * Other wide pipes retry when an older record completes after ERDP. */
+        if (pipe->Queue->Count != 0) {
+            return XHCI_XFER_BUSY;
+        }
+        for (held = ext->IsoDrainHead; held != NULL; held = held->Next) {
+            if (HcdIoXferOf(held)->Pipe == pipe) {
+                return XHCI_XFER_BUSY;
+            }
+        }
+    }
     t = x->Client;
     blk = hcdIsoBlock(x);
     interval = pipe->Ep.Interval;
@@ -1106,12 +1481,23 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     req.MaxPacketSize = pipe->Ep.MaxPacketSize;
     req.MaxBurstSize = pipe->Ep.MaxBurstSize;
     req.MaxEsitPayload = pipe->Ep.MaxEsitPayload;
+    req.ExtendedTbc = ext->IsoTbcEnabled;
     req.PacketsPerFrame = (interval <= 3UL) ? (8UL >> interval) : 0UL;
     req.Frames.IstFrames = ext->HcInfo.IstFrames;
     req.TdSizeForm = XhciTdSizeFormOf(ext->HcInfo.HciVersion);
     /* The pipe's bound, the controller's scratch, BEI from xHCI 1.0. */
     req.MaxPackets = pipe->IsoMaxPackets;
     req.TdLengths = hc->IsoTdLengths;
+    req.WrapPadding = pipe->IsoWideRing;
+    scratch = hc->IsoTrbs;
+    scratchCount = pipe->IsoWideRing ? XHCI_XFER_MAX_ISO_PAGE_TRBS
+                                    : XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL;
+    if (HCD_ISO_DEEP(pipe)) {
+        scratch = hc->IsoDeepScratch->Trbs;
+        scratchCount = XhciRingCapacity(pipe->Ring);
+        req.TdLengths = hc->IsoDeepScratch->TdLengths;
+        req.WrapPadding = pipe->Ep.MaxEsitPayload > 1;
+    }
     req.BeiInterval = (ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)
                           ? HCD_ISO_BEI_INTERVAL
                           : 0UL;
@@ -1136,7 +1522,8 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
         start = now + ext->HcInfo.IstFrames + 1UL;
     }
     for (i = 0; i < blk->NumberOfPackets; i++) {
-        blk->Packet[i].FrameNumber = start + XhciPipeIsoFrameOf(i, interval);
+        XhciIsoPacketAt(blk, i)->FrameNumber =
+            start + XhciPipeIsoFrameOf(i, interval);
     }
     /* The engine falls back to SIA for a group whose Frame IDs it cannot
      * use, which moves an explicit StartFrame to the controller's next
@@ -1161,9 +1548,13 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     }
     before = XhciRingCapacity(pipe->Ring) - XhciRingFree(pipe->Ring);
     answer = XhciXferSubmitIso(pipe->Queue, pipe->Ring, &req,
-                               req.DirectionIn, &x->Xfer, x, hc->IsoTrbs,
-                               XHCI_XFER_MAX_ISO_PAGE_TRBS, &ext->IsoLayout);
+                               req.DirectionIn, &x->Xfer, x, scratch,
+                               scratchCount,
+                               &ext->IsoLayout);
     if (answer == XHCI_XFER_OK) {
+        if (hc->IsoWideRings || hc->IsoQueueMs != 0) {
+            pipe->IsoPublished = 1;
+        }
         /* The stream's timing; the system time is read only when this
          * publication ended the longest gap, through the host (no service
          * of the contract gives a system time). */
@@ -1217,11 +1608,17 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
                                                      now));
             }
         }
-        XHCI_DBG_VALUE_CHANGED(
-            "hcd: isoch published, TRBs << 16 | Frame IDs << 8 | packets",
-            (ext->IsoLayout.TrbCount << 16) |
-                (ext->IsoLayout.FrameIdsUsed << 8) |
-                (ext->IsoLayout.TdCount & 0xFFUL));
+        if (HCD_ISO_DEEP(pipe)) {
+            XhciLogNoteLocked(ext, "iso.deep.pub",
+                              (ext->IsoLayout.TrbCount << 16) |
+                              ext->IsoLayout.TdCount);
+        } else {
+            XHCI_DBG_VALUE_CHANGED(
+                "hcd: isoch published, TRBs << 16 | Frame IDs << 8 | packets",
+                (ext->IsoLayout.TrbCount << 16) |
+                    (ext->IsoLayout.FrameIdsUsed << 8) |
+                    (ext->IsoLayout.TdCount & 0xFFUL));
+        }
     } else if (answer == XHCI_XFER_ISO_TOO_LARGE) {
         ext->IsoRefusalsTooLarge++;
     } else if (answer != XHCI_XFER_BUSY) {
@@ -1229,6 +1626,7 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     }
     return answer;
 }
+#undef XhciXferSubmitIso
 
 /*
  * An isochronous record's end: the engine's per-packet answers - every
@@ -1249,6 +1647,9 @@ LONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,
     RDCU_XFER *t;
     PULONG usbd;
     PUSBPORT_ISO_TRANSFER blk;
+    PUSBPORT_ISO_PACKET packet;
+    PXHCI_ISO_INDEXED record;
+    USHORT slot;
     ULONG bytes;
     LONG s;
     ULONG errors;
@@ -1265,21 +1666,32 @@ LONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,
     }
     bytes = 0;
     errors = 0;
+    record = HCD_ISO_DEEP(x->Pipe) ? HCD_ISO_RECORD(x) : NULL;
+    slot = record != NULL ? record->Head : XHCI_ISO_SLOT_END;
     for (i = 0; i < n; i++) {
-        s = engine ? blk->Packet[i].Status : status;
-        len = engine ? blk->Packet[i].LengthTransferred : 0;
+        packet = record != NULL ? &record->Slots[slot].Packet : &blk->Packet[i];
+        s = engine ? packet->Status : status;
+        len = engine ? packet->LengthTransferred : 0;
         if (s == XHCI_USBD_STATUS_DATA_UNDERRUN) {
             s = XHCI_USBD_STATUS_SUCCESS;
         }
         if (s != XHCI_USBD_STATUS_SUCCESS) {
             errors++;
         }
-        usbd[i] = (ULONG)s;
+        if (record != NULL) {
+            record->Slots[slot].Usbd = (ULONG)s;
+            slot = record->Slots[slot].Next;
+        } else {
+            usbd[i] = (ULONG)s;
+        }
         t->Packets[i].Status = hcdIsoRdcuStatus(s);
         t->Packets[i].Actual = x->In ? len : 0;
         bytes += len;
     }
     *bytesOut = bytes;
+    if (engine && (x->Xfer.Flags & XHCI_XFER_FLAG_ISO_LOST) != 0) {
+        return XHCI_USBD_STATUS_INTERNAL_HC_ERROR;
+    }
     if (!engine || XhciPipeUsbdIsCancel((ULONG)status) ||
         status == HCD_USBD_DEVICE_GONE) {
         return status;
@@ -1309,6 +1721,7 @@ VOID hcdIoFillReset(PHCD_XFER x)
     x->RefillQueued = 0;
     x->RefillNext = NULL;
     x->Probe = 0;
+    x->IsoRunCount = 0;
 }
 
 /*
@@ -1385,6 +1798,10 @@ LONG hcdIoFillStaged(PXHCI_CORE hc, PHCD_XFER x)
         return HCD_USBD_INVALID_PARAMETER;
     }
     x->StageIsoBase = 0;
+    if (HCD_ISO_WIDE(x)) {
+        /* HcdStageIsoFill checks the packed byte count at staging admission. */
+        return XHCI_USBD_STATUS_SUCCESS;
+    }
     if (x->Isoch) {
         /* Packet 0's offset: the share holds the packets from there
          * (xhci_staging.c, HcdStageIsoFill); hcdIsoAdmit has checked every
@@ -1484,6 +1901,108 @@ VOID hcdChunkPublished(PXHCI_CORE hc, PHCD_PIPE pipe,
                             &now);
 }
 
+/* Commit a successfully built TD. Controller lock held. */
+static VOID hcdMappedPublished(PXHCI_CORE hc, PHCD_XFER x,
+                               const XHCI_XSTAT_STAMP *entered)
+{
+    PHCD_PIPE pipe = x->Pipe;
+    PHCD_PIPE ep = pipe->Parent != NULL ? pipe->Parent : pipe;
+    ULONG slot;
+    ULONG dci;
+
+    x->State = HCD_XFER_ON_RING;
+    x->Engine = 1;
+    if (hc->Staging) {
+        HcdStagePublishedLocked(hc, x);
+    }
+    /* The device's sequence moves from here. */
+    ep->SeqUsed = 1;
+    hc->Counters.TransfersSubmitted++;
+    /* On a controller not initialized - suspended, or resuming before
+     * Run/Stop - the TD lands on a ring a saved image may describe and
+     * its doorbell is dropped: no image is committed or restored over
+     * it, and the resume's reinitialization completes it instead
+     * (XhciSlotSaveCommit, XhciSlotSaveSpoiled). */
+    if (XhciTolSavePublish(
+            (hc->Hc.Flags & XHCI_EXT_FLAG_INITIALIZED) != 0)) {
+        hc->SavePublished = 1;
+        hc->Hc.SavedStateValid = 0;
+    }
+    /* The doorbell under the lock: once it is released the thread may
+     * pause and stop the endpoint, and a doorbell rung after that
+     * would restart it under the thread's edit (batch (c)). A doorbell
+     * is one register write. */
+    slot = pipe->Device->SlotId;
+    dci = XhciStreamDoorbell(pipe->Dci, pipe->StreamId);
+    XhciWriteDoorbell(&hc->Hc, slot, dci);
+    if (pipe->StreamId != 0) {
+        HcdTraceLocked(hc, XHCI_TRACE_K_DOORBELL, slot, pipe->Dci,
+                       pipe->StreamId, dci, 3);
+    }
+    if (hcdIsData(x)) {
+        hcdChunkPublished(hc, pipe, x, entered);
+    }
+}
+
+/* A clean ERDP publication can unblock the first deep group on a pipe.
+ * Its mapped packet chain is already filled. Controller lock held. */
+static VOID hcdIsoRetryDrained(PXHCI_CORE hc)
+{
+    PHCD_USB_DEVICE dev;
+    PHCD_PIPE pipe;
+    PHCD_XFER x;
+    ULONG slot;
+    ULONG dci;
+    ULONG answer;
+    XHCI_XSTAT_STAMP entered;
+
+    hc->IsoDrainRetry = 0;
+    if (hc->Hc.IsoLossLatched || hc->Hc.ControllerFailed ||
+        hc->Hc.RemovedLatch || hc->ShutLatched) {
+        return;
+    }
+    for (slot = 1; slot <= XHCI_MAX_SLOTS; slot++) {
+        dev = hc->SlotDevice[slot];
+        if (dev == NULL || dev->Gone || HCD_DEV_FROZEN(dev)) {
+            continue;
+        }
+        for (dci = 2; dci < 32; dci++) {
+            pipe = dev->Pipes[dci];
+            if (pipe == NULL || !pipe->RingWait || !HCD_ISO_DEEP(pipe) ||
+                pipe->Queue->Count != 0 || pipe->Closed || pipe->Paused ||
+                pipe->TruncHeld) {
+                continue;
+            }
+            pipe->RingWait = 0;
+            while (!IsListEmpty(&pipe->Held)) {
+                x = CONTAINING_RECORD(pipe->Held.Flink, HCD_XFER, Link);
+                if (!x->Mapped || x->CancelRequested) {
+                    break;
+                }
+                HcdTscStamp(&entered);
+                answer = hcdIsoPublish(hc, pipe, x);
+                if (answer == XHCI_XFER_BUSY) {
+                    pipe->RingWait = 1;
+                    break;
+                }
+                RemoveEntryList(&x->Link);
+                x->Mapped = 0;
+                if (answer == XHCI_XFER_OK) {
+                    hcdMappedPublished(hc, x, &entered);
+                } else {
+                    x->Status = (answer == XHCI_XFER_ISO_MALFORMED ||
+                                 answer == XHCI_XFER_ISO_TOO_LARGE)
+                                    ? HCD_USBD_INVALID_PARAMETER
+                                    : HCD_USBD_INTERNAL_HC_ERROR;
+                    x->Engine = 0;
+                    x->State = HCD_XFER_DONE;
+                    InsertTailList(&hc->DoneList, &x->Link);
+                }
+            }
+        }
+    }
+}
+
 /*
  * A record whose chunk is mapped (or needs no mapping): publish it through
  * the engine and ring the doorbell, or, when the mapping failed, the device
@@ -1504,15 +2023,12 @@ VOID hcdChunkPublished(PXHCI_CORE hc, PHCD_PIPE pipe,
 VOID HcdIoMapped(PXHCI_CORE hc, PHCD_XFER x, ULONG ok)
 {
     PHCD_PIPE pipe;
-    PHCD_PIPE ep;
     PHCD_USB_DEVICE dev;
     XHCI_CONTROL_REQUEST creq;
     XHCI_NORMAL_REQUEST nreq;
     XHCI_TRB trbs[XHCI_XFER_MAX_CONTROL_TRBS];
     XHCI_LOCK_WORD oldIrql;
     ULONG answer;
-    ULONG slot;
-    ULONG dci;
     ULONG padded;
     ULONG i;
     XHCI_XSTAT_STAMP entered;
@@ -1524,9 +2040,9 @@ VOID HcdIoMapped(PXHCI_CORE hc, PHCD_XFER x, ULONG ok)
     HcdTscStamp(&entered);
     pipe = x->Pipe;
     dev = pipe->Device;
-    ep = (pipe->Parent != NULL) ? pipe->Parent : pipe;
     answer = XHCI_XFER_BAD_PARAM;
-    if (ok && x->Isoch && !hcdIsoFill(x)) {
+    if (ok && x->Isoch &&
+        !(HCD_ISO_NARROW_DIRECT(hc, x) ? hcdIsoFillDirect(x) : hcdIsoFill(x))) {
         ok = 0;
         x->Status = HCD_USBD_INVALID_PARAMETER;
     }
@@ -1539,7 +2055,9 @@ VOID HcdIoMapped(PXHCI_CORE hc, PHCD_XFER x, ULONG ok)
         (pipe->Paused || pipe->TruncHeld || HCD_DEV_FROZEN(dev) ||
          (pipe->Exclusive != NULL && pipe->Exclusive != x &&
           x->Seq > pipe->Exclusive->Seq) ||
-         (x->Isoch && pipe->RingWait && pipe->Queue->Count != 0))) {
+         (x->Isoch && pipe->RingWait &&
+          (pipe->Queue->Count != 0 ||
+           (HCD_ISO_DEEP(pipe) && hc->Hc.IsoDrainPending))))) {
         /* Held mapped: the thread has the pipe paused, or a request
          * submitted before this one owns it, or an earlier isochronous
          * request waits for ring room. A request submitted before the
@@ -1587,45 +2105,17 @@ VOID HcdIoMapped(PXHCI_CORE hc, PHCD_XFER x, ULONG ok)
         }
     }
     if (answer == XHCI_XFER_OK) {
-        x->State = HCD_XFER_ON_RING;
-        x->Engine = 1;
-        if (hc->Staging) {
-            HcdStagePublishedLocked(hc, x);
-        }
-        /* The device's sequence moves from here. */
-        ep->SeqUsed = 1;
-        hc->Counters.TransfersSubmitted++;
-        /* On a controller not initialized - suspended, or resuming before
-         * Run/Stop - the TD lands on a ring a saved image may describe and
-         * its doorbell is dropped: no image is committed or restored over
-         * it, and the resume's reinitialization completes it instead
-         * (XhciSlotSaveCommit, XhciSlotSaveSpoiled). */
-        if (XhciTolSavePublish(
-                (hc->Hc.Flags & XHCI_EXT_FLAG_INITIALIZED) != 0)) {
-            hc->SavePublished = 1;
-            hc->Hc.SavedStateValid = 0;
-        }
-        /* The doorbell under the lock: once it is released the thread may
-         * pause and stop the endpoint, and a doorbell rung after that
-         * would restart it under the thread's edit (batch (c)). A doorbell
-         * is one register write. */
-        slot = dev->SlotId;
-        dci = XhciStreamDoorbell(pipe->Dci, pipe->StreamId);
-        XhciWriteDoorbell(&hc->Hc, slot, dci);
-        if (pipe->StreamId != 0) {
-            HcdTraceLocked(hc, XHCI_TRACE_K_DOORBELL, slot, pipe->Dci,
-                           pipe->StreamId, dci, 3);
-        }
-        if (hcdIsData(x)) {
-            hcdChunkPublished(hc, pipe, x, &entered);
-        }
+        hcdMappedPublished(hc, x, &entered);
         XhciControllerLockRelease(&hc->Hc, oldIrql);
         return;
     }
-    if (answer == XHCI_XFER_BUSY && x->Isoch && pipe->Queue->Count != 0) {
-        /* The ring still holds the pipe's earlier groups: this one waits
-         * for room, mapped, and the pipe's next completion releases it
-         * (HcdIoDeferred). Failing it would be a gap in the stream. */
+    if (answer == XHCI_XFER_BUSY && x->Isoch &&
+        (pipe->Queue->Count != 0 || pipe->IsoWideRing ||
+         (HCD_ISO_DEEP(pipe) && hc->Hc.IsoDrainPending))) {
+        /* Retry mapped, after a group completes or the drain clears. */
+        if (HCD_ISO_DEEP(pipe) && hc->Hc.IsoDrainPending) {
+            hc->IsoDrainRetry = 1;
+        }
         pipe->RingWait = 1;
         x->State = HCD_XFER_HELD;
         x->Mapped = 1;
@@ -2533,6 +3023,7 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
     ULONG contained;
     PXHCI_TRANSFER t;
     PXHCI_TRANSFER next;
+    PXHCI_TRANSFER *lost;
     PLIST_ENTRY entry;
     LIST_ENTRY waiting;
     PHCD_XFER x;
@@ -2557,6 +3048,22 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
         x->State = HCD_XFER_DONE;
         InsertTailList(&hc->DoneList, &x->Link);
     }
+    /* A result the fence still holds for a drain between its passes: the
+     * pipe's end comes before that drain's verdict can vouch for it, so it
+     * is released below as lost. */
+    hcdIsoHeldLose(hc, pipe, NULL);
+    /* Keep unanswered DMA and retired-but-untrusted records on the same
+     * stop/reset or retained-device lifetime. */
+    lost = &hc->Hc.IsoLostHead;
+    while ((t = *lost) != NULL) {
+        if (HcdIoXferOf(t)->Pipe != pipe) {
+            lost = &t->Next;
+            continue;
+        }
+        *lost = t->Next;
+        t->Next = NULL;
+        HcdIoRemoved(hc, t);
+    }
     t = XhciXferQueueDrain(pipe->Queue, usbd, &count);
     while (t != NULL) {
         next = t->Next;
@@ -2569,7 +3076,8 @@ static VOID hcdDrainOne(PXHCI_CORE hc, PHCD_PIPE pipe, LONG usbd)
             t->UsbdStatus = usbd;
             XhciBotXferRetired(hc, pipe->Device);
         } else if (t != &pipe->Device->Ep0Xfer) {
-            t->UsbdStatus = usbd;
+            t->UsbdStatus = (t->Flags & XHCI_XFER_FLAG_ISO_LOST)
+                         ? XHCI_USBD_STATUS_INTERNAL_HC_ERROR : usbd;
             hc->Counters.TransfersCancelled++;
             HcdIoRemoved(hc, t);
         }

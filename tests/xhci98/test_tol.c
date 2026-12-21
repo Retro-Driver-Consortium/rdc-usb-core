@@ -13,6 +13,7 @@
 #include <string.h>
 #include "xhci.h"
 #include "xhci_tol.h"
+#include "rdcuhost.h"
 #include "xhci_pipe.h"
 #include "xhci_enum.h"
 #include "test_harness.h"
@@ -2279,6 +2280,11 @@ typedef struct _STOP_SCRIPT {
     ULONG Stops;
     ULONG Reads;
     ULONG Waits;
+    ULONG Doorbell;
+    ULONG WaitMs;
+    ULONG ClockResolutionMs;
+    ULONG WaitResult;
+    ULONG Forget;
 } STOP_SCRIPT;
 
 static ULONG stopCmd(PVOID context)
@@ -2290,18 +2296,29 @@ static ULONG stopCmd(PVOID context)
     return s->Codes[i];
 }
 
-static ULONG stopState(PVOID context)
+static ULONG stopState(PVOID context, PULONG doorbell)
 {
     STOP_SCRIPT *s = (STOP_SCRIPT *)context;
     ULONG i = (s->Reads < s->NStates) ? s->Reads : s->NStates - 1;
 
     s->Reads++;
+    *doorbell = s->Doorbell;
     return s->States[i];
 }
 
-static VOID stopWait(PVOID context)
+static ULONG stopWait(PVOID context)
 {
-    ((STOP_SCRIPT *)context)->Waits++;
+    STOP_SCRIPT *s = (STOP_SCRIPT *)context;
+
+    s->Waits++;
+    return s->WaitResult;
+}
+
+static ULONG stopClock(PVOID context)
+{
+    STOP_SCRIPT *s = (STOP_SCRIPT *)context;
+
+    return s->Waits * s->WaitMs;
 }
 
 static ULONG stopRun(STOP_SCRIPT *s, PULONG state, PULONG restops)
@@ -2311,11 +2328,13 @@ static ULONG stopRun(STOP_SCRIPT *s, PULONG state, PULONG restops)
     io.Stop = stopCmd;
     io.State = stopState;
     io.Wait = stopWait;
+    io.Clock = stopClock;
+    io.ClockResolutionMs = s->ClockResolutionMs;
     io.Context = s;
     s->Stops = 0;
     s->Reads = 0;
     s->Waits = 0;
-    return XhciTolStopRest(&io, state, restops);
+    return XhciTolStopRest(&io, state, restops, &s->Forget);
 }
 
 static void stopScript(STOP_SCRIPT *s, ULONG n, const ULONG *codes,
@@ -2329,6 +2348,10 @@ static void stopScript(STOP_SCRIPT *s, ULONG n, const ULONG *codes,
     }
     s->NCodes = n;
     s->NStates = n;
+    s->Doorbell = 0;
+    s->WaitMs = 0;
+    s->ClockResolutionMs = 1;
+    s->WaitResult = RDCU_WAIT_TIMED_OUT;
 }
 
 static void test_stop_verdict(void)
@@ -2447,7 +2470,7 @@ static void test_stop_rest(void)
      * handed back as if it were at rest. */
     stopScript(&s, 1, cCse, sRun);
     v = stopRun(&s, &state, &restops);
-    CHECK_EQ(v, XHCI_TOL_STOP_GIVEUP, "runs on: given up");
+    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, "runs on: given up after refusal");
     CHECK_EQ(state, XHCI_EP_STATE_RUNNING, "runs on: Running");
     CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, "runs on: every restop spent");
     CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTOPS + 1, "runs on: Stops bounded");
@@ -2469,6 +2492,57 @@ static void test_stop_rest(void)
     CHECK_EQ(v, XHCI_TOL_STOP_REST, "stays stopped: rest");
     CHECK_EQ(state, XHCI_EP_STATE_STOPPED, "stays stopped: Stopped");
     CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, "stays stopped: restops spent");
+
+    stopScript(&s, 1, cCse, sStopped);
+    s.Doorbell = 1;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_REST, "frozen clock: rest at the wait cap");
+    CHECK_EQ(state, XHCI_EP_STATE_STOPPED, "frozen clock: raw Stopped");
+    CHECK_EQ(s.Forget, 1, "frozen clock: forget the stale evidence");
+    CHECK_EQ(s.Waits, XHCI_TOL_STOP_RESTART_WAITS, "restarting: full wait budget");
+    CHECK_EQ(s.Stops, XHCI_TOL_STOP_RESTART_WAITS + 1, "restarting: commands bounded");
+
+    stopScript(&s, 1, cCse, sStopped);
+    s.Doorbell = 1;
+    s.WaitMs = 18;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_REST, "clock window: rest");
+    CHECK_EQ(state, XHCI_EP_STATE_STOPPED, "clock window: raw Stopped");
+    CHECK_EQ(s.Forget, 1, "clock window: forget the stale evidence");
+    CHECK_EQ(s.Waits, 6, "clock window: six 18 ms waits");
+    CHECK_EQ(restops, 6, "clock window: six restops");
+    CHECK_EQ(s.Stops, 7, "clock window: seven Stops");
+
+    s.ClockResolutionMs = 16;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_REST, "coarse clock: rest");
+    CHECK_EQ(s.Waits, 7, "coarse clock: one extra 18 ms wait");
+
+    stopScript(&s, 1, cCse, sStopped);
+    s.Doorbell = 1;
+    s.WaitResult = RDCU_WAIT_CANCELLED;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_GIVEUP, "cancelled wait: give up");
+    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, "cancelled wait: Running");
+    CHECK_EQ(s.Forget, 0, "cancelled wait: keep the evidence");
+    CHECK_EQ(s.Waits, 1, "cancelled wait: one wait");
+    CHECK_EQ(restops, 0, "cancelled wait: no restop");
+    CHECK_EQ(s.Stops, 1, "cancelled wait: one Stop");
+
+    stopScript(&s, 1, cCse, sRun);
+    s.Doorbell = 1;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_REFUSED, "true Running with a doorbell: refused");
+    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, "true Running keeps the short bound");
+
+    /* A doorbell that races a successful Stop is still live evidence. */
+    stopScript(&s, 1, cOk, sStopped);
+    s.Doorbell = 1;
+    v = stopRun(&s, &state, &restops);
+    CHECK_EQ(v, XHCI_TOL_STOP_GIVEUP, "rung after Stop submission: give up");
+    CHECK_EQ(state, XHCI_EP_STATE_RUNNING, "rung after Stop submission: Running");
+    CHECK_EQ(s.Forget, 0, "rung after Stop submission: keep the evidence");
+    CHECK_EQ(restops, XHCI_TOL_STOP_RESTOPS, "rung after Stop submission: short bound");
 
     /* A Stop that failed outright, or never completed: given up at once,
      * no restop. */

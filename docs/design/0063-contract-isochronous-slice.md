@@ -211,18 +211,20 @@ No new service and no new host guarantee. A transfer's end is taken by the defer
 | `Ahead` | 900 | 900 | 900 | 895 |
 | `Behind` | 1,024 | 1,024 | 1,024 | 1,024 |
 | `Span` | 900 (the frame list's 1,024 entries less a margin, as today) | 900 (today's 30,000 narrowed to the others', below) | 900 | 0 (its ring bounds it) |
-| `MaxPackets` | 512, what an empty ring holds (`UISO_TDS`, `hcuhci.c` 781) | 63, what an empty ring holds at one packet to a TD (`OISO_TDS` less the dummy, `hcohci.c` 1012); the core can take more where up to eight packets pack into one TD (1015-1020), but a contract transfer of more than 63 is refused `RDCU_E_PARAM` | 128: a split pipe takes one descriptor a packet (`hcehci.c` 1927), a high-speed pipe one a frame for every packet of that frame (1961-2003), so an empty ring holds 128 packets at any interval; it can take more where a high-speed frame holds several packets, but a contract transfer of more than 128 is refused `RDCU_E_PARAM`; a high-speed frame's packets lie within seven pages of its first or the transfer is refused (1994-1995), a limit of the buffer, not of the count | `IsoMaxPackets` |
-| Queued across a pipe's transfers (question 1334) | 512 TDs, one a packet (781): 512 packets, at an interval of one frame 512 frames | 63 TDs (1012), a TD one packet, or up to eight of one transfer at an interval of one frame whose buffers run on within two pages (1016-1020): at least 63 packets, at an interval of one frame 63 to 504 frames | 128 descriptors (`EISO_DESC`): a split pipe one a packet (1927), so 128 packets, at an interval of one frame 128 frames; a high-speed pipe one for each frame a transfer has packets in (1971), so at least 128 packets, and at an interval of a frame or less up to 128 frames, fewer where two transfers share a frame; longer intervals leave frames empty and cover more | its ring's, not read for this row (step 2x states it) |
-| `MaxPacketBytes` | `wMaxPacketSize` | `wMaxPacketSize` | `wMaxPacketSize` times its transactions (`Mult`, 1918) | the Max ESIT Payload, at most 4,096: the engine splits a packet into at most two fragments of one page and refuses a longer one (`XhciPipeIsoFragments`, `xhci_pipe.c` 1721-1739) |
+| `MaxPackets` | 512, what an empty ring holds (`UISO_TDS`, `hcuhci.c` 781) | 63 by default, up to 512 with the opt-in setting (section 15), at one packet to an ITD. Up to eight consecutive packets can share an ITD. The contract refuses a transfer above the granted figure with `RDCU_E_PARAM` | 128: a split pipe takes one descriptor a packet (`hcehci.c` 1927), a high-speed pipe one a frame for every packet of that frame (1961-2003), so an empty ring holds 128 packets at any interval; it can take more where a high-speed frame holds several packets, but a contract transfer of more than 128 is refused `RDCU_E_PARAM`; a high-speed frame's packets lie within seven pages of its first or the transfer is refused (1994-1995), a limit of the buffer, not of the count | `IsoMaxPackets` |
+| Queued across a pipe's transfers (question 1334) | 512 TDs, one a packet (781): 512 packets, at an interval of one frame 512 frames | 63 usable ITDs by default, up to 512 with the opt-in setting (section 15). Each holds one packet, or up to eight of one transfer at an interval of one frame whose buffers run on within two pages | 128 descriptors (`EISO_DESC`): a split pipe one a packet (1927), so 128 packets, at an interval of one frame 128 frames; a high-speed pipe one for each frame a transfer has packets in (1971), so at least 128 packets, and at an interval of a frame or less up to 128 frames, fewer where two transfers share a frame; longer intervals leave frames empty and cover more | its ring's, not read for this row (step 2x states it) |
+| `MaxPacketBytes` | `wMaxPacketSize` | `wMaxPacketSize` | `wMaxPacketSize` times its transactions (`Mult`, 1918) | the Max ESIT Payload, up to 65,536 where the xHC and the burst count allow it. One packet may span pages (section 14, contract 0.44) |
 | `RDCU_ISOF_MOVES` | no | no | no | yes |
 
 The three cores of WINUSB 1.4 are given one window, 900 frames ahead and 1,024 behind, so that an owner's numbers do not depend on the controller under a full-speed device: OHCI's 30,000 (`hcohci.c` 1001) is a limit of its 16-bit frame field, not of a stream's need, and no consumer of section 1 queues more than a second. `Behind` 1,024 is xHCI98's `XHCI_PIPE_ISO_START_RANGE`, so a client of rdc-usb-windows's URB path is answered alike on every core.
 
-**What a pipe holds** (question 1334). On the three cores `MaxPackets` is also a conservative figure of the pipe's descriptor storage: its ring has room for at least `MaxPackets` packets queued across its transfers, and a submit for which the ring has no room is refused `RDCU_E_BUSY` (`USB_ERR_BUSY`, `hcuhci.c` 781, `hcohci.c` 1012, `hcehci.c` 1927 and 1971). Room is not the only bound: a submit is admitted by the lead, `Span` and the placement too (section 4.4), so an owner that keeps no more than `MaxPackets` packets queued, the last of them not after now + `Span`, is never refused for room, and in frames it may count on the smaller of `MaxPackets` x `IntervalUframes` / 8 and `Span`. The row above gives each core's own storage: at an interval of one frame UHCI holds 512 packets, 512 frames, more than a stream of 150 ms; OHCI at least 63 frames, up to 504 where the packets pack; EHCI's split pipe 128 packets, covering 128 ms, so a full-speed stream behind a transaction translator at an interval of one frame holds 128 ms; a high-speed pipe at an interval of a frame or less at most 128 frames, and more at longer intervals. No host sizes a ring in release 1: the rings stay the cores' as they stand, and a larger one is a candidate under task 4.11 with WINUSB's stream scheduling (section 7). An owner whose target is more than its pipe holds is bounded by the pipe, as WINUSB's own DOS stream is bounded by its packets (rdc-usb-dos's record 0035, section 4).
+**What a pipe holds** (question 1334). On the three cores `MaxPackets` is also a conservative figure of the pipe's descriptor storage: its ring has room for at least `MaxPackets` packets queued across its transfers, and a submit for which the ring has no room is refused `RDCU_E_BUSY` (`USB_ERR_BUSY`, `hcuhci.c` 781, `hcohci.c` 1012, `hcehci.c` 1927 and 1971). Room is not the only bound: a submit is admitted by the lead, `Span` and the placement too (section 4.4), so an owner that keeps no more than `MaxPackets` packets queued, the last of them not after now + `Span`, is never refused for room, and in frames it may count on the smaller of `MaxPackets` x `IntervalUframes` / 8 and `Span`. The row above gives each core's own storage: at an interval of one frame UHCI holds 512 packets, 512 frames, more than a stream of 150 ms; OHCI by default holds at least 63 packets, covering 63 frames, and an opt-in pipe can hold up to 512 packets at one per ITD (section 15); EHCI's split pipe 128 packets, covering 128 ms, so a full-speed stream behind a transaction translator at an interval of one frame holds 128 ms; a high-speed pipe at an interval of a frame or less at most 128 frames, and more at longer intervals. OHCI takes the host queue request under task 4.11 (section 15). An owner whose target is more than its pipe holds is bounded by the pipe, as WINUSB's own DOS stream is bounded by its packets (rdc-usb-dos's record 0035, section 4).
 
 ## 6. The xHCI core's packet lengths (question 1317)
 
 The contract says the owner fills each packet's `Length` and the core fills `Actual` and `Status` (`rdcuhost.h` 349-352). `hcdIsoPackets` writes `Length` from the offsets instead, because xHCI98's engine was written for a URB, whose packets carry none. On the contract the owner's `Length` is read and never written: the check becomes each packet's `Offset + Length` within the buffer and not past the next packet's `Offset`, and `Length` at most the endpoint's Max ESIT Payload. A gap between two packets is allowed, as on the other cores. The change is an adaptation of an arrived file and so an entry of `scripts/arrival/permitted-adapt.json` with its reason (`AGENTS.md`, "Adapting the candidate in place"); rdc-usb-windows's host, whose URB translation fills `Length` from the offsets before the submit, sees the same lengths.
+
+Section 14 widens the xHCI Max ESIT Payload and maps the bytes of each packet across physical runs. The owner's offsets and lengths still describe the transfer, including any gaps.
 
 ## 7. The shared layer
 
@@ -250,6 +252,17 @@ What WINUSB 1.4's isochronous scheduling (task 4.11's candidate) adds beyond thi
 | C | Consumers, each in its own repository and record once the core's pin moves: rdc-usb-class-drivers' task 1.3 isochronous slice (a frame query in its lower edge, the adapter's rows on the contract); rdc-usb-dos's task 8.1; rdc-usb-windows's URB path through `RdcuCtlFrame` when its xHCI host moves to the contract; rdc-winwdm's `GET_CURRENT_FRAME_NUMBER` | 2 and the core's step for the controller they use | each other | - |
 
 Each step is one branch, reviewed and merged in its batch; steps 2 and 2x, then 3u, 3o and 3e, are the parallel lanes. No step changes the seam's own (non-contract) build but step 1's new unit, which no core calls in step 1, step 2's appended members, its status `USB_ERR_FRAME` and its new unit `usbiso.c` with the seam's two functions (question 1331), which no core calls in step 2, and the three cores' frame counter. On OHCI and EHCI the counter keeps its numbers: each starts its count and its last reading at 0 (`hcohci.c` 411-412, `hcehci.c` 1116-1117), so its first update makes the count equal the controller's, as the axis's first reading does. On UHCI it does not, by design: step 3u corrects D1 (section 2.1).
+
+### Steps for the amendment (section 14)
+
+| Step | What | Depends on | Can run beside | Contract |
+|---|---|---|---|---|
+| A1 | Overflow table, run validation and builder fixtures. Prepare wide chains with the old open bound still applied. | 2x | A2 | 0.43 |
+| A2 | Prepare completion classification, event-loss fencing and their fixtures behind the old live behavior. | 2x | A1 | 0.43 |
+| A3 | Prepare packet-run fill, direct contract mapping, packed shares and copy-back with fixtures. Keep the existing live path. | A1 | A2 | 0.43 |
+| A4 | Prepare the event and transfer ring allocations, wrap ownership, event admission and wide request sizing with open and publish fixtures. Keep the legacy open, allocation, submission and reporting behavior live in 0.43. | A1, A2, A3 | - | 0.43 |
+| A5 | Activate the endpoint and ETE gates, event ring sizing, wide counts, record and share allocations, submit and builder enforcement, event admission, loss fence, DMA map rule and ring publication with public reporting, contract 0.44 and settings table version 4 in the same change. Verify the boundaries, both host views and the settings pin-move fixtures in section 14.7. Each consumer adopts the pin together with its version 4 settings producers in section 14.6. | A4 | - | 0.44 |
+
 
 ### Step 1 as built
 
@@ -290,7 +303,7 @@ Host-only, not visible in a guest: no host of the contract opens an isochronous 
 
 ## 11. What stays
 
-The packet list, the transfer description's members, the ownership, the callback's argument as record 0045 states it (with `StartFrame` added to what it guarantees), each core's bandwidth and placement, the page-list limit of the three cores, the interim xHCI core, rdc-usb-windows's URB translation and its interim seam to the xHCI core.
+The packet list, the transfer description's members, the ownership, the callback's argument as record 0045 states it (with `StartFrame` added to what it guarantees), each core's bandwidth and placement, the page-list limit of the three cores, the interim xHCI core, rdc-usb-windows's URB translation and its interim seam to the xHCI core. The A5 amendment retains the URB packet representation and changes WDM staged IN routing as described in section 14.6.
 
 ## 12. Questions
 
@@ -317,6 +330,15 @@ The packet list, the transfer description's members, the ownership, the callback
 - **1374. The owner's packet lengths and rdc-usb-windows's host** (section 6; section 9, "Step 2x as built"): `rdcuxhci.sys` writes each packet's `Length` 0 and relies on the core to derive it. (a) the core reads the owner's `Length` as question 1317 decided, and rdc-usb-windows fills each `Length` from the URB's offsets when its pin moves past this step, a follow-up of that repository (recommended: the contract's rule in one place, and that host's change is two lines of its fill); (b) the core derives the lengths when every packet's `Length` is 0 (two meanings of one list); (c) section 6 left until that host changes. Decided as (a).
 - **1375. Where the xHCI core refuses an isochronous transfer at the submit** (section 4.4; section 9, "Step 2x as built"): (a) in the adapter's submit before the transfer is accepted, the packet count, the list and the policy `RDCU_E_PARAM` and the window `RDCU_E_FRAME` against the frame read then, `hcdIsoAdmit` keeping its own checks as they arrived, a start stale by the fill ending `RDCU_E_FRAME` in its callback (recommended: no ownership kept and no callback for a refused transfer, and the arrived engine unchanged there); (b) `hcdIsoAdmit` moved before the acceptance (the record's fill split from its admission). Decided as (a).
 
+- **1376. How a host requests a pipe queue** (section 15): (a) request milliseconds with a default of 0 and report the granted packet count per pipe (recommended: the same duration can apply to different intervals while default rings keep their sizes); (b) set a fixed larger ring for every OHCI pipe. Decided as (a) under the standing instruction.
+- **1377. Failure to allocate the requested OHCI ring** (section 15): (a) refuse the pipe with the existing out-of-memory error (recommended: the host can rely on the reported reservation); (b) open with a smaller ring. Decided as (a) under the standing instruction.
+
+### Amendment questions
+
+- **Q-A1. Extended TBC (decided by the maintainers).** Core 0.2.1.0 implements the complete extended encoding and its fixtures. ETE defaults to off behind the setting in section 14.1 until a reading on a real controller with ETC is recorded (task 4.15-R). This is the hardware-evidence gate for enabling the default. The standing rule still calls for implementing the supported path and retaining the encoding and ring limits that apply in the effective mode.
+- **Q-A2. Wording.** Use the existing status and refusal count. Document the ETE setting and default as specified in section 14.1.
+
+
 ## 13. Input from rdc-usb-dos's record 0035
 
 rdc-usb-dos's record 0035 (the sound core on DOS), section 4.1, read against this record as first drafted, lists where it and its host do not meet, M1 to M7. Its host's figures: a deferred run at each timer tick while DOS is safe, 18.2 a second, 54.9 ms apart; about 93 ms between services in the worst case while DOS is safe (its estimate: a tick plus the longest call read, 38.0 ms, emulator readings without sound); 173 to 195 polls a second with `/RTC`; no bound while DOS is unsafe. Each is answered here:
@@ -330,3 +352,460 @@ rdc-usb-dos's record 0035 (the sound core on DOS), section 4.1, read against thi
 | M5 | The pipe's capacity in frames, and whether a host may ask more descriptors | Stated per core, `MaxPackets` a conservative figure of a pipe's descriptor storage, admission bounded by the lead, `Span` and the placement besides; no host-sized ring in release 1 (section 5; question 1334). At a one-frame interval the full-speed split pipe of EHCI holds 128 packets, covering 128 ms: a stream of 150 ms behind a transaction translator does not fit and is bounded to that |
 | M6 | Rule 5 tested with a gap of several seconds | `test_isoslice.c` reads after 3,000 and 5,000 ms (step 1) and `test_ctdev.c` through the shared layer after 7,000 ms (step 2) |
 | M7 | Nothing (no new host service) | Agreed |
+
+## 14. Amendment: xHCI isochronous packets above one page
+
+The maintainers place this amendment in core 0.2.1.0 (task 4.15). At A5 the xHCI core opens SuperSpeed and SuperSpeedPlus isochronous endpoints with a Max ESIT Payload above 4,096 bytes when the endpoint parameters, burst encoding and ring can carry the interval. One contract packet is one service interval and one Isoch TD, which can carry several physical runs. The WDM bridge and the DOS host keep the same transfer and packet structures.
+
+### 14.1 Endpoint parameters and scheduling
+
+- Use ceil(ceil(payload / MaxPacketSize) / (MaxBurstSize + 1)) to test required bursts on both selection/reservation and direct open, following the existing parser check in xhci_pipe.c:793-805. With LEC clear the limit is three bursts and 49,152 bytes (48 KiB). SS Mult 0 through 2 permits one through three bursts even with LEC. With LEC set the legacy two-bit XHCI_TRB_TBC_MAX is 3, encoding four bursts and at most 65,536 bytes (64 KiB). With effective ETE, admit a fifth through a thirty-second burst under the SSP service model, subject to the other endpoint and ring checks. With ETE off, refuse a wide pipe requiring more than four bursts with counted XHCI_PIPE_ESIT_REFUSED, even on a controller with ETC. With ETC present, refusal above four bursts while ETE is clear follows the default exact-count policy even though the controller supports extended encoding. With ETE on, use the same refusal for a thirty-third burst. Section 4.11.2.3 describes the legacy fields as hints when LEC is set, ETC is clear and Max ESIT Payload exceeds 64 KiB. This amendment retains the exact-count admission rule on those controllers. Keep descriptor validation and the zero-bandwidth case.
+- Max ESIT Payload Lo has 16 bits. Hi has eight bits with LEC and is reserved zero otherwise (xHCI 1.2c, Tables 6-8 and 6-11 and section 6.2.3.8, p.420). The combined field holds up to 16 MiB minus one. The TD encoding sets the lower ceiling: 31 full bursts of 16 packets plus up to 16 packets in the last burst described by TLBPC, each at most 1,024 bytes, gives 512 USB packets and 524,288 bytes (512 KiB). For a given endpoint the bound is 32 * (MaxBurstSize + 1) * MaxPacketSize, further bounded by the descriptor and admitted ring. Apply the applicable raw field and byte bounds to SSP dwBytesPerInterval before rounding (xhci_pipe.c:734-750), and check the burst count independently. With LEC, 65,535 is Hi 0, Lo 0xffff, 65,536 is Hi 1, Lo 0, and 524,288 is Hi 8, Lo 0. A payload above 48 KiB requires SSP and LEC. hcdCfgCountEndpoint counts ESIT refusals in SsEndpointsEsitRefused.
+- Reject an SSP companion with dwBytesPerInterval zero and positive MaxPacketSize as XHCI_PIPE_MALFORMED in the parser used by selection/reservation and direct open. Today xhci_pipe.c:722-752 and 793-811 can accept it, and XhciPipeZeroBandwidth tests MaxPacketSize alone (275-278). It escapes the packet-length bound at xhci_xferio.c:939-959, supplies no staged share (xhci_staging.c:1379-1386) and reaches a builder that refuses zero MaxEsitPayload (xhci_xfer.c:3857-3862). Preserve the valid zero-bandwidth alternate with MaxPacketSize zero and the zero-byte TD on an active endpoint as separate cases.
+- For pre-1.0 controllers keep the present endpoint payload cap of 4,096 bytes (xhci_pipe.c:57,796-798), the legacy KiB form and the one-burst builder limit. Enforce the cap and the one-burst limit through counted ESIT refusal at selection/reservation and direct open, before configuring the pipe. Preserve valid zero-bandwidth alternates. Widening the legacy form needs a pre-1.0 specification basis for its encoding.
+- USBWIN 1.3, src/core/xhci.c lines 1018-1110 in the Windows repository's USBWIN-1.3 snapshot, checks the TBC and TLBPC formulas only. Its ASAP path emits one Isoch TRB per packet, with ISP on IN and IOC every eighth packet and on the last queued in that batch. It has no chain, Frame ID or event-ring budget. It agrees with xhciXferIsoBurstFields: TDPC is max(1, ceil(length / MaxPacketSize)), TBC is ceil(TDPC / (MaxBurstSize + 1)) - 1, and TLBPC is (TDPC - 1) mod (MaxBurstSize + 1). A zero-byte interval still consumes one TD (sections 4.14.1 and 4.14.2.1). No code is copied.
+- Keep XHCI_PIPE_AVG_TRB_ISOCH at 3,072 (xhci_pipe.c:44,706). Section 4.14.1.1 gives 3 KiB as a reasonable initial estimate and defines the average as average TD bytes divided by average TRBs per TD, including Link, No Op and Event Data TRBs. The xHC uses Average TRB Length for system-bus bandwidth (Table 6-11). Max ESIT Payload separately reserves USB bus time (section 6.2.3.8). Check that the estimate survives endpoint context programming (xhci_cfgctl.c:503-509 and xhci_ctx.c:328-343) with staging enabled and disabled. Measure actual bandwidth and timing on a controller.
+
+HCCPARAMS2 bit 6 is Extended TBC Capability (ETC), defined in section 5.3.9, Table 5-16. Read it through the existing reachable HCCPARAMS2 path (xhci_init.c:739-743 and xhci_caps.c:1455-1459). Treat an absent register, a pre-1.0 controller or LEC clear as ETC unavailable. Extended TBC Enable (ETE) is controller-wide in USBCMD bit 14 (section 5.4.1, Table 5-20). Set ETE only with ETC and an explicit opt-in, before Run/Stop is set and before any Isoch TD can be published. Keep the mode fixed for the ring lifetime. Preserve it on operational USBCMD writes and across halt and save/restore, and reprogram it after reset before enabling producers. Check restart and restore with both narrow and wide pipes. Leave the optional Extended TBC TRB Status Enable (TSC_EN) clear, independently of ETC_TSC.
+
+Name the start setting RdcUsbXhciExtendedTbc, following RdcUsbXhciCommandTimeoutMs (rdc-usb-windows src/wdm/rdcu_hcd_ctl.c:373,1207-1208). Append RDCU_SET_XHCI_EXTENDED_TBC at index 8 and advance RDCU_SET_TABLE_VERSION to 4 and RDCU_SET_COUNT to 9 with contract 0.44 (src/include/rdcuhost.h:651-703,734-735). Read it in HcdCtlStartSettings (xhci_adapt_off.c:285-329 and the corresponding Windows part). Every host supplies the indexed entry for every controller class, with RDCU_SET_ABSENT and value 0 when the setting is unset. Section 14.6 gives the pin-move requirements. Only FOUND with value 1 opts in. An ABSENT or INVALID entry or any other value keeps ETE clear. Document this setting here, in the contract settings table and in the Windows and DOS host setting documentation when their pins move. Log the effective mode at start. Narrow pipes use legacy encoding by default. Explicit opt-in on a capable controller selects extended encoding for every isochronous pipe, because ETE is controller-wide. The default-off evidence gate is lifted by the recorded real-controller reading in 4.15-R.
+
+xhci_cfgctl.c builds the input context through XhciBuildEndpointContext in xhci_ctx.c. Program Max Packet Size, Max Burst Size, Interval, Average TRB Length and Max ESIT Payload Lo/Hi from the admitted endpoint. Under LEC leave Mult reserved zero, since the xHC derives the burst budget from the payload and packet and burst sizes (Table 6-8, sections 4.14.2.1 and 4.14.2.1.3). The Endpoint Context has no ETE field. Carry the effective controller mode from open to the builder for every isochronous pipe. Follow section 4.6.6 for Add/Drop Context flags, with a replacement using Drop and Add for its DCI and the old producer fenced before reuse. Require successful Configure Endpoint before the matching USB SET_CONFIGURATION or SET_INTERFACE and before publication. Failure takes the existing command unwind and returns provisional resources.
+
+### 14.2 Mapping and building a packet
+
+USBPORT_ISO_PACKET keeps its size, fields and existing one- and two-fragment meanings. For a core-owned packet with FragmentCount greater than two, its first two runs are inline and Reserved0 is a zero-based index in the request's overflow table. Reserved0 is unused by usbport and ignored for the original counts. XHCI_ISO_REQUEST carries a pointer and populated run count, with no table for the original callers. A run is address Lo, address Hi and length. Store the table beside each transfer's packet block, with room for at most MaxPackets times max(T - 2, 0) runs, where T is defined below. The record owns both through the mapped wait and publication. Reset both on reuse. XhciPipeIsoFragments remains the old page-split helper for its existing fixtures. The core fill walks the actual runs.
+
+Use one normalization rule to size and build wide contract isochronous requests (MaxEsitPayload > 4,096). Narrow requests stay on their present mapping, staging and placement paths. Walk packet bytes in Pages or DevAddr for direct DMA and at packed offsets in the staged share. Check the logical packet extent against Length by subtraction before adding offsets, then prove coverage in the page list, contiguous device range or share. Check the page extent including PageOffset, page alignment, and 32-bit device addresses through the last byte. Merge adjacent pieces within a packet only inside the same 64 KiB window and cut every contiguous run at each window boundary before storing it. Each normalized run emits one data TRB, including one 17-bit count of 65,536 for an aligned contiguous 64 KiB packet. An unaligned contiguous 64 KiB packet emits two. A zero-length packet emits one empty TRB with no source lookup or DMA, even if other packets have data or the caller's sparse buffer has nonzero Length with every packet empty.
+
+Replace hcdPlanChunk at contract start (xhci_adapt.c:506-513), the capped direct SG build and dispatch (xhci_xferio.c:691-722,774-794), and the old hcdIsoFill page split and hcdSgPa lookup for isochronous packets (1020-1045). Replace the staged StageIsoBase span gates (xhci_xferio.c:1394-1400 and HcdStageIsoFill in xhci_staging.c:819-839) with checked packed-byte coverage. Keep those chunk and SG rules for their other callers. Retain the independent device MaxTransfer and SgMax bounds (2 MiB, xhci_adapt_dev.c:118-133), including PageOffset plus Length for Pages. MaxPackets and MaxPacketBytes alone do not guarantee that the buffer span is admissible.
+
+For wide requests the builder checks the inline runs and overflow range (pointer, index and count by subtraction), each high dword, each run's last address and window, and the count against the per-packet T used at open. Start with remaining = Length, check Length against Max ESIT Payload, subtract each nonzero run only if it fits remaining, and require zero remaining at the end. For an empty packet require exactly one zero run. Validate all packets and count the real emitted TRBs before emission or ring writes. The core-owned path emits the normalized runs without further splitting. For legacy one- and two-fragment callers keep xhciXferEmitIsoFragment's window splitting and count those emitted TRBs before reservation. Both paths emit an Isoch TRB with Frame ID or SIA and burst fields, then Normal TRBs. CH is set on all but the last, ISP is set on every IN data TRB, and IOC and any BEI are on the last only. Keep the existing BEI cadence and frame policy.
+
+For wide TDs on xHCI 1.0 and later, let L be the TD's bytes, M the USB Max Packet Size and S the cumulative bytes through the current TRB. Where the field is TD Size, each non-final TRB encodes min(31, ceil(L / M) - floor(S / M)). The final TRB encodes zero, including for partial USB packets and zero-byte TDs. At L = 3,000 and M = 1,024, a non-final TRB ending at S = 1,500 encodes 2, and the tail encodes 0. At L = 49,152 and M = 1,024, a non-final TRB ending at S = 4,096 encodes 31. An aligned 65,536-byte packet in a single Isoch TRB has TD Size zero with ETE clear. Keep the existing KiB calculation (xhci_xfer.c:335-357,3558-3602) for the pre-1.0 endpoint bounds in section 14.1.
+
+In xhci_xfer.c, xhciXferIsoBurstFields validates the computed TBC and TLBPC against the selected encoding before any masking. With ETE clear, encode TBC using XHCI_TRB_TBC in DW3 bits 8:7 and use XHCI_TRB_TD_SIZE in DW2 bits 21:17. With ETE set, encode TBC (burst count minus one, 0 through 31) in the initial Isoch TRB's five-bit DW2 TD Size/TBC field, at bits 21:17, and write DW3 bits 8:7 zero with TSC_EN clear. In both modes DW3 bits 19:16 hold TLBPC (USB packets in the last burst minus one, 0 through 15). The chained Normal TRBs still carry ordinary TD Size in DW2 bits 21:17, including zero on the Normal tail. This follows sections 4.11.2.3, 4.11.2.4 and 6.4.1.3, Tables 6-33 and 6-34, and the Normal TRB definition in Table 6-21. Name the extended packing explicitly alongside XHCI_TRB_TBC and XHCI_TRB_TD_SIZE in xhci.h. A single Isoch TRB is both head and tail and retains TBC with ETE set. The final-TRB TD Size clear must leave it intact.
+
+### 14.3 Ring space and admission
+
+RdcUsbDmaStaging 0 is the default. Use the worst-case count T only to size and admit wide requests. This guarantees a request of the reported count even when every packet starts at the worst offset on discontiguous Pages. A bound based on a particular buffer would only be known at submit. The unstaged worst case T for L greater than zero is ceil((L + 4,095) / 4,096), or floor((L - 2) / 4,096) + 2 for L >= 2. The simpler floor((L - 1) / 4,096) + 2 is a conservative bound and can be one high when L is one past a page multiple. Use the exact bound, with T = 1 for L = 0 or 1. A physical page cannot straddle a 64 KiB boundary, and the merges never create such a crossing. At the endpoint maximum this is T = 13 at 48 KiB and T = 17 at 64 KiB. For a contiguous staged packet use the same worst-offset formula with 65,536 in place of 4,096, giving T = 2 at 48 and 64 KiB and T = 9 at 512 KiB. At 512 KiB the unstaged bound is T = 129. Choose T from the pipe's actual staging mode before allocating the packet records. Use the endpoint maximum even for a request whose actual runs merge down to fewer TRBs.
+
+A transfer ring segment must fit within one 64 KiB window (section 4.9, p.153 and Table 6-1). Keep each wide isochronous TD contiguous within that segment. Keep narrow TDs on the existing Link and publication rules. If the next TD will not fit before the Link, plan up to T - 1 standalone Transfer No Ops with CH, ISP and IOC clear (sections 4.11.5.1, 4.11.7, 4.11.7.1 and 6.4.1.4). The group has at most one wrap. Keep its first and last physical data-slot indices, slot count and starting cycle, and record the padding range separately from its packet TDs. The packet iterator walks owned slots in ring order, skipping the Link and typed padding before advancing the packet ordinal. It returns the head and tail of each packet TD and classifies a pointer into padding separately. The present walk treats each TD from FirstIndex as a packet (xhci_xfer.c:4114-4131), so a standalone No Op would shift subsequent results.
+
+Build the group and padding with the first physical slot held invalid, clear Link CH at the wrap, and commit by publishing that slot's cycle after the complete group is visible (xhci_ring.c:671-707). Busy leaves the slots, enqueue position and cycle intact. Physical ownership covers cancellation, cancellation No Ops, dry settlement and reclamation. Choose restart dequeue and DCS from the first physical slot of the surviving group, including leading padding, or from the enqueue index and cycle if there is no survivor (current restart selection in xhci_xfer.c:3069-3105). Preserve the physical range and cycle when replacing cancelled slots with No Ops. A stop naming padding can supply a physical stop position to the stop/cancel path with zero packet bytes. An error naming padding follows pipe recovery without answering or advancing a packet (today a failed lookup takes recovery at xhci_xfer.c:4333-4349). Final-tail retirement requires the last packet's tail and physical group ownership. Measure the longest consecutive pad's effect on service cadence on a controller (section 6.4.1.4).
+
+For wide pipes, raise the page-ring limit XHCI_ISO_PAGE_MAX_RING_TRBS from 256 to 512 (510 data slots), with XHCI_XFER_MAX_ISO_PAGE_TRBS and the controller's IsoTrbs scratch following it. IsoTdLengths still has 128 entries. The segment is at most 8 KiB, with at most 16 KiB allocated under the padding quirk. For a wide page ring, in hcdCfgIsoPage call RdcuSvcDmaAlloc in work context with page alignment and boundary 65,536 for the full requested block, including quirk padding. Keep XhciRingInit's physical extent check and the pool ring's existing checked placement. HcdDmaStreamAlloc currently uses a shared 2 GiB boundary (xhci_cfgctl.c:906,5841-5862 and xhci_adapt.c:4282-4299). Keep it for streams and keep the share allocator's large boundary (xhci_staging.c:1289,1390-1395). Free with the existing DMA lifetime and keep rules, using the same requested bytes, VA and device address. Windows tracks the full backing bytes on an aligned suballocation retry (rdcu_hcd_csvc.c:395-458), while DOS searches its arena for a fitting extent (rdcuos.c:217-259). On failed allocation or extent check fall back to an admitted pool ring, releasing the page grant above the pool charge. Roll back the full backing allocation and all credits on later open failure. Keep XhciPipeIsoPageWanted at Interval <= 2, with the existing QEMU force and quirk handling subject to the same admission. Also seek a page ring at any interval if the pool cannot guarantee one maximum-size packet. Fall back only when the pool can provide that guarantee.
+
+Account for isochronous producers per event ring under the controller lock. Of N entries reserve 63 for other producers and one for the Event Ring Full indication. Admit new wide reservations only within N - 64. Charge each active or reserved isochronous ring that can publish its usable slots plus nine. A short plus IOC tail takes at most two events on at least two data slots, and the extra nine cover a dry event per publication and one running. Reserve the stop/cancel command and stop-event overhead from the other-producer headroom and hold a stopped ring's data charge through the fence. BEI delays interrupts and still consumes event entries (Table 6-34). Charge twice the usable slots plus nine for XHCI_QK_ISOCH_SUCCESS, allowing one extra success per error TRB (xhci_xfer.c:4214-4235), and keep those pipes on the pool. A ring that cannot publish at all needs no charge.
+
+Contract-only hosts currently use the 256-entry segment in the common block (xhci_mem.c:123-127, xhci.h:940 and xhci_adapt_off.c:361-366). The Windows part separately selects its larger ring through RdcUsbXhciEventRingTrbs and XhciEventRingPick, which holds pre-1.0 controllers at 256 (rdcu_hcd_ctl.c:313-314,927-956 and xhci_caps.c:1231-1243). At A5 prefer a separate XHCI_EVENT_RING_BIG_TRBS segment for the contract-only path on a validated xHCI 1.0 or later controller. Allocate and zero it in exclusive start work before programming the ERST. Use page alignment and a 64 KiB boundary, and validate the returned device extent. HcdSvcEventRing supplies the chosen segment to xhciProgramEventRing, which already sets ERST size from the returned count (xhci_init.c:1520-1548). The separate grant avoids moving the common-block regions and adds 16 KiB (four DOS arena pages) per controller, retaining the existing 4 KiB page in the common block. DOS rounds grants to pages and searches for a free aligned run within the boundary, from an arena capped at 2,048 pages (rdcuos.c:55,92-100,216-256). Keep the in-block 256 for pre-1.0 controllers or if the optional grant fails or returns an invalid extent. Release an unused grant on fallback and include the live segment in the existing start unwind, safe stop and DMA retention rules (xhci_adapt.c:1865-1879,3322-3348). Keep the chosen segment through the controller start lifetime.
+
+A wide page grant adds 16 to 448 slots above the pool's 62 while leaving room for one ordinary pool pipe. Reserve wide credits before allocation or enable, including forced, quirk and replacement cases. A full page plus the reserved pool allowance needs 64 + 519 + 71 = 654 entries. At 256 entries the budget is 192, and an otherwise empty ledger can grant a 112-slot wide page (121 charged) with 71 left for one pool. At 1,024 entries the budget is 960. Duplex audio with feedback costs 3 * 71 = 213 on pool rings or 263 with one 112-slot page. Webcam plus microphone costs 2 * 71 = 142 on pools or 192 with one such page. A full wide page plus two ordinary pools costs 661 and fits at 1,024.
+
+Keep the narrow pipe's existing grant and allocation rules, including pool fallback, quirk and replacement behavior. Size narrow pages with the legacy page cap, effective event capacity from before this amendment (256 on the contract-only path) and narrow-only charges. This keeps the larger event ring and the new wide reservations from changing narrow allocations. Today XhciPipeIsoGrant allows for two pool base charges (xhci_pipe.c:297-321), while hcdCfgIsoPage charges a pool even when no budget remains (xhci_cfgctl.c:879-899). Preserve that compatibility behavior, including the third narrow pool at 256 entries (213 charged against 192, an overage of 21). A narrow page followed by two narrow pools also opens at 256 (263 charged). Record all narrow charges in the actual ledger, including the doubled charge for the success quirk. If a legacy narrow open exhausts or exceeds the target, allow its existing publication path and rely on the loss fence in section 14.5. Refuse new wide reservations that would exceed the actual budget with the existing resource failure. Reuse live credits only after the old producer is fenced and ERDP has passed its remaining events. Until then count both reservations in the actual ledger, including replacements admitted by the narrow compatibility rule.
+
+For wide publication, apply the same lifetime to space inside each reservation: a retired data-slot or publication allowance cannot back a new publication until the associated events have been accounted for and the corresponding ERDP write is visible to the controller. When completion is by cancellation, dry settlement, or a quirk sequence with a possible late duplicate, keep the allowance until the endpoint has passed the affected TDs or has stopped, and the drain has consumed their events and published ERDP. Gate a retry on that fence and on sufficient allowance for the entire planned group. Return unused provisional credits on rollback and retain live credits until the same producer and ERDP fence on close. If other producers exceed their headroom or the controller reports a loss, use section 14.5.
+
+| Usable physical slots | T = 13 | T = 17 | T = 4 | T = 2 |
+|---|---|---|---|---|
+| Pool, 62 | 4 / 3 | 3 / 2 | 15 / 14 | 31 / 30 |
+| Budget-limited page, 112 | 8 / 7 | 6 / 5 | 28 / 27 | 56 / 55 |
+| Full page, 510 | 39 / 38 | 30 / 29 | 127 / 126 | 255 / 254 |
+
+For wide pipes each cell is raw depth / guaranteed depth for a group at any ring index, in intervals (microframes at Interval 0). Multiply by 2^Interval for the microframe depth at other intervals. The guarantee charges up to T - 1 wrap No Ops. At the worst starting offset, 4,097 bytes uses two pages and 4,098 uses three. The table precedes the 128-packet cap and the staging-share limit. The full page guarantees 38 microframes (4.75 ms) at 48 KiB unstaged, against three on the pool, at Interval 0. First-copy time and DOS deferred service within the scheduling lead require separate readings.
+
+For a wide pipe with capacity C, a ring guarantees one maximum-size TD at any enqueue index when 2 * T - 1 <= C. A TD also cannot occupy more data slots than are free, even when it needs no padding. The payload bound for the atomic TD and padding rule is (floor((C + 1) / 2) - 1) times the split unit plus one, capped by the endpoint and encoding rules above. Use 4,096 as the split unit for direct Pages admission and 65,536 for the staged mode. DevAddr can use fewer slots, while one advertised limit must also cover Pages. The limits below apply before checking staging allocation or current free slots.
+
+| Ring kind | Usable data slots | Maximum unstaged payload | Maximum staged payload | Guaranteed depth at 512 KiB, unstaged / staged before share |
+|---|---:|---:|---:|---:|
+| Pool | 62 | 122,881 bytes | 524,288 bytes | 0 / 6 |
+| Budget-limited page example | 112 | 225,281 bytes | 524,288 bytes | 0 / 11 |
+| Full page | 510 | 524,288 bytes | 524,288 bytes | 2 / 55 |
+
+Use the actual admitted C for other grants. The largest unstaged interval needs at least 257 data slots to hold the worst TD and wrap padding. Reserve enough event credits for the needed grant before open. If no supported ring can hold the maximum TD and its required padding, refuse the endpoint with counted XHCI_PIPE_ESIT_REFUSED, with no partial TD or reduced MaxPacketBytes. If a ring could hold it but credits or memory are unavailable, return the existing resource failure and unwind. Temporary occupancy after a successful open follows the busy and retry rule below.
+
+For MaxEsitPayload <= 4,096, preserve IsoMaxPackets, packet block and share allocation, emitted TRBs and publication. Use 62 on a pool and min(page capacity, 128) on a page (xhci_cfgctl.c:1081-1095), with the existing staged share and submit checks. Do not apply T, add wrap padding or gate narrow publication on event credits. Preserve XHCI_XFER_ISO_TOO_LARGE for a built group larger than total capacity and XHCI_XFER_BUSY for temporary occupancy, with the existing held-queue path when an earlier group is pending (xhci_xfer.c:3998-4013, xhci_xferio.c:1625-1645). The common loss fence and an explicitly enabled controller-wide ETE mode apply as described in sections 14.5 and 14.1.
+
+For a wide pipe set IsoMaxPackets to min(floor((capacity - (T - 1)) / T), 128, floor(share / MaxEsitPayload)) when staged, omitting the share term when unstaged. Keep zero-bandwidth refusal separate. Determine mode, admitted capacity and share first, then size the wide packet block and overflow table from the same count and T. IsoMaxPackets is the field used by allocation, public reporting, synchronous submit, hcdIsoAdmit and builder setup (xhci_cfgctl.c:1081-1095, xhci_adapt.c:2218-2221, xhci_adapt_dev.c:139-150 and xhci_xferio.c:950-959,1108-1114). Activate these together at A5. hcdIsoAdmit checks count, lengths and start. Wide publication checks real occupied slots including padding and available event allowances before any ring write. A legal wide group exceeding current space returns XHCI_XFER_BUSY. HcdIoMapped holds it in pipe order with RingWait and retries after reclamation and ERDP credit return. XHCI_XFER_ISO_TOO_LARGE is defensive for wide requests. Keep synchronous over-count refusal before ownership or callback.
+
+### 14.4 Staging shares
+
+The old 0x20000 cap would hold two complete 48 KiB packets if such a pipe could open. The present one-page endpoint cap prevents that (xhci_pipe.c:793-798). Keep that byte cap for payloads through 4,096. For larger payloads, target the full-page 48 KiB unstaged guaranteed depth of 38 intervals across the eight HCD_ISO_PIPE_XFERS records. The per-record cap is ceil(38 / 8) times the actual endpoint payload, or five full packets. Allocate a share of payload times the smaller of that five-packet target and the ring's request limit. For narrow pipes keep XhciStageIsoShare and the existing whole-pipe sizing (xhci_stage.c:88 and xhci_staging.c:1379-1394). The share capacity does not replace the existing advertised packet count. Round the whole pipe allocation to a page, after checking multiplication and rounding. At 48 KiB the wide cap is 240 KiB per record and 1,920 KiB per pipe. At 64 KiB it is 320 KiB per record and 2,560 KiB per pipe. With all eight records available this permits up to 40 intervals on the staged full page at Interval 0, subject to actual occupancy. Staged IsoMaxPackets is five for those payloads on either ring when all five fit. The core's IsoTrbs scratch is separate. A share larger than one 64 KiB window remains contiguous, with each packet cut at window boundaries.
+
+For wide requests pack packet data in the share by prefix sum of the requested Lengths. Keep original offsets for clients and for copy-back. The old StageIsoBase span includes gaps and the tail of the buffer, so its size is not bounded by PacketCount times Max ESIT Payload. For OUT copy each packet from the caller's Offset to the packed offset. For IN copy back only successful or short packets' Actual at the original Offset, respecting the DMA visibility and cancellation rules. Use requested lengths to advance the share offset even for failed, zero or short packets. Unused gaps and trailing bytes stay untouched.
+
+The existing Windows boot ledger (rdcu_hcd_dma.c and rdcu_ledger.h) charges page-rounded live and kept allocations through RdcuSvcDmaAlloc at XHCI_STAGE_LEDGER_CAP, 64 MiB. Keep that cap and charge once, including across allocation failures, teardown and retained DMA. At 512 KiB the five-packet target is 2.5 MiB per record and eight records charge 20 MiB per pipe before its other resources. All three example ring capacities can admit five staged intervals at this size. The independent 2 MiB transfer span still bounds a request to at most four full 512 KiB packets, with the existing page-offset rule possibly reducing that further. Never charge or allocate based on the raw 24-bit field maximum. DOS's DMA arena is host-owned (rdcuos.c, at most 2,048 pages) and its service can also refuse. Keep open failure on unavailable shares, with the prior allocations and event credits returned. The default unstaged path needs none of this share memory.
+
+### 14.5 Completion
+
+ETE changes the Isoch head's scheduling field. Transfer Event format and residual accounting stay the same (section 6.4.2.1, Table 6-38). Compute Actual from the owned data TRBs' Transfer Lengths and the event residual, independent of TBC and TD Size.
+
+Section 4.10.1.1.2's short-packet rules and section 6.4.2.1, Table 6-38, distinguish the event naming the TRB that ended short from the event at the IOC tail. The xHC skips the remaining data and generates the IOC tail event with the original condition, normally repeating the residual. The initial event's Transfer Length is the residual of the named TRB. Actual is the sum of data lengths from the TD head through that TRB minus this residual, equivalently TD length minus the residual and all lengths after that TRB. The residual must fit the named TRB before recording a first measurement. For example, in a 4,096 + 4,096 + 512 chain with a middle event carrying residual 128, Actual is 8,064 bytes, even though a tail event can repeat 128.
+
+Resolve ownership, padding and packet index before interpreting the residual. Classify an answered packet before first-event residual validation. The current sum and ResidualRejects update precede the answered-packet branch (xhci_xfer.c:4391-4402,4423-4455). A repeated IOC tail can retire its owned group once and changes neither status, bytes nor ResidualRejects, even with a residual of 700 on a 512-byte tail. For a fresh residual-bearing completion, require the residual to fit the named data TRB. In other cases use the completion code's own rules. Preserve existing final-tail recovery with its ownership proof and preserve trustworthy answered results during normal finalisation.
+
+Measure a fresh Short Packet at the final data TRB normally, including on narrow page-crossing IN. The pointer and residual cannot distinguish a genuine final-TRB short from a duplicate whose first event was lost (xhci_xfer.c:4378-4389). Rejecting an unanswered tail on that shape alone would discard valid bytes. Use the loss latch to decide whether results from the drain are trustworthy.
+
+xHCI 1.2c section 4.11.3.1 specifies the original ISP event and the subsequent IOC event. Section 4.9.4 and Figure 4-12 reserve the last entry for Event Ring Full and require the xHC to post it before resuming processing that ring. Table 6-90 code 21 and section 6.4.2.6 (Tables 6-51 and 6-52) identify the Host Controller Event. For TD-related Event Lost, section 4.10.1 and Table 6-90 code 32 require the endpoint to halt, so its TD cannot continue normally to the IOC tail. Internal Event Lost conditions are implementation-specific (Table 6-90 code 32). The ordering guarantee used here covers the Event Ring Full stop and the halted TD, with no assumption that an internal Event Lost report precedes unrelated surviving events. This fence is for the core's one event ring (xhci_mem.c:123-127, xhci_init.c:1544-1548).
+
+Latch Event Ring Full or Event Lost on a Host Controller Event, or Event Lost on a Transfer Event, before TD dispatch or pointer attribution. The existing handlers escalate controller events and classify Transfer Event Lost as fatal (xhci_evt.c:212-235, xhci_xfer.c:231-236). Hold the drain's results through its final ERDP write and loss decision before allowing staged copy-out or callbacks (drain and ERDP sites in xhci_evt.c:854-965). If the drain exhausts its bound with more events pending, hold the results across the continuation. While loss is latched, freeze publication and credit reuse and suppress any surviving tail's result. Invalidate pending results from the affected drain, including queued staged copy-out and callbacks. Fail affected outstanding requests once as controller failures with zero Actual for invalidated packets. Keep DMA and credits owned until the existing stop/reset and drain or retention path makes release safe. Clear the latch and resume with a clean event ring and ledger.
+
+Keep Missed Service as a zero-byte failed interval and apply the skipped TD attribution in section 4.10.3.2. A later event can mark intervening unanswered intervals NOT_ACCESSED. Ring Underrun (OUT) and Ring Overrun (IN) are pipe-level dry events even with a nonzero pointer, and xhci_devev.c handles them before per-TD completion. Preserve settlement, flow reset and doorbell behavior (sections 4.10.3.1, 4.11.2.3 and 4.11.3.1). Stopped, Stopped - Length Invalid and Stopped - Short Packet go through the stop/cancel path before packet completion (xhci_devev.c:756-767). Its ISO path does not latch packet bytes (xhci_xfer.c:1703-1709). Keep this behavior, including for the special Stopped - Short Packet accumulator in section 4.11.3.1 and Table 6-38. An interrupted packet reports no partial bytes.
+
+### 14.6 The contract and its consumers
+
+Advance RDCU_CONTRACT_MINOR from 43 to 44 at A5, with the endpoint, sizing, submission and publication changes in the same revision (section 9). Record that RDCU_ISO_INFO.MaxPacketBytes from PipeIsoInfo is the actual Max ESIT Payload of an admitted SS or SSP xHCI endpoint, up to 524,288 bytes, and that MaxPackets is the worst-case ring/share count for wide pipes and the existing packet count for narrow pipes. For other speeds retain the largest-packet definition based on wMaxPacketSize and its transactions. Remove the RDCU_PAGE_SIZE clamp in xhci_adapt.c:2218-2221 and update rdcuhost.h:518-522. The representation, caller's Length and the other three cores' limits stay as they are.
+
+The narrow count is a compatibility invariant. Applying the wide formula at a 4,096-byte maximum would change the pool from 62 to 30 and a 112-slot page from 112 to 55. The narrow branch preserves requests already accepted at 62 and 112. DOS checks the client count at open (rdc-usb-dos src/adapt/rdcuclad.c:1247-1257). Function-driver audio passes the planned count to pipe open and supports 32 in the high-speed plan (src/class/audio/rdcuaues.c:821-825,907,955 and tests/host/rdcuautd.c:105-108). High-speed video asks for 32 (src/class/video/rdcuvdco.c:91,1255-1260). WDM submits the isochronous URB with its full NumberOfPackets (rdc-usb-windows src/wdm/rdcu_hcd_io.c:609-623,1325-1329,1601), so counts 31 through 62 that already fit the pool keep working.
+
+Document the staged IN map rule at RDCU_XFER and RdcuSvcXbufMap in rdcuhost.h. During wide staged xHCI isochronous IN, the core writes successful Actual ranges through the host's writable CPU view before completion. That view must remain authoritative through completion and teardown. The host must prevent DMA unmap, flush or copy-back from overwriting those ranges or modifying gaps, failed packets or the buffer tail. The staged core DMA targets only the private share. Keep the existing device-address fields valid for submit. The existing RdcuXhciStageSnapshot reports the effective mode in work context before I/O starts, and RdcuXhciStageConfigure refuses mode changes while staging is active (xhci_stagecontract.c:27-66). Windows can latch that mode for the controller's I/O lifetime, refreshing on restart. No new per-transfer field is needed.
+
+A host pinned at contract 0.43 continues to use its pinned core and its eight-entry settings table (version 3). Each consumer takes the 0.44 core only with its pin move, rebuilding the host and core together and moving the settings producers to version 4 in the same consumer change.
+
+RdcuCtlStart dispatches to the selected core (src/common/rdcufront.c:100-104). UsbCtlStart, shared by UHCI, OHCI and EHCI, rejects a count below RDCU_SET_COUNT with USB_ERR_PARAM (src/common/rdcuctl.c:163-172), translated to RDCU_E_PARAM by those cores. The xHCI adapter has the same count and index checks and returns RDCU_E_PARAM directly (src/xhci/xhci_adapt.c:1708-1720). These branches give a parameter error without a settings mismatch log and do not check SettingsVersion. An eight-entry table therefore blocks every controller class when RDCU_SET_COUNT becomes 9.
+
+At A5 use one shared start settings check for all four cores. For a readable start header, require Start.Version to match the core's contract 0.44 and SettingsVersion to be at least 4. Require at least nine entries with their IDs in index order, checking the count before reading the entries. Refuse a contract or table mismatch with RDCU_E_PARAM before controller start work. Emit a diagnostic through the existing host log service that gives the supplied and required contract version, settings version and entry count for a version or count mismatch. Keep the indexed table rule in rdcuhost.h:663-668. RDCU_SET_ABSENT describes an entry the host supplied for an unset value. Treating a missing slot as ABSENT would hide a stale producer and allow a mixed pin to start.
+
+| Consumer read | Effect of the amendment |
+|---|---|
+| Windows src/wdm/ehci/usbdi.c, 62, 527, 1106, 1284-1288 | Stores both figures in ULONG. Uses MaxPackets to batch and MaxPacketBytes to validate the distance between offsets. Its EHCI values stay the same. |
+| Windows src/wdm/rdcu_hcd_urb.c and rdcu_hcd_io.c | The URB parser checks the table, offsets and 128-packet dispatch limit. Length and results are ULONG, with pipe-specific bounds enforced by the core. Current staged IN can copy into the MDL view (xhci_staging.c:193-207,925-942 and rdcu_hcd_stage.c:346-395) and then flush a retained HAL mapping (rdcu_hcd_dma.c:774-785,1235-1247 and rdcu_hcd_io.c:984-994,1667-1685). A HAL with a separate IN backing buffer could overwrite the staged bytes. The explicit bounce path already supplies a writable bounce VA and copies Actual at packet offsets (rdcu_hcd_stage.c:365-371 and rdcu_hcd_io.c:925-942,999-1017). |
+| Windows src/wdm/rdcu_hcd_door.c:1030-1056 and src/wdm/rdcu_perf.h:138-145,179-186 | The live report passes MaxEsitPayload. The helper rounds to USB packets and then clamps at 48, so qualifying SSP intervals of 49 through 512 USB packets are undercounted. |
+| Windows src/wdm/pages/rdcupg.c:301-319 | The descriptor summary passes ESIT zero. Its fields support the existing estimate and do not convey the live SSP ESIT. |
+| Windows src/wdm/rdcu_hcd_door.c, 1030-1056 | RdcuPerfAddPipe reports periodic bandwidth from pipe->Ep.MaxEsitPayload and Interval. Its value already comes from the endpoint. |
+| Windows src/vxd/msbv/adapt/rdcuclad.c and DOS src/adapt/rdcuclad.c | Use the client's MaxPackets to allocate records, compare it with the core's MaxPackets at open, and limit transfers to it. Neither consumes MaxPacketBytes. A client asking for more packets than the actual pipe supports already gets the existing limit failure, including on the pool fallback. |
+| rdc-usb-function-drivers, src/include/rdcuclle.h, src/adapt/rdcuclau.c and rdcuclaw.c, src/class/audio/rdcuaues.c and src/class/video/rdcuvdco.c | This is the available successor checkout to rdc-usb-class-drivers. Audio and video choose the packet count they ask the lower edge to support. The Windows audio URB adapter bounds and sizes the URB count from that request and the direct adapters apply the check above. No MaxPacketBytes consumer was found here or in the external-drivers C sources. A class request with a fixed count larger than the pipe can hold still needs a compatible request shape. |
+
+| Repository | File | Requested change | Reason |
+|---|---|---|---|
+| rdc-usb-windows | src/wdm/rdcu_hcd_io.c, rdcu_hcd_dma.c, rdcu_hcd_stage.c and tests/host/test_hcdmap.c, test_isofill.c | For nonempty wide staged xHCI isochronous IN, use the controller's effective staging mode to queue explicit bounce before HcdDmaUxQueue, even when the URB would fit the map registers. Fill Pages from that bounce, keep Mapped clear and MapBase null, and return the bounce VA from XbufMap. Retain it through completion and copy only successful Actual ranges to the MDL. Bounce allocation failure follows the existing resource failure path. Keep unstaged mapped IN's normal flush and the existing callbacks and cancellation handshake. | A HAL IN flush cannot replace bytes the core staged. The core supplies the mode and map contract, while WDM owns the DMA mapping and chooses the bounce. |
+| rdc-usb-windows | src/wdm/rdcu_perf.h, rdcu_hcd_door.c, pages/rdcupg.c and tests/host/test_perf.c | Count up to 512 USB packets for the live admitted SSP isochronous ESIT, using checked ceiling division by MaxPacketSize. Accumulate the contribution without overflow before the existing display cap. Pass the SSP qualifier from the live endpoint when needed, since the display speed can group SS and SSP. Keep HS and SS calculations, zero-ESIT descriptor fallback and final display capping. Add 49,152-, 49,153-, 65,536-, 65,537- and 524,288-byte cases at MPS 1,024 (48, 49, 64, 65 and 512 USB packets) at a long enough interval, checking the sum before capping and the distinct reported contribution. | The 48-packet ceiling undercounts live SSP reservation. |
+| rdc-usb-windows | src/wdm/core.commit and scripts/build-wdm.ps1 | Move the WDM pin to 0.44. Add src/common/rdcustart.h to $frontRels and the pinned paths. | The build stages src/xhci, src/include and a fixed list from src/common. xhci_adapt.c includes rdcustart.h. |
+| rdc-usb-windows | src/wdm/rdcu_hcd_ctl.c, hcdStartContract | Populate RDCU_START entry 8 (RDCU_SET_XHCI_EXTENDED_TBC) as RDCU_SET_FOUND with the value read from RdcUsbXhciExtendedTbc when found. Supply RDCU_SET_ABSENT with value 0 when unset and preserve invalid state. Push SettingCount 9 and SettingsVersion 4. | The core reads start->Settings[8]. The host's HcdCtlStartSettings alone does not convey the opt-in. |
+| rdc-usb-windows | src/wdm/ehci/rdcu_ehci_pnp.c, rdcu_ehci_os.c, rdcu_ehci_pure.h and rdcu_ehci_pure.c | Raise RDCU_EHCI_SET_COUNT from 8 to 9 and extend StartRow and StartDefault. Supply the unused entry 8 as RDCU_SET_ABSENT with value 0 and push table version 4. | OS_ASSERT requires RDCU_EHCI_SET_COUNT to equal RDCU_SET_COUNT. |
+| rdc-usb-windows | VxD src/vxd/msbv/rdcumsbh.c:1083-1098 and rdcumsbo.c:882,948-949 | At the 0.44 pin move, add explicit slot 8 to def[] and supply RDCU_SET_XHCI_EXTENDED_TBC under RdcUsbXhciExtendedTbc, with RDCU_SET_ABSENT and value 0 when unset, SettingCount 9 and SettingsVersion 4. | The shared VxD fill supplies the settings for the controller starts. |
+| rdc-usb-dos | core.commit and DOS build lists | Move the core pin to 0.44 and include src/common/rdcustart.h in the pinned build inputs. The core inventory scripts/dos-core-units.txt already lists it. | All four cores use the shared start check. |
+| rdc-usb-dos | src/dos/rdcusvc.c and rdcuhcc.c | Add explicit slot 8 to def[] and have rdcu_svc_settings supply RDCU_SET_XHCI_EXTENDED_TBC under RdcUsbXhciExtendedTbc, with RDCU_SET_ABSENT and value 0 when unset. Rebuild rdcuhcc.c, which already uses the contract count and table version constants, to push count 9 and version 4. | The direct start and handover paths use the same settings fill. |
+| rdc-usb-dos | src/dos/rdcuapid.c, src/include/rdcuho.h and rdcuho.inc, and src/vxd/rdcuvxd.c | Move the handover layout version and capacity together in producer and receiver, carry all nine entries with table version 4, and preserve the handover's state encoding. Update the VxD table-version validation and its exact contract-version check for 0.44. | The eight-row handover makes rdho_setting_state return UNKNOWN for ID 8, so the core refuses every Windows 3.x start made through the old layout. |
+| rdc-usb-windows and rdc-usb-dos | Windows src/vxd/msbv/adapt/rdcuclad.c and DOS src/adapt/rdcuclad.c | At the pin move, exercise fixed-count open at the unchanged narrow limit and one above on pool and page rings, then the new limits on wide pipes. Record any class request requiring a separate batching change in its repository. | The lower edges check MaxPackets at open (Windows 1133-1140, DOS 1247-1257). |
+
+### 14.7 Host fixtures and provenance
+
+Use the existing fixtures and their suites in scripts/test-usb.ps1 and tests/xhci98. For each altered copy, change one rule in a scratch copy of the source, compile and run the same fixture and record the failing checks as in docs/testing/contract-isochronous.md and xhci-isopub.md. The unaltered suites must pass first. Preserve the existing one- and two-fragment fixtures. Exercise the C89 builds with MSVC 6.0 and Open Watcom 2 as well as the 32-bit host suite where available.
+
+| Area and fixtures | New checks | Altered copies to catch |
+|---|---|---|
+| tests/xhci98/test_pipe.c, current SS and SSP rows around 2040-2157 | SS 48 KiB with LEC clear and set, SS 4,097 and implicit 8 KiB, SSP 49,152 without LEC and 49,153 with LEC. Use fake HCCPARAMS2 with LEC and ETC independently set and clear, including absent HCCPARAMS2. With ETC and explicit opt-in, admit a fifth and an eighth burst when the ring fits. With ETC and the default or an explicit 0, refuse the fifth burst. Check 65,537 and 524,288 and their context fields, and reject 524,289 at MPS 1,024 and MaxBurstSize 15 as a thirty-third burst. Without ETC refuse a fifth burst, including 65,537 at MPS 1,024 and MaxBurstSize 15. Refuse SSP 49,153 without LEC, 2^24 and all bits set. Exercise active SSP zero payload on both parse routes, valid zero bandwidth, and pre-1.0 cap and one-burst limit. Check Lo/Hi and Mult at 65,535 and 65,536 with LEC and refusal at 65,536 without. Verify programmed Average TRB Length 3,072 in both staging modes. | Restore the page cap for 1.0+, round before the raw bound, accept active zero ESIT, ignore LEC, truncate Hi, retain the four-burst gate with effective ETE or bypass it with ETE clear, allow ETC without LEC, or widen the pre-1.0 cap. |
+| Controller init, Configure Endpoint and tests/xhci98/test_iso.c and test_td.c | Check default, absent, invalid, 0 and 1 settings with and without ETC. Check that the default leaves narrow TRBs in legacy form. Check ETE before publication, consistency across reset and resume, Configure Endpoint failure unwind and unchanged context reserved bits. On an ETE controller exercise narrow and wide pipes together, TBC values 0, 3, 4 and 31, full and partial last bursts, a single-TRB TD with nonzero TBC, and a multi-TRB TD with nonzero ordinary TD Size on a middle Normal TRB and zero on the tail. Check ETC with and without ETC_TSC while TSC_EN stays clear. Check residual attribution on a wide TD in both completion routes. | Set ETE without ETC, lose it on restart, use legacy bits or truncate the extended count, clear TBC on a single-TRB tail, or write TBC or reserved bits on Normal continuations. |
+| Wide ring and staging admission | Submit at and one byte above the 62- and 112-slot unstaged limits with maximally split Pages. Test a grant just below and at 257 slots for 512 KiB, page promotion at longer intervals, pool fallback, the 129/9 TRB bounds at arbitrary offsets and wraps, temporary busy, and no credit leak. Check the 20 MiB rounded share and cumulative ledger refusal and rollback. Cover MaxTransfer independently. | Admit a ring that cannot guarantee one TD, keep the two-TRB staging bound, omit wrap padding, or bypass the ledger or the request span check. |
+| tests/host/test_xhci_iso.c and test_xhci_isopub.c, plus real submit-to-publication integration | Use real normalization, SG bypass, builder and publication for both Pages and DevAddr, beyond the stub coverage in scripts/test-usb.ps1:245-254. Include unaligned 48 and 64 KiB across discontiguous pages, 4,097/4,098 at worst offset, merging adjacent pages, more than 32 pages per request, insufficient source extent, high address, held-record reuse, mixed empty and wide packets, and an all-empty packet list with a nonempty sparse span. Check independent MaxTransfer and PageOffset/SgMax refusal. | Keep any replaced gate, require SG for an empty packet, lose a fragment, merge across a window, or drop the extent or end-address check. |
+| tests/xhci98/test_iso.c and test_td.c | Inline and overflow runs, malformed indices/counts, checked sum, zero-byte TD on an active endpoint, Frame ID/SIA, burst fields up to 3/15, saturated TD Size and the non-saturated cumulative example in section 14.2 with a partial final USB packet. Check one Isoch TRB for an aligned contiguous 65,536 bytes and two TRBs if unaligned, legacy 64 KiB split, KiB form under the retained cap and ISP/CH/IOC/BEI. | Read beyond the table, omit validation or split, round the cumulative packet count upward, or move IOC/BEI from the tail. |
+| test_pipe, test_iso, test_xhci_iso and test_xhci_isopub | At 256 entries open three narrow pool pipes and check 213 charged against 192. Also open a 112-slot narrow page and two narrow pools and check 263 charged. At 1,024 check the duplex audio and feedback and webcam plus microphone sets, including the full wide page plus two pools case. Check wide refusal on exhausted credits, concurrent opens, forced/quirk and replacement cases, and no reuse before ERDP. Check the ERST size and 16 KiB arena grant, invalid extent and allocation failure fallback to 256, and unwind and retention. Drive direct ring allocation fit, host retry or unavailable extent, invalid returned extent, fallback and failure after ring allocation. Check rollback of the full host backing bytes and of event credits. On 62/112/510-slot rings submit exactly the guaranteed number of full 64 KiB packets and one above (unstaged 2/5/29, staged 5/5/5), at a wrap index. Check actual staging occupancy and ring space separately. | Undercharge a pool or quirk, lend still-live replacement credits, return credits before ERDP, omit ring boundary or pad allowance, leak host backing or credits, or confuse share fit with ring fit. |
+| tests/host/test_xhci_isobudget.c and test_xhci_isoerdp.c | Model a controller stop that clears the event-credit ledger before freeing a published wide pipe. Drive a clean ERDP verdict for its late return. Direct returns, allocation rollbacks and fenced returns saturate at zero if the charge no longer exists. | Restore the unguarded pending-credit subtractions and check both ledger totals after the verdict. |
+| tests/xhci98/test_iso.c and tests/host/test_xhci_isopub.c | Leading and interior padding with a short, skipped service and the final tail. Stop and error pointers into padding. Cancel a group with a surviving neighbor whose restart is at leading padding across a cycle change. Verify physical No Op coverage, restart index/DCS, dry settlement, reclamation and exactly one retirement. Busy retry preserves prior slots, Link, enqueue and cycle. | Count a No Op as a packet, publish from the first packet, set Link CH, restart after padding, or mutate the ring on busy. |
+| tests/xhci98/test_stage.c and tests/host/test_xhci_stageopen.c and test_xhci_stagecopy.c | Wide share formula, narrow cap, eight records, rounded bytes, ledger limits and rollback, all-empty, holes and trailing bytes, short IN copy-back and failed/cancelled IN. | Retain two-packet cap, use unrounded charge, copy using StageIsoBase span, stride by Actual, copy a failed packet, leak a charge. |
+| tests/xhci98/test_iso.c and tests/host/test_xhci_iso.c | Middle short followed by a duplicate residual of 700 on a 512-byte tail: preserve status, bytes and ResidualRejects and retire once. Check a bad fresh residual, a single-TRB short, a genuine short on the last TRB of a wide TD, and a narrow page-crossing IN short at its tail (700 + 324 bytes, residual 100, Actual 924). Drop the earlier event, then inject each of Host Controller Event Ring Full, Host Controller Event Lost and Transfer Event Lost before a surviving tail. Also queue a result earlier in the same drain and verify it is held and discarded when loss is read, including across a bounded drain continuation. Assert zero untrusted Actual, no staged copy and recovery once. Keep skipped service, dry settlement and stop without partial Actual. | Validate the duplicate as a fresh event, reject a genuine tail short, release results before the drain verdict, trust the tail after loss, complete on a dry pointer, or recycle credits after loss. |
+| Settings pin move in tests/host/test_uhci_ct.c and tests/host/test_xhci_adapt.c with tests/host/fakehost.c | Through RdcuCtlStart, submit an otherwise valid 0.44 start with nine indexed entries, table version 4 and entry 8 ABSENT. Expect RDCU_OK, with ETE off on xHCI. Repeat from a stopped controller with an actual eight-entry table and expect RDCU_E_PARAM before controller start work, with a log giving the supplied count of 8 and required count of 9. Independently test a nine-entry table claiming version 3 and a start claiming contract 0.43. Expect RDCU_E_PARAM and a diagnostic identifying each version mismatch. Run these fixtures before the consumer pin moves. | Accept a short table, synthesize its missing slot, ignore either version mismatch, or omit the refusal diagnostic. |
+| tests/host/test_xhci_adapt.c and Windows tests/host/test_hcdmap.c, test_isofill.c and test_perf.c with the consumer pin move | Read 48, 64 and 512 KiB through PipeIsoInfo and check A5 allocation, enforcement and reporting together. Test formerly accepted aligned narrow requests with one TRB per packet at 62 on a pool and 112 on a 112-slot page, using the same allocation and publication and checking over-count, real TRB overflow and temporary busy as before. Exercise 32-packet DOS/VxD open and WDM URBs at 31, 32 and 62. Test a wide staged IN that would fit the HAL map, using a fake IN copy-back backend to assert that the new route acquires no HAL map and never flushes it. Test wide staged explicit bounce IN and unstaged mapped IN with gaps and a short, preserving gap and tail sentinels. Check the live and fallback bandwidth calculations in section 14.6. | Keep the page clamp, bypass count checks, keep the old staged HAL map and flush after staged copy, copy gaps or narrow Actual, or clamp admitted SSP at 48 or 64 USB packets. |
+
+Task 4.15 requires the host fixtures. Task 4.15-R records the separate real-controller reading required to lift the ETE default-off gate. Record 0047's Windows 98 SE xHCI usb-audio reading exercised the narrow path, and docs/testing/xhci-isopub.md is a host fixture. The bare-metal contract harness's controller runs in tests/harness cover the other three cores, and docs/testing/untested-release-1.md lists the release-pin xHCI iso reading as open. The Windows qemu-models-xhci.md SSP model changes port speed reporting, with a SuperSpeed storage device. No wide isochronous endpoint model was found in these records. Stock usb-audio cannot show the required descriptor. usb-host would need a qualifying physical device and verified passthrough of its wide endpoint and isochronous data. A future Windows and DOS leg needs either such a device or a model that exposes SS/SSP companions and moves wide IN and OUT data, with controlled shorts and missed intervals. Read both modes, wrap and the 48 KiB and LEC boundaries. The current xHCI emulator does not expose ETC. For 4.15-R use a real controller that advertises LEC and ETC. Read ETE before Run/Stop and after reset or restore, and transfer a payload requiring at least five bursts with the setting enabled. Exercise the Isoch head and chained Normal TRBs, verify the configured Max ESIT Payload and completion residuals, and compare with the refusal at the default setting. An emulator can exercise the fixtures ahead of that reading. The actual timing and controller bandwidth effects are to check.
+
+The code steps enter every changed arrived region in scripts/arrival/permitted-adapt.json under record 0063, with its reason, and refresh the destination SHA-256 and Git blob ID. The expected arrived files include xhci_caps.c, xhci_init.c, xhci_ctx.c, xhci_pipe.c and .h, xhci_xfer.c and .h, xhci_ring.c (and its declarations in xhci.h), xhci_stage.c and .h, xhci_usbport.h if clarifying the core-only use in its comment, and the affected tests/xhci98 suites. The orchestration and record changes reach xhci_evt.c, xhci_adapt_off.c, xhci_xferio.c and .h, xhci_staging.c and .h, xhci_cfgctl.c, xhci_rec.h, xhci_core.h, xhci_adapt.c and its internal declarations as needed. Check each against the arrival list and cover its arrived regions. The adapter written here and rdcuhost.h follow their own provenance. Run scripts/refresh-arrival-sha.ps1 -Check with the code steps.
+
+## 15. A pipe's reserved queue (task 4.11)
+
+Contract 0.45 adds `RDCU_SET_ISO_QUEUE_MS` as entry 9 of settings table
+version 5. Hosts store it as `RdcUsbIsoQueueMs`. It requests the minimum
+time in milliseconds of isochronous data to hold across each pipe's
+queued transfers. The core can grant more, subject to its sizing limits.
+The default, 0, requests no change to any core's ring.
+
+OHCI grants 63 packets by default. For a nonzero request it rounds
+`QueueMs * 8 / IntervalUframes` up, adds eight packets of headroom and
+clamps the result to 63 through 512. It allocates one ITD per granted
+packet and one dummy. The sizing follows USBWIN 1.3's per-stream packet
+count as a design reference. USBWIN 1.3 has yet to ship and provides no
+field evidence for this rule.
+
+`MaxPackets` reports the grant per pipe. It remains the largest single
+transfer and the least packet capacity across the pipe's transfers, with
+admission still subject to the existing placement window. UHCI and EHCI
+use their controller figures. Section 15.1 describes the xHCI work.
+
+If an OHCI pipe's requested ring cannot be allocated, the open returns
+the existing out-of-memory error, frees partial allocations and leaves
+the periodic schedule uncharged. The host tests cover the default and
+opt-in capacities, the clamp, different pipe intervals, allocation
+failure and reclamation, and packet completion past index 255.
+
+The Windows and DOS host pins need the tenth settings entry and the new
+contract version when they move to this step.
+
+### 15.1 xHCI request engine and reserved queues
+
+For xHCI, the per-pipe grant is the bound for one request and for the
+aggregate of up to 24 live requests. Use the decoded endpoint interval
+in microframes, round up, add eight and cap at 512. The pool and legacy
+pages retain their own grants at setting 0: eight records, a 62-packet
+pool and up to 128 packets per page request. The narrow page on the
+contract event-ring path grants 112 packets before other charges. A
+native 1,024-entry event ring can grant a 254-slot narrow page, with the
+128-packet request limit.
+
+The request engine accepts up to 512 packets with caller-supplied TD
+length storage. The inline 62-entry layout and the controller's existing
+inline scratch retain their sizes. The engine tests exercise 512
+single-TRB packets, two-TRB packets at the 328-packet full-speed target,
+and sequences of 20 and 24 groups.
+
+A 1,024-TRB segment leaves at most 1,022 usable entries after the Link
+and spare. Two TRBs per packet can therefore exceed the limit at 512
+packets. A one-TRB-per-packet path with a DMA slot contained within a
+64 KiB window can guarantee the full grant with P + 2 TRBs, including
+the Link with Toggle Cycle and the spare (xHCI section 4.9, Table 6-1).
+When the path can produce two TRBs per packet and uses wrap padding,
+the sizing needs 2P + 3 TRBs. Refuse a deep open if the selected path
+cannot guarantee its grant.
+
+A deep open reserves the ring capacity plus 25 entries against the
+actual event ring in the shared isochronous ledger, leaving the
+64-entry global reserve. A 256-entry event ring cannot grant deep mode.
+Credits for a published ring remain charged until the existing loss
+and ERDP fence. A shared arena holds P packet slots. Each record owns a
+chain through completion and status writeback, including cancellations
+out of submit order. The first deep open allocates the controller's
+builder workspace. The builder and workspace reference count use the same
+controller lock. The last proven release frees the workspace. An unproven
+controller stop keeps the arena and workspace with the ring, even when
+bus-master fencing allows the client transfers to complete.
+
+Before a stopped deep endpoint drops cancelled records or reuses its
+transfer ring, work waits for a clean event drain that publishes ERDP
+after the stop. A lost or unconfirmed drain leaves the pipe paused for
+recovery. A detached pipe whose producer is gone queues its ring and arena
+for release at that same fence. Reset of the event ring after HCRST
+also ends the old event lifetime. Alternate switches reserve the new
+pipe against the combined ledger while the old pipe can still be
+restored. They cannot borrow the old credits in opt-in mode.
+
+Direct I/O walks the caller's DMA pages or contiguous address without
+the fixed scatter/gather table. A payload of up to a page can require
+two TRBs. The 320 ms full-speed grant is 328 packets, 659 physical
+TRBs, and 682 event credits. A one-byte payload needs one TRB per
+packet. Refuse the open when the full grant exceeds the single-segment
+or event-ring bound, when duplicate successful events are possible,
+when more than two TRBs per packet may be needed, or when global
+staging is enabled. Packet DMA staging remains a later step.
+
+The contract adapter latches settings entry 9 at start and reports the
+grant through PipeIsoInfo and submit validation. DOS contract hosts can
+supply the setting with staging off. Windows hosts leave it at 0. The
+WDM bus driver constructs a settings array with entry 9 absent. Its
+HcdSvcEventRing chooses the event segment independently and keeps its
+own ERDP handling. WDM shares the adapter's HcdPipeHostBytes and
+HcdPipeHostInit. It retains the setting-0 path and needs no host change
+for this feature.
+
+With RdcUsbIsoQueueMs enabled the adapter asks for a separate
+2,048-entry event segment, including on xHCI 0.96. The ERST Segment
+Size field supports this count (xHCI 0.96, section 6.5). The segment
+uses 32 KiB and leaves 1,984 event credits after the 64-entry reserve.
+Two full-speed 320 ms pipes can each reserve 682 credits, leaving
+620 credits for additional producers. Legacy narrow and wide pipes
+charge the same remaining budget, including during alternate changes.
+Deferred service and the stale-event walk can cover the full segment.
+
+If the event segment allocation fails or the returned extent is
+unusable, log the fallback and use the common 256-entry segment.
+An open that would have required a deep ring may take its legacy
+grant, including the 62-packet pool grant. The ISOCH_SUCCESS quirk
+continues to refuse deep opens because duplicate success events
+invalidate their event budget. Per-pipe failures still enforce the
+minimum after allocation. Setting zero retains the earlier event
+segment policy in section 14.3.
+
+A deep pipe uses only its private transfer ring. It neither holds a
+pool slot nor contributes to the pool reservations credited to a
+configuration switch. Replay reinitializes its private segment.
+The indexed record keeps a cursor while a request owns its chain.
+Taking or returning the chain resets the cursor. A sequential pass
+reads each link once.
+
+The adapter also needs per-pipe transfer DMA and CPU memory for the
+records, the arena and the shared builder workspace. Each DMA segment needs 4 KiB alignment and must fit
+within one 64 KiB window. The underlying ring-pad quirk can double the
+requested transfer extent before page rounding.
+
+The following allocation sizes exclude allocator overhead, caller
+packet lists, request nodes and the pre-carved pool index. x86 applies
+to DOS and Windows 9x/NT x86. The second column for each depth gives
+Windows NT amd64 sizes.
+
+| Bytes | 328/24 x86 | 328/24 amd64 | 512/24 x86 | 512/24 amd64 |
+|---|---:|---:|---:|---:|
+| Packet slots, including USBD status and links | 20,992 | 20,992 | 32,768 | 32,768 |
+| Arena header and indexed records | 2,024 | 2,120 | 2,024 | 2,120 |
+| Pipe and host prefixes with 24 records and host fields | 35,732 | 39,904 | 35,732 | 39,904 |
+| Additional host packet arrays | 0 | 0 | 0 | 0 |
+| Total ordinary memory per pipe | 58,748 | 63,016 | 70,524 | 74,792 |
+| Transfer-ring DMA, without ring padding | 12,288 | 12,288 | 12,288 | 12,288 |
+
+The accepted fixed record growth also applies at setting zero. The
+device layer allocates one USB_PIPE per pipe. The xHCI adapter allocates
+one XHCI_CORE per controller. The sizes below are compiler measurements
+with the WDM x86 and amd64 layouts used for the shared sources.
+
+| Record | x86 baseline bytes | x86 current bytes | x86 increase | amd64 baseline bytes | amd64 current bytes | amd64 increase |
+|---|---:|---:|---:|---:|---:|---:|
+| USB_PIPE | 120 | 124 | 4 | 200 | 208 | 8 |
+| XHCI_CORE | 441,528 | 441,556 | 28 | 457,856 | 457,896 | 40 |
+| OHCI controller | 3,328 | 3,328 | 0 | 4,480 | 4,480 | 0 |
+
+USB_PIPE carries the per-pipe grant. XHCI_CORE carries the setting, drain
+and retire state, and shared workspace reference. OHCI stores its
+setting in the old fatal latch's slot, including its padding. The
+private allocation for the default OHCI ITD ring keeps the baseline
+size.
+
+An arena slot is 64 bytes, including 56 for the engine packet and
+4 for the exact USBD status. Each indexed record is 84 bytes on x86
+and 88 on amd64. Each core transfer record is 1,448 or 1,608 bytes
+respectively, with another 8 or 16 bytes of host transfer fields.
+The workspace costs 18,400 bytes once per controller, in ordinary
+memory, and the opt-in event segment costs 32,768 DMA bytes once.
+The two-TRB 328-packet configuration uses 24 KiB of transfer DMA
+with the ring-pad quirk. The one-TRB 512-packet configuration uses
+20 KiB with that quirk. A 512-packet configuration that can split into
+two TRBs per packet is refused.
+
+For Windows the ordinary memory figures are nonpaged allocations.
+For DOS the DMA pool supplies three pages per pipe for either example
+without the quirk, plus eight pages per controller for the opt-in
+event segment. The opt-in estimate from RdcuCtlDmaNeed reserves the
+worst-case padded transfer extent of eight pages and the eight event
+pages. With boundary slack it adds fifteen Base pages, fifteen
+PerIntPipe pages per candidate periodic endpoint, and sixteen Margin pages.
+The pre-start query has no settings yet. A DOS host that sizes a fixed
+pool before delivering the opt-in setting includes those same additions
+in its initial provision. Setting 0 keeps the existing estimate.
+
+Stage 2 needs packet DMA slots, OUT fill, IN
+copy-back at the original caller offsets, and retention through failed
+stop. The current narrow global-staging share is capped at 128 KiB per
+record and must cover the span from the first packet offset through the
+end of the buffer. Even a 328-packet full-speed request at 1,023 bytes per
+packet can exceed that cap without gaps. A share also preserves the
+caller's spacing and cannot prevent a packet from crossing a 64 KiB
+line. A deep open needs a staging path that proves its full packet and
+TRB grant, or must fail before exposing an endpoint.
+
+### 15.2 Queue review corrections
+
+Deep xHCI groups use the same indivisible scheduling as wide groups.
+After a stopped producer or a retiring pipe asks for a fence, request
+deferred service even when the event ring has no interrupt outstanding.
+A successful controller reinitialization discards the old event ring
+and lets serialized work reclaim its retired pipes. A submission held
+by an unfinished drain is retried after the clean ERDP publication.
+Compare the actual legacy grant with the requested duration before
+admitting an opt-in pipe. Setting zero retains the legacy grant and
+fallback.
+
+Bound the OHCI done walk by the descriptors in the open and zombie
+rings. Include the enabled OHCI isochronous allocation in the
+post-start periodic DMA estimate. Narrow xHCI counts one TRB per
+packet in its advertised grant and charges two slots for a split
+packet.
+
+Host fixtures exercise contract submit, deferred service, abort,
+cancellation, reinitialization, DMA unwind and a handoff exceeding
+4,096 ITDs. Run the controller and contract checks on both host
+compilers and compile the shared xHCI sources for WDM.
+
+### 15.3. Tail events, idle rings and the opt-in grant
+
+A deep pipe keeps an indexed group after a short until its promised IOC
+arrives or an endpoint event or stopped dequeue proves passage. A dry
+endpoint event lets an empty software queue reclaim trailing cancelled
+No Ops. Stop and cancellation drain the old events before rewriting
+the TRBs, so a dry event from before the rewrite cannot reclaim them.
+
+When opted in, a proven legacy or wide close schedules the deferred
+drain that returns its credits. Opted-in replay restores the original
+private segment and grant.
+For opt-in narrow opens, charge two ring positions per packet whenever
+the endpoint can send a packet larger than one byte. This applies to
+both the admission minimum and the advertised legacy grant. Deep rings
+also reserve space for wrap padding. The guarantee covers both contiguous
+and page-listed DMA buffers, including packets split at a boundary. Unstaged opt-in legacy requests
+with caller-supplied DMA addresses read those addresses per packet, so
+gaps between packets do not consume fixed scatter/gather table entries.
+Setting zero keeps the one-TRB legacy grant and the existing request limit.
+
+OHCI stores one-byte packet indices through 256 ITDs and two-byte indices
+above that size. The ITD count uses padding in the pipe header, and the
+arrays follow the header without stored pointers. The default allocation
+keeps its previous size.
+
+Exercise publication, cancellation, event drain, device close, replay
+and the work entry on the host. Check the OHCI allocation size with the
+default ring and complete a request through the widened packet indices.
+
+
+### 15.4. Setting-zero compatibility and allocator accounting
+
+A dry xHCI endpoint can reclaim the cancelled No Ops still occupying
+the ring when its software queue has emptied. Apply that proof to deep
+rings and to opted-in legacy rings. The 62-position legacy pool ring can
+then hold a 31-packet request with two TRBs per packet even after a
+trailing cancellation. The model must fetch the old suffix and validate
+its cycle, type and interrupt bit before reporting a dry endpoint.
+
+With the setting at zero, resume replay uses the configured pool ring
+in endpoint form. In the 62-position case this applies even when the
+endpoint opened with a 112-position private page. A proven close leaves
+its returned credits
+pending for the next existing drain. An opted-in or deep producer can
+schedule that drain itself. The worker at 320 ms reaps backing after
+either a clean deferred drain or event-ring initialization following
+HCRST provides the fence proof.
+
+An OHCI controller with an opted-in ITD ring uses the ownership bound
+for its done walk. Both live and zombie ITD rings contribute to the
+bound. At setting zero both the ordinary and the indexed walks keep
+the 4096-descriptor cap and their original WDH handling. Post-start
+periodic DMA sizing with the setting enabled charges one 32-byte block
+per ITD and one for the ED in the same size class. The maximum ring has
+513 ITDs including the dummy tail, so its 514 blocks require five pages
+at 128 blocks per page.
+
+### 15.5. Opt-in event segment and DMA lifetime
+
+On xHCI, a host-returned device address of zero cannot initialize an
+event ring. Reject it for the opt-in segment, return the allocation at
+its original size, and use the existing logged fallback. The setting-zero
+allocation path keeps its existing behavior. Report the opt-in DMA
+allowances only while the controller is started, including retained
+sleep. After release, the estimate returns to its pre-start figures.
+
+Check the programmed ERST on xHCI 0.96 with an accepted segment and
+with non-null rejected backing. Query DMA need before start, during
+the opt-in start, and after release on the same controller. Exercise
+a narrow private page with wide credits outstanding, a fatal event
+past the old restore-walk bound, and an alternate switch at the pool
+cap with detached and retained pipes.
+
+### 15.6. Resume keep with private rings
+
+An opted-in deep isochronous pipe may take the existing resume keep
+when the device meets its other eligibility rules. Legacy isochronous
+pipes still refuse resume keep, and link recovery still refuses every
+isochronous pipe. The quiet pass ends outstanding transfers before
+replay. The private segment and its grant stay with the open pipe.
+
+After HCRST resets pool ownership, claim only the open pipes that
+have a pool index. Move those rings from the temporary reference to
+the enabled slot before replay. Drop releases any partial claim by
+owner. Exercise the invalidation walk and production endpoint replay
+with a mixed device. Check the surviving presentation, pool counts,
+temporary reference, private segment and grant.

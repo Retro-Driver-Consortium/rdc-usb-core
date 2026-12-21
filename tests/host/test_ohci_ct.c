@@ -48,6 +48,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "usbnt.h"
 #include "fakehost.h"
@@ -82,6 +83,14 @@ static void *MeasureDmaAlloc(USB_HC *hc, ULONG size, ULONG *phys)
 }
 #define HsDmaAlloc(hc, size, phys) MeasureDmaAlloc((hc), (size), (phys))
 
+static ULONG IsoOpenBytes;
+static void *MeasureOhciAlloc(RDCU_SIZE size)
+{
+    IsoOpenBytes = (ULONG)size;
+    return RdcuSvcMemAlloc(size);
+}
+#define RdcuSvcMemAlloc(size) MeasureOhciAlloc(size)
+
 static unsigned DmaFrees;
 static int ReleaseFreeKeptDone; /* kept end notices at the first private DMA free */
 static void CountDmaFree(USB_HC *Hc, void *Ptr, ULONG Size);
@@ -95,6 +104,7 @@ static void WakeDevices(USB_HC *Hc);
 #undef HsOrder
 #undef UsbCtlWakeDevices
 #undef HsDmaAlloc
+#undef RdcuSvcMemAlloc
 
 /* Run the competing halt before the shared layer clears the sleep marks. */
 static void WakeDevices(USB_HC *Hc)
@@ -436,6 +446,9 @@ static void FillStart(void)
         Settings[i].Id = i;
         Settings[i].State = RDCU_SET_FOUND;
     }
+    Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_ISO_QUEUE_MS].Value = RDCU_SET_ISO_QUEUE_MS_DEFAULT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 3;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -1272,7 +1285,7 @@ static void TestIso(void)
     Fresh("the frame counter and the pipe's capacity");
     CHECK(DoStart() == RDCU_OK, "started");
     CHECK(Hc->Ops->FrameRead != NULL, "the table reads the counter");
-    CHECK(Hc->IsoMaxPackets == 63, "the pipe's capacity: 63 packets, OISO_TDS less the ring's dummy");
+    CHECK(Hc->IsoMaxPackets == 63, "the controller default is 63 packets");
     irql = HsLock(Hc);
     R.FrameFreeze = 1;
     R.Reg[OR_FMNUMBER / 4] = 0x2EDC;
@@ -2071,12 +2084,12 @@ static void IsoRetireLate(OISO *iso, USB_XFER *x)
     ULONG k;
 
     for (k = 0; k < x->Hc[3]; k++) {
-        ULONG *t = iso->Td[(x->Hc[1] + k) % OISO_TDS];
+        ULONG *t = OISO_TD(iso)[(x->Hc[1] + k) % iso->Tds];
 
         t[0] = (t[0] & 0x0FFFFFFFUL) | (8UL << 28);
         iso->Q.Ed[2] = t[2];
         t[2] = R.Reg[OR_DONEHEAD / 4];
-        R.Reg[OR_DONEHEAD / 4] = iso->TdPhys[(x->Hc[1] + k) % OISO_TDS];
+        R.Reg[OR_DONEHEAD / 4] = OISO_PHYS(iso)[(x->Hc[1] + k) % iso->Tds];
     }
 }
 
@@ -2109,15 +2122,16 @@ static void CancelRetirePoll(RDCU_HOST *host, void *context)
 static void TestIsoUnserved(int how)
 {
     static const UCHAR epIso[7] = { 7, 5, 0x84, 1, 64, 0, 1 };
-    static USB_XFER requests[OISO_TDS];
-    static USB_ISO_PACKET packets[OISO_TDS];
+    static USB_XFER requests[OISO_DEFAULT_PACKETS + 1];
+    static USB_ISO_PACKET packets[OISO_DEFAULT_PACKETS + 1];
     USB_ISO_PACKET multi[2][9];
     USB_XFER x[2];
     USB_PIPE pipe;
     USB_DEV *dev;
     OISO *iso;
     ULONG saved[8], head;
-    int i, j;
+    ULONG i;
+    int j;
 
     Fresh(how == 0 ? "OHCI unserved isochronous ED, served late" :
           how == 1 ? "OHCI unserved isochronous ED, cancelled" :
@@ -2155,15 +2169,15 @@ static void TestIsoUnserved(int how)
     }
     CHECK(x[0].Busy && x[1].Busy && iso->Q.Ed[2] == head && !(iso->Q.Ed[0] & ED_SKIP),
           "no poll touches the ED or ends its requests");
-    CHECK(iso->Own[0] && iso->Own[1] && iso->Own[2] && iso->Own[3], "the ITDs stay the controller's");
-    for (i = 0; i < OISO_TDS - 5; i++) {
+    CHECK(OISO_OWN(iso)[0] && OISO_OWN(iso)[1] && OISO_OWN(iso)[2] && OISO_OWN(iso)[3], "the ITDs stay the controller's");
+    for (i = 0; i < iso->Tds - 5UL; i++) {
         PowerIsoRequest(&requests[i], &pipe, &packets[i]);
         CHECK(UsbSubmit(&requests[i]) == USB_OK, "the rest of the ring is accepted");
     }
-    PowerIsoRequest(&requests[OISO_TDS - 1], &pipe, &packets[OISO_TDS - 1]);
-    memcpy(saved, iso->Td[OISO_TDS - 1], sizeof(saved));
-    CHECK(UsbSubmit(&requests[OISO_TDS - 1]) == USB_ERR_BUSY && iso->Head == OISO_TDS - 1 &&
-          memcmp(saved, iso->Td[OISO_TDS - 1], sizeof(saved)) == 0, "a full ring answers busy and writes nothing");
+    PowerIsoRequest(&requests[iso->Tds - 1UL], &pipe, &packets[iso->Tds - 1UL]);
+    memcpy(saved, OISO_TD(iso)[iso->Tds - 1UL], sizeof(saved));
+    CHECK(UsbSubmit(&requests[iso->Tds - 1UL]) == USB_ERR_BUSY && iso->Head == iso->Tds - 1UL &&
+          memcmp(saved, OISO_TD(iso)[iso->Tds - 1UL], sizeof(saved)) == 0, "a full ring answers busy and writes nothing");
     CancelIso = iso;
     if (how == 0) {
         IsoRetireLate(iso, &x[0]);
@@ -2172,11 +2186,11 @@ static void TestIsoUnserved(int how)
         CHECK(!x[0].Busy && !x[1].Busy && x[0].Actual == 0 && multi[0][0].Status == USB_ERR_IO &&
               multi[1][8].Status == USB_ERR_IO && requests[0].Busy,
               "the requests retired late end with failed packets, the next ones stay");
-        CHECK(iso->Own[0] && iso->Own[3], "the done queue still holds their slots");
+        CHECK(OISO_OWN(iso)[0] && OISO_OWN(iso)[3], "the done queue still holds their slots");
         IsoHandOver();
-        CHECK(!iso->Own[0] && !iso->Own[1] && !iso->Own[2] && !iso->Own[3] && iso->Own[4],
+        CHECK(!OISO_OWN(iso)[0] && !OISO_OWN(iso)[1] && !OISO_OWN(iso)[2] && !OISO_OWN(iso)[3] && OISO_OWN(iso)[4],
               "the hand-over returns them and no other");
-        CHECK(UsbSubmit(&requests[OISO_TDS - 1]) == USB_OK && UsbSubmit(&x[0]) == USB_OK && x[0].Hc[1] == 0,
+        CHECK(UsbSubmit(&requests[iso->Tds - 1UL]) == USB_OK && UsbSubmit(&x[0]) == USB_OK && x[0].Hc[1] == 0,
               "the ring goes on");
         UsbCancelPipe(&pipe);
     } else if (how < 3) {
@@ -2186,23 +2200,23 @@ static void TestIsoUnserved(int how)
         }
         UsbCancelPipe(&pipe);
         CHECK((how != 2 || Host.WaitHook == NULL) && pipe.Cur == NULL && !x[0].Busy && !x[1].Busy &&
-              !requests[OISO_TDS - 6].Busy && iso->Used == 0, "the cancel ends every request");
+              !requests[iso->Tds - 6UL].Busy && iso->Used == 0, "the cancel ends every request");
         CHECK(!(iso->Q.Ed[0] & ED_SKIP), "the ED is served again");
-        CHECK((iso->Own[0] != 0) == (how == 2) && (iso->Own[1] != 0) == (how == 2) && !iso->Own[2],
+        CHECK((OISO_OWN(iso)[0] != 0) == (how == 2) && (OISO_OWN(iso)[1] != 0) == (how == 2) && !OISO_OWN(iso)[2],
               "only an ITD the controller retired stays owned");
         CHECK(x[1].Status == USB_ERR_ABORTED && requests[0].Status == USB_ERR_ABORTED &&
-              requests[OISO_TDS - 6].Status == USB_ERR_ABORTED, "the requests taken back end as cancelled");
+              requests[iso->Tds - 6UL].Status == USB_ERR_ABORTED, "the requests taken back end as cancelled");
         if (how == 1) {
             CHECK(x[0].Status == USB_ERR_ABORTED, "the first one too");
         } else {
             CHECK(x[0].Status == USB_OK && x[0].Actual == 0 && multi[0][8].Status == USB_ERR_IO,
                   "the one retired in the wait ends with its own status");
             IsoHandOver();
-            CHECK(!iso->Own[0] && !iso->Own[1], "the hand-over returns it");
+            CHECK(!OISO_OWN(iso)[0] && !OISO_OWN(iso)[1], "the hand-over returns it");
         }
-        for (i = 0; i < OISO_TDS - 1; i++) {
+        for (i = 0; i < iso->Tds - 1UL; i++) {
             PowerIsoRequest(&requests[i], &pipe, &packets[i]);
-            CHECK(UsbSubmit(&requests[i]) == USB_OK, "the ring takes 63 new requests");
+            CHECK(UsbSubmit(&requests[i]) == USB_OK, "the ring fills again after cancel");
         }
         UsbCancelPipe(&pipe);
     } else {
@@ -2235,15 +2249,16 @@ static void TestIsoUnserved(int how)
 static void TestIsoSecondSlot(void)
 {
     static const UCHAR epIso[7] = { 7, 5, 0x84, 1, 64, 0, 1 };
-    static USB_XFER requests[OISO_TDS];
-    static USB_ISO_PACKET packets[OISO_TDS];
+    static USB_XFER requests[OISO_DEFAULT_PACKETS + 1];
+    static USB_ISO_PACKET packets[OISO_DEFAULT_PACKETS + 1];
     USB_ISO_PACKET multi[9];
     USB_XFER x;
     USB_PIPE pipe;
     USB_DEV *dev;
     OISO *iso;
     ULONG saved[8];
-    int i, j;
+    ULONG i;
+    int j;
 
     Fresh("OHCI ring with the second slot owned");
     CHECK(DoStart() == RDCU_OK, "started");
@@ -2262,29 +2277,29 @@ static void TestIsoSecondSlot(void)
         multi[j].Offset = j * 64;
         multi[j].Length = 64;
     }
-    for (i = 0; i < OISO_TDS - 1; i++) {
+    for (i = 0; i < iso->Tds - 1UL; i++) {
         PowerIsoRequest(&requests[i], &pipe, &packets[i]);
         CHECK(UsbSubmit(&requests[i]) == USB_OK, "filling the ring");
     }
     for (i = 0; i < 3; i++) {
-        iso->Td[i][0] &= ~ITD_CC_NOTACC;
-        iso->Td[i][4] = 64;
+        OISO_TD(iso)[i][0] &= ~ITD_CC_NOTACC;
+        OISO_TD(iso)[i][4] = 64;
     }
-    iso->Q.Ed[2] = iso->TdPhys[3];
-    iso->Td[0][2] = 0;
-    OHCP(Hc)->Hcca[33] = iso->TdPhys[0];
+    iso->Q.Ed[2] = OISO_PHYS(iso)[3];
+    OISO_TD(iso)[0][2] = 0;
+    OHCP(Hc)->Hcca[33] = OISO_PHYS(iso)[0];
     R.Status |= INT_WDH;
-    iso->Td[1][2] = 0;
-    iso->Td[2][2] = iso->TdPhys[1];
-    R.Reg[OR_DONEHEAD / 4] = iso->TdPhys[2];
+    OISO_TD(iso)[1][2] = 0;
+    OISO_TD(iso)[2][2] = OISO_PHYS(iso)[1];
+    R.Reg[OR_DONEHEAD / 4] = OISO_PHYS(iso)[2];
     R.Reg[OR_FMNUMBER / 4] = requests[2].IsoFrame + 1;
     CoDeferred();
-    CHECK(!iso->Own[0] && iso->Own[1] && iso->Own[2], "only the first slot is back");
-    PowerIsoRequest(&requests[OISO_TDS - 1], &pipe, &packets[OISO_TDS - 1]);
-    CHECK(UsbSubmit(&requests[OISO_TDS - 1]) == USB_OK && iso->Head == 0, "the ring wraps");
-    memcpy(saved, iso->Td[0], sizeof(saved));
-    CHECK(UsbSubmit(&x) == USB_ERR_BUSY && !iso->Own[0] && iso->Head == 0 &&
-          memcmp(saved, iso->Td[0], sizeof(saved)) == 0,
+    CHECK(!OISO_OWN(iso)[0] && OISO_OWN(iso)[1] && OISO_OWN(iso)[2], "only the first slot is back");
+    PowerIsoRequest(&requests[iso->Tds - 1UL], &pipe, &packets[iso->Tds - 1UL]);
+    CHECK(UsbSubmit(&requests[iso->Tds - 1UL]) == USB_OK && iso->Head == 0, "the ring wraps");
+    memcpy(saved, OISO_TD(iso)[0], sizeof(saved));
+    CHECK(UsbSubmit(&x) == USB_ERR_BUSY && !OISO_OWN(iso)[0] && iso->Head == 0 &&
+          memcmp(saved, OISO_TD(iso)[0], sizeof(saved)) == 0,
           "an owned second slot refuses the request before the free first one is written");
     IsoHandOver();
     UsbCancelPipe(&pipe);
@@ -2300,15 +2315,16 @@ static void TestIsoSecondSlot(void)
 static void TestIsoRing(int takeBack)
 {
     static const UCHAR epIso[7] = { 7, 5, 0x84, 1, 64, 0, 1 };
-    static USB_XFER requests[OISO_TDS + 1];
-    static USB_ISO_PACKET packets[OISO_TDS + 1];
+    static USB_XFER requests[OISO_DEFAULT_PACKETS + 2];
+    static USB_ISO_PACKET packets[OISO_DEFAULT_PACKETS + 2];
     USB_ISO_PACKET multi[9];
     USB_XFER rejected;
     USB_PIPE pipe;
     USB_DEV *dev;
     OISO *iso;
     ULONG saved[8];
-    int i, j;
+    ULONG i;
+    int j;
 
     Fresh(takeBack ? "OHCI cancel returns unretired ITDs" :
           "OHCI ring capacity and delayed done handoff");
@@ -2326,6 +2342,9 @@ static void TestIsoRing(int takeBack)
         return;
     }
     iso = (OISO *)pipe.HcPriv;
+    CHECK(IsoOpenBytes == sizeof(OED) + 64 * (sizeof(ULONG *) +
+          sizeof(ULONG) + 3 * sizeof(UCHAR)) + 3 * sizeof(ULONG) +
+          2 * sizeof(void *), "default pipe uses the fixed 64-ITD allocation size");
     R.FrameFreeze = 1;
     R.Reg[OR_FMNUMBER / 4] = 100;
     PowerIsoRequest(&rejected, &pipe, multi);
@@ -2335,68 +2354,385 @@ static void TestIsoRing(int takeBack)
         multi[j].Length = 64;
     }
     if (takeBack) {
-        CHECK(UsbSubmit(&rejected) == USB_OK && iso->Own[0] && iso->Own[1], "two ITDs on the ED");
+        CHECK(UsbSubmit(&rejected) == USB_OK && OISO_OWN(iso)[0] && OISO_OWN(iso)[1], "two ITDs on the ED");
         UsbCancelPipe(&pipe);
         CoDeferred();
-        CHECK(!rejected.Busy && !iso->Used && !iso->Own[0] && !iso->Own[1],
+        CHECK(!rejected.Busy && !iso->Used && !OISO_OWN(iso)[0] && !OISO_OWN(iso)[1],
               "taking back the ITDs returns their ownership");
         CHECK(!(iso->Q.Ed[0] & ED_SKIP), "the ED is served again");
     }
-    for (i = 0; i < OISO_TDS - 1; i++) {
-        if (i == OISO_TDS - 2 && !takeBack) {
-            memcpy(saved, iso->Td[i], sizeof(saved));
+    for (i = 0; i < iso->Tds - 1UL; i++) {
+        if (i == iso->Tds - 2UL && !takeBack) {
+            memcpy(saved, OISO_TD(iso)[i], sizeof(saved));
             CHECK(UsbSubmit(&rejected) == USB_ERR_BUSY && iso->Used == (ULONG)i && iso->Head == (ULONG)i &&
-                  !iso->Own[i], "a two-ITD refusal leaves neither slot owned");
-            CHECK(memcmp(saved, iso->Td[i], sizeof(saved)) == 0,
+                  !OISO_OWN(iso)[i], "a two-ITD refusal leaves neither slot owned");
+            CHECK(memcmp(saved, OISO_TD(iso)[i], sizeof(saved)) == 0,
                   "a two-ITD refusal leaves the available descriptor intact");
         }
         PowerIsoRequest(&requests[i], &pipe, &packets[i]);
         CHECK(UsbSubmit(&requests[i]) == USB_OK && requests[i].Hc[3] == 1,
               "one-packet request accepted");
     }
-    CHECK(iso->Used == OISO_TDS - 1, "the ring can be filled");
+    CHECK(iso->Used == 63 && iso->Tds == 64, "63 requests fill the default ring");
+    {
+        RDCU_ISO_INFO info;
+
+        CHECK(RdcuPipeIsoInfo((RDCU_PIPE *)(void *)&pipe, &info) == RDCU_OK &&
+              info.MaxPackets == 63, "the contract reports 63 packets for the default pipe");
+    }
+    PowerIsoRequest(&requests[63], &pipe, &packets[63]);
+    CHECK(UsbSubmit(&requests[63]) == USB_ERR_BUSY && !requests[63].Busy,
+          "the default ring refuses the 64th packet");
     if (!takeBack) {
         OHC *o = OHCP(Hc);
         ULONG head;
 
         /* Model the HC's LIFO done list before it writes the HCCA. */
         for (i = 0; i < 2; i++) {
-            iso->Td[i][0] &= ~ITD_CC_NOTACC;
-            iso->Td[i][4] = 64;
-            iso->Q.Ed[2] = iso->Td[i][2];
-            iso->Td[i][2] = R.Reg[OR_DONEHEAD / 4];
-            R.Reg[OR_DONEHEAD / 4] = iso->TdPhys[i];
+            OISO_TD(iso)[i][0] &= ~ITD_CC_NOTACC;
+            OISO_TD(iso)[i][4] = 64;
+            iso->Q.Ed[2] = OISO_TD(iso)[i][2];
+            OISO_TD(iso)[i][2] = R.Reg[OR_DONEHEAD / 4];
+            R.Reg[OR_DONEHEAD / 4] = OISO_PHYS(iso)[i];
         }
         R.Reg[OR_FMNUMBER / 4] = requests[1].IsoFrame + 1;
         CoDeferred();
         CHECK(!requests[0].Busy && !requests[1].Busy && requests[0].Actual == 64 &&
-              requests[1].Actual == 64 && iso->Used == OISO_TDS - 3 &&
-              iso->Own[0] && iso->Own[1], "poll completes both requests before ownership returns");
-        PowerIsoRequest(&requests[63], &pipe, &packets[63]);
-        CHECK(UsbSubmit(&requests[63]) == USB_OK && requests[63].Hc[1] == 63,
+              requests[1].Actual == 64 && iso->Used == iso->Tds - 3UL &&
+              OISO_OWN(iso)[0] && OISO_OWN(iso)[1], "poll completes both requests before ownership returns");
+        PowerIsoRequest(&requests[iso->Tds - 1UL], &pipe, &packets[iso->Tds - 1UL]);
+        CHECK(UsbSubmit(&requests[iso->Tds - 1UL]) == USB_OK && requests[iso->Tds - 1UL].Hc[1] == iso->Tds - 1UL,
               "the last slot can be submitted before the handoff");
-        PowerIsoRequest(&requests[64], &pipe, &packets[64]);
-        packets[64].Status = USB_ERR_ABORTED;
-        packets[64].Actual = 17;
-        memcpy(saved, iso->Td[0], sizeof(saved));
-        CHECK(UsbSubmit(&requests[64]) == USB_ERR_BUSY && iso->Head == 0 && iso->Own[0] &&
-              iso->Q.Ed[1] == iso->TdPhys[0] && iso->Used == OISO_TDS - 2,
+        PowerIsoRequest(&requests[iso->Tds], &pipe, &packets[iso->Tds]);
+        packets[iso->Tds].Status = USB_ERR_ABORTED;
+        packets[iso->Tds].Actual = 17;
+        memcpy(saved, OISO_TD(iso)[0], sizeof(saved));
+        CHECK(UsbSubmit(&requests[iso->Tds]) == USB_ERR_BUSY && iso->Head == 0 && OISO_OWN(iso)[0] &&
+              iso->Q.Ed[1] == OISO_PHYS(iso)[0] && iso->Used == iso->Tds - 2UL,
               "the wrapped submission waits for slot zero");
-        CHECK(memcmp(saved, iso->Td[0], sizeof(saved)) == 0 &&
-              packets[64].Status == USB_ERR_ABORTED && packets[64].Actual == 17,
+        CHECK(memcmp(saved, OISO_TD(iso)[0], sizeof(saved)) == 0 &&
+              packets[iso->Tds].Status == USB_ERR_ABORTED && packets[iso->Tds].Actual == 17,
               "refusal preserves the done link and packet results");
         head = R.Reg[OR_DONEHEAD / 4];
         R.Reg[OR_DONEHEAD / 4] = 0;
         o->Hcca[33] = head;
         R.Status |= INT_WDH;
         CoDeferred();
-        CHECK(!iso->Own[0] && !iso->Own[1], "the done walk returns both ITDs");
-        CHECK(!requests[64].Busy && UsbSubmit(&requests[64]) == USB_OK &&
-              requests[64].Hc[1] == 0 && iso->Own[0], "slot zero is accepted after the handoff");
+        CHECK(!OISO_OWN(iso)[0] && !OISO_OWN(iso)[1], "the done walk returns both ITDs");
+        CHECK(!requests[iso->Tds].Busy && UsbSubmit(&requests[iso->Tds]) == USB_OK &&
+              requests[iso->Tds].Hc[1] == 0 && OISO_OWN(iso)[0], "slot zero is accepted after the handoff");
     }
     UsbCancelPipe(&pipe);
     CoDeferred();
     UsbClosePipe(&pipe);
+    CHECK(Stop() == RDCU_TRUE, "stopped");
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
+static void IsoQueueDone(RDCU_XFER *req)
+{
+    ULONG *calls = (ULONG *)req->Context;
+
+    (*calls)++;
+}
+
+static void IsoQueueAlloc(void *context)
+{
+    *(int *)context = 1;
+}
+
+/* Work context with the frame clock held. Submit through the contract. */
+static RDCU_STATUS IsoQueueSubmit(USB_PIPE *pipe, RDCU_XFER *req,
+                                  RDCU_ISO_PACKET *packets, ULONG count,
+                                  ULONG bytes, ULONG *calls)
+{
+    ULONG i;
+    RDCU_STATUS status;
+
+    memset(req, 0, sizeof(*req));
+    memset(packets, 0, count * sizeof(*packets));
+    for (i = 0; i < count; i++) {
+        packets[i].Offset = i * 2 * bytes;
+        packets[i].Length = bytes;
+    }
+    req->Pipe = (RDCU_PIPE *)(void *)pipe;
+    req->DevAddr = 0x180000;
+    req->Length = count * 2 * bytes;
+    req->Direction = RDCU_DIR_IN;
+    req->StartPolicy = RDCU_ISO_ASAP;
+    req->Packets = packets;
+    req->PacketCount = count;
+    req->Complete = IsoQueueDone;
+    req->Context = calls;
+    FhSetContext(FH_CTX_DEFERRED);
+    status = RdcuXferSubmit(req->Pipe, req);
+    FhSetContext(FH_CTX_WORK);
+    return status;
+}
+
+/* Work context, with the frame clock held until the model retires the ITDs. */
+static void TestIsoQueue(ULONG queueMs)
+{
+    static const UCHAR epIso[7] = { 7, 5, 0x84, 1, 64, 0, 1 };
+    enum { AudioTransfers = 20, AudioPackets = 16 };
+    static USB_XFER audio[AudioTransfers];
+    static USB_ISO_PACKET audioPackets[AudioTransfers][AudioPackets];
+    static RDCU_ISO_PACKET packets[OISO_MAX_PACKETS];
+    static RDCU_ISO_PACKET excess[OISO_MAX_PACKETS + 1];
+    RDCU_XFER full, rejected;
+    RDCU_DMA_NEED need;
+    USB_XFER *active;
+    ULONG calls = 0;
+    USB_PIPE *pipe, slower;
+    RDCU_ISO_INFO info, slowerInfo;
+    static const UCHAR epSlower[7] = { 7, 5, 0x85, 1, 64, 0, 2 };
+    ULONG load[USB_SCHED_FRAMES];
+    void *padding[USB_PAGE_SIZE / TD_SIZE - OHCI_HEAD_EDS - USB_SCHED_NODES];
+    ULONG paddingCount = 0;
+    int mem, dma, beforeOpen;
+    int rejectedAllocated = 0;
+    unsigned frees;
+    USB_DEV *dev;
+    OISO *iso;
+    ULONG saved[8], tail, next, total = 0;
+    ULONG i, j;
+
+    Fresh(queueMs == 320 ? "OHCI 320 ms queue reservation" : "OHCI clamped queue");
+    Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_FOUND;
+    Settings[RDCU_SET_ISO_QUEUE_MS].Value = queueMs;
+    CHECK(DoStart() == RDCU_OK, "started");
+    CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && need.Exact &&
+          need.PerIntPipe == 5, "513 ITDs and the ED share five pages");
+    dev = HsDev(Hc, 0);
+    dev->Hc = Hc;
+    dev->InUse = 1;
+    dev->Ep0.Dev = dev;
+    dev->Speed = USB_SPEED_FULL;
+    mem = FhMemLive;
+    memcpy(load, OHCP(Hc)->Load, sizeof(load));
+    if (queueMs == 320) {
+        ULONG phys;
+        void *itd = HsDmaAlloc(Hc, TD_SIZE, &phys);
+
+        CHECK(itd != NULL, "seeded the ITD pool to fail after some ITDs are allocated");
+        if (itd != NULL) {
+            HsDmaFree(Hc, itd, TD_SIZE);
+            dma = FhDmaLive;
+            frees = DmaFrees;
+            FhDmaFailAt = 1;
+            CHECK(UsbOpenPipe(dev, &slower, epIso) == USB_ERR_NOMEM && FhDmaFailAt == 0 &&
+                  !slower.Opened && slower.HcPriv == NULL, "a partial ITD allocation fails the open");
+            CHECK(FhMemLive == mem && FhDmaLive == dma && DmaFrees > frees + 1 &&
+                  memcmp(load, OHCP(Hc)->Load, sizeof(load)) == 0,
+                  "failed open returns the descriptors and leaves the schedule uncharged");
+        }
+    }
+    if (queueMs != 320) {
+        ULONG phys;
+
+        /* Occupy the free blocks on the schedule's 32-byte page so the
+           maximum ring starts with a fresh page in that class. */
+        while (paddingCount < sizeof(padding) / sizeof(padding[0])) {
+            void *block = HsDmaAlloc(Hc, TD_SIZE, &phys);
+            CHECK(block != NULL, "fill the existing descriptor page");
+            if (block == NULL) {
+                break;
+            }
+            padding[paddingCount++] = block;
+        }
+    }
+    beforeOpen = FhDmaLive;
+    pipe = (USB_PIPE *)OsAlloc(sizeof(*pipe));
+    if (pipe == NULL || UsbOpenPipe(dev, pipe, epIso) != USB_OK) {
+        if (pipe != NULL) OsFree(pipe);
+        CHECK(0, "opened isochronous pipe");
+        goto stop;
+    }
+    pipe->Client = 1;
+    iso = (OISO *)pipe->HcPriv;
+    if (queueMs != 320) {
+        CHECK(iso->Tds == 513 && (ULONG)(FhDmaLive - beforeOpen) == need.PerIntPipe,
+              "the contract matches the pages allocated for 513 ITDs and their ED");
+    }
+    R.FrameFreeze = 1;
+    R.Reg[OR_FMNUMBER / 4] = 100;
+    CHECK(RdcuPipeIsoInfo((RDCU_PIPE *)(void *)pipe, &info) == RDCU_OK &&
+          info.IntervalUframes == 8 && info.MaxPackets == (queueMs == 320 ? 328UL : 512UL),
+          "the contract reports the granted queue for the 1 ms pipe");
+    if (queueMs != 320) {
+        goto fullRing;
+    }
+    CHECK(info.MaxPackets >= AudioTransfers * AudioPackets, "advertised capacity covers 320 audio packets");
+    if (UsbOpenPipe(dev, &slower, epSlower) == USB_OK) {
+        CHECK(RdcuPipeIsoInfo((RDCU_PIPE *)(void *)&slower, &slowerInfo) == RDCU_OK &&
+              slowerInfo.IntervalUframes == 16 && slowerInfo.MaxPackets == 168 &&
+              slowerInfo.MaxPackets != info.MaxPackets, "the 2 ms pipe gets a different grant");
+        CHECK(RdcuPipeIsoInfo((RDCU_PIPE *)(void *)pipe, &info) == RDCU_OK &&
+              info.MaxPackets == 328 && Hc->IsoMaxPackets == 63,
+              "the two open pipes keep separate grants and the controller keeps its default");
+        UsbClosePipe(&slower);
+    } else {
+        CHECK(0, "opened the 2 ms pipe");
+    }
+    for (i = 0; i < AudioTransfers; i++) {
+        PowerIsoRequest(&audio[i], pipe, audioPackets[i]);
+        audio[i].Phys += i * AudioPackets * 64;
+        audio[i].IsoCount = AudioPackets;
+        for (j = 1; j < AudioPackets; j++) {
+            audioPackets[i][j].Offset = j * 64;
+            audioPackets[i][j].Length = 64;
+        }
+        CHECK(UsbSubmit(&audio[i]) == USB_OK && audio[i].Busy && audio[i].Hc[3] == 2,
+              "each 16-frame audio request queues in two ITDs");
+        if (i != 0) {
+            CHECK(audio[i].IsoFrame == audio[i - 1].IsoFrame + AudioPackets,
+                  "the queued audio requests span consecutive frames");
+        }
+    }
+    CHECK(iso->Used == 2 * AudioTransfers, "all 320 audio packets remain queued");
+    UsbCancelPipe(pipe);
+    goto close;
+
+fullRing:
+    if (IsoQueueSubmit(pipe, &full, packets, OISO_MAX_PACKETS, 64, &calls) != RDCU_OK) {
+        CHECK(0, "contract accepts a single 512-packet transfer");
+        goto close;
+    }
+    active = pipe->Cur;
+    CHECK(active != NULL && active->Hc[3] == OISO_MAX_PACKETS &&
+          iso->Used == OISO_MAX_PACKETS, "512 spaced packets fill the ring at one per ITD");
+    if (active == NULL) {
+        goto close;
+    }
+    tail = iso->Head;
+    next = pipe->IsoNext;
+    memcpy(saved, OISO_TD(iso)[tail], sizeof(saved));
+    FhMemHook = IsoQueueAlloc;
+    FhMemHookContext = &rejectedAllocated;
+    CHECK(IsoQueueSubmit(pipe, &rejected, excess, OISO_MAX_PACKETS + 1, 32,
+                         &calls) == RDCU_E_PARAM && !rejectedAllocated &&
+          iso->Used == OISO_MAX_PACKETS &&
+          iso->Head == tail && iso->Q.Ed[1] == OISO_PHYS(iso)[tail] && pipe->IsoNext == next &&
+          !OISO_OWN(iso)[tail] && memcmp(saved, OISO_TD(iso)[tail], sizeof(saved)) == 0,
+          "the contract rejects one 513-packet request before allocating or queuing it");
+    FhMemHook = NULL;
+    FhMemHookContext = NULL;
+
+    IsoRetireLate(iso, active);
+    for (i = 0; i < active->Hc[3]; i++) {
+        ULONG *t = OISO_TD(iso)[(active->Hc[1] + i) % iso->Tds];
+        ULONG cc = (i >= 256 && (i & 1)) ? CC_STALL : CC_NOERROR;
+        ULONG actual = 1 + i % 64;
+
+        t[0] = (t[0] & 0x0FFFFFFFUL) | (cc << 28);
+        t[4] = (cc << 12) | actual;
+        total += actual;
+    }
+    R.Reg[OR_FMNUMBER / 4] = active->IsoFrame + active->IsoCount;
+    IsoHandOver();
+    CHECK(calls == 1 && full.Status == RDCU_OK && full.Actual == total && !iso->Used,
+          "the full transfer completes and releases its capacity");
+    for (i = 0; i < OISO_MAX_PACKETS; i++) {
+        CHECK(packets[i].Actual == 1 + i % 64 &&
+              packets[i].Status == ((i >= 256 && (i & 1)) ? RDCU_E_STALL : RDCU_OK),
+              "each result reaches its own packet, including indices 256 through 511");
+    }
+close:
+    frees = DmaFrees;
+    tail = iso->Tds;
+    CHECK(RdcuPipeClose((RDCU_PIPE *)(void *)pipe) == RDCU_OK, "closed through the contract");
+    CHECK(FhMemLive == mem && DmaFrees - frees == tail + 1 &&
+          memcmp(load, OHCP(Hc)->Load, sizeof(load)) == 0,
+          "closing returns the pipe allocation, ITDs, ED and schedule bandwidth");
+stop:
+    while (paddingCount != 0) {
+        HsDmaFree(Hc, padding[--paddingCount], TD_SIZE);
+    }
+    CHECK(Stop() == RDCU_TRUE, "stopped");
+    Finish();
+    Destroy();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "controller teardown returns the DMA pool pages");
+    NoViolation();
+}
+
+/* Model one WDH handoff from nine independently scheduled pipes. */
+static void TestIsoLargeDone(void)
+{
+    enum { Pipes = 9 };
+    USB_PIPE *pipe[Pipes];
+    static RDCU_XFER request[Pipes];
+    static RDCU_ISO_PACKET packets[Pipes][OISO_MAX_PACKETS];
+    UCHAR ep[7] = { 7, 5, 0x81, 1, 1, 0, 1 };
+    USB_DEV *dev;
+    USB_XFER *active;
+    OISO *iso;
+    ULONG i, j, opened, calls = 0;
+
+    Fresh("OHCI done handoff with 4608 ITDs");
+    Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_FOUND;
+    Settings[RDCU_SET_ISO_QUEUE_MS].Value = 2000;
+    CHECK(DoStart() == RDCU_OK, "started");
+    dev = HsDev(Hc, 0);
+    dev->Hc = Hc;
+    dev->InUse = 1;
+    dev->Ep0.Dev = dev;
+    dev->Speed = USB_SPEED_FULL;
+    R.FrameFreeze = 1;
+    R.Reg[OR_FMNUMBER / 4] = 100;
+    opened = 0;
+    for (i = 0; i < Pipes; i++, ep[2]++) {
+        pipe[i] = (USB_PIPE *)OsAlloc(sizeof(*pipe[i]));
+        if (pipe[i] == NULL || UsbOpenPipe(dev, pipe[i], ep) != USB_OK) {
+            if (pipe[i] != NULL) OsFree(pipe[i]);
+            CHECK(0, "opened the periodic pipe");
+            break;
+        }
+        pipe[i]->Client = 1;
+        opened++;
+        if (IsoQueueSubmit(pipe[i], &request[i], packets[i], OISO_MAX_PACKETS,
+                           1, &calls) != RDCU_OK) {
+            CHECK(0, "submitted the full ring");
+            break;
+        }
+        active = pipe[i]->Cur;
+        if (active == NULL || active->Hc[3] != OISO_MAX_PACKETS) {
+            CHECK(0, "512 separate ITDs are owned on each pipe");
+            break;
+        }
+        IsoRetireLate((OISO *)pipe[i]->HcPriv, active);
+    }
+    if (opened == Pipes) {
+        /* The first pipe's completions are the suffix of the LIFO handoff.
+           Close it before WDH so the walk must include both ownership lists. */
+        iso = (OISO *)pipe[0]->HcPriv;
+        CHECK(RdcuPipeClose((RDCU_PIPE *)(void *)pipe[0]) == RDCU_OK &&
+              OHCP(Hc)->IsoZombie == iso, "closed pipe still owns done ITDs");
+        pipe[0] = NULL;
+    }
+    R.Reg[OR_FMNUMBER / 4] += OISO_MAX_PACKETS + 8;
+    IsoHandOver();
+    CHECK(calls == Pipes && !(R.Status & INT_WDH) && OHCP(Hc)->Hcca[33] == 0,
+          "all nine requests complete in the acknowledged handoff");
+    iso = OHCP(Hc)->IsoZombie;
+    CHECK(iso != NULL, "zombie storage remains available for verification");
+    if (iso != NULL) {
+        for (j = 0; j < iso->Tds; j++) {
+            CHECK(!OISO_OWN(iso)[j], "the handoff returns the closed pipe's ITDs");
+        }
+    }
+    for (i = 0; i < opened; i++) {
+        if (pipe[i] == NULL) {
+            continue;
+        }
+        iso = (OISO *)pipe[i]->HcPriv;
+        for (j = 0; j < iso->Tds; j++) {
+            CHECK(!OISO_OWN(iso)[j], "the handoff returns every ITD, including the suffix");
+        }
+        CHECK(RdcuPipeClose((RDCU_PIPE *)(void *)pipe[i]) == RDCU_OK, "closed pipe");
+    }
+    CHECK(OHCP(Hc)->IsoZombie == NULL, "no ring retained waiting for writeback");
     CHECK(Stop() == RDCU_TRUE, "stopped");
     Finish();
     Destroy();
@@ -2545,21 +2881,21 @@ static void TestPowerIsoPackets(void)
     x = pipe->Cur;
     if (x != NULL) {
         first = x->Hc[1];
-        second = (first + 1) % OISO_TDS;
-        CHECK(x->Hc[3] == 3 && iso->First[first] == 1 && iso->Count[first] == 8 &&
-              iso->First[second] == 9 && iso->Count[second] == 8, "one late packet and three ITDs");
+        second = (first + 1) % iso->Tds;
+        CHECK(x->Hc[3] == 3 && IsoFirst(iso, first) == 1 && OISO_COUNT(iso)[first] == 8 &&
+              IsoFirst(iso, second) == 9 && OISO_COUNT(iso)[second] == 8, "one late packet and three ITDs");
         /* Return the first ITD with one missed packet, but leave the second at the ED head. */
-        iso->Td[first][0] &= ~0xF0000000UL;
+        OISO_TD(iso)[first][0] &= ~0xF0000000UL;
         for (i = 4; i < 7; i++) {
-            iso->Td[first][i] = 64 | (64UL << 16);
+            OISO_TD(iso)[first][i] = 64 | (64UL << 16);
         }
-        iso->Td[first][7] = (iso->Td[first][7] & 0xFFFF0000UL) | 64;
-        iso->Q.Ed[2] = iso->Td[first][2];
-        iso->Td[first][2] = 0;
-        R.Reg[OR_DONEHEAD / 4] = iso->TdPhys[first];
+        OISO_TD(iso)[first][7] = (OISO_TD(iso)[first][7] & 0xFFFF0000UL) | 64;
+        iso->Q.Ed[2] = OISO_TD(iso)[first][2];
+        OISO_TD(iso)[first][2] = 0;
+        R.Reg[OR_DONEHEAD / 4] = OISO_PHYS(iso)[first];
         R.DoneAt = RdcuSvcClockMs() + 4;
-        R.DoneIsoOwner = &iso->Own[first];
-        iso->Td[second][4] = ((ULONG)CC_DATAUNDERRUN << 12) | 21 |
+        R.DoneIsoOwner = &OISO_OWN(iso)[first];
+        OISO_TD(iso)[second][4] = ((ULONG)CC_DATAUNDERRUN << 12) | 21 |
                              ((((ULONG)CC_CRC << 12) | 3) << 16);
         R.Reg[OR_FMNUMBER / 4] = (x->IsoFrame + 10) & 0xFFFF;
         CHECK(RdcuCtlSuspend(Ctl) == RDCU_OK && R.DoneHandoffs == 1 && !R.EarlySuspendWithDone,
@@ -2619,30 +2955,30 @@ static void TestPowerCancelledIso(int polled)
     }
     CHECK(UsbSubmit(&x) == USB_OK && x.Hc[3] == 2, "submitted two ITDs");
     first = x.Hc[1];
-    last = (first + 1) % OISO_TDS;
-    CHECK(((iso->Td[last][0] & TD_NOINT) >> 21) == (polled ? 6UL : 0UL),
+    last = (first + 1) % iso->Tds;
+    CHECK(((OISO_TD(iso)[last][0] & TD_NOINT) >> 21) == (polled ? 6UL : 0UL),
           "final ITD requests the delivery mode's handoff delay");
 
     /* Retire only the first ITD. The remaining one is still on the ED. */
     R.Reg[OR_FMNUMBER / 4] = (x.IsoFrame + 7) & 0xFFFF;
-    delay = (iso->Td[first][0] & TD_NOINT) >> 21;
-    iso->Td[first][0] &= ~0xF0000000UL;
+    delay = (OISO_TD(iso)[first][0] & TD_NOINT) >> 21;
+    OISO_TD(iso)[first][0] &= ~0xF0000000UL;
     for (i = 4; i < 8; i++) {
-        iso->Td[first][i] = 64 | (64UL << 16);
+        OISO_TD(iso)[first][i] = 64 | (64UL << 16);
     }
-    iso->Q.Ed[2] = iso->Td[first][2];
-    iso->Td[first][2] = R.Reg[OR_DONEHEAD / 4];
-    R.Reg[OR_DONEHEAD / 4] = iso->TdPhys[first];
+    iso->Q.Ed[2] = OISO_TD(iso)[first][2];
+    OISO_TD(iso)[first][2] = R.Reg[OR_DONEHEAD / 4];
+    R.Reg[OR_DONEHEAD / 4] = OISO_PHYS(iso)[first];
     if (delay < 7) {
         R.DoneAt = RdcuSvcClockMs() + delay + 1;
     }
     UsbCancelPipe(&pipe);
-    CHECK(!x.Busy && x.Status == USB_ERR_ABORTED && iso->Own[first] &&
-          R.Reg[OR_DONEHEAD / 4] == iso->TdPhys[first] && !(R.Status & INT_WDH),
+    CHECK(!x.Busy && x.Status == USB_ERR_ABORTED && OISO_OWN(iso)[first] &&
+          R.Reg[OR_DONEHEAD / 4] == OISO_PHYS(iso)[first] && !(R.Status & INT_WDH),
           "cancel leaves the retired ITD on the controller's done queue");
     r = RdcuCtlSuspend(Ctl);
     CHECK(r == RDCU_OK && R.DoneHandoffs == 1 && !R.EarlySuspendWithDone &&
-          !iso->Own[first] && !R.Reg[OR_DONEHEAD / 4] && !(R.Status & INT_WDH),
+          !OISO_OWN(iso)[first] && !R.Reg[OR_DONEHEAD / 4] && !(R.Status & INT_WDH),
           "suspend drains the cancelled stream and returns OK");
     if (r == RDCU_OK) {
         CHECK(RdcuCtlResume(Ctl) == RDCU_OK && Stop() == RDCU_TRUE, "resumed and stopped");
@@ -2712,11 +3048,11 @@ static void TestPowerDone(int mode)
     q->Ed[2] = a.Hc[0];
     o->Hcca[33] = q->TdPhys[k];
     R.Status |= INT_WDH;
-    iso->Td[first][0] &= ~0xF0000000UL;
-    iso->Td[first][2] = 0;
-    iso->Td[first][4] = 64;
-    iso->Q.Ed[2] = iso->TdPhys[second];
-    R.Reg[OR_DONEHEAD / 4] = iso->TdPhys[first];
+    OISO_TD(iso)[first][0] &= ~0xF0000000UL;
+    OISO_TD(iso)[first][2] = 0;
+    OISO_TD(iso)[first][4] = 64;
+    iso->Q.Ed[2] = OISO_PHYS(iso)[second];
+    R.Reg[OR_DONEHEAD / 4] = OISO_PHYS(iso)[first];
     if (mode == 3) {
         haltWrite = R.HaltWrite;
         FhMemFailAt = 1;
@@ -2730,7 +3066,7 @@ static void TestPowerDone(int mode)
         return;
     }
     if (mode == 1) {
-        iso->Td[first][0] |= TD_NOINT;
+        OISO_TD(iso)[first][0] |= TD_NOINT;
         r = RdcuCtlSuspend(Ctl);
         CHECK(r == RDCU_E_FAILED && !Hc->Running && !o->Asleep &&
               !R.DoneHandoffs && !R.EarlySuspendWithDone,
@@ -2741,7 +3077,7 @@ static void TestPowerDone(int mode)
         return;
     }
     R.DoneAt = RdcuSvcClockMs() + (mode == 2 ? 18 : 4);
-    R.DoneIsoOwner = &iso->Own[first];
+    R.DoneIsoOwner = &OISO_OWN(iso)[first];
     FhBeforeIrqSync = PowerClaimWdh;
     r = RdcuCtlSuspend(Ctl);
     CHECK(r == RDCU_OK && R.DoneHandoffs == 1 && !R.EarlySuspendWithDone &&
@@ -2759,13 +3095,13 @@ static void TestPowerDone(int mode)
     }
     CHECK(PowerCallbacks == 1 && PowerCallbackStatus == USB_OK && !a.Busy,
           "first done handoff returns the completed general TD");
-    CHECK(!iso->Own[first] && !iso->Own[second] && !iso->Used && !iso->Started &&
+    CHECK(!OISO_OWN(iso)[first] && !OISO_OWN(iso)[second] && !iso->Used && !iso->Started &&
           !b.Busy && b.Status == USB_OK && packet.Status == USB_OK && packet.Actual == 64 &&
           !pending.Busy && pending.Status == USB_ERR_ABORTED,
           "suspend retires isochronous reservations before ring reuse");
     /* Put an ITD back on the fake ED so a no-op cancel leaves a live chain. */
-    iso->Td[second][2] = iso->TdPhys[iso->Head];
-    iso->Q.Ed[2] = iso->TdPhys[second];
+    OISO_TD(iso)[second][2] = OISO_PHYS(iso)[iso->Head];
+    iso->Q.Ed[2] = OISO_PHYS(iso)[second];
     iso->Used = 1;
     iso->Started = TRUE;
     CHECK(iso->Q.Ed[2] != iso->Q.Ed[1], "cancel fixture has a live ITD");
@@ -2775,7 +3111,7 @@ static void TestPowerDone(int mode)
     Hc->Ops->Cancel(&isoPipe);
     CHECK(RdcuSvcClockMs() == cancelAt && R.Reads + R.Writes == accesses &&
           !iso->Used && !iso->Started && !(iso->Q.Ed[0] & ED_SKIP) &&
-          iso->Q.Ed[1] == iso->TdPhys[iso->Head] && iso->Q.Ed[2] == iso->Q.Ed[1],
+          iso->Q.Ed[1] == OISO_PHYS(iso)[iso->Head] && iso->Q.Ed[2] == iso->Q.Ed[1],
           "asleep isochronous cancel reclaims the ring without a frame wait");
     R.Dead = 0;
     PowerQueuePublic(&bulk);
@@ -3013,11 +3349,12 @@ static void TestPowerDrainLimit(int mode)
     static ULONG td[POWER_DRAIN_TDS][8];
     ULONG idleTd[8] = { 0 };
     OHC *o;
+    USB_PIPE idlePipe = { 0 };
     ULONG first = 0x200000;
     /* This stride preserves bits 8 through 15 of the hash product
        even after the address shift, so these addresses collide. */
-    ULONG stride = mode >= 4 ? 0x100000UL : 32;
-    int count = mode == 1 ? POWER_DRAIN_TDS : POWER_DRAIN_BATCH;
+    ULONG stride = (mode == 4 || mode == 5) ? 0x100000UL : 32;
+    int count = (mode == 1 || mode == 6) ? POWER_DRAIN_TDS : POWER_DRAIN_BATCH;
     int edCount;
     int i, mem;
     int allocated = 0;
@@ -3025,7 +3362,7 @@ static void TestPowerDrainLimit(int mode)
     Fresh("0110 OHCI indexed done handoffs");
     CHECK(DoStart() == RDCU_OK, "started");
     o = OHCP(Hc);
-    if (mode >= 4) {
+    if (mode == 4 || mode == 5) {
         count = mode == 4 ? 33 : 32;
     }
     edCount = POWER_DRAIN_IDLE + (count + OHCI_MAX_TDS - 1) / OHCI_MAX_TDS;
@@ -3046,6 +3383,13 @@ static void TestPowerDrainLimit(int mode)
             td[i][2] = first + stride * (i + 1);
         }
     }
+    if (mode == 6) {
+        idlePipe.Dev = HsDev(Hc, 0);
+        idlePipe.Dev->Hc = Hc;
+        for (i = 0; i < edCount; i++) {
+            ed[i].Pipe = &idlePipe;
+        }
+    }
     o->Head[1].Next = ed;
     Host.WaitHook = NULL;
     R.Control = CTL_HCFS_OPER;
@@ -3061,8 +3405,14 @@ static void TestPowerDrainLimit(int mode)
               "repeated TD rejected on its first revisit without acknowledging");
     } else if (mode == 1) {
         CHECK(OhciDrainDone(o) == USB_ERR_IO && (R.Status & INT_WDH) &&
-              !td[count - 2][TD_OWN] && td[count - 1][TD_OWN],
-              "a handoff cannot visit more than 4096 links");
+              o->Hcca[33] == first + stride * 4096 && !td[4095][TD_OWN] &&
+              td[4096][TD_OWN],
+              "setting zero leaves WDH pending after 4096 indexed descriptors");
+    } else if (mode == 6) {
+        CoDeferred();
+        CHECK(!(R.Status & INT_WDH) && !o->Hcca[33] &&
+              !td[4095][TD_OWN] && td[4096][TD_OWN],
+              "setting zero acknowledges WDH at the ordinary 4096-walk cap");
     } else if (mode == 4) {
         CHECK(OhciDrainDone(o) == USB_ERR_IO && (R.Status & INT_WDH) &&
               o->Hcca[33] == first && td[0][TD_OWN] && td[count - 1][TD_OWN],
@@ -3083,7 +3433,7 @@ static void TestPowerDrainLimit(int mode)
               mode == 5 ? "32 colliding addresses drain within the probe limit" :
               "valid batch behind 64 idle EDs drains in one or two handoffs");
     }
-    CHECK(allocated && FhMemLive == mem, "drain allocates and releases its temporary index");
+    CHECK(allocated == (mode != 6) && FhMemLive == mem, "drain allocates and releases its temporary index");
     FhMemHook = NULL;
     FhMemHookContext = NULL;
     o->Head[1].Next = NULL;
@@ -4018,6 +4368,42 @@ static void TestStartOwnership(int offered, int late, int cancel)
     NoViolation();
 }
 
+/* Deferred context. Protect the fixture against an unbounded ownership wait. */
+static void BoundFrozenOwnership(RDCU_HOST *host, void *context)
+{
+    (void)context;
+    if (host->Sleeps > 4227) {
+        CHECK(0, "OHCI frozen ownership poll exceeded its bound");
+        exit(1);
+    }
+}
+
+/* Work context. Exercise each sense of the ownership wait on a fixed sample. */
+static void TestFrozenOwnership(int offered)
+{
+    int result;
+    ULONG logLevel = UsbDebugLevel;
+
+    Fresh(offered ? "fixed OHCI firmware request" : "fixed OHCI SMM handoff");
+    Start.Caps |= RDCU_CAP_SEGMENT_BOUNDED;
+    Host.WaitHook = BoundFrozenOwnership;
+    Hc->Bios.Offered = (UCHAR)offered;
+    R.Control = offered ? CTL_HCFS_OPER : CTL_IR;
+    R.PowerDescriptor = 0xff000002UL;
+    Settings[RDCU_SET_DEBUG_LEVEL].Value = 0;
+    FhClockFrozen = 1;
+    result = DoStart();
+    CHECK(result == RDCU_OK && FhStalls == 320 && FhLogLines == 1 &&
+          !strcmp(FhLogLast, "start.reg.poll.cap") && !Hc->Bios.Offered,
+          "OHCI frozen ownership times out and start continues");
+    FhClockFrozen = 0;
+    UsbDebugLevel = logLevel;
+    CHECK(Stop(), "OHCI frozen-clock ownership case stops");
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
 static void TestWindowsOwnership(void)
 {
     RDCU_U32 total;
@@ -4812,6 +5198,180 @@ static void TestQueuePower(int stop)
     NoViolation();
 }
 
+/* A deferred poll at every unlock of the controller lock, and in every wait,
+   while a cancel runs: the interleavings a cancel must allow. */
+static int StormIn;
+static int StormPolls;
+
+static void StormUnlock(RDCU_HOST *host, void *context)
+{
+    (void)host;
+    (void)context;
+    if (!StormIn) {
+        StormIn = 1;
+        StormPolls++;
+        RdcuCtlDeferred(Ctl);
+        StormIn = 0;
+    }
+    FhCtlUnlockHook = StormUnlock;
+}
+
+static void StormWait(RDCU_HOST *host, void *context)
+{
+    R.Reg[OR_FMNUMBER / 4] = (R.Reg[OR_FMNUMBER / 4] + 100) & 0xFFFF;
+    StormUnlock(host, context);
+}
+
+/* A cancel of two queued isochronous requests with polls inside it. Ended:
+   the first one retired in full (1) or short (2) before the cancel, not yet
+   polled, and 3 and 4 the same with no poll inside the cancel at all. */
+static void TestIsoCancelStorm(int in, int ended)
+{
+    int quiet = ended > 2;
+    UCHAR ep[7] = { 7, 5, 0x84, 1, 64, 0, 1 };
+    USB_ISO_PACKET packets[2][4];
+    USB_XFER x[2];
+    USB_PIPE pipe;
+    USB_DEV *dev;
+    OISO *iso;
+    ULONG i, k, want = 4 * 64;
+
+    if (quiet) {
+        ended -= 2;
+    }
+    Fresh("OHCI isochronous cancel with deferred polls inside it");
+    CHECK(DoStart() == RDCU_OK, "started");
+    dev = HsDev(Hc, 0);
+    dev->Hc = Hc;
+    dev->InUse = 1;
+    dev->Ep0.Dev = dev;
+    dev->Speed = USB_SPEED_FULL;
+    ep[2] = (UCHAR)(in ? 0x84 : 0x04);
+    CHECK(UsbOpenPipe(dev, &pipe, ep) == USB_OK, "opened isochronous pipe");
+    iso = (OISO *)pipe.HcPriv;
+    R.FrameFreeze = 1;
+    R.Reg[OR_FMNUMBER / 4] = 100;
+    for (i = 0; i < 2; i++) {
+        PowerIsoRequest(&x[i], &pipe, packets[i]);
+        x[i].DirIn = (UCHAR)in;
+        x[i].IsoCount = 4;
+        for (k = 1; k < 4; k++) {
+            packets[i][k].Offset = k * 64;
+            packets[i][k].Length = 64;
+        }
+        CHECK(UsbSubmit(&x[i]) == USB_OK && x[i].Hc[3] == 1, "queued on one ITD");
+    }
+    if (ended) {
+        ULONG *t = OISO_TD(iso)[x[0].Hc[1]];
+
+        t[0] &= 0x0FFFFFFFUL;
+        t[4] = in ? 64UL | (64UL << 16) : 0;
+        t[5] = in ? 64UL | ((ended == 2 ? (9UL << 12) | 48UL : 64UL) << 16) : 0;
+        iso->Q.Ed[2] = OISO_PHYS(iso)[x[1].Hc[1]];
+        want -= (in && ended == 2) ? 16 : 0;
+    }
+    /* past both requests' frames, where only the ED's head tells them apart */
+    R.Reg[OR_FMNUMBER / 4] = x[1].IsoFrame + 10;
+    StormPolls = 0;
+    if (!quiet) {
+        Host.WaitHook = StormWait;
+        FhCtlUnlockHook = StormUnlock;
+    } else {
+        Host.WaitHook = (FH_WAIT_HOOK)0;
+    }
+    UsbCancelPipe(&pipe);
+    FhCtlUnlockHook = (FH_UNLOCK_HOOK)0;
+    Host.WaitHook = Hook;
+    CoDeferred();
+    CHECK((StormPolls != 0) == !quiet && pipe.Cur == NULL && !x[0].Busy && !x[1].Busy, "polls ran and each request ended");
+    if (ended) {
+        CHECK(x[0].Status == USB_OK && x[0].Actual == want,
+              "one that ended before the cancel keeps its status and length");
+    } else {
+        CHECK(x[0].Status == USB_ERR_ABORTED && x[0].Actual == 0, "a cancelled request is never reported as moved");
+    }
+    CHECK(x[1].Status == USB_ERR_ABORTED && x[1].Actual == 0, "nor is the one behind it");
+    UsbClosePipe(&pipe);
+    R.Reg[OR_DONEHEAD / 4] = 0;
+    CHECK(Stop() == RDCU_TRUE, "stopped");
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
+/* The same for a queue, none retired: two bulk or interrupt requests, or one
+   control request. */
+static void TestQueueCancelStorm(UCHAR type, int in)
+{
+    UCHAR ep[7] = { 7, 5, 0x81, 2, 64, 0, 8 };
+    USB_PIPE pipe;
+    USB_PIPE *p = &pipe;
+    USB_DEV *d;
+    static UCHAR page[USB_PAGE_SIZE];
+    int i;
+    int n = type == USB_EP_CONTROL ? 1 : 2;
+
+    Fresh("OHCI queue cancel with deferred polls inside it");
+    CHECK(DoStart() == RDCU_OK, "started");
+    d = HsDev(Hc, 0);
+    d->Hc = Hc;
+    d->InUse = 1;
+    d->Index = 0;
+    d->Speed = USB_SPEED_FULL;
+    d->Ep0.Dev = d;
+    d->Ep0.MaxPacket = 8;
+    d->Ep0.Type = USB_EP_CONTROL;
+    ep[2] = (UCHAR)(in ? 0x81 : 0x01);
+    ep[3] = type;
+    if (type == USB_EP_CONTROL) {
+        p = &d->Ep0;
+        p->DirIn = (UCHAR)in;
+        d->Page = page;
+        d->PagePhys = 0x00200000UL;
+        CHECK(Hc->Ops->PipeOpen(p) == USB_OK, "opened the default pipe");
+        p->Opened = 1;
+    } else {
+        CHECK(UsbOpenPipe(d, p, ep) == USB_OK, "opened pipe");
+    }
+    CoOrderN = 0;
+    CoCancelFrom = CoCancelOf = -1;
+    for (i = 0; i < n; i++) {
+        CHECK(CoSubmit(i, p) == USB_OK, "queued");
+    }
+    StormPolls = 0;
+    Host.WaitHook = StormWait;
+    FhCtlUnlockHook = StormUnlock;
+    UsbCancelPipe(p);
+    FhCtlUnlockHook = (FH_UNLOCK_HOOK)0;
+    Host.WaitHook = Hook;
+    CoDeferred();
+    for (i = 0; i < n; i++) {
+        CHECK(CoDone[i] == 1 && Cox[i].Status == USB_ERR_ABORTED && Cox[i].Actual == 0,
+              "a cancelled request is never reported as moved");
+    }
+    CHECK(StormPolls > 1, "polls ran");
+    UsbClosePipe(p);
+    d->Page = NULL;
+    CHECK(Stop() == RDCU_TRUE, "stopped");
+    Finish();
+    Destroy();
+    NoViolation();
+}
+
+static void TestCancelStorms(void)
+{
+    int in, ended;
+
+    for (in = 0; in < 2; in++) {
+        for (ended = 0; ended < 5; ended++) {
+            TestIsoCancelStorm(in, ended);
+        }
+        TestQueueCancelStorm(USB_EP_CONTROL, in);
+        TestQueueCancelStorm(USB_EP_BULK, in);
+        TestQueueCancelStorm(USB_EP_INTERRUPT, in);
+    }
+}
+
 int main(void)
 {
     TestQueue(2, 0);
@@ -4901,6 +5461,9 @@ int main(void)
     TestPowerIsoPackets();
     TestIsoRing(0);
     TestIsoRing(1);
+    TestIsoQueue(320);
+    TestIsoQueue(2000);
+    TestIsoLargeDone();
     TestIsoUnserved(0);
     TestIsoUnserved(1);
     TestIsoUnserved(2);
@@ -4924,6 +5487,7 @@ int main(void)
     TestPowerDrainLimit(3);
     TestPowerDrainLimit(4);
     TestPowerDrainLimit(5);
+    TestPowerDrainLimit(6);
     {
         int mode;
 
@@ -4957,7 +5521,10 @@ int main(void)
         for (fault = 0; fault < 8; fault++) TestPowerFailure(fault);
     }
     TestIso();
+    TestCancelStorms();
     TestCancelOne();
+    TestFrozenOwnership(0);
+    TestFrozenOwnership(1);
     if (Fails == 0) {
         printf("test_ohci_ct: all %d checks passed\n", Checks);
         return 0;

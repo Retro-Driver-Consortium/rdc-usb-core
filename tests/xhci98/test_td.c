@@ -40,6 +40,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 #include "xhci_xfer.h"
 #include "xhci_pipe.h"
 #include "xhci_xpipe.h"
@@ -1850,11 +1851,53 @@ static void test_wide_one_td(void)
           "256, 257, 512 and 513 all reached");
 }
 
+static void test_iso_cumulative_td_size(void)
+{
+    XHCI_ISO_REQUEST req;
+    PUSBPORT_ISO_PACKET p;
+
+    memset(&iso_block, 0, sizeof(iso_block));
+    iso_block.Block.Signature = USBPORT_ISO_SIGNATURE;
+    iso_block.Block.NumberOfPackets = 1;
+    iso_request(&req, 3, 1024, 1, 1000);
+    req.MaxRuns = 13;
+    req.MaxEsitPayload = 49152;
+    req.MaxBurstSize = 15;
+    p = &iso_block.Block.Packet[0];
+    p->FrameNumber = 1003;
+    p->FragmentCount = 2;
+    p->Fragment0AddressLo = 0x10000;
+    p->Fragment1AddressLo = 0x30000;
+    p->Length = 3000;
+    p->Fragment0Length = 1500;
+    p->Fragment1Length = 1500;
+    CHECK_EQ(XhciXferBuildIso(&req, 0, iso_out, 4, &iso_layout),
+             XHCI_XFER_OK, "partial final USB packet builds");
+    CHECK_EQ(iso_out[0].Status & XHCI_TRB_TD_SIZE(31),
+             XHCI_TRB_TD_SIZE(2), "cumulative complete USB packets round down");
+    CHECK_EQ(iso_out[1].Status & XHCI_TRB_TD_SIZE(31), 0,
+             "a partial USB packet does not contribute to tail TD Size");
+    CHECK_EQ(XHCI_TRB_GET_FRAME_ID(iso_out[0].Control), 1003,
+             "normalized runs carry the scheduled frame");
+    CHECK_EQ(iso_out[0].Control & XHCI_TRB_SIA, 0, "Frame ID excludes SIA");
+
+    p->Length = 49152;
+    p->Fragment0Length = 4096;
+    p->Fragment1Length = 45056;
+    CHECK_EQ(XhciXferBuildIso(&req, 0, iso_out, 4, &iso_layout),
+             XHCI_XFER_OK, "large packet builds");
+    CHECK_EQ(iso_out[0].Status & XHCI_TRB_TD_SIZE(31),
+             XHCI_TRB_TD_SIZE(31), "cumulative size saturates");
+    CHECK_EQ(iso_out[1].Status & XHCI_TRB_TD_SIZE(31), 0,
+             "large packet tail has no TD Size");
+}
+
 int main(void)
 {
     test_normal_pinned();
     test_wide_mapper_sweep();
     test_wide_one_td();
+    test_iso_cumulative_td_size();
     test_normal_sweep();
     test_control_sweep();
     test_submit_and_short();

@@ -27,6 +27,7 @@
  */
 
 #include "fakehost.h"
+#include <string.h>
 #include "xadapt_life.h"
 #include "xhci_hw.h"
 #include "xhci_poller.h"
@@ -57,6 +58,7 @@ void (*LifeStageHook)(PXHCI_CORE hc);
 void (*LifeDropHook)(PXHCI_CORE hc);
 
 ULONG LifeIsrs;
+ULONG LifeWorkReaps;
 ULONG LifeDrains;
 ULONG LifeDrainRearm;
 ULONG LifeInits;
@@ -184,6 +186,15 @@ BOOLEAN XhciIsr(PXHCI_EXTENSION ext)
     return LifeIsrClaim;
 }
 
+VOID HcdCfgIsoReap(PXHCI_CORE hc, ULONG stopped)
+{
+    (void)hc;
+    if (!stopped) {
+        lifeIn(FH_CTX_WORK);
+        LifeWorkReaps++;
+    }
+}
+
 ULONG XhciEventDpc(PXHCI_EXTENSION ext, BOOLEAN enableInterrupts)
 {
     lifeIn(FH_CTX_DEFERRED);
@@ -212,6 +223,13 @@ VOID XhciCommandInit(PXHCI_EXTENSION ext)
     lifeIn(FH_CTX_WORK);
     LifeCommandInits++;
 }
+
+ULONG LifeEventVersion;
+ULONG LifeEventFail;
+ULONG LifeEventLogged;
+int LifeEventDmaDelta;
+static ULONG LifeEventErdp;
+static ULONG lifeProgramEventRing(PXHCI_EXTENSION ext);
 
 /* The start's initialization: the resource packet kept; on success the
  * decode and the event ring as XhciInitController leaves them (HcInfo
@@ -266,6 +284,30 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
     }
     ext->Flags |= XHCI_EXT_FLAG_INITIALIZED;
     ext->EventRing.Base = (PVOID)resources->StartVA;
+    if (LifeEventVersion != 0) {
+        static XHCI_TRB rejected[XHCI_EVENT_RING_ISO_TRBS];
+        int live = FhDmaLive;
+        ULONG status;
+
+        ext->HcInfo.HciVersion = LifeEventVersion;
+        ext->Layout.ErstOffset = 0;
+        ext->Layout.ErstEntries = 1;
+        ext->Layout.EventRingOffset = XHCI_PAGE_SIZE;
+        ext->Layout.EventRingTrbs = XHCI_EVENT_RING_TRBS;
+        if (LifeEventFail == 1) {
+            FhDmaFailAt = 1;
+        } else if (LifeEventFail == 2) {
+            FhDmaGive(rejected, 0, sizeof(rejected));
+        } else if (LifeEventFail == 3) {
+            FhDmaForceNext = 0x10F000;
+        }
+        status = lifeProgramEventRing(ext);
+        LifeEventDmaDelta = FhDmaLive - live;
+        LifeEventLogged = strstr(FhLogLast, "using legacy queue grants") != NULL;
+        if (status != XHCI_RING_OK) {
+            return MP_STATUS_HW_ERROR;
+        }
+    }
     return MP_STATUS_SUCCESS;
 }
 
@@ -747,6 +789,9 @@ ULONG LifeAtGrant;
 static void LifeReset2(void)
 {
     LifeInitLegacy = 0;
+    LifeEventVersion = LifeEventFail = LifeEventLogged = 0;
+    LifeEventDmaDelta = 0;
+    LifeEventErdp = 0;
     LifeInitNoClaim = 0;
     LifeCmdHeld = 0;
     LifeOpOffset = 0x20;
@@ -1195,9 +1240,11 @@ ULONG XhciEventDiscardStale(PXHCI_EXTENSION ext, PULONG fatal)
 /* Serialized controller work. Unexpected in the stop model. */
 VOID XhciWrite64(PXHCI_EXTENSION ext, ULONG off, ULONG low)
 {
-    (void)ext;
-    (void)off;
-    (void)low;
+    if (LifeEventVersion != 0 &&
+        off == ext->HcInfo.RuntimeOffset + XHCI_RT_IR0 + XHCI_IR_ERDP) {
+        LifeEventErdp = low;
+        return;
+    }
     LifeContextBad++;
 }
 
@@ -1291,3 +1338,13 @@ ULONG XhciBarReader(PVOID ctx, ULONG off)
 #define XhciWritePortsc LifeModelXhciWritePortsc
 MPSTATUS LifeModelXhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources);
 #include "xhci_init.c"
+
+static ULONG lifeProgramEventRing(PXHCI_EXTENSION ext)
+{
+    ULONG status = xhciProgramEventRing(ext);
+
+    if (status == XHCI_RING_OK && LifeEventErdp != ext->EventRing.BasePA) {
+        LifeRegBad++;
+    }
+    return status;
+}

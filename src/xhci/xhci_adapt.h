@@ -402,7 +402,41 @@ RDCU_PIPE *XhciAdaptDevPipe0(RDCU_DEV *dev);
 
 /* The submit's refusal of a transfer past those limits: RDCU_E_PARAM, or
  * RDCU_OK. Context: any. */
-RDCU_STATUS XhciAdaptXferLimits(PHCD_PIPE pipe, const RDCU_XFER *xfer);
+static __inline RDCU_STATUS XhciAdaptXferLimits(PHCD_PIPE pipe, const RDCU_XFER *xfer)
+{
+    if (xfer->Length > (RDCU_SIZE)XHCI_ADAPT_MAX_TRANSFER) {
+        return RDCU_E_PARAM;
+    }
+    /* A page list: its offset inside the first page, the bytes it covers
+     * from there within SgMax, and enough pages listed for them. Length is
+     * bounded above, so no sum here overflows. */
+    if (xfer->Pages != RDCU_NULL &&
+        (xfer->PageOffset >= RDCU_PAGE_SIZE ||
+         (RDCU_SIZE)xfer->PageOffset + xfer->Length >
+             (RDCU_SIZE)XHCI_ADAPT_MAX_TRANSFER ||
+         ((RDCU_SIZE)xfer->PageOffset + xfer->Length + RDCU_PAGE_SIZE - 1) /
+                 RDCU_PAGE_SIZE >
+             (RDCU_SIZE)xfer->PageCount)) {
+        return RDCU_E_PARAM;
+    }
+    if (pipe->TransferType == XHCI_PIPE_XFER_CONTROL &&
+        xfer->Length > (RDCU_SIZE)XHCI_ADAPT_MAX_CONTROL) {
+        return RDCU_E_PARAM;
+    }
+    /* An isochronous transfer (design record 0063, step 2x): a policy the
+     * contract lists, a packet list, and no more packets than the pipe's
+     * MaxPackets (RdcuPipeIsoInfo), refused before the transfer is
+     * accepted, so that no ownership is kept and no callback runs; the
+     * core's admission (hcdIsoAdmit) keeps its own check behind it. */
+    if (pipe->TransferType == XHCI_PIPE_XFER_ISOCH &&
+        ((xfer->StartPolicy != RDCU_ISO_ASAP &&
+          xfer->StartPolicy != RDCU_ISO_AT_FRAME) ||
+         xfer->Packets == RDCU_NULL || xfer->PacketCount == 0 ||
+         xfer->PacketCount > pipe->IsoMaxPackets)) {
+        return RDCU_E_PARAM;
+    }
+    return RDCU_OK;
+}
 
 /* The device's presentation about to be asked (HcdDevicePdoCreate) and its
  * absence notice about to begin (HcdDevicePdoGone): step 4's words of its

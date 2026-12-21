@@ -91,7 +91,7 @@ int UsbIsoInfo(USB_PIPE *Pipe, USB_ISO_INFO *Info)
     Info->Frame = f;
     Info->Microframe = u;
     Info->IntervalUframes = Pipe->IsoSlots;
-    Info->MaxPackets = hc->IsoMaxPackets;
+    Info->MaxPackets = Pipe->IsoMaxPackets ? Pipe->IsoMaxPackets : hc->IsoMaxPackets;
     Info->MaxPacketBytes = bytes;
     Info->Lead = USB_ISO_LEAD_FRAMES;
     Info->Ahead = USB_ISO_AHEAD_FRAMES;

@@ -184,7 +184,7 @@ typedef struct _OHC {
     ULONG       WdhSince;       /* OsTimeMs at that first sight */
     ULONG       PollTook;       /* done queues the live poll walked and acknowledged itself, under the lock */
     ULONG       PollSeen;       /* PollTook as USB_IRQ_PENDING last reported it */
-    volatile UCHAR Fatal;       /* UnrecoverableError acknowledged by the handler, for the poll to log */
+    ULONG       IsoQueueMs;   /* replaces the old byte-sized fatal latch and its padding */
     struct _OISO *IsoList;
     ULONG       OutPackets;     /* OUT packet budget per part, 0 none */
     struct _OED *Zombie;        /* closed EDs with TDs the done queue has not returned, by Next (record 0024) */
@@ -201,7 +201,7 @@ typedef struct _OHC {
        turns of HcControl's read-modify-writes in progress, by
        RdcuSvcAtomicAdd under the lock. FatalWord: the handler's pending
        UnrecoverableError, written by it and taken by the poll, each by
-       RdcuSvcAtomicXchg (in place of Fatal). Started: made by the start,
+       RdcuSvcAtomicXchg. Started: made by the start,
        ended by the release, under the lock; OHCP answers NULL without it.
        StepFail: the host's status of a step that failed the start.
        Entered: the start's bring-up reached, cleared by OhciCtlStart
@@ -225,21 +225,34 @@ typedef struct _OHC {
  * EDs of the periodic list) with a ring of isochronous TDs. The ring entry
  * at Head is the ED's dummy tail; ITDs are linked in ring order.
  */
-#define OISO_TDS        64
+#define OISO_MAX_PACKETS 512
+#define OISO_DEFAULT_PACKETS 63
 
 typedef struct _OISO {
     OED         Q;              /* Ed, EdPhys, Kind 3, Linked, Next */
-    ULONG      *Td[OISO_TDS];
-    ULONG       TdPhys[OISO_TDS];
-    UCHAR       First[OISO_TDS];    /* first packet of the ITD */
-    UCHAR       Count[OISO_TDS];    /* packets in the ITD */
-    UCHAR       Own[OISO_TDS];      /* handed to the controller and not yet back from the done queue (record 0024) */
     ULONG       Head;
     ULONG       Used;
     BOOLEAN     Started;
+    USHORT      Tds;     /* fits in the padding after Started */
     USB_PIPE   *Pipe;
     struct _OISO *IsoNext;
 } OISO;
+
+/* Variable ring arrays follow the header in alignment order. The first
+ * packet index needs a second byte only above the small ring's limit.
+ * These address helpers use immutable sizing and may run in any context. */
+#define OISO_TD(Iso)      ((ULONG **)((Iso) + 1))
+#define OISO_PHYS(Iso)    ((ULONG *)(OISO_TD(Iso) + (Iso)->Tds))
+#define OISO_FIRST(Iso)   ((UCHAR *)(OISO_PHYS(Iso) + (Iso)->Tds))
+#define OISO_FIRST_BYTES(Tds) ((Tds) > 256 ? sizeof(USHORT) : sizeof(UCHAR))
+#define OISO_COUNT(Iso)   (OISO_FIRST(Iso) + (Iso)->Tds * OISO_FIRST_BYTES((Iso)->Tds))
+#define OISO_OWN(Iso)     (OISO_COUNT(Iso) + (Iso)->Tds)
+
+static ULONG IsoFirst(OISO *Iso, ULONG Idx)
+{
+    return Iso->Tds > 256 ? ((USHORT *)OISO_FIRST(Iso))[Idx] :
+                            OISO_FIRST(Iso)[Idx];
+}
 
 /* the state is made at the create and kept across starts (design record
    0056, section 5.6): a test of the started word stands for the seam's test
@@ -430,7 +443,7 @@ static void OhciStartReset(OHC *o)
     o->WdhSince = 0;
     o->PollTook = 0;
     o->PollSeen = 0;
-    o->Fatal = 0;
+    o->IsoQueueMs = 0;
     o->IsoList = NULL;
     o->OutPackets = 0;
     o->Zombie = NULL;
@@ -524,6 +537,8 @@ static int OhciStartUp(USB_HC *Hc)
        record 0056, section 6.2) */
     o->IrqBuilt = (BOOLEAN)(Hc->IrqMode != RDCU_IRQ_NONE);
     o->IrqCauses = 0;
+    o->IsoQueueMs = HsGetConfig(Hc, RDCU_SET_ISO_QUEUE_MS, "RdcUsbIsoQueueMs",
+                               RDCU_SET_ISO_QUEUE_MS_DEFAULT);
     o->OutPackets = HsGetConfig(Hc, RDCU_SET_OHCI_OUT_PACKETS, "RdcUsbOhciOutPackets", 0);
     if (o->OutPackets != 0 && o->OutPackets < OHCI_OUT_MIN) {
         o->OutPackets = OHCI_OUT_MIN;
@@ -705,8 +720,8 @@ static int OhciStartUp(USB_HC *Hc)
     Hc->MaxXfer = OHCI_MAX_XFER;
     Hc->IsoOk = 1;
     /* the isochronous slice's MaxPackets (design record 0063, section 5,
-       step 3o): 63, one packet to an ITD, the ring's OISO_TDS less its dummy */
-    Hc->IsoMaxPackets = OISO_TDS - 1;
+       step 3o): one packet to an ITD, with a dummy tail */
+    Hc->IsoMaxPackets = OISO_DEFAULT_PACKETS;
     Hc->Running = 1;
     UsbLog(LOG_INFO, "ohci: %u ports, revision %x\n", ports, Rd(o, OR_REVISION) & 0xFF);
     if (o->OutPackets != 0) {
@@ -924,13 +939,14 @@ static BOOLEAN OhciFrameRead(USB_HC *Hc, ULONG *Raw, ULONG *Mask, ULONG *Uf)
     return TRUE;
 }
 
+/* Work context, no lock held. */
 static void IsoFree(USB_HC *Hc, OISO *iso)
 {
     ULONG i;
 
-    for (i = 0; i < OISO_TDS; i++) {
-        if (iso->Td[i] != NULL) {
-            HsDmaFree(Hc, iso->Td[i], TD_SIZE);
+    for (i = 0; i < iso->Tds; i++) {
+        if (OISO_TD(iso)[i] != NULL) {
+            HsDmaFree(Hc, OISO_TD(iso)[i], TD_SIZE);
         }
     }
     if (iso->Q.Ed != NULL) {
@@ -942,37 +958,55 @@ static void IsoFree(USB_HC *Hc, OISO *iso)
 /* Worker context, no lock held. */
 static int IsoOpen(OHC *o, USB_PIPE *Pipe)
 {
-    OISO *iso = (OISO *)OsAlloc(sizeof(OISO));
-    ULONG i;
+    OISO *iso;
+    ULONG packets = OISO_DEFAULT_PACKETS;
+    ULONG slots = Pipe->IsoSlots;
+    ULONG tds, i;
     OS_IRQL irql;
     UCHAR smask;
     int r;
 
+    if (o->IsoQueueMs != 0) {
+        /* Clamp before multiplying an arbitrary setting by eight. */
+        if (o->IsoQueueMs > (OISO_MAX_PACKETS - 8) * (slots / 8)) {
+            packets = OISO_MAX_PACKETS;
+        } else {
+            packets = (o->IsoQueueMs * 8 + slots - 1) / slots + 8;
+            if (packets < OISO_DEFAULT_PACKETS) {
+                packets = OISO_DEFAULT_PACKETS;
+            }
+        }
+    }
+    tds = packets + 1;  /* one dummy tail */
+    iso = (OISO *)OsAlloc(sizeof(*iso) + tds * (sizeof(ULONG *) +
+                          sizeof(ULONG) + OISO_FIRST_BYTES(tds) +
+                          2 * sizeof(UCHAR)));
     if (iso == NULL) {
         return USB_ERR_NOMEM;
     }
+    iso->Tds = (USHORT)tds;
     iso->Q.Ed = (ULONG *)HsDmaAlloc(o->Hc, OHCI_ED_SIZE, &iso->Q.EdPhys);
     if (iso->Q.Ed == NULL) {
         IsoFree(o->Hc, iso);
         return USB_ERR_NOMEM;
     }
-    for (i = 0; i < OISO_TDS; i++) {
-        iso->Td[i] = (ULONG *)HsDmaAlloc(o->Hc, TD_SIZE, &iso->TdPhys[i]);
-        if (iso->Td[i] == NULL) {
+    for (i = 0; i < iso->Tds; i++) {
+        OISO_TD(iso)[i] = (ULONG *)HsDmaAlloc(o->Hc, TD_SIZE, &OISO_PHYS(iso)[i]);
+        if (OISO_TD(iso)[i] == NULL) {
             IsoFree(o->Hc, iso);
             return USB_ERR_NOMEM;
         }
     }
-    for (i = 0; i < OISO_TDS; i++) {
-        iso->Td[i][2] = iso->TdPhys[(i + 1) % OISO_TDS];
+    for (i = 0; i < iso->Tds; i++) {
+        OISO_TD(iso)[i][2] = OISO_PHYS(iso)[(i + 1) % iso->Tds];
     }
     iso->Pipe = Pipe;
     iso->Q.Pipe = Pipe;
     iso->Q.Kind = 3;
     iso->Q.Ed[0] = Pipe->Dev->Address | ((ULONG)Pipe->Endpoint << 7) | (Pipe->DirIn ? ED_DIR_IN : ED_DIR_OUT) |
                    ED_ISO | ((ULONG)(Pipe->MaxPacket & 0x7FF) << 16);
-    iso->Q.Ed[1] = iso->TdPhys[0];
-    iso->Q.Ed[2] = iso->TdPhys[0];
+    iso->Q.Ed[1] = OISO_PHYS(iso)[0];
+    iso->Q.Ed[2] = OISO_PHYS(iso)[0];
     /* its bus time charged in every frame slot, since its frame is chosen
        at each submission; refused when it does not fit (record 0022,
        section 2.5, questions 1 and 3) */
@@ -990,6 +1024,7 @@ static int IsoOpen(OHC *o, USB_PIPE *Pipe)
         IsoFree(o->Hc, iso);
         return r;
     }
+    Pipe->IsoMaxPackets = packets;
     Pipe->HcPriv = iso;
     EdLink(o, &iso->Q);
     return USB_OK;
@@ -1001,9 +1036,9 @@ static void IsoReturnUnretired(OISO *iso)
 {
     ULONG k;
 
-    for (k = 0; k < OISO_TDS; k++) {
-        if (iso->Own[k] && (iso->Td[k][0] >> 28) >= 0xE) {
-            iso->Own[k] = 0;
+    for (k = 0; k < iso->Tds; k++) {
+        if (OISO_OWN(iso)[k] && (OISO_TD(iso)[k][0] >> 28) >= 0xE) {
+            OISO_OWN(iso)[k] = 0;
         }
     }
 }
@@ -1012,17 +1047,20 @@ static void IsoReturnUnretired(OISO *iso)
    still owns any ITD it has yet to return. */
 static void IsoTakeBack(OISO *iso)
 {
-    iso->Q.Ed[2] = iso->TdPhys[iso->Head];
-    iso->Q.Ed[1] = iso->TdPhys[iso->Head];
+    iso->Q.Ed[2] = OISO_PHYS(iso)[iso->Head];
+    iso->Q.Ed[1] = OISO_PHYS(iso)[iso->Head];
     IsoReturnUnretired(iso);
     iso->Used = 0;
     iso->Started = FALSE;
 }
 
+static void IsoPoll(OHC *o, BOOLEAN Quiesced);
+
 /* Serialized work, no lock held on entry. */
-static void IsoCancel(OISO *iso, BOOLEAN Marked)
+static void IsoCancel(OISO *iso)
 {
     USB_HC *hc = iso->Pipe->Dev->Hc;
+    USB_XFER *x;
     OS_IRQL irql = HsLock(hc);
 
     iso->Q.Ed[0] |= ED_SKIP;
@@ -1031,14 +1069,15 @@ static void IsoCancel(OISO *iso, BOOLEAN Marked)
         HsUnlock(hc, irql);
         HsSleepWhole(hc, 2);
         irql = HsLock(hc);
+        /* what retired by now keeps its own status and count */
+        if (!hc->Removed && !hc->Failed)
+            IsoPoll(OHCP(hc), FALSE);
     }
+    /* In the hold that takes the ring back: a poll before the caller ends
+       these must not read them as finished (record 0120). */
+    for (x = iso->Pipe->Cur; x != NULL; x = x->QNext)
+        x->HwOff = 1;
     IsoTakeBack(iso);
-    if (Marked) {
-        USB_XFER *x;
-
-        for (x = iso->Pipe->Cur; x != NULL; x = x->QNext)
-            x->HwOff = 1;
-    }
     iso->Q.Ed[0] &= ~ED_SKIP;
     HsUnlock(hc, irql);
 }
@@ -1074,8 +1113,8 @@ static void IsoClose(OHC *o, USB_PIPE *Pipe)
     if (!o->Hc->DmaKept) {
         IsoReturnUnretired(iso);
     }
-    for (k = 0; k < OISO_TDS; k++) {
-        if (iso->Own[k]) {
+    for (k = 0; k < iso->Tds; k++) {
+        if (OISO_OWN(iso)[k]) {
             out = TRUE;
         }
     }
@@ -1088,6 +1127,28 @@ static void IsoClose(OHC *o, USB_PIPE *Pipe)
     if (!out && !o->Hc->DmaKept) {
         IsoFree(o->Hc, iso);
     }
+}
+
+/* Submit context, controller lock held. The first packet's length has
+   already been checked. Return the exclusive packet end and the buffer end. */
+static ULONG IsoGroupEnd(USB_XFER *X, ULONG Per, ULONG First, ULONG MaxPacket, ULONG *Last)
+{
+    ULONG first = X->Phys + X->Iso[First].Offset;
+    ULONG j = First + 1;
+
+    *Last = first + X->Iso[First].Length - 1;
+    while (Per == 1 && j < X->IsoCount && j - First < 8 &&
+           X->Iso[j].Length != 0 && X->Iso[j].Length <= MaxPacket &&
+           X->Iso[j].Offset == X->Iso[j - 1].Offset + X->Iso[j - 1].Length) {
+        ULONG end = X->Phys + X->Iso[j].Offset + X->Iso[j].Length - 1;
+
+        if ((end >> 12) - (first >> 12) > 1) {
+            break;
+        }
+        *Last = end;
+        j++;
+    }
+    return j;
 }
 
 /*
@@ -1106,7 +1167,6 @@ static int IsoSubmit(OHC *o, USB_XFER *X)
     ULONG n = X->IsoCount;
     ULONG start;
     ULONG i, j, k, slot, td, ntd = 0;
-    UCHAR counts[OISO_TDS];
     ULONG now;
     ULONG uf;
     RDCU_ISO_ASK ask;
@@ -1146,26 +1206,20 @@ static int IsoSubmit(OHC *o, USB_XFER *X)
        ownership. Check the entire span before writing even its first ITD. */
     for (i = plan.Late; i < n; i = j) {
         ULONG first = X->Phys + X->Iso[i].Offset;
-        ULONG last = first + X->Iso[i].Length - 1;
+        ULONG last;
 
         if (X->Iso[i].Length == 0 || X->Iso[i].Length > p->MaxPacket) {
             return USB_ERR_PARAM;
         }
-        slot = (iso->Head + ntd) % OISO_TDS;
-        if (iso->Used + ntd + 2 > OISO_TDS || iso->Own[slot]) {
+        slot = (iso->Head + ntd) % iso->Tds;
+        if (iso->Used + ntd + 2 > iso->Tds || OISO_OWN(iso)[slot]) {
             return USB_ERR_BUSY;
         }
-        j = i + 1;
-        while (per == 1 && j < n && j - i < 8 && X->Iso[j].Length != 0 && X->Iso[j].Length <= p->MaxPacket &&
-               X->Iso[j].Offset == X->Iso[j - 1].Offset + X->Iso[j - 1].Length &&
-               ((first + (X->Iso[j].Offset - X->Iso[i].Offset) + X->Iso[j].Length - 1) >> 12) - (first >> 12) <= 1) {
-            last = first + (X->Iso[j].Offset - X->Iso[i].Offset) + X->Iso[j].Length - 1;
-            j++;
-        }
+        j = IsoGroupEnd(X, per, i, p->MaxPacket, &last);
         if ((last >> 12) - (first >> 12) > 1) {
             return USB_ERR_PARAM;
         }
-        counts[ntd++] = (UCHAR)(j - i);
+        ntd++;
     }
     if (plan.Restarted) {
         p->IsoLate = 1;
@@ -1176,42 +1230,47 @@ static int IsoSubmit(OHC *o, USB_XFER *X)
     }
     for (td = 0, i = plan.Late; td < ntd; td++, i = j) {
         ULONG bp0 = (X->Phys + X->Iso[i].Offset) & ~0xFFFUL;
+        ULONG last;
         ULONG *t;
 
-        j = i + counts[td];
-        slot = (iso->Head + td) % OISO_TDS;
-        t = iso->Td[slot];
+        j = IsoGroupEnd(X, per, i, p->MaxPacket, &last);
+        slot = (iso->Head + td) % iso->Tds;
+        t = OISO_TD(iso)[slot];
         /* DI=7 still queues the retired ITD but leaves the done counter
            unchanged. DI=6 ensures a handoff even if cancel removes every
            later ITD (OpenHCI 1.0a, sections 4.3.2 and 6.4.4.6). */
         t[0] = ((start + i * per) & 0xFFFF) | ((ULONG)(j - i - 1) << 24) | ITD_CC_NOTACC |
                ((o->IrqBuilt && j == n) ? 0 : TD_DI_6);
         t[1] = bp0;
-        t[2] = iso->TdPhys[(slot + 1) % OISO_TDS];
-        t[3] = X->Phys + X->Iso[j - 1].Offset + X->Iso[j - 1].Length - 1;
+        t[2] = OISO_PHYS(iso)[(slot + 1) % iso->Tds];
+        t[3] = last;
         for (k = 0; k < 4; k++) {
             ULONG a = i + 2 * k, b = i + 2 * k + 1;
             ULONG lo = (a < j) ? (PSW_NOTACC | ((X->Phys + X->Iso[a].Offset - bp0) & 0x1FFF)) : 0;
             ULONG hi = (b < j) ? (PSW_NOTACC | ((X->Phys + X->Iso[b].Offset - bp0) & 0x1FFF)) : 0;
             t[4 + k] = lo | (hi << 16);
         }
-        iso->First[slot] = (UCHAR)i;
-        iso->Count[slot] = counts[td];
+        if (iso->Tds > 256) {
+            ((USHORT *)OISO_FIRST(iso))[slot] = (USHORT)i;
+        } else {
+            OISO_FIRST(iso)[slot] = (UCHAR)i;
+        }
+        OISO_COUNT(iso)[slot] = (UCHAR)(j - i);
     }
     X->Hc[0] = start;
     X->Hc[1] = iso->Head;
     X->Hc[2] = per;
     X->Hc[3] = ntd;
     X->IsoFrame = start;
-    iso->Head = (iso->Head + ntd) % OISO_TDS;
+    iso->Head = (iso->Head + ntd) % iso->Tds;
     iso->Used += ntd;
     iso->Started = TRUE;
     p->IsoNext = plan.NextFrame;
     /* The done walk must see ownership for every ITD the new tail exposes. */
     for (td = 0; td < ntd; td++) {
-        iso->Own[(X->Hc[1] + td) % OISO_TDS] = 1;
+        OISO_OWN(iso)[(X->Hc[1] + td) % iso->Tds] = 1;
     }
-    iso->Q.Ed[1] = iso->TdPhys[iso->Head];
+    iso->Q.Ed[1] = OISO_PHYS(iso)[iso->Head];
     return USB_OK;
 }
 
@@ -1219,12 +1278,12 @@ static int IsoSubmit(OHC *o, USB_XFER *X)
    controller may contain both finished packets and untouched offsets. */
 static BOOLEAN IsoReadItd(OISO *Iso, USB_XFER *X, ULONG Idx, BOOLEAN KeepPending, ULONG *Total)
 {
-    ULONG *t = Iso->Td[Idx];
-    ULONG first = Iso->First[Idx];
+    ULONG *t = OISO_TD(Iso)[Idx];
+    ULONG first = IsoFirst(Iso, Idx);
     ULONG i;
     BOOLEAN complete = TRUE;
 
-    for (i = 0; i < Iso->Count[Idx]; i++) {
+    for (i = 0; i < OISO_COUNT(Iso)[Idx]; i++) {
         USB_ISO_PACKET *pk = &X->Iso[first + i];
         ULONG psw = (t[4 + i / 2] >> ((i & 1) * 16)) & 0xFFFF;
         ULONG cc = psw >> 12;
@@ -1264,7 +1323,7 @@ static void IsoPoll(OHC *o, BOOLEAN Quiesced)
     for (iso = o->IsoList; iso != NULL; iso = iso->IsoNext) {
         USB_PIPE *p = iso->Pipe;
         USB_XFER *X;
-        while ((X = p->Cur) != NULL && X->Busy) {
+        while ((X = p->Cur) != NULL && X->Busy && !X->HwOff) {
             ULONG n = X->IsoCount;
             ULONG last = X->Hc[0] + (n - 1) * X->Hc[2];
             ULONG ntd = X->Hc[3];
@@ -1276,9 +1335,9 @@ static void IsoPoll(OHC *o, BOOLEAN Quiesced)
                 break;
             }
             for (k = 0; k < ntd; k++) {
-                ULONG idx = (X->Hc[1] + k) % OISO_TDS;
+                ULONG idx = (X->Hc[1] + k) % iso->Tds;
 
-                if (iso->TdPhys[idx] == head || (Quiesced && iso->Own[idx])) {
+                if (OISO_PHYS(iso)[idx] == head || (Quiesced && OISO_OWN(iso)[idx])) {
                     out = TRUE;
                 }
             }
@@ -1291,7 +1350,7 @@ static void IsoPoll(OHC *o, BOOLEAN Quiesced)
                 break;
             }
             for (k = 0; k < ntd; k++) {
-                (void)IsoReadItd(iso, X, (X->Hc[1] + k) % OISO_TDS, FALSE, &total);
+                (void)IsoReadItd(iso, X, (X->Hc[1] + k) % iso->Tds, FALSE, &total);
             }
             iso->Used -= (iso->Used >= ntd) ? ntd : iso->Used;
             UsbXferDone(X, USB_OK, total);
@@ -1486,8 +1545,8 @@ static void ZombieReap(OHC *o, BOOLEAN All)
         OISO *iso = *ip;
         ULONG k;
         BOOLEAN out = FALSE;
-        for (k = 0; k < OISO_TDS && !All; k++) {
-            if (iso->Own[k]) {
+        for (k = 0; k < iso->Tds && !All; k++) {
+            if (OISO_OWN(iso)[k]) {
                 out = TRUE;
             }
         }
@@ -1992,7 +2051,8 @@ static ULONG *TdVirt(OHC *o, ULONG Phys, BOOLEAN *General, UCHAR **Own)
 {
     OED *q;
     OISO *iso;
-    int k, i;
+    int k;
+    ULONG i;
 
     *General = TRUE;
     *Own = NULL;
@@ -2008,10 +2068,10 @@ static ULONG *TdVirt(OHC *o, ULONG Phys, BOOLEAN *General, UCHAR **Own)
     *General = FALSE;
     for (k = 0; k < 2; k++) {
         for (iso = (k == 0) ? o->IsoList : o->IsoZombie; iso != NULL; iso = iso->IsoNext) {
-            for (i = 0; i < OISO_TDS; i++) {
-                if (iso->TdPhys[i] == Phys) {
-                    *Own = &iso->Own[i];
-                    return iso->Td[i];
+            for (i = 0; i < iso->Tds; i++) {
+                if (OISO_PHYS(iso)[i] == Phys) {
+                    *Own = &OISO_OWN(iso)[i];
+                    return OISO_TD(iso)[i];
                 }
             }
         }
@@ -2048,8 +2108,8 @@ static ULONG DoneIndexOwned(OHC *o, const DONE_INDEX *Index)
 {
     OED *q;
     OISO *iso;
-    ULONG count = 0;
-    int k, i;
+    ULONG count = 0, i;
+    int k;
 
     for (k = 0; k < 4; k++) {
         for (q = (k < 3) ? o->Head[k].Next : o->Zombie; q != NULL; q = q->Next) {
@@ -2070,16 +2130,16 @@ static ULONG DoneIndexOwned(OHC *o, const DONE_INDEX *Index)
     }
     for (k = 0; k < 2; k++) {
         for (iso = (k == 0) ? o->IsoList : o->IsoZombie; iso != NULL; iso = iso->IsoNext) {
-            for (i = 0; i < OISO_TDS; i++) {
-                if (iso->Own[i]) {
+            for (i = 0; i < iso->Tds; i++) {
+                if (OISO_OWN(iso)[i]) {
                     if (Index != NULL) {
-                        DONE_ENTRY *e = DoneSlot(Index, iso->TdPhys[i]);
+                        DONE_ENTRY *e = DoneSlot(Index, OISO_PHYS(iso)[i]);
                         if (e == NULL) {
                             return 0;
                         }
-                        e->Phys = iso->TdPhys[i];
-                        e->Td = iso->Td[i];
-                        e->IsoOwn = &iso->Own[i];
+                        e->Phys = OISO_PHYS(iso)[i];
+                        e->Td = OISO_TD(iso)[i];
+                        e->IsoOwn = &OISO_OWN(iso)[i];
                     }
                     count++;
                 }
@@ -2103,7 +2163,6 @@ static ULONG DoneIndexOwned(OHC *o, const DONE_INDEX *Index)
  * immediately on an unknown or already returned TD. Lock held.
  */
 #define DONE_WAIT_WALKS 16
-#define DONE_MAX_LINKS  4096
 
 /* Interrupt context inside HsIrqSync, controller lock held. */
 static RDCU_U32 DoneRearm(void *Ctx)
@@ -2122,13 +2181,33 @@ static RDCU_U32 DoneRearm(void *Ctx)
 static BOOLEAN DoneWalk(OHC *o, const DONE_INDEX *Index)
 {
     ULONG p;
-    ULONG n = 0;
+    ULONG remaining;
+    OED *q;
+    OISO *iso;
+    int k;
 
     if (o->Hc->Removed || !(Rd(o, OR_INTSTATUS) & INT_WDH)) {
         return FALSE;
     }
     p = ((volatile ULONG *)o->Hcca)[33] & ~0xFUL;
-    while (p != 0 && n++ < DONE_MAX_LINKS) {
+    remaining = 4096;
+    if (p != 0 && o->IsoQueueMs != 0 &&
+        (o->IsoList != NULL || o->IsoZombie != NULL)) {
+        remaining = 0;
+        /* The controller can hand back every owned descriptor at once.
+           The live and zombie rings bound the distinct links it can name. */
+        for (k = 0; k < 4; k++) {
+            for (q = k < 3 ? o->Head[k].Next : o->Zombie; q != NULL; q = q->Next) {
+                remaining += q->NTd;
+            }
+        }
+        for (k = 0; k < 2; k++) {
+            for (iso = k == 0 ? o->IsoList : o->IsoZombie; iso != NULL; iso = iso->IsoNext) {
+                remaining += iso->Tds;
+            }
+        }
+    }
+    while (p != 0 && remaining != 0) {
         BOOLEAN general;
         UCHAR *own = NULL;
         ULONG *t = NULL;
@@ -2145,6 +2224,7 @@ static BOOLEAN DoneWalk(OHC *o, const DONE_INDEX *Index)
             }
             general = (BOOLEAN)(own == NULL);
         }
+        remaining--;
         if (t == NULL) {
             if (Index != NULL || ++o->DoneWait < DONE_WAIT_WALKS) {
                 o->Hcca[33] = p;
@@ -2410,7 +2490,7 @@ static void OhciCancelQueue(USB_PIPE *Pipe, BOOLEAN Marked)
         return;
     }
     if (Pipe->Type == USB_EP_ISOCH) {
-        IsoCancel((OISO *)q, Marked);
+        IsoCancel((OISO *)q);
         return;
     }
     /* a poll during the wait below must not queue a next part */
@@ -2506,7 +2586,7 @@ static int OhciPipeReset(USB_PIPE *Pipe)
         return USB_ERR_NODEV;
     }
     if (Pipe->Type == USB_EP_ISOCH) {
-        IsoCancel((OISO *)q, FALSE);
+        IsoCancel((OISO *)q);
         return USB_OK;
     }
     q->Ed[0] |= ED_SKIP;
@@ -2974,6 +3054,10 @@ static RDCU_STATUS OhciCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
                       OHCI_CONFIG_PAGES + OHCI_CONFIG_SLACK;
     need->PerBulkPipe = OHCI_PIPE_DMA_PAGES(OHCI_QUEUE_TDS);
     need->PerIntPipe = OHCI_PIPE_DMA_PAGES(OHCI_QUEUE_TDS);
+    if (mapped && o->IsoQueueMs != 0) {
+        /* The ITDs, including the dummy, share the ED's 32-byte class. */
+        need->PerIntPipe = OHCI_DMA_PAGES((OISO_MAX_PACKETS + 2) * TD_SIZE);
+    }
     need->Align = OHCI_MAX_XFER;
     need->Boundary = OHCI_MAX_XFER;
     /* One spare page per descriptor size class used at admission. */
@@ -3349,16 +3433,16 @@ static int OhciSuspend(OHC *o)
             int status = USB_OK;
 
             for (i = 0; i < x->Hc[3]; i++) {
-                ULONG idx = (x->Hc[1] + i) % OISO_TDS;
+                ULONG idx = (x->Hc[1] + i) % iso->Tds;
 
-                if (!IsoReadItd(iso, x, idx, iso->Own[idx], &total)) {
+                if (!IsoReadItd(iso, x, idx, OISO_OWN(iso)[idx], &total)) {
                     status = USB_ERR_ABORTED;
                 }
             }
             UsbXferDone(x, status, total);
         }
         IsoTakeBack(iso);
-        UsbMemSet(iso->Own, 0, sizeof(iso->Own));
+        UsbMemSet(OISO_OWN(iso), 0, iso->Tds * sizeof(*OISO_OWN(iso)));
     }
     HsUnlock(hc, irql);
     /* OpenHCI 1.0a section 6.2.3 requires at least 5 ms in USBSUSPEND. */

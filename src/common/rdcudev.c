@@ -1071,6 +1071,8 @@ static RDCU_STATUS Check(USB_PIPE *P, RDCU_XFER *O)
         }
     }
     if (P->Type == USB_EP_ISOCH) {
+        ULONG maxPackets = P->IsoMaxPackets ? P->IsoMaxPackets : hc->IsoMaxPackets;
+
         if (O->StartPolicy != RDCU_ISO_ASAP && O->StartPolicy != RDCU_ISO_AT_FRAME) {
             return RDCU_E_PARAM;
         }
@@ -1083,9 +1085,7 @@ static RDCU_STATUS Check(USB_PIPE *P, RDCU_XFER *O)
         if (O->Packets == RDCU_NULL || O->PacketCount == 0) {
             return RDCU_E_PARAM;
         }
-        /* the core's MaxPackets (record 0063, section 5), once the core
-           states it */
-        if (hc->IsoMaxPackets != 0 && O->PacketCount > hc->IsoMaxPackets) {
+        if (maxPackets != 0 && O->PacketCount > maxPackets) {
             return RDCU_E_PARAM;
         }
         for (i = 0; i < O->PacketCount; i++) {

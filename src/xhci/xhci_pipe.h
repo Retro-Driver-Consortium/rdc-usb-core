@@ -255,7 +255,7 @@ ULONG XhciPipeEndpointParams(const UCHAR *endpoint, ULONG speed,
  *     is taken as burst 0 and said so in CompanionMissing, the way Linux
  *     tolerates one, rather than refusing the device;
  *   - Mult = the isochronous companion's bmAttributes 1:0 (3 is reserved:
- *     MALFORMED), 0 for every other type, and 0 always when `lec` is set
+ *     MALFORMED), 0 for every other type, and 0 always with XHCI_PIPE_ISO_LEC
  *     (HCCPARAMS2.LEC: the field is reserved and the xHC derives it);
  *   - Max ESIT Payload = wBytesPerInterval for a periodic endpoint, or the
  *     largest payload its burst and Mult allow when the device wrote 0;
@@ -266,23 +266,26 @@ ULONG XhciPipeEndpointParams(const UCHAR *endpoint, ULONG speed,
  *     bmAttributes bit 7 takes its payload from the SuperSpeedPlus
  *     Isochronous Endpoint Companion that must follow (MALFORMED if it does
  *     not), and ignores the SS companion's Mult (USB 3.2 Table 9-28): with
- *     `lec` the 32-bit dwBytesPerInterval is Max ESIT Payload Lo and Hi and
- *     Mult is 0, and one past 24 bits is ESIT_REFUSED; without `lec` the
- *     payload must fit three bursts (48 KiB at 1024 bytes and burst 16) and
- *     Mult is the bursts it needs less one, ESIT_REFUSED otherwise - never
- *     truncated;
- *   - and last, any isochronous endpoint whose interval payload exceeds what
- *     the transfer path carries - one page (XhciPipeIsoFragments) - is
- *     ESIT_REFUSED too, whatever the rules above allowed, until multi-page
- *     isochronous packets exist; and so is one whose interval
- *     needs more than four bursts of its packet size and Max Burst, which
- *     the Isoch TRB's TBC cannot describe.
+ *     LEC the raw dwBytesPerInterval fits Max ESIT Payload Lo and Hi and
+ *     Mult is reserved zero. A zero payload on an active SSP endpoint is
+ *     MALFORMED. Without LEC the payload must fit three bursts (48 KiB
+ *     at 1024 bytes and 16 packets per burst), and Mult is the number of
+ *     bursts less one;
+ *   - the effective controller mode further bounds the payload and burst
+ *     count (xHCI 4.11.2.3). Pre-1.0 is limited to one page and one burst.
+ *     LEC permits four bursts, and effective ETE permits 32 for SSP.
+ *     An unprogrammable payload or burst count is ESIT_REFUSED.
  *
  * XHCI_PIPE_BAD_PARAM for NULL or an offset whose 7 bytes are not inside
  * `length`.
  */
+/* Controller mode for the SuperSpeed endpoint parser. */
+#define XHCI_PIPE_ISO_LEC       0x01UL
+#define XHCI_PIPE_ISO_ETE       0x02UL
+#define XHCI_PIPE_ISO_PRE_1_0   0x04UL
+
 ULONG XhciPipeEndpointParamsAt(const UCHAR *config, ULONG length,
-                               ULONG offset, ULONG speed, ULONG lec,
+                               ULONG offset, ULONG speed, ULONG isoMode,
                                PXHCI_PIPE_EP ep);
 
 /*
@@ -346,9 +349,10 @@ ULONG XhciPipeIsoGrant(ULONG eventRingTrbs, ULONG counted, ULONG borrow,
 /* The ring's TRBs for a grant (capacity = poolCapacity + grant), and the
  * bytes the page allocation takes: the ring, doubled when `pad` (the
  * overfetch quirk), rounded up to whole `pageSize` pages. 0 when the ring
- * would be larger than XHCI_ISO_PAGE_MAX_RING_TRBS. */
+ * would exceed the legacy or wide page cap. Context: any. */
 ULONG XhciPipeIsoRingTrbs(ULONG grant, ULONG poolCapacity);
 ULONG XhciPipeIsoPageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize);
+ULONG XhciPipeIsoWidePageBytes(ULONG ringTrbs, ULONG pad, ULONG pageSize);
 
 /* ------------------------------------------------------------------ */
 /* Fast polling of Low- and Full-Speed interrupt endpoints             */
@@ -442,7 +446,7 @@ ULONG XhciPipeRebaseInterval(PXHCI_PIPE_EP ep, ULONG speed, ULONG bInterval);
 ULONG XhciPipeFunctionEndpoint(const UCHAR *config, ULONG length,
                                ULONG offset, const UCHAR *caller,
                                ULONG interfaceNumber, ULONG alternate,
-                               ULONG speed, ULONG lec, PXHCI_PIPE_EP ep);
+                               ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep);
 
 /*
  * XhciPipeFunctionEndpoint with the composite record: `record`,
@@ -462,7 +466,7 @@ ULONG XhciPipeFunctionEndpointFrom(const UCHAR *config, ULONG length,
                                    ULONG offset, const UCHAR *caller,
                                    const UCHAR *record, ULONG recordLength,
                                    ULONG interfaceNumber, ULONG alternate,
-                                   ULONG speed, ULONG lec, PXHCI_PIPE_EP ep,
+                                   ULONG speed, ULONG isoMode, PXHCI_PIPE_EP ep,
                                    PULONG source);
 
 /*
