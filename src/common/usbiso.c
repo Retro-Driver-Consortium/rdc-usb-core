@@ -97,6 +97,6 @@ int UsbIsoInfo(USB_PIPE *Pipe, USB_ISO_INFO *Info)
     Info->Ahead = USB_ISO_AHEAD_FRAMES;
     Info->Behind = USB_ISO_BEHIND_FRAMES;
     Info->Span = USB_ISO_SPAN_FRAMES;
-    Info->Flags = 0;
+    Info->Flags = Pipe->IsoFlags;
     return USB_OK;
 }

@@ -32,7 +32,11 @@ Watcom 2. The controller models and descriptor replay are host readings.
   a terminal CRC/timeout and a STALL at the second packet of the second
   batch return USB_ERR_IO and USB_ERR_STALL, respectively. Each counts
   2,056 bytes at UHCI completion and returns zero bytes to the
-  synchronous reader. The poll terminates the QH element before the
+  synchronous reader. (These figures are those of the 258-TD control pipe. Since design
+  record 0055, section 11, the pipe holds 514 TDs: the suite reads 512
+  data packets in one chain, refills at 513, injects the later-batch
+  errors into a 4,900-byte reply and counts 4,104 bytes;
+  `docs/testing/control-data-split.md`, "UHCI's control chain".) The poll terminates the QH element before the
   reader resets EP0, detaching the TD chain while leaving the idle QH
   scheduled. The DMA bounce is freed before stop. Client requests over
   MaxControl are refused and logged before a TD is queued. A bounce
@@ -85,6 +89,8 @@ eight-byte EP0 in the device descriptor and the USB-redir endpoint
 information. The staged simulator advertises a 64-byte EP0 in both
 places, so both fixtures fit in one batch. The eight-byte EP0 model is
 needed to force refills with these fixtures.
-For each fixture, record that the request crosses the 256-packet batch
-boundary and returns the entire advertised configuration. A guest
+For each fixture, record that it returns the entire advertised
+configuration; since design record 0055, section 11, the batch boundary is
+512 packets, so the 8 KiB fixture crosses it and the 2,453-byte fixture is
+one chain. A guest
 reading at the 65,535-byte limit remains owed under the same task.

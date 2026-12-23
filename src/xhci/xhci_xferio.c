@@ -55,12 +55,19 @@ ULONG hcdPlanChunk(PXHCI_CORE hc, PHCD_XFER x)
     ULONG pages;
     ULONG room;
     ULONG mps;
+    ULONG cap;
 
     remaining = x->Length - x->Offset;
     pageOffset = (x->StagePage + x->Offset) & (RDCU_PAGE_SIZE - 1UL);
     pages = hc->MapGrant;
     if (pages > HCD_SG_ELEMENTS) {
         pages = HCD_SG_ELEMENTS;
+    }
+    if (hc->Hc.PacketAlign && !x->Control && !x->Isoch) {
+        cap = XhciXferNormalCap(x->Pipe->Ring);
+        if (pages > cap) {
+            pages = cap;
+        }
     }
     if (pages == 0) {
         return 0;
@@ -250,6 +257,8 @@ static ULONG hcdWideBigOne(PXHCI_CORE hc, PHCD_XFER x)
     nreq.TransferLength = x->Length;
     nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;
     nreq.MaxPacketSize = pipe->MaxPacketSize;
+    nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;
+    nreq.PacketAlign = hc->Hc.PacketAlign;
     nreq.SgList = sg;
     nreq.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;
     nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);
@@ -297,13 +306,14 @@ static ULONG hcdWideBigOne(PXHCI_CORE hc, PHCD_XFER x)
 }
 
 /*
- * Publish a promoted record's next TDs, up to two on the ring (points 5
- * and 6): each cut from the wide list by the planner, copied into its
- * slot's list and handed to the engine as a chunk is. A pause, or a
- * successor the thread has still to take off, holds the refill; a ring
- * with no room holds it while another record's TD is on it; the device
- * gone or the pipe closed stops the record. Any other refusal is a failure
- * before the ring. Returns the machine's flags. Controller lock held.
+ * Publish a promoted record's next TDs (points 5 and 6), up to two on
+ * the ring. On an IN stream keep only one in flight so a short packet
+ * cannot let the controller run into the next TD. Cut each TD from the
+ * wide list, copy its elements and hand it to the engine as a chunk.
+ * A pause or a successor awaiting retirement holds the refill. A full ring
+ * holds it while another record's TD is on it. Device removal or pipe
+ * closure stops the record. Any other refusal is a failure before the
+ * ring. Returns the machine's flags. Controller lock held.
  */
 static ULONG hcdWidePump(PXHCI_CORE hc, PHCD_XFER x)
 {
@@ -314,6 +324,8 @@ static ULONG hcdWidePump(PXHCI_CORE hc, PHCD_XFER x)
     PXHCI_TRANSFER t;
     XHCI_NORMAL_REQUEST nreq;
     XHCI_TRB trbs[XHCI_XFER_MAX_CONTROL_TRBS];
+    PXHCI_TRB scratch;
+    ULONG scratchCount;
     XHCI_XPIPE_CURSOR saved;
     XHCI_XPIPE_TD td;
     XHCI_XSTAT_STAMP entered;
@@ -321,12 +333,24 @@ static ULONG hcdWidePump(PXHCI_CORE hc, PHCD_XFER x)
     ULONG answer;
     ULONG slot;
     ULONG i;
+    ULONG cap;
+    ULONG limit;
 
     pipe = x->Pipe;
     dev = pipe->Device;
     w = x->Wide;
     flags = 0;
-    while (!x->Rec.NoMore && XhciXpipeOnRing(&x->Rec) < 2 &&
+    cap = XHCI_XPIPE_TD_ELEMENTS;
+    if (hc->Hc.PacketAlign) {
+        if (pipe->BigRing) {
+            cap = XHCI_XPIPE_STREAM_ELEMENTS;
+        }
+        if (cap > XhciXferNormalCap(pipe->Ring)) {
+            cap = XhciXferNormalCap(pipe->Ring);
+        }
+    }
+    limit = (x->In && pipe->BigRing) ? 1UL : 2UL;
+    while (!x->Rec.NoMore && XhciXpipeOnRing(&x->Rec) < limit &&
            x->Rec.Planned < x->Length) {
         if (dev->Gone || pipe->Closed || x->CancelRequested) {
             flags |= XhciXpipeRecStop(
@@ -344,9 +368,9 @@ static ULONG hcdWidePump(PXHCI_CORE hc, PHCD_XFER x)
             break;
         }
         HcdTscStamp(&entered);
-        if (pipe->BigRing) {
-            /* One TD, the whole
-             * URB, its list the wide list itself. */
+        if (pipe->BigRing && x->Rec.Planned == 0 &&
+            (!hc->Hc.PacketAlign || w->Count <= cap)) {
+            /* The wide list fits in a single TD. */
             flags |= hcdWideBigOne(hc, x);
             break;
         }
@@ -359,15 +383,29 @@ static ULONG hcdWidePump(PXHCI_CORE hc, PHCD_XFER x)
             sg = &w->Sg.List;
             t = &w->Xfer;
         }
+        scratch = trbs;
+        scratchCount = XHCI_XFER_MAX_CONTROL_TRBS;
+        if (pipe->BigRing) {
+            if (hc->WideScratch == NULL) {
+                hc->Xpipe.PreRing++;
+                flags |= XhciXpipeRecStop(&x->Rec, XHCI_XPIPE_OUT_PREFAIL,
+                                          HCD_USBD_INTERNAL_HC_ERROR);
+                break;
+            }
+            scratch = hc->WideScratch;
+            scratchCount = HCD_WIDE_SCRATCH_TRBS;
+            sg = &((struct _HCD_WIDE_LIST *)(scratch + scratchCount))->List;
+        }
         for (i = 0; i < sizeof(*sg) - sizeof(sg->SgElement); i++) {
             ((PUCHAR)sg)[i] = 0;
         }
+        /* A non-final chunk ends its TD on a packet boundary. The
+         * Normal placement planner handles burst alignment at a Link. */
         if (XhciXpipePlan(w->WideList.List.SgElement, w->Count, x->Length,
-                          x->Rec.Planned, pipe->MaxPacketSize,
-                          XHCI_XPIPE_TD_ELEMENTS, &x->Cursor,
-                          &td) != XHCI_XPIPE_OK ||
+                          x->Rec.Planned, pipe->MaxPacketSize, cap,
+                          &x->Cursor, &td) != XHCI_XPIPE_OK ||
             XhciXpipeBuild(w->WideList.List.SgElement, w->Count, &td, sg,
-                           XHCI_XPIPE_TD_ELEMENTS) != td.Count) {
+                           cap) != td.Count) {
             x->Cursor = saved;
             hc->Xpipe.PreRing++;
             flags |= XhciXpipeRecStop(&x->Rec, XHCI_XPIPE_OUT_PREFAIL,
@@ -380,11 +418,13 @@ static ULONG hcdWidePump(PXHCI_CORE hc, PHCD_XFER x)
         nreq.TransferLength = td.Bytes;
         nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;
         nreq.MaxPacketSize = pipe->MaxPacketSize;
+        nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;
+        nreq.PacketAlign = hc->Hc.PacketAlign;
         nreq.SgList = sg;
+        nreq.MaxDataTrbs = pipe->BigRing ? cap : 0;
         nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);
         answer = XhciXferSubmitNormal(pipe->Queue, pipe->Ring, &nreq, x->In,
-                                      t, x, trbs,
-                                      XHCI_XFER_MAX_CONTROL_TRBS);
+                                      t, x, scratch, scratchCount);
         if (answer == XHCI_XFER_BUSY && pipe->Queue->Count != 0) {
             /* Only another TD can hold the room; its retirement retries
              * (HcdIoRetired). */
@@ -1060,15 +1100,6 @@ static ULONG hcdSgPa(const USBPORT_SCATTER_GATHER_LIST *sg, ULONG offset,
         }
     }
     return 0;
-}
-
-/* The exact worst-offset run count at the endpoint maximum (record 0063,
- * section 14.3). An aligned page cannot itself cross a 64 KiB window.
- * Context: any, with the caller's sizing parameters. */
-ULONG HcdIsoMaxRuns(ULONG payload, ULONG staged)
-{
-    return (payload < 2) ? 1UL :
-           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;
 }
 
 /* The packet array and tail table must agree at open, fill and publication.
@@ -2097,6 +2128,8 @@ VOID HcdIoMapped(PXHCI_CORE hc, PHCD_XFER x, ULONG ok)
             nreq.TransferLength = x->Chunk;
             nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;
             nreq.MaxPacketSize = pipe->MaxPacketSize;
+            nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;
+            nreq.PacketAlign = hc->Hc.PacketAlign;
             nreq.SgList = &x->Sg.List;
             nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);
             answer = XhciXferSubmitNormal(pipe->Queue, pipe->Ring, &nreq,
@@ -3386,9 +3419,9 @@ VOID XhciXferWideReset(PXHCI_CORE hc)
 
 /*
  * After the host's verdict `check` (an XHCI_XPIPE_CHECK_ value): on a pass
- * the pool made, its entries and then the TRB scratch of the wide path in
- * one allocation from the core's pool service, so that a pool a
- * fail-closed stop keeps keeps its scratch with it; a refused allocation
+ * the pool made in one allocation from the core's pool service: entries,
+ * TRB scratch and, with packet alignment enabled, the shared SG slice.
+ * A fail-closed stop keeps the whole allocation. A refused allocation
  * turns the verdict to XHCI_XPIPE_CHECK_NO_MEMORY. The verdict and the
  * pool published under the controller lock, promotion enabled with a
  * pool; then the two notes (xfer.wide.check, xfer.wide.enabled). Context:
@@ -3402,11 +3435,12 @@ VOID XhciXferWideFinish(PXHCI_CORE hc, ULONG check)
 
     pool = NULL;
     if (check == XHCI_XPIPE_CHECK_PASS) {
-        /* The entries, then the wide path's TRB scratch, one allocation:
-         * a pool a fail-closed stop keeps keeps its scratch with it. */
+        /* Keep scratch with a retained pool. Only the aligned split path
+         * needs the shared SG slice. Both are used under the controller lock. */
         pool = (PHCD_WIDE_ENTRY)RdcuSvcMemAlloc(
             HCD_WIDE_ENTRIES * (ULONG)sizeof(HCD_WIDE_ENTRY) +
-            HCD_WIDE_SCRATCH_TRBS * (ULONG)sizeof(XHCI_TRB));
+            HCD_WIDE_SCRATCH_TRBS * (ULONG)sizeof(XHCI_TRB) +
+            (hc->Hc.PacketAlign ? (ULONG)sizeof(struct _HCD_WIDE_LIST) : 0UL));
         if (pool == NULL) {
             check = XHCI_XPIPE_CHECK_NO_MEMORY;
         } else {

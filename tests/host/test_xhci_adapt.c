@@ -4307,7 +4307,7 @@ static void testLife(void)
     LStart.SettingsVersion = RDCU_SET_TABLE_VERSION;
     LStart.Version = 44;
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM &&
-              strstr(FhLogLast, "contract 0000002c/0000002d") != NULL,
+              strstr(FhLogLast, "contract 0000002c/0000002f") != NULL,
           "contract 0.44 refused and logged");
     LStart.Version = RDCU_CONTRACT_VERSION;
     saved = LSettings[3];
@@ -5904,8 +5904,8 @@ static void testIsoQueueSetting(void)
     CHECK(xhciAdaptCtlDmaNeed(ctl, &deep) == RDCU_OK, "deep DMA estimate");
     core->IsoQueueMs = 0;
     CHECK(xhciAdaptCtlDmaNeed(ctl, &standard) == RDCU_OK, "default DMA estimate");
-    CHECK(deep.Base == standard.Base + 15 && deep.PerIntPipe == standard.PerIntPipe + 15 &&
-          deep.Margin == standard.Margin + 16, "event and padded transfer backing");
+    CHECK(deep.Base == standard.Base + 31 && deep.PerIntPipe == standard.PerIntPipe + 15 &&
+          deep.Margin == standard.Margin + 24, "event and padded transfer backing");
     powerEnd(ctl);
     caseEnd();
 }
@@ -5921,7 +5921,7 @@ static void testIso(void)
     int live;
     ULONG reads;
     ULONG k;
-    static const ULONG maxes[] = { 62, 128, 328, 512 };
+    static const ULONG maxes[] = { 62, 128, 328, 467, 510, 512 };
 
     caseStart("iso: the table's frame and pipe limits (record 0063, step 2x)");
     rig();
@@ -6276,6 +6276,206 @@ static int adaptLogged(const char *line)
     AdaptLogText[n] = 0;
     return strstr(AdaptLogText, line) != NULL;
 }
+/* Record 0121, section 8: each setting 0 off, 1 on for the listed
+ * controllers (1912:0014, 1912:0015) only, 2 on every controller; absent,
+ * invalid, above 2 or not supplied by an older table reads as 1. Judged
+ * against the identity the controller was created with. */
+#define PDS_UNLISTED_V 0x1B21
+#define PDS_UNLISTED_D 0x1142
+#define PDS_UL PDS_UNLISTED_V, PDS_UNLISTED_D
+#define PDS_ALIGN_ABOVE "xhci: RdcUsbXhciPacketAlign above 2, read as 1: 0x"
+#define PDS_READBACK_ABOVE \
+    "xhci: RdcUsbXhciDoorbellReadback above 2, read as 1: 0x"
+/* How many times `line` is in the text ring. */
+static int adaptLoggedTimes(const char *line)
+{
+    RDCU_SIZE n = RdcuLogRead(AdaptLogText, sizeof(AdaptLogText) - 1, 0);
+    const char *at = AdaptLogText;
+    int times = 0;
+
+    AdaptLogText[n] = 0;
+    while ((at = strstr(at, line)) != NULL) {
+        times++;
+        at += strlen(line);
+    }
+    return times;
+}
+typedef struct PdsCase {
+    const char *Name;
+    RDCU_U32 Vendor;
+    RDCU_U32 Device;
+    RDCU_U32 Count;
+    RDCU_U32 Version;
+    RDCU_U32 PacketState;
+    RDCU_U32 PacketValue;
+    RDCU_U32 ReadbackState;
+    RDCU_U32 ReadbackValue;
+    ULONG PacketAlign;
+    ULONG DoorbellReadback;
+} PDS_CASE;
+static RDCU_SETTING PdsOld[10];
+static RDCU_SETTING PdsShort[11];
+
+/* One start of `ctl` with the case's settings, its outcome checked, then
+ * stopped and released. The start's own Id names the opposite kind of
+ * controller, so only the created identity can be what is judged. */
+static void pdsStart(RDCU_CTL *ctl, const PDS_CASE *c)
+{
+    PXHCI_EXTENSION ext = &RdcuXhciCore(ctl)->Hc;
+    int full = c->Count == 12 && c->Version == 6;
+    int alignAbove = full && c->PacketState == RDCU_SET_FOUND &&
+                     c->PacketValue > 2;
+    int readbackAbove = full && c->ReadbackState == RDCU_SET_FOUND &&
+                        c->ReadbackValue > 2;
+    char line[96];
+    int listed = c->Vendor == 0x1912 &&
+                 (c->Device == 0x0014 || c->Device == 0x0015);
+
+    lifeStartInit(RDCU_IRQ_LINE);
+    LStart.Id.Vendor = listed ? PDS_UNLISTED_V : 0x1912;
+    LStart.Id.Device = listed ? PDS_UNLISTED_D : 0x0014;
+    adaptLogSetup();
+    LSettings[RDCU_SET_XHCI_PACKET_ALIGN].State = c->PacketState;
+    LSettings[RDCU_SET_XHCI_PACKET_ALIGN].Value = c->PacketValue;
+    LSettings[RDCU_SET_XHCI_DOORBELL_READBACK].State = c->ReadbackState;
+    LSettings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = c->ReadbackValue;
+    LStart.SettingsVersion = c->Version;
+    LStart.SettingCount = c->Count;
+    if (c->Count == 10) {
+        memcpy(PdsOld, LSettings, sizeof(PdsOld));
+        LStart.Settings = PdsOld;
+    }
+    if (c->Count == 11) {
+        memcpy(PdsShort, LSettings, sizeof(PdsShort));
+        LStart.Settings = PdsShort;
+    }
+    CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK,
+          "start with current or older settings table");
+    if (ext->PacketAlign != c->PacketAlign ||
+        ext->DoorbellReadback != c->DoorbellReadback) {
+        printf("  settings case: %s\n", c->Name);
+    }
+    CHECK(ext->PacketAlign == c->PacketAlign, "packet align latched");
+    CHECK(ext->DoorbellReadback == c->DoorbellReadback,
+          "doorbell readback latched");
+    CHECK(adaptLogged("xhci: packet align off\n") == !c->PacketAlign,
+          "packet align off logged");
+    CHECK(adaptLogged("xhci: doorbell readback off\n") ==
+              !c->DoorbellReadback,
+          "doorbell readback off logged");
+    /* record 0121, section 8: a found value above 2, once a start, named */
+    CHECK(adaptLoggedTimes(PDS_ALIGN_ABOVE) == alignAbove,
+          "packet align above 2 logged once");
+    CHECK(adaptLoggedTimes(PDS_READBACK_ABOVE) == readbackAbove,
+          "doorbell readback above 2 logged once");
+    sprintf(line, "%s%08lX\n", PDS_ALIGN_ABOVE, (unsigned long)c->PacketValue);
+    CHECK(!alignAbove || adaptLogged(line),
+          "packet align above 2 names the value");
+    sprintf(line, "%s%08lX\n", PDS_READBACK_ABOVE,
+            (unsigned long)c->ReadbackValue);
+    CHECK(!readbackAbove || adaptLogged(line),
+          "doorbell readback above 2 names the value");
+    CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "stopped");
+    RdcuCtlRelease(ctl);
+    RdcuLogxForget();
+}
+
+static void testPacketAndDoorbellSettings(void)
+{
+    static const PDS_CASE cases[] = {
+        {"absent on listed 0014", 0x1912, 0x0014, 12, 6,
+         RDCU_SET_ABSENT, 0, RDCU_SET_ABSENT, 0, 1, 1},
+        {"absent on listed 0015", 0x1912, 0x0015, 12, 6,
+         RDCU_SET_ABSENT, 0, RDCU_SET_ABSENT, 0, 1, 1},
+        {"absent off unlisted", PDS_UL, 12, 6,
+         RDCU_SET_ABSENT, 0, RDCU_SET_ABSENT, 0, 0, 0},
+        {"0 off listed", 0x1912, 0x0014, 12, 6,
+         RDCU_SET_FOUND, 0, RDCU_SET_FOUND, 0, 0, 0},
+        {"0 off unlisted", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 0, RDCU_SET_FOUND, 0, 0, 0},
+        {"1 on listed 0014", 0x1912, 0x0014, 12, 6,
+         RDCU_SET_FOUND, 1, RDCU_SET_FOUND, 1, 1, 1},
+        {"1 on listed 0015", 0x1912, 0x0015, 12, 6,
+         RDCU_SET_FOUND, 1, RDCU_SET_FOUND, 1, 1, 1},
+        {"1 off unlisted", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 1, RDCU_SET_FOUND, 1, 0, 0},
+        {"1 off listed device other vendor", 0x1033, 0x0014, 12, 6,
+         RDCU_SET_FOUND, 1, RDCU_SET_FOUND, 1, 0, 0},
+        {"1 off listed vendor other device", 0x1912, 0x0016, 12, 6,
+         RDCU_SET_FOUND, 1, RDCU_SET_FOUND, 1, 0, 0},
+        {"2 on unlisted", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 2, 1, 1},
+        {"2 on listed", 0x1912, 0x0015, 12, 6,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 2, 1, 1},
+        {"each its own, unlisted 0 and 2", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 0, RDCU_SET_FOUND, 2, 0, 1},
+        {"each its own, unlisted 2 and 0", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 0, 1, 0},
+        {"each its own, listed 1 and 0", 0x1912, 0x0014, 12, 6,
+         RDCU_SET_FOUND, 1, RDCU_SET_FOUND, 0, 1, 0},
+        {"each its own, listed 0 and 1", 0x1912, 0x0014, 12, 6,
+         RDCU_SET_FOUND, 0, RDCU_SET_FOUND, 1, 0, 1},
+        {"above 2 is the default on listed", 0x1912, 0x0014, 12, 6,
+         RDCU_SET_FOUND, 3, RDCU_SET_FOUND, 0xFFFFFFFFUL, 1, 1},
+        {"above 2 is the default on unlisted", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 3, RDCU_SET_FOUND, 0xFFFFFFFFUL, 0, 0},
+        {"packet align alone above 2", 0x1912, 0x0015, 12, 6,
+         RDCU_SET_FOUND, 5, RDCU_SET_FOUND, 0, 1, 0},
+        {"doorbell readback alone above 2", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 0x10UL, 1, 0},
+        {"invalid is the default on listed", 0x1912, 0x0015, 12, 6,
+         RDCU_SET_INVALID, 0, RDCU_SET_INVALID, 0, 1, 1},
+        {"invalid is the default on unlisted", PDS_UL, 12, 6,
+         RDCU_SET_INVALID, 2, RDCU_SET_INVALID, 2, 0, 0},
+        {"version 5 table is the default on listed", 0x1912, 0x0014, 10, 5,
+         RDCU_SET_FOUND, 0, RDCU_SET_FOUND, 0, 1, 1},
+        {"version 5 table is the default on unlisted", PDS_UL, 10, 5,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 2, 0, 0},
+        {"eleven entries is the default", 0x1912, 0x0014, 11, 6,
+         RDCU_SET_FOUND, 0, RDCU_SET_FOUND, 0, 1, 1},
+        {"version 5 with twelve is the default", PDS_UL, 12, 5,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 2, 0, 0}
+    };
+    /* one unlisted controller started again and again: each start judges
+       its own values, none kept from the start before */
+    static const PDS_CASE again[] = {
+        {"again: 2 on", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 2, 1, 1},
+        {"again: absent off", PDS_UL, 12, 6,
+         RDCU_SET_ABSENT, 0, RDCU_SET_ABSENT, 0, 0, 0},
+        {"again: 2 and 0", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 2, RDCU_SET_FOUND, 0, 1, 0},
+        {"again: 0 and 2", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 0, RDCU_SET_FOUND, 2, 0, 1},
+        {"again: both above 2", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 3, RDCU_SET_FOUND, 4, 0, 0},
+        {"again: both above 2 once more", PDS_UL, 12, 6,
+         RDCU_SET_FOUND, 3, RDCU_SET_FOUND, 4, 0, 0}
+    };
+    RDCU_CTL *ctl;
+    ULONG i;
+
+    caseStart("record 0121: packet alignment and doorbell read-back settings");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        IdX.Vendor = cases[i].Vendor;
+        IdX.Device = cases[i].Device;
+        ctl = create(&HostA);
+        pdsStart(ctl, &cases[i]);
+        RdcuCtlDestroy(ctl);
+    }
+    caseEnd();
+
+    caseStart("record 0121: each start judges its settings afresh");
+    IdX.Vendor = PDS_UNLISTED_V;
+    IdX.Device = PDS_UNLISTED_D;
+    ctl = create(&HostA);
+    for (i = 0; i < sizeof(again) / sizeof(again[0]); i++) {
+        pdsStart(ctl, &again[i]);
+    }
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+}
+
 static void r73Release(RDCU_CTL *ctl)
 {
     CHECK(RdcuCtlStop(ctl, RDCU_FALSE) == RDCU_TRUE, "0073: stopped");
@@ -7680,6 +7880,7 @@ int main(void)
     testScratchpadDma();
     testLife();
     testExtendedTbcSetting();
+    testPacketAndDoorbellSettings();
     testCancelledNonHaltWaits();
     testCancelledStopWait(0, 0);
     testCancelledStopWait(1, 0);

@@ -76,7 +76,12 @@
 #define UHCI_QH_SIZE    32
 #define UHCI_ASYNC_QHS  2
 #define UHCI_FRAME_BYTES USB_PAGE_SIZE
-#define UHCI_CONTROL_TDS ((USB_DEV_DATA_MAX + 7) / 8 + 2)
+/* A control pipe's TDs: one a packet of the largest client stage, MaxXfer
+   at the smallest default-pipe packet, with the SETUP and STATUS TDs, so
+   that every client transfer is one chain sized for it (design record
+   0055, section 11) */
+#define UHCI_CTL_MIN_PACKET 8
+#define UHCI_CONTROL_TDS (UHCI_MAX_XFER / UHCI_CTL_MIN_PACKET + 2)
 #define UHCI_QUEUE_TDS 128
 #define UHCI_INT_TDS   8
 #define UHCI_BULK_MIN_PACKET 8
@@ -96,6 +101,12 @@
    4) */
 #define UHCI_HOST_DELAY_NS  1000UL
 #define TD_SIZE         64              /* 16 hardware bytes, software words, a pointer at 32 */
+/* a control TD: the 32-byte structure of UHCI 1.1, section 3.2, its last
+   four words the software's and unused; a control pipe keeps no pointer
+   in its TDs, so its TDs take half a bulk TD's block (record 0055,
+   section 11) */
+#define UHCI_CTL_TD_SIZE 32
+#define QH_TD_SIZE(q)   ((q)->Kind == 1 ? UHCI_CTL_TD_SIZE : TD_SIZE)
 
 typedef struct _UQH {
     ULONG      *Qh;
@@ -1032,7 +1043,7 @@ static void QhFree(USB_HC *Hc, UQH *q)
 
     if (q->Td != NULL) {
         for (i = 0; i < q->NTd; i++) {
-            HsDmaFree(Hc, q->Td[i], TD_SIZE);
+            HsDmaFree(Hc, q->Td[i], QH_TD_SIZE(q));
         }
         OsFree(q->Td);
     }
@@ -1098,7 +1109,7 @@ static int UhciPipeOpen(USB_PIPE *Pipe)
             q->Free[n - 1 - i] = (USHORT)i;
     }
     for (i = 0; i < n; i++) {
-        q->Td[i] = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, TD_SIZE, &q->TdPhys[i]);
+        q->Td[i] = (ULONG *)HsDmaAlloc(Pipe->Dev->Hc, QH_TD_SIZE(q), &q->TdPhys[i]);
         if (q->Td[i] == NULL) {
             q->NTd = i;
             QhFree(Pipe->Dev->Hc, q);
@@ -1186,10 +1197,15 @@ static void FillTd(UQH *q, USB_PIPE *p, ULONG i, UCHAR Pid, ULONG Phys, ULONG Le
 }
 
 /* Lock held, at submit or after the QH terminated the previous batch.
-   Hc[0] is the next byte to queue, Hc[1] the count already received,
-   Hc[2] the batch's first data offset. Reserve STATUS even in an
-   intermediate batch so a short IN can branch to it without reusing TDs
-   (UHCI 1.1, sections 3.2.1-3.2.3, design record 0089). */
+   A transfer of up to 512 packets, which the pipe's TDs hold with SETUP
+   and STATUS (every client transfer, MaxXfer at most, among them), is one
+   chain sized for it: SETUP, one TD a packet and STATUS, linked depth
+   first, queued once (design record 0055, section 11). Only the shared
+   enumerator's configuration read of more packets goes in batches (design
+   record 0089), the first of 512 data TDs, each later one of up to 513. Hc[0] is the next byte to queue,
+   Hc[1] the count already received, Hc[2] the batch's first data offset.
+   Reserve STATUS even in an intermediate batch so a short IN can branch
+   to it without reusing TDs (UHCI 1.1, sections 3.2.1-3.2.3). */
 static void QueueControl(UHC *u, UQH *q, USB_XFER *X)
 {
     USB_PIPE *p = X->Pipe;
@@ -3050,7 +3066,7 @@ static RDCU_STATUS UhciCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
     need->Base = UHCI_DMA_BASE_PAGES;
     /* Scratch, default QH, its TDs, and the bounce run with alignment
        slack. For a bulk pipe size for the smallest packet the open takes. */
-    need->PerDevice = 2 + UHCI_DMA_PAGES(UHCI_CONTROL_TDS * TD_SIZE) +
+    need->PerDevice = 2 + UHCI_DMA_PAGES(UHCI_CONTROL_TDS * UHCI_CTL_TD_SIZE) +
                       2 * UHCI_DMA_CONFIG_PAGES - 1;
     need->PerBulkPipe = 1 + UHCI_DMA_PAGES(UHCI_BULK_TDS(UHCI_BULK_MIN_PACKET) * TD_SIZE);
     need->PerIntPipe = 1 + UHCI_DMA_PAGES(UHCI_INT_TDS * TD_SIZE);

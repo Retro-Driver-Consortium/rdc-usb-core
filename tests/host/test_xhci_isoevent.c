@@ -61,17 +61,22 @@ static void event_grant(ULONG mode)
 }
 
 /* Work context. Start through the contract and let the register model
- * use the real adapter's ERST segment selection. */
-static void event_start(ULONG version, ULONG ms, ULONG fail,
+ * use the real adapter's ERST segment selection. `trbs` is the count the
+ * start must end with: 1,024 or fewer is a setting-zero start. */
+static void event_start(ULONG version, ULONG ms, ULONG fail, ULONG trbs,
                          RDCU_DMA_NEED *need)
 {
     RDCU_CTL *ctl;
     PXHCI_CORE core;
     PXHCI_EVENT_RING ring;
+    volatile XHCI_TRB *again;
     volatile ULONG *erst;
     RDCU_DMA_NEED before, after;
     ULONG address;
-    ULONG trbs;
+    ULONG againPa;
+    ULONG fallback = ms != 0 && trbs <= 1024;
+    ULONG size;
+    int i;
 
     caseStart("contract event segment at start");
     ctl = create(&HostA);
@@ -84,14 +89,31 @@ static void event_start(ULONG version, ULONG ms, ULONG fail,
           "pre-start estimate");
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "controller starts");
     core = RdcuXhciCore(ctl);
+    /* Each size is asked for once, 64 KiB first when opted in. */
+    CHECK(LifeEventAsks == (ms == 0 ? trbs > 256 : trbs == 4096 ? 1 :
+                            trbs == 2048 ? 2 :
+                            version == XHCI_HCIVERSION_0_96 ? 2 : 3),
+          "one DMA request for each segment tried");
+    size = ms != 0 ? 65536UL : 16384UL;
+    for (i = 0; i < LifeEventAsks; i++, size /= 2) {
+        CHECK(FhDmaAsk[i].Size == size && FhDmaAsk[i].Boundary == 65536 &&
+              FhDmaAsk[i].Align == (size == 65536 ? 65536UL : 4096UL),
+              "64 KiB asked on a 64 KiB line, less on a page within one");
+    }
     ring = &core->Hc.EventRing;
-    trbs = fail ? 256UL : ms != 0 ? 2048UL :
-           version == XHCI_HCIVERSION_0_96 ? 256UL : 1024UL;
+    CHECK(core->IsoQueueMs == (fallback ? 0UL : ms) &&
+          (core->IsoQueueFallback != 0) == (fallback != 0),
+          "only the loss of both opt-in segments selects setting-zero admission");
     CHECK(ring->Trbs == trbs, "startup chose the expected ERST count");
     CHECK((core->IsoEventVa != NULL) == (trbs > 256) &&
           (core->IsoEventTried != 0) == (ms != 0 || trbs > 256),
           "allocation holds the private segment or leaves only the common ring");
-    CHECK((LifeEventLogged != 0) == (fail != 0), "only failed opt-in allocation logs fallback");
+    CHECK((LifeEventLogged != 0) == (fallback != 0),
+          "only the setting-zero fallback logs its line");
+    CHECK(core->IsoEventTrbs == (trbs > 256 ? trbs : 0UL) &&
+          HcdSvcEventRing(&core->Hc, &again, &againPa) == trbs &&
+          again == ring->Base && againPa == ring->BasePA,
+          "a later reinitialization gets the same segment and count");
     erst = XhciCommonAt(&core->Hc, core->Hc.Layout.ErstOffset);
     address = trbs > 256 ? core->IsoEventPa :
         XhciCommonPA(&core->Hc, core->Hc.Layout.EventRingOffset);
@@ -101,7 +123,7 @@ static void event_start(ULONG version, ULONG ms, ULONG fail,
     CHECK(LifeEventDmaDelta == (trbs > 256 ? 1 : 0),
           "a rejected allocation is already freed with the matching size");
     if (trbs > 256 && ring->Trbs == trbs && ring->Base != NULL) {
-        CHECK((ring->BasePA & 4095UL) == 0 &&
+        CHECK((ring->BasePA & (trbs == 4096 ? 65535UL : 4095UL)) == 0 &&
               (ring->BasePA & 65535UL) + trbs * 16UL <= 65536UL &&
               FhDmaNext - ring->BasePA == trbs * 16UL,
               "full event segment fits one 64 KiB window");
@@ -118,21 +140,89 @@ static void event_start(ULONG version, ULONG ms, ULONG fail,
     caseEnd();
 }
 
+/* Work context. Credits still out when the controller is released must not
+ * reach the next start, whether its stop was proven or its memory stays
+ * kept. The counters are seeded as two open private rings, one more fenced
+ * and a fenced wide pipe leave them. */
+static void event_restart(ULONG ms, ULONG proven)
+{
+    RDCU_CTL *ctl;
+    PXHCI_CORE core;
+    ULONG pass;
+
+    caseStart(proven ? "credits after a proven stop and a restart" :
+                       "credits after an unproven stop and a restart");
+    ctl = create(&HostA);
+    lifeStartInit(RDCU_IRQ_LINE);
+    LSettings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_FOUND;
+    LSettings[RDCU_SET_ISO_QUEUE_MS].Value = ms;
+    LifeEventVersion = XHCI_HCIVERSION_1_0;
+    core = RdcuXhciCore(ctl);
+    for (pass = 0; pass < 2; pass++) {
+        CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "starts");
+        CHECK(!core->CommonBufferPinned && core->IsoQueueMs == ms &&
+              core->Hc.EventRing.Trbs == (ms ? 4096UL : 1024UL) &&
+              !core->IsoCapOut && !core->IsoWideCapOut &&
+              !core->IsoOptionalOut && !core->IsoCreditsPending &&
+              !core->IsoWideCreditsPending && !core->IsoOptionalPending,
+              "every start begins with no credit out");
+        core->IsoCapOut = 284;
+        core->IsoWideCapOut = 71;
+        core->IsoCreditsPending = 142;
+        core->IsoWideCreditsPending = 71;
+        core->IsoOptionalOut = ms ? 1833UL : 0UL;
+        core->IsoOptionalPending = ms ? 611UL : 0UL;
+        LifeStopProven = proven;
+        CHECK((RdcuCtlStop(ctl, RDCU_FALSE) != 0) == (proven != 0),
+              "the stop answers its proof");
+        CHECK((core->CommonBufferPinned != 0) == (proven == 0),
+              "only an unproven stop keeps the memory");
+        RdcuCtlClose(ctl);
+        RdcuCtlRelease(ctl);
+        CHECK(!core->IsoCapOut && !core->IsoWideCapOut &&
+              !core->IsoOptionalOut && !core->IsoCreditsPending &&
+              !core->IsoWideCreditsPending && !core->IsoOptionalPending,
+              "the release clears all six counters at either setting");
+        CHECK(core->IsoEventVa == NULL && !core->IsoEventTrbs,
+              "and names no event segment");
+    }
+    LifeStopProven = 1;
+    RdcuCtlDestroy(ctl);
+    caseEnd();
+}
+
 int main(void)
 {
     ULONG mode;
-    RDCU_DMA_NEED baseline, opted, unused;
+    RDCU_DMA_NEED baseline, opted, less, unused;
 
-    event_start(XHCI_HCIVERSION_0_96, 0, 0, &baseline);
-    event_start(XHCI_HCIVERSION_0_96, 320, 0, &opted);
-    CHECK(opted.Base == baseline.Base + 15 &&
-          opted.Margin == baseline.Margin + 8 +
+    event_start(XHCI_HCIVERSION_0_96, 0, 0, 256, &baseline);
+    event_start(XHCI_HCIVERSION_1_0, 0, 0, 1024, &unused);
+    event_start(XHCI_HCIVERSION_1_0, 320, 0, 4096, &unused);
+    event_start(XHCI_HCIVERSION_0_96, 320, 0, 4096, &opted);
+    CHECK(opted.Base == baseline.Base + 31 &&
+          opted.Margin == baseline.Margin + 16 +
                           (opted.PerIntPipe - baseline.PerIntPipe + 1) / 2,
-          "DMA estimate includes all eight event segment pages");
-    event_start(XHCI_HCIVERSION_0_96, 320, 1, &unused);
-    event_start(XHCI_HCIVERSION_1_0, 320, 1, &unused);
-    event_start(XHCI_HCIVERSION_0_96, 320, 2, &unused);
-    event_start(XHCI_HCIVERSION_0_96, 320, 3, &unused);
+          "DMA estimate includes all sixteen event segment pages");
+    /* The 64 KiB block absent, at address zero or across a line. */
+    event_start(XHCI_HCIVERSION_0_96, 320, 1, 2048, &less);
+    CHECK(less.Base == opted.Base && less.Margin == opted.Margin,
+          "the smaller segment still reports the full segment's need");
+    event_start(XHCI_HCIVERSION_1_0, 320, 1, 2048, &unused);
+    event_start(XHCI_HCIVERSION_0_96, 320, 2, 2048, &unused);
+    event_start(XHCI_HCIVERSION_0_96, 320, 3, 2048, &unused);
+    event_start(XHCI_HCIVERSION_1_0, 320, 6, 2048, &unused);
+    /* Neither opt-in segment. */
+    event_start(XHCI_HCIVERSION_1_0, 320, 4, 1024, &unused);
+    event_start(XHCI_HCIVERSION_0_96, 320, 4, 256, &unused);
+    event_start(XHCI_HCIVERSION_1_0, 320, 5, 256, &unused);
+    event_start(XHCI_HCIVERSION_1_0, 320, 7, 1024, &unused);
+    event_start(XHCI_HCIVERSION_0_96, 320, 7, 256, &unused);
+    event_start(XHCI_HCIVERSION_0_96, 320, 8, 256, &unused);
+    event_restart(0, 1);
+    event_restart(0, 0);
+    event_restart(320, 1);
+    event_restart(320, 0);
     for (mode = 0; mode < 6; mode++) {
         event_grant(mode);
     }

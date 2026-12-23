@@ -27,6 +27,7 @@ ULONG hcdMulti(PXHCI_CORE hc, PHCD_XFER x);
  * writes StagePage, the page offset of the request's first byte, before
  * either (design record 0058, step 2). */
 ULONG hcdPlanChunk(PXHCI_CORE hc, PHCD_XFER x);
+
 VOID hcdWideClaim(PXHCI_CORE hc, PHCD_XFER x);
 /* The wide entry's promotion (design record 0058, step 3), called by the
  * host's channel routine around its mapping of the whole request: the
@@ -109,7 +110,6 @@ VOID HcdIoShutFlush(PXHCI_CORE hc);
 PUSBPORT_ISO_TRANSFER hcdIsoBlock(PHCD_XFER x);
 ULONG hcdIsoFill(PHCD_XFER x);
 /* Work at open, or fixture setup, before the pipe is shared. */
-ULONG HcdIsoMaxRuns(ULONG payload, ULONG staged);
 ULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged);
 LONG hcdIsoAdmit(PXHCI_CORE hc, PHCD_XFER x);
 LONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,

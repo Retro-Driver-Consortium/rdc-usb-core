@@ -496,6 +496,8 @@ static PXHCI_TRANSFER submit_td(ULONG which, PXHCI_TRANSFER_QUEUE q,
     req.SgList = &m->Sg.List;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = 0;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
     if (XhciXferSubmitNormal(q, ring, &req, 1, t, (PVOID)t, m->Scratch,
                              XHCI_XFER_MAX_CONTROL_TRBS) != XHCI_XFER_OK)
         return NULL;

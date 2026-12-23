@@ -79,6 +79,7 @@ static ULONG Scripted;
 static ULONG Cmds;
 static ULONG CmdType[MAXCMD];
 static ULONG CmdStream[MAXCMD];
+static ULONG CmdParam[MAXCMD];
 static ULONG CmdOverrun;
 static ULONG RingDuringStop;
 
@@ -175,6 +176,7 @@ ULONG HcdThreadCommand(PXHCI_CORE hc, const XHCI_TRB *trb, PULONG control)
     }
     CmdType[Cmds] = XHCI_TRB_GET_TYPE(trb->Control);
     CmdStream[Cmds] = trb->Status >> 16;
+    CmdParam[Cmds] = trb->Param0;
     code = ScriptCode[Cmds];
     if (RefuseRung && CmdType[Cmds] == XHCI_TRB_TYPE_SET_TR_DEQUEUE &&
         HardwareRestarting) {
@@ -257,8 +259,7 @@ ULONG XhciStreamAfterRestop(ULONG state)
 
 ULONG XhciRingDequeuePA(const XHCI_RING *ring)
 {
-    (void)ring;
-    return 0x1000UL;
+    return 0x1000UL + (ring != NULL ? ring->Dequeue * 16UL : 0UL);
 }
 
 ULONG XhciRingDequeueCycle(const XHCI_RING *ring)
@@ -554,6 +555,23 @@ VOID XhciTestStaleArm(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe, ULONG 
 #endif
 
 /* ---- The cases --------------------------------------------------------- */
+
+/* Single-threaded fixture. The placement engine has chosen a pad before
+ * the segment Link and the configuration path must send that saved cycle. */
+static void case_pad_dequeue(void)
+{
+    Case = "stream pad dequeue";
+    reset_fake(XHCI_EP_STATE_STOPPED);
+    Stream.Ring = &Ring;
+    Stream.StreamId = 7;
+    Ring.Dequeue = 62;
+    script(0, XHCI_CC_SUCCESS, 0xFFUL);
+    CHECK(hcdCfgSetDequeueCode(&Core, &Dev, &Stream) == XHCI_CC_SUCCESS,
+          "Set TR Dequeue at pad succeeds");
+    CHECK(CmdParam[0] == (0x1000UL + 62UL * 16UL + 1UL),
+          "pad index and DCS transmitted");
+    CHECK(CmdStream[0] == 7, "pad stream ID transmitted");
+}
 
 /* Issue 24: the endpoint Stopped when the command is built, the controller
  * restarts it meanwhile and refuses the stream's dequeue with Context State
@@ -1046,6 +1064,7 @@ static void case_configure_drop(void)
 /* Single-threaded fixture, no lock held. */
 int main(void)
 {
+    case_pad_dequeue();
     case_deq_retry();
     case_deq_refused();
     case_fault_mark();

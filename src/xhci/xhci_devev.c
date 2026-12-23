@@ -1043,6 +1043,9 @@ VOID XhciSlotIsoDrainVerdict(PXHCI_EXTENSION ext)
                                ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;
             hc->IsoWideCapOut = (hc->IsoWideCapOut >= hc->IsoWideCreditsPending)
                                    ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;
+            hc->IsoOptionalOut = hc->IsoOptionalOut >= hc->IsoOptionalPending
+                               ? hc->IsoOptionalOut - hc->IsoOptionalPending : 0UL;
+            hc->IsoOptionalPending = 0;
             hc->IsoCreditsPending = 0;
             hc->IsoWideCreditsPending = 0;
         }

@@ -162,7 +162,7 @@ typedef struct _EHC {
     UCHAR      *Op;
     ULONG       HcsParams;
     ULONG       HccParams;
-    ULONG       ClockResolutionMs;
+    ULONG       IsoQueueMs;     /* latched at start, kept through sleep */
     ULONG      *Frames;
     ULONG       FramesPhys;
     EQH         AsyncHead;
@@ -182,7 +182,7 @@ typedef struct _EHC {
     EQH        *Kept;           /* queue heads whose unlink was not answered, by Next (record 0016) */
     USB_XFER   *Held;           /* their transfers on client pages, by QNext, until the halt */
     UCHAR       Fence;          /* removed: 0 not asked, 1 bus mastering off, 2 refused (record 0018) */
-    UCHAR       HaltMark;       /* halted by the core (EhciFail, EhciHaltNow): nothing sets Run/Stop again; under the lock (record 0018) */
+    UCHAR       ClockResolutionMs;
     UCHAR       BmeOn;          /* the start turned bus mastering on (record 0018, section 8) */
     struct _ETT *Tts;           /* the translators' budgets (record 0022) */
     /* the suspend and the resume (design record 0042), each under the lock */
@@ -211,8 +211,7 @@ typedef struct _EHC {
     /* the contract build alone (design record 0056, sections 5.4 to 5.7,
        step 6). CoreHalt: EhciFail's, and the resume's when the controller
        did not run, under the lock; cleared by the next start alone. With
-       HostHalt and Suspending it stands for HaltMark, which this build
-       does not read. CtlWriters: the turns of USBCMD's read-modify-writes
+       HostHalt and Suspending it marks why the controller will not run. CtlWriters: the turns of USBCMD's read-modify-writes
        in progress, by RdcuSvcAtomicAdd under the lock. FatalWord: the
        handler's pending Host System Error, written by it and taken by the
        poll and the suspend, each by RdcuSvcAtomicXchg (in place of Fatal).
@@ -252,9 +251,7 @@ typedef struct _EISO {
     USB_PIPE   *Pipe;
     BOOLEAN     Split;
     BOOLEAN     Started;
-    UCHAR       Pad[2];
-    ULONG      *Td[EISO_DESC];
-    ULONG       TdPhys[EISO_DESC];
+    USHORT      Count;
     ULONG       Head;
     ULONG       Used;
     /* the pipe's next position, the frame on the axis and its microframe
@@ -270,7 +267,31 @@ typedef struct _EISO {
     UCHAR       Node;           /* high speed: where it is charged */
     UCHAR       Smask;
     UCHAR       Pad2[2];
+    /* Count pointers followed by Count 32-bit DMA addresses. */
 } EISO;
+
+#define IsoTd(iso)      ((ULONG **)((iso) + 1))
+#define IsoPhys(iso)    ((ULONG *)(IsoTd(iso) + (iso)->Count))
+#define EISO_MAX_DESC   2048
+#define ISO_PAGE_DESC   (USB_PAGE_SIZE / ISO_DESC_SIZE)
+/* Host pages that must stay obtainable beside a ring above EISO_DESC, for
+   the pipes opened after it: one device (EhciCtlDmaNeed's PerDevice, 34),
+   two bulk pipes (6), an interrupt pipe (2) and two EISO_DESC rings (8)
+   (record 0063, section 16.5). */
+#define ISO_RESERVE     50
+
+/* Pure sizing, using the decoded interval (always at least one). */
+static ULONG IsoGrant(ULONG ms, ULONG per)
+{
+    ULONG packets;
+
+    /* Once the cap is reached there is no need to multiply ms. */
+    if (ms >= ((EISO_MAX_DESC - 8) * per + 7) / 8) {
+        return EISO_MAX_DESC;
+    }
+    packets = (ms * 8 + per - 1) / per + 8;
+    return packets < EISO_DESC ? EISO_DESC : packets;
+}
 
 /*
  * A transaction translator's periodic budget (record 0022, section 2.4):
@@ -485,7 +506,7 @@ static BOOLEAN DrainUsers(EHC *e)
 }
 
 /*
- * A counted user that met the suspend's HaltMark: it writes no USBCMD and
+ * A counted user that met the suspend's mark: it writes no USBCMD and
  * waits, in sleeps, up to 100 ms for the suspend's halt (HCHalted read 1
  * with Run/Stop read 0), which proves the queue head free; FALSE when it
  * is not seen or the controller reads all ones (design record 0042,
@@ -566,7 +587,7 @@ static BOOLEAN AsyncWaitAdvance(EHC *e)
     /* the doorbell, a turn (design record 0056, section 5.7): counted in
        CtlWriters before the marks are read, so that the host's halt either
        waits for its end or is seen by it; refused by any of the three
-       marks, as HaltMark refuses it on the seam */
+       marks */
     irql = HsLock(e->Hc);
     (void)RdcuSvcAtomicAdd(&e->CtlWriters, 1);
     if (e->HostHalt || e->CoreHalt || e->Suspending) {
@@ -1281,11 +1302,11 @@ static void EhciStartReset(EHC *e)
     e->Fatal = 0;
     UsbMemSet(e->IsoFirst, 0, 1024 * sizeof(ULONG *));
     e->UfExt = 0;
+    e->IsoQueueMs = 0;
     e->IsoList = NULL;
     e->Kept = NULL;
     e->Held = NULL;
     e->Fence = 0;
-    e->HaltMark = 0;
     e->BmeOn = 0;
     e->Tts = NULL;
     e->Suspending = 0;
@@ -1686,9 +1707,10 @@ static void UframeUpdate(EHC *e)
     e->UfExt = uf == USB_NO_UFRAME ? frame * 8 : frame * 8 + uf;
 }
 
+/* Schedule lock held. */
 static void IsoLink(EHC *e, EISO *iso, ULONG k, ULONG Frame)
 {
-    ULONG *t = iso->Td[k];
+    ULONG *t = IsoTd(iso)[k];
     ULONG fi = Frame & 1023;
 
     SW_FRAME(t) = Frame;
@@ -1696,7 +1718,7 @@ static void IsoLink(EHC *e, EISO *iso, ULONG k, ULONG Frame)
     SW_LINKED(t) = 1;
     t[0] = e->Frames[fi];
     e->IsoFirst[fi] = t;
-    e->Frames[fi] = iso->TdPhys[k] | (iso->Split ? LINK_SITD : 0);
+    e->Frames[fi] = IsoPhys(iso)[k] | (iso->Split ? LINK_SITD : 0);
 }
 
 static void IsoUnlink(EHC *e, ULONG *t)
@@ -1722,13 +1744,17 @@ static void IsoUnlink(EHC *e, ULONG *t)
     }
 }
 
+/* Work context, schedule lock not held and the ring no longer reachable. A
+   ring above EISO_DESC owns whole host pages, given back here. */
 static void IsoFree(USB_HC *Hc, EISO *iso)
 {
     ULONG i;
 
-    for (i = 0; i < EISO_DESC; i++) {
-        if (iso->Td[i] != NULL) {
-            HsDmaFree(Hc, iso->Td[i], ISO_DESC_SIZE);
+    for (i = 0; i < iso->Count && IsoTd(iso)[i] != NULL; i++) {
+        if (iso->Count == EISO_DESC) {
+            HsDmaFree(Hc, IsoTd(iso)[i], ISO_DESC_SIZE);
+        } else if (i % ISO_PAGE_DESC == 0) {
+            HsPageFree(Hc, IsoTd(iso)[i], USB_PAGE_SIZE);
         }
     }
     OsFree(iso);
@@ -1875,32 +1901,109 @@ static void SplitTimes(USB_PIPE *p, BOOLEAN Iso, USB_SPLIT *S)
     }
 }
 
-static int IsoOpen(EHC *e, USB_PIPE *Pipe)
+/* TRUE when the host still gives ISO_RESERVE single pages, all given back
+   before the return. Work context, schedule lock not held. */
+static BOOLEAN IsoReserveLeft(USB_HC *hc)
+{
+    void *list = NULL;
+    void *page;
+    ULONG phys, n;
+
+    for (n = 0; n < ISO_RESERVE; n++) {
+        page = HsPageAlloc(hc, USB_PAGE_SIZE, &phys);
+        if (page == NULL) {
+            break;
+        }
+        *(void **)page = list;
+        list = page;
+    }
+    while (list != NULL) {
+        page = list;
+        list = *(void **)page;
+        HsPageFree(hc, page, USB_PAGE_SIZE);
+    }
+    return (BOOLEAN)(n == ISO_RESERVE);
+}
+
+/* Work context, schedule lock not held. A ring of EISO_DESC takes pool
+   blocks. A larger one takes whole host pages, which the pool's size class
+   would keep until the release, and is given up when the host has no
+   ISO_RESERVE pages left beside it. A failed ring gives back what it took. */
+static EISO *IsoAlloc(USB_HC *hc, ULONG count)
 {
     EISO *iso;
     ULONG i;
+
+    iso = (EISO *)OsAlloc(sizeof(EISO) + count * (sizeof(ULONG *) + sizeof(ULONG)));
+    if (iso == NULL) {
+        return NULL;
+    }
+    iso->Count = (USHORT)count;
+    if (count != EISO_DESC) {
+        UCHAR *page = NULL;
+        ULONG phys = 0;
+
+        for (i = 0; i < count; i++) {
+            ULONG at = (i % ISO_PAGE_DESC) * ISO_DESC_SIZE;
+
+            if (at == 0) {
+                page = (UCHAR *)HsPageAlloc(hc, USB_PAGE_SIZE, &phys);
+                if (page == NULL) {
+                    IsoTd(iso)[i] = NULL;
+                    IsoFree(hc, iso);
+                    return NULL;
+                }
+                UsbMemSet(page, 0, USB_PAGE_SIZE);
+            }
+            IsoTd(iso)[i] = (ULONG *)(page + at);
+            IsoPhys(iso)[i] = phys + at;
+        }
+        if (!IsoReserveLeft(hc)) {
+            IsoFree(hc, iso);
+            return NULL;
+        }
+        return iso;
+    }
+    for (i = 0; i < count; i++) {
+        IsoTd(iso)[i] = (ULONG *)HsDmaAlloc(hc, ISO_DESC_SIZE, &IsoPhys(iso)[i]);
+        if (IsoTd(iso)[i] == NULL) {
+            IsoFree(hc, iso);
+            return NULL;
+        }
+        SW_LINKED(IsoTd(iso)[i]) = 0;
+    }
+    return iso;
+}
+
+/* Work context, schedule lock not held on entry. */
+static int IsoOpen(EHC *e, USB_PIPE *Pipe)
+{
+    EISO *iso;
     OS_IRQL irql;
     ETT *spare = NULL;
     ULONG per = Pipe->IsoSlots ? Pipe->IsoSlots : 8;
+    ULONG count = EISO_DESC;
+    BOOLEAN split = (BOOLEAN)(Pipe->Dev->Speed != USB_SPEED_HIGH);
+    BOOLEAN deep = (BOOLEAN)(!split && e->IsoQueueMs != 0);
     int r;
 
-    if (Pipe->Dev->Speed != USB_SPEED_HIGH && Pipe->Dev->TtHub == NULL) {
+    if (split && Pipe->Dev->TtHub == NULL) {
         return USB_ERR_PARAM;
     }
-    iso = (EISO *)OsAlloc(sizeof(EISO));
+    /* Feedback IN keeps the floor (USB 2.0 section 9.6.6). */
+    if (deep && !(Pipe->DirIn && Pipe->IsoUsage == 0x10)) {
+        count = IsoGrant(e->IsoQueueMs, per);
+    }
+    iso = IsoAlloc(e->Hc, count);
+    if (iso == NULL && deep) {
+        deep = FALSE;
+        iso = IsoAlloc(e->Hc, EISO_DESC);
+    }
     if (iso == NULL) {
         return USB_ERR_NOMEM;
     }
-    for (i = 0; i < EISO_DESC; i++) {
-        iso->Td[i] = (ULONG *)HsDmaAlloc(e->Hc, ISO_DESC_SIZE, &iso->TdPhys[i]);
-        if (iso->Td[i] == NULL) {
-            IsoFree(e->Hc, iso);
-            return USB_ERR_NOMEM;
-        }
-        SW_LINKED(iso->Td[i]) = 0;
-    }
     iso->Pipe = Pipe;
-    iso->Split = (BOOLEAN)(Pipe->Dev->Speed != USB_SPEED_HIGH);
+    iso->Split = split;
     /* charged where IsoSubmit puts it, never moved: high speed in
        microframes 0, IsoSlots, ... of every frame, or 0 of every frame at a
        period of a frame or more; a split one in every frame slot, its
@@ -1935,6 +2038,8 @@ static int IsoOpen(EHC *e, USB_PIPE *Pipe)
         r = UsbSchedPlace(e->Load, 8, per, 0x01, iso->Weight, USB_SCHED_HS_LIMIT, &iso->Node, &iso->Smask);
     }
     if (r == USB_OK) {
+        Pipe->IsoMaxPackets = deep ? iso->Count : 0;
+        Pipe->IsoFlags = (UCHAR)(deep ? RDCU_ISOF_DEEP : 0);
         iso->Next = e->IsoList;
         e->IsoList = iso;
     }
@@ -1960,8 +2065,8 @@ static void IsoUnlinkAll(EHC *e, EISO *iso)
 {
     ULONG i;
 
-    for (i = 0; i < EISO_DESC; i++) {
-        ULONG *t = iso->Td[i];
+    for (i = 0; i < iso->Count; i++) {
+        ULONG *t = IsoTd(iso)[i];
         if (SW_LINKED(t)) {
             if (iso->Split) {
                 t[3] &= ~SITD_ACTIVE;
@@ -1992,6 +2097,7 @@ static void CancelOff(USB_PIPE *p)
 
 static void IsoPoll(EHC *e);
 
+/* Work context, schedule lock not held on entry. May wait. */
 static void IsoCancel(EHC *e, EISO *iso)
 {
     OS_IRQL irql;
@@ -2010,6 +2116,7 @@ static void IsoCancel(EHC *e, EISO *iso)
     HsSleepWhole(e->Hc, 2);
 }
 
+/* Work context, schedule lock not held on entry. May wait. */
 static void IsoClose(EHC *e, USB_PIPE *Pipe)
 {
     EISO *iso = (EISO *)Pipe->HcPriv;
@@ -2036,6 +2143,13 @@ static void IsoClose(EHC *e, USB_PIPE *Pipe)
         OsFree(gone);
     }
     Pipe->HcPriv = NULL;
+    /* the controller has had this ring on its schedule: with its memory kept
+       (DmaKept) a larger ring's pages stay, as UsbDmaRelease leaves the
+       pool's; a ring refused at the open was never on it */
+    if (e->Hc->DmaKept && iso->Count != EISO_DESC) {
+        OsFree(iso);
+        return;
+    }
     IsoFree(e->Hc, iso);
 }
 
@@ -2047,6 +2161,33 @@ static ULONG SplitCount(ULONG Len)
     return n ? (n > 6 ? 6 : n) : 1;
 }
 
+/* Lock held. Verify the EHCI 1.0 section 3.3 page run and the free
+   descriptors before publishing any of the request's descriptors. */
+static int IsoPreflight(EISO *iso, USB_XFER *x, const RDCU_ISO_PLAN *plan, ULONG per)
+{
+    ULONG i = plan->Late;
+    ULONG desc = 0;
+
+    while (i < x->IsoCount) {
+        ULONG delta = (plan->Uf + i * per) >> 3;
+        ULONG base = (x->Phys + x->Iso[i].Offset) & ~0xFFFUL;
+
+        desc++;
+        do {
+            USB_ISO_PACKET *pk = &x->Iso[i++];
+            ULONG addr = x->Phys + pk->Offset;
+            if (addr < base || (addr - base) >= 0x7000 ||
+                pk->Length > 0x7000 - (addr - base)) {
+                return USB_ERR_PARAM;
+            }
+        } while (i < x->IsoCount && ((plan->Uf + i * per) >> 3) == delta);
+    }
+    if (iso->Used + desc > iso->Count) {
+        return USB_ERR_BUSY;
+    }
+    return USB_OK;
+}
+
 /* lock held; schedule positions are microframes */
 static int IsoSubmit(EHC *e, USB_XFER *X)
 {
@@ -2054,6 +2195,7 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
     EISO *iso = (EISO *)p->HcPriv;
     ULONG per = p->IsoSlots ? p->IsoSlots : 8;
     ULONG n = X->IsoCount;
+    BOOLEAN deep = (BOOLEAN)((p->IsoFlags & RDCU_ISOF_DEEP) != 0);
     ULONG start, i, ndesc = 0;
     ULONG now;
     ULONG nowUf;
@@ -2065,6 +2207,10 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
        shared layer refuses it (design record 0042, section 5.1) */
     if (e->Asleep) {
         return USB_ERR_BUSY;
+    }
+    if (deep && (n > iso->Count || X->Length > RDCU_ISO_DEEP_MAX_BYTES || X->Pfn != NULL ||
+                 (X->Length != 0 && X->Length - 1 > 0xFFFFFFFFUL - X->Phys))) {
+        return USB_ERR_PARAM;
     }
     if (iso->Split && per < 8) {
         per = 8;
@@ -2099,8 +2245,17 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
     }
     start = plan.Frame * 8 + plan.Uf;
     for (i = 0; i < n; i++) {
-        if (X->Iso[i].Length > (ULONG)p->MaxPacket * p->Mult) {
+        if (X->Iso[i].Length > (ULONG)p->MaxPacket * p->Mult ||
+            (deep && (X->Iso[i].Offset > X->Length ||
+                      X->Iso[i].Length > X->Length - X->Iso[i].Offset ||
+                      X->Iso[i].Offset > 0xFFFFFFFFUL - X->Phys))) {
             return USB_ERR_PARAM;
+        }
+    }
+    if (deep) {
+        pr = IsoPreflight(iso, X, &plan, per);
+        if (pr != USB_OK) {
+            return pr;
         }
     }
     /* leading packets late at the submit (an explicit start's alone): not
@@ -2114,12 +2269,12 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
         USB_DEV *d = p->Dev;
         ULONG ep = d->Address | ((ULONG)p->Endpoint << 8) | ((ULONG)d->TtHub->Address << 16) |
                    ((ULONG)d->TtPort << 24) | (p->DirIn ? 0x80000000UL : 0);
-        if (iso->Used + n > EISO_DESC) {
+        if (iso->Used + n > iso->Count) {
             return USB_ERR_BUSY;
         }
         for (i = plan.Late; i < n; i++) {
-            ULONG k = (iso->Head + ndesc) % EISO_DESC;
-            ULONG *t = iso->Td[k];
+            ULONG k = (iso->Head + ndesc) % iso->Count;
+            ULONG *t = IsoTd(iso)[k];
             USB_ISO_PACKET *pk = &X->Iso[i];
             ULONG addr = X->Phys + pk->Offset;
             ULONG len = pk->Length;
@@ -2145,7 +2300,8 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
             SW_COUNT(t) = 1;
             pk->Actual = 0;
             pk->Status = USB_ERR_BUSY;
-            IsoLink(e, iso, k, (start + i * per) >> 3);
+            IsoLink(e, iso, k, e->IsoQueueMs ? plan.Frame + ((plan.Uf + i * per) >> 3) :
+                    (start + i * per) >> 3);
             ndesc++;
         }
     } else {
@@ -2154,18 +2310,19 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
         while (i < n) {
             ULONG uf = start + i * per;
             ULONG frame = uf >> 3;
-            ULONG k = (iso->Head + ndesc) % EISO_DESC;
-            ULONG *t = iso->Td[k];
+            ULONG delta = (plan.Uf + i * per) >> 3;
+            ULONG k = (iso->Head + ndesc) % iso->Count;
+            ULONG *t = IsoTd(iso)[k];
             ULONG base = (X->Phys + X->Iso[i].Offset) & ~0xFFFUL;
             ULONG j, pg;
-            if (iso->Used + ndesc + 1 > EISO_DESC) {
+            if (!deep && iso->Used + ndesc + 1 > iso->Count) {
                 goto busy;
             }
             for (j = 1; j <= 8; j++) {
                 t[j] = 0;
             }
             for (pg = 0; pg < 7; pg++) {
-                t[9 + pg] = base + pg * 0x1000;
+                t[9 + pg] = !deep || pg <= (0xFFFFFFFFUL - base) / 0x1000 ? base + pg * 0x1000 : 0;
             }
             for (j = 16; j < 23; j++) {
                 t[j] = 0;
@@ -2176,12 +2333,13 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
             SW_FIRST(t) = i;
             SW_SLOT(t) = uf & 7;
             j = 0;
-            while (i < n && ((start + i * per) >> 3) == frame) {
+            while (i < n && ((plan.Uf + i * per) >> 3) == delta) {
                 USB_ISO_PACKET *pk = &X->Iso[i];
                 ULONG addr = X->Phys + pk->Offset;
                 ULONG slot = (start + i * per) & 7;
                 pg = (addr >> 12) - (base >> 12);
-                if (pg > 6 || (pk->Length && ((addr + pk->Length - 1) >> 12) - (base >> 12) > 6)) {
+                if (!deep && (pg > 6 || (pk->Length &&
+                    ((addr + pk->Length - 1) >> 12) - (base >> 12) > 6))) {
                     goto bad;
                 }
                 t[1 + slot] = ITD_ACTIVE | ((ULONG)pk->Length << 16) | (pg << 12) | (addr & 0xFFF) |
@@ -2192,7 +2350,7 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
                 j++;
             }
             SW_COUNT(t) = j;
-            IsoLink(e, iso, k, frame);
+            IsoLink(e, iso, k, e->IsoQueueMs ? plan.Frame + delta : frame);
             ndesc++;
         }
     }
@@ -2201,7 +2359,7 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
     X->Hc[2] = per;
     X->Hc[3] = ndesc;
     X->IsoFrame = plan.Frame;
-    iso->Head = (iso->Head + ndesc) % EISO_DESC;
+    iso->Head = (iso->Head + ndesc) % iso->Count;
     iso->Used += ndesc;
     iso->Started = TRUE;
     if (plan.Restarted) {
@@ -2218,8 +2376,8 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
 bad:
 busy:
     /* take back the iTDs linked so far */
-    for (i = 0; i <= ndesc && i < EISO_DESC; i++) {
-        IsoUnlink(e, iso->Td[(iso->Head + i) % EISO_DESC]);
+    for (i = 0; i <= ndesc && i < iso->Count; i++) {
+        IsoUnlink(e, IsoTd(iso)[(iso->Head + i) % iso->Count]);
     }
     return USB_ERR_BUSY;
 }
@@ -2249,7 +2407,7 @@ static void IsoPoll(EHC *e)
                 break;
             }
             for (d = 0; d < ndesc; d++) {
-                ULONG *t = iso->Td[(X->Hc[1] + d) % EISO_DESC];
+                ULONG *t = IsoTd(iso)[(X->Hc[1] + d) % iso->Count];
                 ULONG first = SW_FIRST(t);
                 if (iso->Split) {
                     USB_ISO_PACKET *pk = &X->Iso[first];
@@ -3132,6 +3290,8 @@ static void EndUnlinkedPipe(USB_PIPE *p)
         UsbXferDone(p->Cur, USB_ERR_ABORTED, 0);
     }
     HsUnlock(hc, irql);
+    /* the callbacks are a deferred run's, which nothing else asks for */
+    HsKick(hc);
 }
 
 static void EhciCancel(USB_PIPE *Pipe);
@@ -3335,6 +3495,7 @@ static int EhciRelease(USB_HC *Hc)
         /* the start ended; EHC and IsoFirst stay, made at the create
            (design record 0056, section 5.6) */
         e->Started = 0;
+        e->IsoQueueMs = 0;
         HsUnlock(Hc, irql);
     }
     QhFree(Hc, &e->AsyncHead);
@@ -3350,7 +3511,7 @@ static int EhciRelease(USB_HC *Hc)
  * The halt at the host's request (UsbHaltController; record 0018, section
  * 7): Run/Stop and both schedule enables cleared and the halt waited for in 500 stalls of 100 us, counted, not
  * timed. No memory is touched: the worker may be inside any call on this
- * controller. The lock is taken at the entry to set HaltMark, so that the
+ * controller. The lock is taken at the entry to set HostHalt, so that the
  * doorbell's read-modify-write of the command register, made under the
  * lock, either ends before it (and the Run/Stop it wrote is cleared by the
  * loop) or sees the mark and writes nothing: no write undoes the halt after
@@ -3360,7 +3521,7 @@ static int EhciRelease(USB_HC *Hc)
  * held.
  *
  * Beside a suspend and a resume (design record 0042, section 5.1, "The
- * host's halt"; question 195): HostHalt is set with HaltMark in the hold
+ * host's halt"; question 195): HostHalt is set in the hold
  * at its entry and never cleared, so that no resume runs again the
  * controller the host halted; a controller marked asleep (seen halted by
  * a suspend, not run since, perhaps in a low-power state) is answered
@@ -3522,8 +3683,8 @@ static RDCU_U32 EhciSuspendMask(void *Ctx)
  * schedules off, each enabled port the EHCI owns suspended, Run/Stop
  * cleared and the halt seen, the queue heads read once more, isochronous
  * and held transfers ended as aborted, Asleep set, and the counted
- * register users drained on every path once the marks are set. HaltMark
- * and Suspending are set before the first write of USBCMD and each write
+ * register users drained on every path once the marks are set.
+ * Suspending is set before the first write of USBCMD and each write
  * of it is a read-modify-write under the lock, so that no doorbell runs
  * the controller again after its halt. CONFIGFLAG, the list bases and bus
  * mastering are not written. USB_OK; USB_ERR_DMAKEPT, the halt not seen
@@ -3791,7 +3952,7 @@ static RDCU_U32 EhciResumeIrq(void *Ctx)
  * controller found running, then CONFIGFLAG 0 and HCSPARAMS changed) and
  * answered USB_ERR_LOST with nothing else written; else the core-well
  * registers written back, Run/Stop set in the hold that reads HostHalt
- * clear and clears HaltMark, Suspending and Asleep, every suspended port
+ * clear and clears Suspending and Asleep, every suspended port
  * resumed together (one 20 ms resume, Force Port Resume ended while
  * running), 10 ms of recovery, the schedules on. A read of all ones at
  * any step: USB_ERR_NODEV. A controller failed, kept or halted at the
@@ -4080,7 +4241,7 @@ static int EhciResume(USB_HC *Hc)
         HsSleepB(Hc, 10, r = HsAbandon(Hc); goto out);
     }
     /* 6: the schedules on, by a read-modify-write under the lock not made
-       once HaltMark is set, their status waited for, up to 20 ms */
+       once a halt mark is set, their status waited for, up to 20 ms */
     irql = HsLock(Hc);
     cmd = 0;
     /* a turn, refused by HostHalt and CoreHalt; Suspending is clear by
@@ -4557,6 +4718,12 @@ static RDCU_STATUS EhciCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
                       2 * EHCI_PAGE_COUNT(EHCI_CONFIG_DMA_ALIGN) - 1;
     need->PerBulkPipe = EHCI_PIPE_PAGES(EHCI_QUEUE_SLOTS);
     need->PerIntPipe = EHCI_PIPE_PAGES(EHCI_QUEUE_INT + 1);
+    if (e->Started && e->IsoQueueMs != 0) {
+        ULONG pages = EHCI_PAGE_COUNT(IsoGrant(e->IsoQueueMs, 1) * ISO_DESC_SIZE);
+        if (pages > need->PerIntPipe) {
+            need->PerIntPipe = pages;
+        }
+    }
     need->Align = EHCI_CONFIG_DMA_ALIGN;
     need->Boundary = EHCI_CONFIG_DMA_ALIGN;
     /* One largest run's slack per potentially outstanding device bounce.
@@ -4583,9 +4750,7 @@ static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
     e->StepFail = RDCU_OK;
     was = e->Started;
     if (!was && start->Size >= sizeof(RDCU_START)) {
-        e->ClockResolutionMs = start->ClockResolutionMs;
-        if (e->ClockResolutionMs > 16)
-            e->ClockResolutionMs = 16;
+        e->ClockResolutionMs = (UCHAR)(start->ClockResolutionMs > 16 ? 16 : start->ClockResolutionMs);
     }
     r = UsbCtlStart(hc, start);
     /* an interrupt mode: the switch inside the start, after the masked
@@ -4627,6 +4792,8 @@ static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
         UsbCtlTell(hc);
         return e->StepFail != RDCU_OK ? e->StepFail : UsbCtlStatus(r);
     }
+    e->IsoQueueMs = HsGetConfig(hc, RDCU_SET_ISO_QUEUE_MS, "RdcUsbIsoQueueMs",
+                               RDCU_SET_ISO_QUEUE_MS_DEFAULT);
     started->DeferredPeriodMs = 10;
     started->WorkPeriodMs = 100;
     started->TimerCount = 0;

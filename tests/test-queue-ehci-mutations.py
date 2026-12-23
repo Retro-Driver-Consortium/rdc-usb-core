@@ -114,6 +114,9 @@ MUTATIONS = (
      "client pages stay held until halt"),
     ("if (x->Marked && !x->HwOff) {", "if (!x->HwOff) {",
      "cancel survivors complete in order"),
+    ("    HsUnlock(hc, irql);\n    /* the callbacks are a deferred run's, which nothing else asks for */\n    HsKick(hc);\n",
+     "    HsUnlock(hc, irql);\n",
+     "the callback of a request the refresh ended is asked for"),
 )
 
 def main():

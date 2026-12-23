@@ -104,7 +104,6 @@ REST_STUB(XhciCfgQueueRetryContended)
 REST_STUB(hcdSysUnitsNow)
 
 #if !defined(XHCI_ISOBUDGET_TEST)
-REST_STUB(HcdIsoMaxRuns)
 REST_STUB(hcdIsoRunBlockBytes)
 REST_STUB(XhciStageIsoSharePacked)
 REST_STUB(RdcuSvcDmaAlloc)

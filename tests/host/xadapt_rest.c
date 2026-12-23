@@ -117,7 +117,11 @@ unsigned long XhciLogNoteAddress(void *ext, const char *label, unsigned long val
 }
 
 REST_QUIET(XhciLogNoteLocked)
-REST_QUIET(XhciRingCapacity)
+unsigned long XhciRingCapacity(const void *ring)
+{
+    (void)ring;
+    return 62;
+}
 REST_QUIET(XhciRingFree)
 REST_QUIET(XhciStreamDoorbell)
 REST_QUIET(XhciTdSizeFormOf)

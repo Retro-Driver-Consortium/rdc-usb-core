@@ -320,6 +320,39 @@ static void deep_groups(void)
                   "contract check refuses a 513-packet request");
     }
     {
+        static RDCU_DEVADDR pages[511];
+        OWN split;
+
+        pipe->IsoMaxPackets = 510;
+        pipe->Ep.Interval = 0;
+        HcdIsoSlotsInit(&DeepArena.Arena, 510);
+        ISO_CHECK(XhciRingInit(pipe->Ring, DeepRing, 0x10000UL, 1023,
+                              XHCI_RING_KIND_ISOCH) == XHCI_RING_OK,
+                  "initialize the clamped deep segment");
+        isoOwn(&split, pipe, 510, RDCU_ISO_ASAP, 0);
+        for (i = 0; i < 511; i++) {
+            pages[i] = 0x20000UL + i * 8192UL;
+            FullPackets[i].Offset = i * 4096UL;
+            FullPackets[i].Length = 2;
+        }
+        split.X.Packets = FullPackets;
+        split.X.Pages = pages;
+        split.X.PageCount = 511;
+        split.X.PageOffset = 4095;
+        split.X.Length = FullPackets[509].Offset + 2;
+        ISO_CHECK(submit(&split) == RDCU_OK && pipe->Queue->Count == 1 &&
+                  XhciRingFree(pipe->Ring) == 1 && DeepArena.Arena.Free == 0,
+                  "publish 510 split packets using 1020 TRBs");
+        FhSetContext(FH_CTX_WORK);
+        ISO_CHECK(RdcuXferCancel(split.X.Pipe) == RDCU_OK,
+                  "cancel the transfer at the clamped grant");
+        deferred();
+        ISO_CHECK(split.Calls == 1 && split.Status == RDCU_E_CANCELLED &&
+                  DeepArena.Arena.Free == 510,
+                  "release the entire clamped arena after cancellation");
+        FhSetContext(FH_CTX_DEFERRED);
+    }
+    {
         OWN held;
         PHCD_XFER active;
         PXHCI_ISO_INDEXED record;

@@ -768,6 +768,10 @@ static void FillStart(RDCU_U32 irq)
     }
     Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 3;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -1204,13 +1208,13 @@ static void TestStart(void)
     Start.SettingsVersion = RDCU_SET_TABLE_VERSION;
     Start.Version = 44;
     CHECK(DoStart() == RDCU_E_PARAM &&
-              strstr(FhLogLast, "contract 0000002c/0000002d") != NULL,
+              strstr(FhLogLast, "contract 0000002c/0000002f") != NULL,
           "contract 0.44 refused and logged");
     Start.Version = RDCU_CONTRACT_VERSION;
     CHECK(U.IoOps == ops && Host.StepCount == 0 && PciWord(4) == 0x0005,
           "an incompatible settings pin reaches no controller work");
     CHECK(Settings[8].State == RDCU_SET_ABSENT && DoStart() == RDCU_OK,
-          "ten indexed entries with the new setting absent start");
+          "current table with the extended TBC setting absent starts");
     ops = U.IoOps;
     CHECK(DoStart() == RDCU_E_BUSY, "a second start: RDCU_E_BUSY");
     CHECK(U.IoOps == ops && Host.StepCount == 2, "nothing touched");
@@ -2077,15 +2081,9 @@ static void TestStubs(void)
         CHECK(RdcuDevInfo(rd, RDCU_NULL) == RDCU_E_PARAM, "the device's information: no buffer, refused");
         {
             RDCU_DEV_INFO info;
-            ULONG want = d->Ep0.MaxPacket != 0 ? 256UL * d->Ep0.MaxPacket : 65535UL;
-            if (want > 65535UL) {
-                want = 65535UL;
-            }
-            if (d->Hc->MaxXfer != 0 && d->Hc->MaxXfer < want) {
-                want = d->Hc->MaxXfer;
-            }
-            CHECK(RdcuDevInfo(rd, &info) == RDCU_OK && info.MaxControl == want && info.MaxControl <= 4096,
-                  "MaxControl: 256 packets of the default pipe, never above UHCI's largest transfer");
+            CHECK(RdcuDevInfo(rd, &info) == RDCU_OK && info.MaxControl == 4096 && d->Hc->MaxXfer == 4096 &&
+                      info.MaxTransfer == 4096,
+                  "MaxControl: UHCI's largest transfer at every packet size (record 0055, section 11)");
         }
         CHECK(RdcuDevPipe0(rd) == (RDCU_PIPE *)(void *)&d->Ep0, "the default pipe the device's");
         CHECK(RdcuXferSubmit((RDCU_PIPE *)(void *)&d->Ep0, RDCU_NULL) == RDCU_E_PARAM, "a submit of no transfer refused");
@@ -2466,10 +2464,155 @@ static void TestLargeConfig(USHORT advertised, ULONG actual, ULONG batches)
     NoViolation();
 }
 
+/* The control chain sized for its transfer (design record 0055, section
+   11): SETUP, one TD a packet and STATUS, linked depth first and queued
+   once, for every stage the pipe's TDs hold. Short 0 ends the stage on a
+   short IN at packet Short - 1 of Short bytes less one; Stall stalls data
+   packet Stall - 1; both 0 run it whole. The controller is the queue
+   model, the poll the deferred run. */
+static USB_XFER XC;
+
+static void TestControlChain(ULONG mp, ULONG len, int in, int irq, ULONG shortAt, ULONG stallAt)
+{
+    USB_DEV *d;
+    UQH *q;
+    QFAKE_UHCI model;
+    ULONG packets = (len + mp - 1) / mp;
+    ULONG n = packets + 2;
+    ULONG i, toggle = 1, links = 1, sizes = 1, flags = 1, moved = 0;
+    int r;
+
+    Fresh(shortAt ? "UHCI control chain short in the middle" :
+          stallAt ? "UHCI control chain stall in the middle" : "UHCI control chain sized per transfer");
+    if (irq) {
+        FillStart(RDCU_IRQ_LINE);
+    }
+    CHECK(DoStart() == RDCU_OK, "started");
+    d = Attach();
+    CHECK(d != NULL && d->Ready, "attached");
+    if (d == NULL) {
+        DoStop(RDCU_FALSE);
+        Finish();
+        return;
+    }
+    q = (UQH *)d->Ep0.HcPriv;
+    CHECK(q != NULL && q->NTd == UHCI_CONTROL_TDS && UHCI_CONTROL_TDS == 4096 / 8 + 2,
+          "the control pipe holds 4,096 bytes of eight-byte packets");
+    d->Ep0.MaxPacket = (USHORT)mp;
+    memset(&XC, 0, sizeof(XC));
+    XC.Pipe = &d->Ep0;
+    XC.SetupPhys = 0x00180000UL;
+    XC.Phys = 0x00200000UL;
+    XC.Buf = LargeConfig;
+    XC.Length = len;
+    XC.DirIn = (UCHAR)in;
+    XC.Complete = Done;
+    Calls = 0;
+    LastStatus = 0;
+    r = UsbSubmit(&XC);
+    CHECK(r == USB_OK && d->Ep0.Cur == &XC, "submitted");
+    CHECK(q->Used == n && q->StatusTd == n - 1 && XC.Hc[0] == len,
+          "one chain: SETUP, a TD a packet and STATUS, nothing left for a refill");
+    if (r != USB_OK || q->Used != n || n > q->NTd) {
+        /* a chain of another shape: nothing more of it to model */
+        UsbCancelPipe(&d->Ep0);
+        DoStop(RDCU_FALSE);
+        Finish();
+        return;
+    }
+    CHECK(q->Qh[1] == q->TdPhys[0], "the queue head's element the SETUP TD");
+    {
+        ULONG near32 = 0, near64 = 0;
+
+        for (i = 0; i + 1 < q->NTd; i++) {
+            ULONG a = q->TdPhys[i], b = q->TdPhys[i + 1];
+            ULONG gap = a > b ? a - b : b - a;
+            near32 += gap == UHCI_CTL_TD_SIZE;
+            near64 += gap == TD_SIZE;
+        }
+        CHECK(near32 > q->NTd / 2 && near64 == 0,
+              "control TDs are 32-byte blocks of the pool (UHCI 1.1, section 3.2)");
+    }
+    for (i = 0; i < n && i < q->NTd; i++) {
+        ULONG ctl = q->Td[i][1], tok = q->Td[i][2];
+        ULONG want = (i == 0) ? 8 : (i + 1 == n) ? 0 : (len - (i - 1) * mp < mp ? len - (i - 1) * mp : mp);
+        ULONG pid = (i == 0) ? PID_SETUP : (i + 1 == n) ? ((len == 0 || !in) ? PID_IN : PID_OUT) :
+                    (in ? PID_IN : PID_OUT);
+        if (q->Td[i][0] != ((i + 1 < n) ? (q->TdPhys[i + 1] | LINK_VF) : LINK_T)) {
+            links = 0;
+        }
+        if ((tok & 0xFF) != pid || q->TdLen[i] != want || (((tok >> 21) + 1) & 0x7FF) != want ||
+            q->Td[i][3] != (i == 0 ? XC.SetupPhys : (want ? XC.Phys + (i - 1) * mp : 0))) {
+            sizes = 0;
+        }
+        if (i > 0 && i + 1 < n) {
+            if (((tok >> 19) & 1) != toggle) {
+                toggle = 2;
+            }
+            if (toggle < 2) {
+                toggle ^= 1;
+            }
+            if (!(ctl & TD_ACTIVE) || ((ctl & TD_SPD) != 0) != (in != 0) || (ctl & TD_IOC)) {
+                flags = 0;
+            }
+        } else if (!(ctl & TD_ACTIVE) || (ctl & TD_SPD) ||
+                   ((tok >> 19) & 1) != (ULONG)(i != 0) ||
+                   ((ctl & TD_IOC) != 0) != (irq && i + 1 == n)) {
+            flags = 0;
+        }
+    }
+    CHECK(links, "each TD linked depth first to the next, STATUS terminating");
+    CHECK(sizes, "PIDs, lengths and buffer addresses of SETUP, every packet and STATUS");
+    CHECK(toggle < 2, "data toggles alternate from DATA1 along the chain");
+    CHECK(flags, "every TD active, SPD on IN data TDs alone, IOC on STATUS alone when built");
+
+    QueueModel(&model, q);
+    if (shortAt == 0 && stallAt == 0) {
+        CHECK(QfakeUhciVisit(&model, n) == n, "the controller runs the whole chain in one go");
+        moved = len;
+    } else {
+        ULONG k = shortAt ? shortAt : stallAt;
+        CHECK(QfakeUhciVisit(&model, k) == k, "SETUP and the packets before the event");
+        moved = (k - 1) * mp;
+        CHECK(QfakeUhciFetch(&model), "the event's packet fetched");
+        if (shortAt) {
+            ULONG got = q->TdLen[k] - 1;
+            QfakeUhciStatus(&model, got, 0);
+            moved += got;
+            (void)QfakeUhciElement(&model);
+            CHECK((q->Qh[1] & ~0xFUL) == q->TdPhys[k], "SPD keeps the element on the short TD");
+        } else {
+            QfakeUhciStatus(&model, 0, TD_STALLED);
+            (void)QfakeUhciElement(&model);
+        }
+    }
+    CoDeferred();
+    if (shortAt) {
+        CHECK(Calls == 0 && q->Qh[1] == q->TdPhys[n - 1], "the poll moves the queue to STATUS");
+        CHECK(QfakeUhciVisit(&model, n) == 1, "STATUS alone runs after the short packet");
+        CoDeferred();
+    }
+    CHECK(Calls == 1 && LastStatus == (stallAt ? USB_ERR_STALL : USB_OK) && XC.Actual == moved,
+          "one completion with the bytes the device moved");
+    CHECK(q->Qh[1] == LINK_T && d->Ep0.Cur == NULL, "the queue head idle after the end");
+    CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped, proven");
+    Finish();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "destroyed, every block back");
+    NoViolation();
+}
+
 static void ClientControlDone(RDCU_XFER *x)
 {
     (void)x;
     CHECK(0, "a refused transfer cannot complete");
+}
+
+static int ClientChainCalls;
+
+static void ClientChainDone(RDCU_XFER *x)
+{
+    (void)x;
+    ClientChainCalls++;
 }
 
 static void TestClientControlLimit(void)
@@ -2479,7 +2622,7 @@ static void TestClientControlLimit(void)
     RDCU_XFER x;
     RDCU_U32 actual;
 
-    Fresh("UHCI oversized client control refusal");
+    Fresh("UHCI client control at and above MaxControl");
     CHECK(DoStart() == RDCU_OK, "started");
     d = Attach();
     CHECK(d != NULL && d->Ep0.MaxPacket == 8, "attached with eight-byte EP0");
@@ -2493,21 +2636,46 @@ static void TestClientControlLimit(void)
         x.Setup[3] = USB_DT_CONFIG;
         x.Buffer = LargeConfig;
         x.Complete = ClientControlDone;
-        x.Length = 2049;
-        PUT16(x.Setup + 6, (USHORT)x.Length);
-        CHECK(RdcuXferSubmit(pipe, &x) == RDCU_E_PARAM && d->Ep0.Cur == NULL &&
-              strstr(FhLogLast, "UHCI client control length 2049 exceeds 2048") != NULL,
-              "257 packets refused before queueing and traced");
+        {
+            /* 4,096 bytes at an eight-byte EP0, MaxControl whole, through
+               the public entry: one chain of 514 TDs, run to its end */
+            static RDCU_XFER ok;
+            UQH *q = (UQH *)d->Ep0.HcPriv;
+            QFAKE_UHCI model;
+
+            memset(&ok, 0, sizeof(ok));
+            ok.Pipe = pipe;
+            ok.Direction = RDCU_DIR_IN;
+            ok.Setup[0] = 0xC0;         /* vendor, device, IN */
+            ok.Setup[1] = 0x01;
+            ok.Buffer = LargeConfig;
+            ok.DevAddr = 0x00300000UL;
+            ok.Length = 4096;
+            ok.Complete = ClientChainDone;
+            PUT16(ok.Setup + 6, (USHORT)ok.Length);
+            ClientChainCalls = 0;
+            CHECK(RdcuXferSubmit(pipe, &ok) == RDCU_OK && q != NULL && q->Used == 514 &&
+                      q->StatusTd == 513 && d->Ep0.Cur != NULL && d->Ep0.Cur->Hc[0] == 4096,
+                  "4,096 bytes at an eight-byte EP0 taken by the client entry as one chain");
+            if (q != NULL && q->Used == 514) {
+                QueueModel(&model, q);
+                CHECK(QfakeUhciVisit(&model, 514) == 514, "the controller runs the client's chain whole");
+                CoDeferred();
+            }
+            CHECK(ClientChainCalls == 1 && ok.Status == RDCU_OK && ok.Actual == 4096,
+                  "the client's 4,096 bytes completed once, whole");
+        }
         x.Length = 4097;
         PUT16(x.Setup + 6, (USHORT)x.Length);
-        CHECK(RdcuXferSubmit(pipe, &x) == RDCU_E_PARAM &&
-              strstr(FhLogLast, "UHCI client control length 4097 exceeds 2048") != NULL,
-              "length above MaxXfer also traces its refusal");
+        FhLogLast[0] = '\0';
+        CHECK(RdcuXferSubmit(pipe, &x) == RDCU_E_PARAM && d->Ep0.Cur == NULL &&
+              strstr(FhLogLast, "UHCI client control length 4097 exceeds 4096") != NULL,
+              "a stage above MaxControl refused before queueing and traced");
         FhLogLast[0] = '\0';
         CHECK(RdcuDevControl((RDCU_DEV *)(void *)d, x.Setup, x.Length, 0, &actual) ==
               RDCU_CTL_NOT_SENT && actual == 0 && d->Ep0.Cur == NULL,
               "synchronous client entry refuses without sending a prefix");
-        CHECK(strstr(FhLogLast, "UHCI client control length 4097 exceeds 2048") != NULL,
+        CHECK(strstr(FhLogLast, "UHCI client control length 4097 exceeds 4096") != NULL,
               "synchronous client entry traces its refusal");
     }
     CHECK(DoStop(RDCU_FALSE) == RDCU_TRUE, "stopped, proven");
@@ -2572,7 +2740,7 @@ static void TestBatchWait(int leave)
 static void TestBatchError(ULONG error, int status, const char *name)
 {
     USB_DEV *d;
-    UCHAR reply[2453];
+    UCHAR reply[4900];
     ULONG got = sizeof(reply);
     int dma, r;
 
@@ -2588,9 +2756,9 @@ static void TestBatchError(ULONG error, int status, const char *name)
         LargeError = error;
         r = UsbGetDescriptor(d, USB_DT_CONFIG, 0, 0, reply, sizeof(reply), &got);
         CHECK(LargeError == 0 && LargeBatches == 1 && LargeSetups == 1 && LargeStatuses == 0 &&
-              LargePackets == 257 && LargeMoved == 2056,
+              LargePackets == 513 && LargeMoved == 4104,
               "one packet completed after the first refill, followed by the failed TD");
-        CHECK(d->CtlXfer.Status == status && d->CtlXfer.Actual == 2056,
+        CHECK(d->CtlXfer.Status == status && d->CtlXfer.Actual == 4104,
               "UHCI reports the error and counts successful data from both batches");
         CHECK(r == status && got == 0 && reply[0] == 0xA5,
               "the synchronous read returns the error without publishing partial data");
@@ -5968,6 +6136,56 @@ static void TestQueueUnlink(int marked, int windows)
     QueueFinish(&pipe);
 }
 
+/* In the cancel's wait, its queue head off the schedule: the controller
+   writes back the TD it had fetched, and the deferred run of that TD's
+   interrupt cannot see the queue. */
+static void CancelSpentWait(RDCU_HOST *host, void *context)
+{
+    QFAKE_UHCI *model = context;
+
+    host->WaitHook = Hook;
+    CHECK(CancelQh->Cancelling && !CancelQh->Linked, "the wait after the unlink");
+    QfakeUhciStatus(model, 0, TD_CRCTO);
+    QfakeUhciElement(model);
+    CoDeferred();
+    CHECK(CoDone[0] == 0 && CancelQh->Pipe->Cur == &Cox[0], "the interrupt's deferred run passes the unlinked queue");
+}
+
+/* Work context: a request the controller ends during its own cancel. */
+static void TestQueueEndsInCancel(const UCHAR *ep, int marked)
+{
+    USB_PIPE pipe;
+    UQH *q = QueueStart(&pipe, ep, "a request ends during its cancel's wait");
+    QFAKE_UHCI model;
+    RDCU_U32 nb = 0;
+    int kicks;
+
+    if (q != NULL && CoSubmitBytes(0, &pipe, 8) == USB_OK) {
+        QueueModel(&model, q);
+        CHECK(QfakeUhciFetch(&model), "TD fetched before the cancel");
+        CancelQh = q;
+        if (marked) {
+            CHECK(RdcuXferCancelOne((RDCU_PIPE *)&pipe, &CoReq[0]) == RDCU_TRUE, "the one request marked");
+        } else {
+            CHECK(RdcuXferCancelRequest((RDCU_PIPE *)&pipe) == 1, "the pipe's request marked");
+        }
+        kicks = Host.Kicks;
+        Host.WaitHook = CancelSpentWait;
+        Host.WaitHookContext = &model;
+        UsbCtlWork(Hc, &nb);
+        CHECK(Host.WaitHook == Hook && pipe.Cur == NULL && CoDone[0] == 0,
+              "ended in the cancel, not called back by it");
+        Host.WaitHook = Hook;
+        Host.WaitHookContext = NULL;
+        CHECK(Host.Kicks == kicks + 1, "the callback of a request ended during its cancel is asked for");
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_IO, "called back once with the controller's status");
+    } else {
+        CHECK(0, "submitted the request that ends in its cancel");
+    }
+    QueueFinish(&pipe);
+}
+
 /* Deferred context, while the cancellation wait has dropped the lock. */
 static void QueueFailWait(RDCU_HOST *host, void *context)
 {
@@ -6994,9 +7212,24 @@ int main(void)
     TestBatchError(TD_STALLED | TD_CRCTO, USB_ERR_IO, "CRC/timeout in a later UHCI batch");
     TestBatchError(TD_STALLED, USB_ERR_STALL, "STALL in a later UHCI batch");
     TestLargeConfig(2048, 2048, 0);   /* 256 packets */
-    TestLargeConfig(2056, 2056, 1);   /* 257 packets */
-    TestLargeConfig(65535, 65535, 31);
-    TestLargeConfig(65535, 2453, 2);
+    TestLargeConfig(2056, 2056, 0);   /* 257 packets, one chain since record 0055, section 11 */
+    TestLargeConfig(4096, 4096, 0);   /* 512 packets: the pipe's TDs whole */
+    TestLargeConfig(4104, 4104, 1);   /* 513 packets: the enumerator's batches (record 0089) */
+    TestLargeConfig(65535, 65535, 15);
+    TestLargeConfig(65535, 2453, 1);
+    TestControlChain(8, 0, 1, 0, 0, 0);
+    TestControlChain(8, 1, 1, 0, 0, 0);
+    TestControlChain(8, 2049, 1, 0, 0, 0);
+    TestControlChain(8, 4096, 1, 0, 0, 0);
+    TestControlChain(8, 4096, 0, 0, 0, 0);
+    TestControlChain(64, 4096, 1, 1, 0, 0);
+    TestControlChain(64, 4095, 0, 1, 0, 0);
+    TestControlChain(16, 1000, 1, 1, 0, 0);
+    TestControlChain(8, 4096, 1, 0, 300, 0);
+    TestControlChain(8, 4096, 1, 0, 512, 0);
+    TestControlChain(64, 129, 1, 0, 3, 0);
+    TestControlChain(8, 4096, 1, 0, 0, 400);
+    TestControlChain(64, 4096, 0, 0, 0, 64);
     /* the log's part: the identity, no notes (design record 0060, step 2a) */
     CHECK(RdcuCoreUhci.LogEntries == USB_LOGX_ENTRIES && RdcuCoreUhci.LogPart == UhciCtlLogPart &&
               RdcuCoreUhci.LogClear == UsbCtlLogClear,
@@ -7079,6 +7312,9 @@ int main(void)
     TestQueueUnlink(1, 0);
     TestQueueUnlink(0, 1);
     TestQueueUnlink(1, 1);
+    TestQueueEndsInCancel(EpInt, 0);
+    TestQueueEndsInCancel(EpInt, 1);
+    TestQueueEndsInCancel(EpBulkIn, 0);
     TestQueueFailDuringCancel(0);
     TestQueueFailDuringCancel(1);
     TestQueueStop();

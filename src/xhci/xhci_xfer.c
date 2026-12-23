@@ -912,6 +912,99 @@ static VOID xhciXferIsoFinish(PXHCI_TRANSFER_QUEUE queue,
                               ULONG ahead,
                               PXHCI_XFER_EVENT_RESULT result);
 
+ULONG XhciXferPlanNormal(ULONG distance, const XHCI_TRB *trbs, ULONG count,
+                         ULONG mbp, ULONG cap, ULONG room, ULONG usable,
+                         XHCI_NORMAL_PLACEMENT *plan)
+{
+    ULONG i;
+    ULONG prefix;
+    ULONG end;
+    ULONG boundary;
+    ULONG split;
+
+    if (distance == 0 || trbs == NULL || count == 0 || mbp == 0 ||
+        plan == NULL) {
+        return XHCI_XFER_BAD_PARAM;
+    }
+    if (count > cap || count > usable) {
+        return XHCI_XFER_TOO_MANY_TRBS;
+    }
+
+    plan->Pads = 0;
+    plan->SplitIndex = 0;
+    plan->SplitLength = 0;
+    plan->TrbCount = count;
+    plan->Prefix = 0;
+    if (count > distance) {
+        plan->Pads = distance;
+        prefix = 0;
+        /* xHCI 4.11.7.1. Visit candidate boundaries in prefix order;
+         * the last feasible one uses the fewest leading No-Ops. */
+        for (i = 0; i < distance; i++) {
+            end = prefix + XHCI_TRB_GET_LENGTH(trbs[i].Status);
+            boundary = end - end % mbp;
+            split = (boundary != end) ? 1UL : 0UL;
+            if (boundary > prefix && count + split <= cap &&
+                distance - i - 1 + count + split <= usable) {
+                plan->Pads = distance - i - 1;
+                plan->SplitIndex = i;
+                plan->SplitLength = split ? boundary - prefix : 0;
+                plan->TrbCount = count + split;
+                plan->Prefix = boundary;
+            }
+            prefix = end;
+        }
+    }
+    if (plan->Pads + plan->TrbCount > usable) {
+        return XHCI_XFER_TOO_MANY_TRBS;
+    }
+    return (plan->Pads + plan->TrbCount > room) ? XHCI_XFER_BUSY
+                                                : XHCI_XFER_OK;
+}
+
+/* Controller lock held, before the TD is published. */
+static VOID xhciXferSplitNormal(const XHCI_NORMAL_REQUEST *request,
+                                XHCI_TRB *trbs, ULONG count,
+                                const XHCI_NORMAL_PLACEMENT *plan)
+{
+    ULONG i;
+    ULONG length;
+    ULONG sizeMask;
+    XHCI_TRB *first;
+    XHCI_TRB *second;
+
+    i = plan->SplitIndex;
+    first = &trbs[i];
+    second = first + 1;
+    while (count > i) {
+        trbs[count] = trbs[count - 1];
+        count--;
+    }
+    length = XHCI_TRB_GET_LENGTH(first->Status);
+    sizeMask = XHCI_TRB_TD_SIZE(XHCI_TRB_TD_SIZE_MAX);
+    first->Status = (first->Status & ~(XHCI_TRB_LENGTH_MASK | sizeMask)) |
+        plan->SplitLength |
+        XHCI_TRB_TD_SIZE(xhciXferTdSize(request->TdSizeForm,
+                                        request->TransferLength,
+                                        plan->Prefix, plan->SplitLength,
+                                        request->MaxPacketSize));
+    second->Param0 += plan->SplitLength;
+    length -= plan->SplitLength;
+    second->Status = (second->Status & ~(XHCI_TRB_LENGTH_MASK | sizeMask)) |
+        length |
+        XHCI_TRB_TD_SIZE(xhciXferTdSize(request->TdSizeForm,
+                                        request->TransferLength,
+                                        plan->Prefix + length, length,
+                                        request->MaxPacketSize));
+}
+
+/* Controller lock held, with a queued transfer. */
+ULONG XhciXferNormalPadAt(const XHCI_TRANSFER *transfer, ULONG index)
+{
+    return transfer->PadCount != 0 && index >= transfer->PadIndex &&
+           index - transfer->PadIndex < transfer->PadCount;
+}
+
 ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue,
                            PXHCI_RING ring,
                            const XHCI_NORMAL_REQUEST *request,
@@ -922,16 +1015,33 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue,
                            ULONG scratchCount)
 {
     XHCI_TD_GROUP_PLACEMENT placement;
-    ULONG tdLengths[1];
+    XHCI_NORMAL_REQUEST bounded;
+    XHCI_NORMAL_PLACEMENT plan;
     ULONG trbCount;
     ULONG status;
 
     if (queue == NULL || ring == NULL || request == NULL ||
-        transfer == NULL || scratch == NULL) {
+        transfer == NULL || scratch == NULL ||
+        request->MaxDataTrbs > XHCI_XFER_MAX_WIDE_DATA_TRBS) {
         return XHCI_XFER_BAD_PARAM;
     }
 
-    status = XhciXferBuildNormal(request, transferFlagsIn, scratch,
+    bounded = *request;
+    plan.Pads = 0;
+    if (request->PacketAlign) {
+        bounded.MaxDataTrbs = XhciXferNormalCap(ring);
+        if (request->MaxDataTrbs != 0 &&
+            request->MaxDataTrbs < bounded.MaxDataTrbs) {
+            bounded.MaxDataTrbs = request->MaxDataTrbs;
+        }
+        if (bounded.MaxDataTrbs > XHCI_XFER_MAX_WIDE_DATA_TRBS) {
+            bounded.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;
+        }
+        if (bounded.MaxDataTrbs == 0 || request->MaxBurstSize > 15UL) {
+            return XHCI_XFER_BAD_PARAM;
+        }
+    }
+    status = XhciXferBuildNormal(&bounded, transferFlagsIn, scratch,
                                  scratchCount, &trbCount);
     if (status != XHCI_XFER_OK) {
         return status;
@@ -942,8 +1052,28 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue,
      * uses, because "write the whole thing or nothing" is the ring-full
      * contract whatever the TD count is.
      */
-    tdLengths[0] = trbCount;
-    status = XhciRingEnqueueTdGroup(ring, scratch, trbCount, tdLengths, 1,
+    if (request->PacketAlign) {
+        ULONG usable;
+        ULONG cap;
+
+        usable = XhciRingCapacity(ring);
+        cap = bounded.MaxDataTrbs;
+        if (cap > scratchCount) {
+            cap = scratchCount;
+        }
+        status = XhciXferPlanNormal(ring->Trbs - 1UL - ring->Enqueue,
+                    scratch, trbCount,
+                    request->MaxPacketSize * (request->MaxBurstSize + 1UL),
+                    cap, XhciRingFree(ring), usable, &plan);
+        if (status != XHCI_XFER_OK) {
+            return status;
+        }
+        if (plan.SplitLength != 0) {
+            xhciXferSplitNormal(request, scratch, trbCount, &plan);
+        }
+        trbCount = plan.TrbCount;
+    }
+    status = XhciRingEnqueuePaddedTd(ring, scratch, trbCount, plan.Pads,
                                     &placement);
     if (status == XHCI_RING_FULL) {
         return XHCI_XFER_BUSY;
@@ -961,9 +1091,7 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue,
         queue->NextToken = 1;
     }
 
-    transfer->FirstIndex = placement.FirstIndex;
     transfer->LastIndex = placement.LastIndex;
-    transfer->TrbCount = placement.TrbCount;
     /* These TRBs are re-let as of now, so any tail this queue was still
      * waiting for inside them can never legitimately arrive again. */
     xhciXferForgetMidTdTails(queue, ring, placement.FirstIndex,
@@ -975,7 +1103,12 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue,
      * arithmetic keys on this range, so getting it wrong would attribute a short
      * packet to the wrong TRBs.
      */
-    transfer->DataFirstIndex = placement.FirstIndex;
+    transfer->PadIndex = placement.PadIndex;
+    transfer->PadCount = placement.PadCount;
+    transfer->FirstIndex = (placement.FirstIndex + plan.Pads) %
+                           (ring->Trbs - 1UL);
+    transfer->TrbCount = trbCount;
+    transfer->DataFirstIndex = transfer->FirstIndex;
     transfer->DataTrbCount = trbCount;
 
     transfer->RequestedLength = request->TransferLength;
@@ -1326,6 +1459,8 @@ ULONG XhciXferSubmitControlEx(PXHCI_TRANSFER_QUEUE queue,
         queue->NextToken = 1;
     }
 
+    transfer->PadCount = 0;
+    transfer->PadIndex = 0;
     transfer->FirstIndex = placement.FirstIndex;
     transfer->LastIndex = placement.LastIndex;
     transfer->TrbCount = placement.TrbCount;
@@ -1653,6 +1788,9 @@ ULONG XhciXferQueueStopped(PXHCI_TRANSFER_QUEUE queue,
 
     owner = NULL;
     for (walk = queue->Head; walk != NULL; walk = walk->Next) {
+        if (XhciXferNormalPadAt(walk, reportedIndex)) {
+            return 1;           /* position evidence without a data residue */
+        }
         if (xhciXferRangeContains(ring, walk->FirstIndex, walk->TrbCount,
                                   reportedIndex, NULL)) {
             owner = walk;
@@ -1945,8 +2083,8 @@ static VOID xhciXferFinishGroup(PXHCI_TRANSFER_QUEUE queue,
     /*
      * If the ring was not retired, its dequeue pointer still sits on TRBs
      * belonging to transfers that no longer exist. Place it on the next
-     * transfer's Setup Stage TRB - a TD head, which is the only position the
-     * xHC may be given (p.172) - or on the enqueue position if nothing is left.
+     * transfer's first pad or TD head, which are valid positions the
+     * xHC may be given (p.172), or on the enqueue position if nothing is left.
      * The caller programs the same value into Set TR Dequeue Pointer; the two
      * pointers must not diverge.
      */
@@ -1954,7 +2092,7 @@ static VOID xhciXferFinishGroup(PXHCI_TRANSFER_QUEUE queue,
         ULONG target;
 
         if (queue->Head != NULL) {
-            target = XhciRingTrbPA(ring, queue->Head->FirstIndex);
+            target = XhciRingTrbPA(ring, XhciXferHeadIndex(queue->Head));
         } else {
             target = XhciRingTrbPA(ring, ring->Enqueue);
         }
@@ -3005,6 +3143,7 @@ ULONG XhciXferStopPosition(const XHCI_RING *ring, ULONG deqLow,
     if (i == ring->Enqueue) {
         want = ring->Cycle & XHCI_TRB_CYCLE;
     } else if (XhciRingIsOutstanding(ring, i)) {
+        /* A standalone Transfer No-Op can be the saved position too. */
         want = ring->Base[i].Control & XHCI_TRB_CYCLE;
     } else {
         return XHCI_XFER_STOP_POS_INVALID;
@@ -3054,7 +3193,8 @@ ULONG XhciXferStopPlace(const XHCI_TRANSFER_QUEUE *queue,
 
     passed = 0;
     for (walk = queue->Head; walk != NULL; walk = walk->Next) {
-        if (xhciXferRangeContains(ring, walk->FirstIndex, walk->TrbCount,
+        if (XhciXferNormalPadAt(walk, index) ||
+            xhciXferRangeContains(ring, walk->FirstIndex, walk->TrbCount,
                                   index, NULL)) {
             place->Verdict = XHCI_XFER_STOP_IN_TD;
             place->Passed = passed;
@@ -3067,10 +3207,12 @@ ULONG XhciXferStopPlace(const XHCI_TRANSFER_QUEUE *queue,
         }
         if ((walk->Flags & XHCI_XFER_FLAG_SHORT_DEFERRED) == 0) {
             /* Unanswered earlier groups cannot be settled here, but a
-             * padding position still locates the stopped wide group. */
+             * padding position still locates the following transfer. */
             for (walk = walk->Next; walk != NULL; walk = walk->Next) {
-                if (xhciXferIsoPadAt(walk, index)) {
+                if (XhciXferNormalPadAt(walk, index) ||
+                    xhciXferIsoPadAt(walk, index)) {
                     place->Verdict = XHCI_XFER_STOP_IN_TD;
+                    place->Passed = passed;
                     place->Stopped = walk;
                     break;
                 }
@@ -3120,7 +3262,7 @@ ULONG XhciXferCancelPlace(const XHCI_TRANSFER_QUEUE *queue,
     if (!move) {
         return XHCI_XFER_NO_INDEX;
     }
-    return (survivor != NULL) ? survivor->FirstIndex : ring->Enqueue;
+    return (survivor != NULL) ? XhciXferHeadIndex(survivor) : ring->Enqueue;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4160,6 +4302,8 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
         queue->NextToken = 1;
     }
 
+    transfer->PadCount = 0;
+    transfer->PadIndex = 0;
     transfer->FirstIndex = placement.FirstIndex;
     transfer->LastIndex = placement.LastIndex;
     transfer->TrbCount = placement.TrbCount;

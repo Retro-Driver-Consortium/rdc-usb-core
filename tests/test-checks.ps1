@@ -33,7 +33,9 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $repo "scripts\powershell-quote.ps1")
 if ($WorkDir -eq "") { $WorkDir = [System.IO.Path]::GetTempPath() }
+$WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)
 $runDir = Join-Path $WorkDir ("rdcu-build-checks-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $runDir | Out-Null
 $powershell = (Get-Process -Id $PID).Path
@@ -228,17 +230,90 @@ try {
         "-Out", (Join-Path $runDir "heap-mutations"))
     Report "split-pool allocator rejects altered copies" ($r.Code -eq 0) $r.Text
 
-    # The reuse of a test program (scripts\testcache.ps1): its cases, on files of their own and
-    # a stand-in toolchain (scripts\test-testcache.ps1), run with RDCU_REBUILD=1 in their
-    # environment, as a caller may have it, which the cases set for themselves.
-    $savedRebuild = $env:RDCU_REBUILD
-    $env:RDCU_REBUILD = "1"
-    try {
-        $r = Invoke-Tree $repo "scripts\test-testcache.ps1" @("-WorkDir", $runDir)
-    } finally {
-        $env:RDCU_REBUILD = $savedRebuild
+    # Run the stand-in cases and the relative-output cases for each available kit.
+    # Match the runner's precedence, including its tools directory fallback.
+    # The caller's values, put back after the cases.
+    $savedCacheEnv = @{}
+    foreach ($name in @("RDCU_MSVC6", "WATCOM", "RDCU_NASM", "RDCU_REBUILD")) {
+        $savedCacheEnv[$name] = [Environment]::GetEnvironmentVariable($name)
     }
-    Report "the reuse of a test program behaves as its cases expect, RDCU_REBUILD=1 inherited (scripts\test-testcache.ps1)" `
+    if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $repo "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE") -PathType Leaf) { $env:RDCU_MSVC6 = $kitDir; break } } }
+    if (-not $env:WATCOM) { $kitDir = Join-Path $repo "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
+    if (-not $env:RDCU_NASM) { $kitDir = Join-Path $repo "tools\nasm\nasm.exe"; if (Test-Path -LiteralPath $kitDir) { $env:RDCU_NASM = $kitDir } }
+    $cacheTools = @{
+        RDCU_MSVC6 = $env:RDCU_MSVC6
+        WATCOM = $env:WATCOM
+        RDCU_NASM = $env:RDCU_NASM
+    }
+    if (-not $cacheTools.WATCOM) { $cacheTools.WATCOM = Join-Path $repo "tools\watcom" }
+    if (-not $cacheTools.RDCU_NASM) { $cacheTools.RDCU_NASM = Join-Path $repo "tools\nasm\nasm.exe" }
+
+    $cacheCompilers = @()
+    if (-not (Test-Path -LiteralPath $cacheTools.RDCU_NASM -PathType Leaf) -or
+        -not (Get-Command python -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Host "skip: cache runner cases require NASM and Python"
+    } else {
+        if ($cacheTools.RDCU_MSVC6 -and
+            (Test-Path -LiteralPath "$($cacheTools.RDCU_MSVC6)\VC98\BIN\CL.EXE" -PathType Leaf) -and
+            (Test-Path -LiteralPath "$($cacheTools.RDCU_MSVC6)\VC98\BIN\LINK.EXE" -PathType Leaf)) {
+            $cacheCompilers += "msvc6"
+        } else {
+            Write-Host "skip: msvc6 cache runner cases require a kit with CL.EXE and LINK.EXE"
+        }
+        $bin = "$($cacheTools.WATCOM)\binnt64"
+        if (-not (Test-Path -LiteralPath "$bin\wcl386.exe" -PathType Leaf)) {
+            $bin = "$($cacheTools.WATCOM)\binnt"
+        }
+        if ((Test-Path -LiteralPath "$bin\wcl386.exe" -PathType Leaf) -and
+            (Test-Path -LiteralPath "$bin\wcc386.exe" -PathType Leaf) -and
+            (Test-Path -LiteralPath "$bin\wlink.exe" -PathType Leaf)) {
+            $cacheCompilers += "ow"
+        } else {
+            Write-Host "skip: ow cache runner cases require a kit with wcl386.exe, wcc386.exe and wlink.exe"
+        }
+    }
+
+    # The child commands quote script paths as well as their arguments.
+    $cacheTree = Join-Path $runDir ("tree" + [char]0x2019)
+    $cacheScripts = Join-Path $cacheTree "scripts"
+    New-Item -ItemType Directory -Path $cacheScripts -Force | Out-Null
+    $scriptNames = @("test-testcache.ps1", "testcache.ps1", "powershell-quote.ps1", "host-test-manifest.ps1")
+    if ($cacheCompilers.Count -gt 0) {
+        $scriptNames += @("test-usb.ps1", "vxdh-services.py", "check_host_manifest.py", "host-test.rc", "host-test.manifest")
+        foreach ($dir in @("src", "hostlib", "tests")) {
+            Copy-Item -LiteralPath (Join-Path $repo $dir) -Destination $cacheTree -Recurse
+        }
+    }
+    foreach ($name in $scriptNames) {
+        Copy-Item -LiteralPath (Join-Path $repo "scripts\$name") -Destination $cacheScripts
+    }
+    $cacheTest = Join-Path $cacheScripts "test-testcache.ps1"
+    $cacheWorkDir = Join-Path $runDir ("cache's" + [char]0x2019)
+    New-Item -ItemType Directory -Path $cacheWorkDir | Out-Null
+    $cacheCommand = "& '$(ConvertTo-SingleQuotedContent $cacheTest)' -WorkDir '$(ConvertTo-SingleQuotedContent $cacheWorkDir)'"
+    if ($cacheCompilers.Count -gt 0) { $cacheCommand += " -Compiler " + ($cacheCompilers -join ",") }
+    $cacheCommand += "`n" + 'exit $LASTEXITCODE'
+    $cacheTools.RDCU_REBUILD = "1"
+    try {
+        foreach ($name in $cacheTools.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $cacheTools[$name])
+        }
+        $ErrorActionPreference = "Continue"
+        $out = & $powershell -NoProfile -ExecutionPolicy Bypass -Command $cacheCommand 2>&1
+        $r = @{ Code = $LASTEXITCODE; Text = (@($out | ForEach-Object { "$_" }) -join "`n") }
+    } finally {
+        $ErrorActionPreference = "Stop"
+        foreach ($name in $savedCacheEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedCacheEnv[$name])
+        }
+    }
+    foreach ($compiler in $cacheCompilers) {
+        Report "$compiler ran the relative-output runner cases" (
+            $r.Text.Contains("ok: $compiler runner builds the VxD suite at the relative PowerShell output path") -and
+            $r.Text.Contains("ok: $compiler runner reuses the VxD image on an unchanged run") -and
+            $r.Text.Contains("ok: $compiler SMBIOS suites retain separate objects built with different defines")) $r.Text
+    }
+    Report "cache cases pass from a script path containing U+2019 with RDCU_REBUILD=1 inherited" `
         (($r.Code -eq 0) -and ($r.Text -match "test-testcache: \d+ cases, 0 failed")) $r.Text
 } finally {
     foreach ($l in $script:links) { if (Test-Path -LiteralPath $l) { & cmd /c rmdir ('"' + $l + '"') | Out-Null } }

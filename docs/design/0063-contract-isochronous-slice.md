@@ -333,6 +333,14 @@ The packet list, the transfer description's members, the ownership, the callback
 - **1376. How a host requests a pipe queue** (section 15): (a) request milliseconds with a default of 0 and report the granted packet count per pipe (recommended: the same duration can apply to different intervals while default rings keep their sizes); (b) set a fixed larger ring for every OHCI pipe. Decided as (a) under the standing instruction.
 - **1377. Failure to allocate the requested OHCI ring** (section 15): (a) refuse the pipe with the existing out-of-memory error (recommended: the host can rely on the reported reservation); (b) open with a smaller ring. Decided as (a) under the standing instruction.
 
+- **1378. EHCI pipe grant and scope** (sections 16.1-16.2). (a) Grant the interval-derived count with eight spare packets and a floor of 128. Clamp at 2,048 and reserve one iTD per granted packet. Keep split pipes at 128 siTDs and apply the feedback rule in question 1383 (recommended). (b) Reserve only for fully packed frames. Decided as (a) under the standing instruction.
+- **1379. EHCI allocation and schedule lifetime** (sections 16.2 and 16.5). (a) Allocate at open, unwind a shortage and open with the setting-zero ring, and use the existing window, unlink and halt proofs. Carry the worst-case reservation into DOS pool sizing at the pin move (recommended). (b) Refuse the open on a shortage. Decided as (a) under the standing instruction.
+- **1380. EHCI high-bandwidth submission** (sections 16.3-16.4). (a) Preflight each opted-in high-speed request, keep the periodic budget, and allow 256 KiB with a per-request packet check and live descriptor charges on pipes reporting the flag in question 1382 (recommended). (b) Raise the controller-wide byte limit. Decided as (a) under the standing instruction.
+- **1381. DOS setting and verification** (sections 16.4-16.7). (a) Keep DOS's single shared 320 ms setting for OHCI and xHCI sound admission. Use 150 ms as the camera planner's minimum sizing target. Keep zero as the contract default, check aggregate admission and the DOS DMA budget, and test baseline and deep modes in the host and emulator paths (recommended). (b) Set DOS to 150 ms for the camera. Decided as (a) under the standing instruction.
+- **1382. EHCI deep pipe limits** (section 16.4). (a) Report `RDCU_ISOF_DEEP` (0x2) in `RDCU_ISO_INFO.Flags` in contract 0.46, with the 256 KiB per-request ceiling and room for `MaxPackets` packets however the requests divide them (recommended). (b) Derive the limits from the controller type. Decided as (a) under the standing instruction.
+- **1383. EHCI high-speed feedback grant** (section 16.1). (a) Keep a high-speed isochronous IN endpoint with feedback usage at the 128-packet floor (recommended). (b) Size it from the shared setting like a data endpoint. Decided as (a) under the standing instruction.
+
+
 ### Amendment questions
 
 - **Q-A1. Extended TBC (decided by the maintainers).** Core 0.2.1.0 implements the complete extended encoding and its fixtures. ETE defaults to off behind the setting in section 14.1 until a reading on a real controller with ETC is recorded (task 4.15-R). This is the hardware-evidence gate for enabling the default. The standing rule still calls for implementing the supported path and retaining the encoding and ring limits that apply in the effective mode.
@@ -515,9 +523,10 @@ The code steps enter every changed arrived region in scripts/arrival/permitted-a
 ## 15. A pipe's reserved queue (task 4.11)
 
 Contract 0.45 adds `RDCU_SET_ISO_QUEUE_MS` as entry 9 of settings table
-version 5. Hosts store it as `RdcUsbIsoQueueMs`. It requests the minimum
-time in milliseconds of isochronous data to hold across each pipe's
-queued transfers. The core can grant more, subject to its sizing limits.
+version 5. Hosts store it as `RdcUsbIsoQueueMs`. It requests a queued duration
+in milliseconds across each isochronous pipe's transfers. xHCI uses it
+as a sizing target and reports the actual grant, which can be smaller
+or larger. OHCI applies the sizing rule below.
 The default, 0, requests no change to any core's ring.
 
 OHCI grants 63 packets by default. For a nonzero request it rounds
@@ -530,7 +539,8 @@ field evidence for this rule.
 `MaxPackets` reports the grant per pipe. It remains the largest single
 transfer and the least packet capacity across the pipe's transfers, with
 admission still subject to the existing placement window. UHCI and EHCI
-use their controller figures. Section 15.1 describes the xHCI work.
+use their controller figures. EHCI does not consume this setting and
+keeps its 128-descriptor limit. Section 15.1.1 describes the xHCI clamp.
 
 If an OHCI pipe's requested ring cannot be allocated, the open returns
 the existing out-of-memory error, frees partial allocations and leaves
@@ -564,8 +574,7 @@ packets. A one-TRB-per-packet path with a DMA slot contained within a
 64 KiB window can guarantee the full grant with P + 2 TRBs, including
 the Link with Toggle Cycle and the spare (xHCI section 4.9, Table 6-1).
 When the path can produce two TRBs per packet and uses wrap padding,
-the sizing needs 2P + 3 TRBs. Refuse a deep open if the selected path
-cannot guarantee its grant.
+the sizing needs 2P + 3 TRBs. Clamp the grant before reserving a deep ring (section 15.1.1).
 
 A deep open reserves the ring capacity plus 25 entries against the
 actual event ring in the shared isochronous ledger, leaving the
@@ -586,16 +595,15 @@ recovery. A detached pipe whose producer is gone queues its ring and arena
 for release at that same fence. Reset of the event ring after HCRST
 also ends the old event lifetime. Alternate switches reserve the new
 pipe against the combined ledger while the old pipe can still be
-restored. They cannot borrow the old credits in opt-in mode.
+restored. The old pipe's setting-zero charge is lent only as setting
+zero lends it, when a legacy page is sized (section 15.1.1).
 
 Direct I/O walks the caller's DMA pages or contiguous address without
 the fixed scatter/gather table. A payload of up to a page can require
 two TRBs. The 320 ms full-speed grant is 328 packets, 659 physical
 TRBs, and 682 event credits. A one-byte payload needs one TRB per
-packet. Refuse the open when the full grant exceeds the single-segment
-or event-ring bound, when duplicate successful events are possible,
-when more than two TRBs per packet may be needed, or when global
-staging is enabled. Packet DMA staging remains a later step.
+packet. Wide endpoints, global staging and the duplicate-success
+quirk use the legacy path (section 15.1.1). Packet DMA staging remains a later step.
 
 The contract adapter latches settings entry 9 at start and reports the
 grant through PipeIsoInfo and submit validation. DOS contract hosts can
@@ -607,26 +615,28 @@ HcdPipeHostInit. It retains the setting-0 path and needs no host change
 for this feature.
 
 With RdcUsbIsoQueueMs enabled the adapter asks for a separate
-2,048-entry event segment, including on xHCI 0.96. The ERST Segment
-Size field supports this count (xHCI 0.96, section 6.5). The segment
-uses 32 KiB and leaves 1,984 event credits after the 64-entry reserve.
-Two full-speed 320 ms pipes can each reserve 682 credits, leaving
-620 credits for additional producers. Legacy narrow and wide pipes
-charge the same remaining budget, including during alternate changes.
+4,096-entry event segment, including on xHCI 0.96. That is the largest
+count one ERST entry can give (xHCI 0.96, section 6.5). HCSPARAMS2's ERST
+Max bounds the number of segments, which stays one, so no controller
+reports a limit that forbids it. The segment uses 64 KiB on a 64 KiB line
+and leaves 4,032 event credits after the 64-entry reserve. On xHCI 1.0
+that is 3,072 credits more than setting zero has. Two full-speed 1 ms
+pipes requesting 320 ms reserve 682 credits each and get 328 packets each
+(section 15.1.1). If that block is missing, not on a 64 KiB line or at
+address zero, the adapter asks for a 2,048-entry segment of 32 KiB, notes
+iso.segment and keeps the setting. Legacy narrow and wide pipes charge the same ledger,
+including during alternate changes.
 Deferred service and the stale-event walk can cover the full segment.
 
-If the event segment allocation fails or the returned extent is
-unusable, log the fallback and use the common 256-entry segment.
-An open that would have required a deep ring may take its legacy
-grant, including the 62-packet pool grant. The ISOCH_SUCCESS quirk
-continues to refuse deep opens because duplicate success events
-invalidate their event budget. Per-pipe failures still enforce the
-minimum after allocation. Setting zero retains the earlier event
-segment policy in section 14.3.
+If the smaller allocation fails too or its returned extent is
+unusable, log the fallback and start as setting zero does, with its event
+segment (section 14.3) and its grants. The ISOCH_SUCCESS quirk excludes
+deep mode because duplicate success events invalidate its event budget.
 
-A deep pipe uses only its private transfer ring. It neither holds a
-pool slot nor contributes to the pool reservations credited to a
-configuration switch. Replay reinitializes its private segment.
+A deep pipe uses only its private transfer ring. It still holds the pool
+entry its setting-zero open would, which counts in the pool reservations
+credited to a configuration switch (section 15.1.1). Replay reinitializes
+its private segment.
 The indexed record keeps a cursor while a request owns its chain.
 Taking or returning the chain resets the cursor. A sequential pass
 reads each link once.
@@ -672,22 +682,36 @@ An arena slot is 64 bytes, including 56 for the engine packet and
 and 88 on amd64. Each core transfer record is 1,448 or 1,608 bytes
 respectively, with another 8 or 16 bytes of host transfer fields.
 The workspace costs 18,400 bytes once per controller, in ordinary
-memory, and the opt-in event segment costs 32,768 DMA bytes once.
+memory, and the opt-in event segment costs 65,536 DMA bytes once, or
+32,768 where only the smaller one was to be had.
 The two-TRB 328-packet configuration uses 24 KiB of transfer DMA
 with the ring-pad quirk. The one-TRB 512-packet configuration uses
-20 KiB with that quirk. A 512-packet configuration that can split into
-two TRBs per packet is refused.
+20 KiB with that quirk. The largest split-packet grant is 510, using 1,023 physical TRBs and
+1,046 event entries.
 
 For Windows the ordinary memory figures are nonpaged allocations.
 For DOS the DMA pool supplies three pages per pipe for either example
-without the quirk, plus eight pages per controller for the opt-in
+without the quirk, plus sixteen pages per controller for the opt-in
 event segment. The opt-in estimate from RdcuCtlDmaNeed reserves the
-worst-case padded transfer extent of eight pages and the eight event
-pages. With boundary slack it adds fifteen Base pages, fifteen
-PerIntPipe pages per candidate periodic endpoint, and sixteen Margin pages.
+worst-case padded transfer extent of eight pages and the sixteen event
+pages, also when the start had to take the smaller segment. With boundary
+slack it adds 31 Base pages, fifteen PerIntPipe pages per candidate
+periodic endpoint, and 24 Margin pages.
 The pre-start query has no settings yet. A DOS host that sizes a fixed
 pool before delivering the opt-in setting includes those same additions
 in its initial provision. Setting 0 keeps the existing estimate.
+
+Memory in the DOS driver's default pool of 3,840 KB, which leaves 576 DMA
+pages, for the configuration it is sized by (two xHCI controllers among
+eight, other blocks 155 pages, estimate), with a duplex pair of 320 ms
+pipes and two OHCI reservations. Placing the actual blocks first fit, for
+every position of the pool in a 64 KiB window and of the 2 GiB line,
+needs at most 484 pages, where the 32 KiB segments need 464. Both fit. A
+host that adds up the query's worst-case terms instead counts 24 pages
+more per controller, 48 in all: the DOS pool check's sum goes from 558 to
+606, above 576. Its next core pin must model the blocks or raise the
+default to 4,096 KB, which leaves 615 pages. A 64 KiB block
+that a fragmented pool cannot give costs depth only, as above.
 
 Stage 2 needs packet DMA slots, OUT fill, IN
 copy-back at the original caller offsets, and retention through failed
@@ -696,8 +720,175 @@ record and must cover the span from the first packet offset through the
 end of the buffer. Even a 328-packet full-speed request at 1,023 bytes per
 packet can exceed that cap without gaps. A share also preserves the
 caller's spacing and cannot prevent a packet from crossing a 64 KiB
-line. A deep open needs a staging path that proves its full packet and
-TRB grant, or must fail before exposing an endpoint.
+line. A future deep staging path must prove its packet and TRB grant before
+exposing an endpoint.
+
+#### 15.1.1 Clamp the requested depth
+
+A nonzero setting must not make a system worse than setting zero.
+An endpoint that opens at setting zero opens at every setting and reports
+at least as many packets, and the reserved event credits pass the ring's
+usable count only where setting zero's do. The limits of that claim are
+listed below. The requested depth is therefore a target. The open gives as much of it as
+the event ring can hold and never refuses because of it.
+
+**Admission rules.** The controller keeps two counters under its lock.
+
+- `IsoCapOut` is the setting-zero ledger. Every open, at every setting,
+  adds exactly the charge that setting zero makes for the same open.
+- `IsoOptionalOut` holds the credits above that charge. Only a private
+  ring has any.
+
+1. *Admission is setting zero's.* One routine (`hcdCfgIsoSize`) decides
+   whether an isochronous endpoint opens, which page it gets and what it is
+   charged. It reads the setting-zero ledger, the setting-zero event ring
+   size and the counts an alternate switch lends, and nothing about the
+   optional credits. A wide pipe and a legacy page pipe have that size and
+   charge unchanged.
+2. *The pool entry is setting zero's.* A private ring takes the pool entry
+   its setting-zero open would take, and gives it back where the
+   setting-zero pipe would, even if the private ring itself must be held
+   for a proof. The per-device cap, the pool's fairness rule, the switch
+   reservation and the replay claims see the same counts.
+3. *Optional credits come only from the added entries.* With U0 and U9
+   the usable credits (the event entries less the 64 reserve) of the
+   setting-zero and the opt-in segment, L the setting-zero ledger
+   and X the optional credits outstanding, a private ring of setting-zero
+   charge c gets at most U9 - X - max(U0, L + c) optional credits.
+4. *Both parts live together.* A pipe's setting-zero charge and its
+   optional credits are taken in one lock hold, never change while the pipe
+   is open, enter the fence together at close and return at the same
+   clean drain or proven controller stop. Replay keeps both. Releasing the
+   controller clears both, whether or not its stop was proven: the next
+   start resets the controller and programs a new event ring. Setting zero
+   always cleared its ledger there. A nonzero setting used to keep it after
+   an unproven stop, and then refused later opens.
+5. *The packet count is setting zero's or more.* A pipe without a private
+   ring reports setting zero's packets, one TRB each. A private ring is
+   taken only when it gives more packets than that, two TRBs each.
+
+**Proof.** Take the same sequence of opens, closes, switches and drains
+at setting zero and at the opt-in setting, with allocations that succeed
+alike. By rules 1, 2 and 4, induction over the sequence gives the same
+admissions, the same pool counts and L = S0 after each step, where S0 is
+the setting-zero ledger's value in the setting-zero run. The opt-in outstanding
+count is S9 = L + X. Rule 3 keeps X <= U9 - U0, because it admits
+optional credits only up to that bound and other steps only lower X. So
+
+    S9 <= S0 + (U9 - U0)
+
+after every step. S9 > U9 then implies S0 > U0. No open needs to
+reserve room for a later one or for a sibling in the same
+transaction, since optional credits never use what the setting-zero ledger
+can still charge. A private ring that cannot be allocated returns both
+parts of its charge and its pool entry, and the open continues as
+setting zero's.
+
+**Limits.**
+
+- *A close without proof.* If a published pipe closes while its endpoint is
+  not Disabled, setting zero keeps the charge until the controller stops,
+  and a private ring returns both parts when the proof and the drain
+  arrive. L is then below S0, and later admissions can differ either way: a
+  later open can be refused only at the nonzero setting, or admitted only
+  there and take the count past U9. Rule 1 still admits against U0 and rule 3 still bounds X, so
+  S9 <= U9 wherever L <= U0. The closes of the driver itself follow a
+  successful deconfigure, disabled endpoints or a slot that is gone.
+- *Memory.* The proof takes allocations that succeed alike. On a fixed pool
+  the event segment and the private rings use memory that a later open
+  would have at setting zero. A host with such a pool provisions for them
+  with RdcuCtlDmaNeed.
+- *The reserve is an allowance.* The 64 entries stand for the bulk,
+  interrupt, command and port events between two drains. They are not a
+  bound on them at any setting: bulk streams alone can pass them. An opt-in
+  segment adds exactly as many entries as it adds credits, so it leaves
+  those events the same room as setting zero, no less and no more.
+
+The setting-zero event ring has 1,024 entries from xHCI 1.0 and 256 below
+(section 14.3).
+
+| xHCI | Setting-zero entries | Opt-in entries | U9 - U0 |
+|---|---:|---:|---:|
+| 1.0 and later | 1,024 | 4,096 | 3,072 |
+| 1.0 and later, smaller segment | 1,024 | 2,048 | 1,024 |
+| 0.96 | 256 | 4,096 | 3,840 |
+| 0.96, smaller segment | 256 | 2,048 | 1,792 |
+
+If the controller cannot allocate either opt-in segment, it latches
+setting-zero behavior for the start, including narrow sizing, submission,
+close and replay, and tries the setting-zero segment on hardware that
+supports it before the common 256-entry one. There are then no optional
+credits and one ledger, so the degraded segment admits and charges exactly
+as setting zero does.
+
+**Sizing.** Let P be the interval-derived target, capped at 512.
+Keep the setting-zero page or pool ring when it already covers P.
+Otherwise choose the largest private grant at or below P within the
+limit of rule 3, and use it only if it improves on the setting-zero ring.
+A one-byte payload needs P' + 2 physical TRBs. Payloads of 2 through 4,096
+bytes need 2P' + 3, including the Link TRB, spare slot and wrap padding.
+The charge is the ring capacity (physical TRBs minus two) plus 24 records
+plus one. A private ring that improves on the setting-zero ring always has
+the larger charge.
+
+The setting-zero ring in that comparison counts one packet per TRB, up to
+its 128-packet request cap: 62 on a pool ring and 112 on a page. A
+request of that many packets that all split needs more TRBs than the ring
+has and is refused at submit. A nonzero setting refuses no such request
+that setting zero takes. It takes some that setting zero refuses, because
+without staging it reads the caller's addresses directly: contiguous
+memory splits a packet only at a 64 KiB line, not at each page, and the
+fixed scatter/gather table does not bound the request.
+
+Setting-zero opens also cover payloads above 4,096 bytes, the
+duplicate-success quirk, global staging and an unavailable fence. A wide
+page has at most 512 physical TRBs. Its request fits floor((capacity -
+(runs - 1)) / runs), with the existing staging adjustment where
+applicable. 128 is a legacy request cap and provides no guaranteed floor.
+
+On xHCI 1.0 a full-speed 1 ms, 320 ms pipe gets 328 packets in 659 TRBs
+for 682 credits, 611 of them optional. The full segment holds five such
+pipes and has 17 optional credits left, so both directions of a headset
+and its feedback endpoint get their depth. A high-speed pipe of 510 packets
+charges 1,046 credits, 925 of them optional, or 975 once its page is
+refused. Three fit, and a fourth has 197 left and gets 121 packets.
+
+With the smaller segment on xHCI 1.0 the second full-speed pipe gets the
+other 413 optional credits, for 484 credits, 461 TRBs and 229 packets, and
+emits iso.clamp. Eleven more narrow pool opens bring the total to 1,947
+credits. The twelfth takes it to 2,018 of 1,984, with 994 of 960 at
+setting zero for the same fourteen pipes. A second high-speed pipe has 99
+left and gets 72 packets. On xHCI 0.96 both full-speed pipes get 328
+packets.
+
+Report the actual grant through PipeIsoInfo and enforce it before
+accepting a request. When the configuration transaction commits a pipe
+with a grant below P, emit one iso.clamp note at the iso.page log level,
+with P in bits 31:16 and the actual grant in bits 15:0. Rollback and
+resume replay emit no clamp note.
+
+Boundary grants calculated for an idle opt-in event segment of either size on
+xHCI 1.0 with the production 32-ring pool, staging off and no quirks. The
+table assumes each endpoint opens alone and all allocations succeed.
+Rows give the decoded service interval.
+Each cell gives the grant at 320 ms / 20 ms. High-speed endpoints
+support up to 3,072 bytes per interval. The larger payloads are
+SuperSpeed cases.
+
+| Interval | Target | 2 or 4,096 bytes | 4,097 bytes (2 runs) | 9,216 bytes (4 runs) |
+|---|---:|---:|---:|---:|
+| 125 us | 512 / 168 | 510 / 168 | 128 / 128 | 126 / 126 |
+| 250 us | 512 / 88 | 510 / 112 | 128 / 128 | 126 / 126 |
+| 500 us | 512 / 48 | 510 / 112 | 128 / 128 | 126 / 126 |
+| 1 ms | 328 / 28 | 328 / 62 | 30 / 30 | 14 / 14 |
+| FS 1 ms, 1,023 bytes | 328 / 28 | 328 / 62 | | |
+
+The 512-TRB wide page limit and the 256-TRB narrow legacy page limit
+do not constrain the private deep segment. Deep scratch holds 1,022
+TRBs and request arrays hold 512 packets. Deep DMA is at most 16 KiB
+without ring padding and 32 KiB with it. The counters and the segment's
+count add 16 bytes to XHCI_CORE and 4 to a pipe on x86, and 24 and 8 on
+amd64.
 
 ### 15.2 Queue review corrections
 
@@ -707,8 +898,8 @@ deferred service even when the event ring has no interrupt outstanding.
 A successful controller reinitialization discards the old event ring
 and lets serialized work reclaim its retired pipes. A submission held
 by an unfinished drain is retried after the clean ERDP publication.
-Compare the actual legacy grant with the requested duration before
-admitting an opt-in pipe. Setting zero retains the legacy grant and
+Section 15.1.1 replaces the opt-in legacy admission minimum with
+the actual grant. Setting zero retains the legacy grant and
 fallback.
 
 Bound the OHCI done walk by the descriptors in the open and zombie
@@ -733,9 +924,10 @@ the TRBs, so a dry event from before the rewrite cannot reclaim them.
 When opted in, a proven legacy or wide close schedules the deferred
 drain that returns its credits. Opted-in replay restores the original
 private segment and grant.
-For opt-in narrow opens, charge two ring positions per packet whenever
+For opt-in private rings, charge two ring positions per packet whenever
 the endpoint can send a packet larger than one byte. This applies to
-both the admission minimum and the advertised legacy grant. Deep rings
+the deep grant. The advertised legacy grant is setting zero's (section
+15.1.1). Deep rings
 also reserve space for wrap padding. The guarantee covers both contiguous
 and page-listed DMA buffers, including packets split at a boundary. Unstaged opt-in legacy requests
 with caller-supplied DMA addresses read those addresses per packet, so
@@ -809,3 +1001,451 @@ the enabled slot before replay. Drop releases any partial claim by
 owner. Exercise the invalidation walk and production endpoint replay
 with a mixed device. Check the surviving presentation, pool counts,
 temporary reference, private segment and grant.
+
+## 16. EHCI reserved queues (task 4.11)
+
+### 16.1 Packet grant and descriptor count
+
+DOS may go 93 ms between service turns. The camera planner allows another
+4 ms of lead and 1 ms to submit, for a 98 ms queue target. YUY2 at 640 x 480
+and 30 frames/s produces 18,432,000 payload bytes/s before UVC headers.
+The high-speed alternate carries up to 3,072 bytes every 125 us.
+
+On EHCI a contract packet occupies one service interval and one iTD
+transaction word at high speed. With Mult 3, that word schedules up to
+three 1,024-byte bus transactions in one microframe. The 0.2.1.0 pipe
+advertises 128 packets, the largest single request and the conservative
+aggregate figure. Its ring has 128 descriptors. Packing can allow more
+than 128 packets across legacy requests because it charges descriptors.
+
+Latch the existing RdcUsbIsoQueueMs setting at controller start. For
+a high-speed isochronous pipe with a nonzero setting, let I be its
+decoded interval in microframes. Grant P = clamp(ceil(QueueMs * 8 / I)
++ 8, 128, 2048). Guard the calculation before multiplying QueueMs by
+eight. Clamp at 2,048 and never refuse an open for exceeding that cap.
+Eight packets cover a full interval-1 frame of headroom. The floor keeps
+the existing advertised packet count. The cap bounds descriptor DMA
+to 256 KiB (64 host pages) and
+bounds the lock-held walks and allocation work. QueueMs is a sizing
+request subject to that cap and the existing placement window. Report
+P using USB_PIPE.IsoMaxPackets, which UsbIsoInfo and the contract submit
+check already consult. A high-speed isochronous IN endpoint with
+feedback usage (bmAttributes usage 01b, USB 2.0 section 9.6.6) keeps
+the 128-packet floor for any nonzero setting. That grant covers the
+DOS sound engine's RDCUAU_ES_FB_SLOTS * RDCUAU_ES_FB_PACKETS and
+reserves four descriptor pages. The deep pipe rules still apply.
+
+The setting must never leave a pipe less descriptor room than setting
+zero, whose ring
+charges descriptors and so holds more than 128 packets when requests pack
+several into a frame. Charge the deep ring the same way. Reject one request
+over P with PARAM, and one that needs more descriptors than are free
+with BUSY. The high-speed ring reserves P iTDs because a request may
+end at any microframe and a different request cannot share its iTD. A
+packet needs at most one iTD, so P packets always fit, however the
+requests divide them. P is never below 128, so a request sequence that
+fits the setting-zero ring also fits the deep one.
+There is no fixed request-count charge in this ring. Transfer records
+and packet results retain their existing separate allocations. A submit
+during a cancel is held and given afterwards, as at setting zero.
+
+| Interval and request | Packets granted | iTDs if fully packed from a frame boundary | Reserved DMA bytes and 4 KiB pages |
+|---|---:|---:|---:|
+| 125 us, 98 ms | 792 (784 + 8) | 99 (98 for the target alone) | 101,376, 25 pages |
+| 250 us, 98 ms | 400 (392 + 8) | 100 (four packets per iTD) | 51,200, 13 pages |
+| 125 us, 150 ms | 1,208 | 151 | 154,624, 38 pages |
+| 125 us, 160 ms | 1,288 | 161 | 164,864, 41 pages |
+| 125 us (interval 1), 320 ms | 2,568 clamped to 2,048 | 256 | 262,144, 64 pages |
+| 250 us (interval 2), 320 ms | 1,288 | 322 | 164,864, 41 pages |
+| Interval 8 or more, 320 ms (one-frame case shown) | 328 | 328 (one per frame) | 41,984, 11 pages (41 pages budgeted for DOS) |
+| High-speed feedback IN, 320 ms | 128 (floor) | Depends on interval | 16,384, four pages |
+
+The 320 ms interval-8 row shows the one-packet-per-frame case.
+Longer intervals also use one iTD per packet and compute P from
+their actual interval, so they can grant fewer packets. The 41-page
+DOS planning allowance for this row is conservative. The 328 iTDs
+occupy 41,984 bytes, or 11 pages after rounding.
+
+Each descriptor occupies 128 bytes including its software words.
+The interval-1 target's 98 packed iTDs occupy 12,544 bytes, or 12,672
+bytes for 99 with headroom. Interval 2 packs at most four and interval
+4 at most two. At intervals of eight microframes or longer, or with
+one-packet requests at any interval, one packet consumes one iTD.
+The interval-2 example can therefore use all 400 iTDs. The interval-1
+98 ms grant can use all 792. A full-speed split behind a hub TT stays at
+128 packets and 128 siTDs (16,384 bytes, four pages), one siTD per packet,
+with the existing TT budget, masks and 64 KiB request limit. Full-speed
+sound behind a TT therefore has about 128 ms at a 1 ms interval. The DOS
+camera need is high-speed and the TT path needs its own queue and
+bandwidth evidence before its reservation changes.
+
+### 16.2 Open, frame links and lifetime
+
+Follow OHCI's IsoOpen/OISO ownership. In work context, before taking
+the schedule lock, allocate the EISO header with parallel virtual
+pointer and 32-bit DMA address arrays sized to the descriptor grant.
+The zero and split paths keep their original allocation size and
+128 entries. A ring of 128 takes each 128-byte block from HsDmaAlloc. A
+larger one takes whole zeroed pages from HsPageAlloc, 32 descriptors to a
+page, and then checks the reserve of section 16.5. Initialize
+the software state and, under the lock, charge bandwidth and publish
+the pipe only when all allocations and schedule admission succeed.
+If ordinary memory, any descriptor allocation or the reserve fails, give
+back every page or block obtained and open with the setting-zero ring, its
+limits and no deep flag. A larger ring's pages also go back to the host at a
+bandwidth refusal and at the close. The close first waits as below, and
+leaves the pages where the controller's memory is kept (DmaKept). A ring
+refused at the open was never on the schedule, so its pages always go back. Report USB_ERR_NOMEM when that fails too. A bandwidth refusal
+returns USB_ERR_NOBW and frees the reservation. No allocation or
+retry with a smaller grant occurs on submit or under the schedule lock.
+
+Keep the 1,024-entry Frames[] array and IsoFirst[] software heads.
+IsoSubmit builds one iTD per frame touched by a request and prepends it
+to that frame's chain in front of the interrupt tree. SW_NEXT and
+SW_LINKED track ownership in the chain, SW_FRAME identifies the frame,
+and SW_FIRST, SW_COUNT and SW_SLOT identify the request's packets.
+Keep the ring FIFO and substitute its actual length in every index,
+poll, unlink and free. Deep submit preflights the entire request under
+the lock before editing live links or changing ring, packet or next-frame
+state. In particular, a capacity failure at the ring head must leave
+every older descriptor linked.
+
+A 98 ms interval-1 run covers 98 frame slots when aligned, or 99 if
+started mid-frame. With the eight spare packets filled, it covers 99 or
+100. A request boundary within a frame adds a descriptor to the same
+slot. One pipe contributes at most eight iTDs to an interval-1 frame,
+four at interval 2, two at interval 4 and one at interval 8 or above.
+IsoLink remains constant time. IsoUnlink scans only that slot's
+IsoFirst chain, linear in the descriptors there from all pipes.
+IsoUnlinkAll scans the reserved ring once and incurs that per-slot
+cost for each linked descriptor. It leaves unrelated isochronous
+descriptors and the interrupt tree linked.
+
+RdcuIsoPlace keeps the 2-frame lead, 8-frame ASAP restart lead (with
+alignment), 900-frame ahead and Span limits, and 1,024-frame look-back
+for explicit starts. Span is measured from now, so the restart lead
+consumes part of the available window. A full 160 ms interval-1 run
+with headroom ends about 169 frames ahead. Long intervals and sparse
+explicit placements can meet Span before exhausting P. Keep the
+existing FRAME/BUSY distinction and the late-prefix results. A slot
+may still hold a prior lap's descriptor whose frame has passed. The new one is
+linked before it, as at setting zero, and deferred service retires the old one.
+Frame-list wrap uses frame
+modulo 1,024 and ring wrap uses the reservation count independently.
+
+IOC in interrupt mode still marks the request's last serviced slot.
+IsoPoll uses the same path after interrupts and in poll mode. It waits
+until the last frame plus two, reads the transaction results, unlinks
+and returns its descriptor charges, then ends the request.
+Close and whole-pipe cancel unlink and clear Active under the lock.
+Keep the existing IsoCancel proof with HsSleepWhole(2) outside the
+lock before reusing or freeing anything a running controller could
+have fetched. Keep the existing halt and retained-DMA rules when
+hardware quiescence is unproven. Remove the pipe from IsoList and
+release its bandwidth charge before freeing its arrays. A completion
+arriving during close must never find freed descriptors or complete a
+request twice. Cancel-one for the middle of a live isochronous queue
+continues to return false. Whole-pipe cancel ends all the requests.
+
+Suspend follows record 0042, sections 5.1 and 6. After the halt is seen,
+unlink all isochronous descriptors and end outstanding requests as
+aborted. Keep the open pipe's reservation and bandwidth charge.
+While asleep, submit returns BUSY and poll skips FRINDEX. A retained
+resume accepts new requests with the same grant and restart lead.
+A lost resume follows the existing stop path.
+
+### 16.3 High-bandwidth page layout and bus time
+
+Keep the EHCI 1.0 iTD format (section 3.3), with Mult 1 through 3,
+eight transaction words and seven 4 KiB page pointers. A 3,072-byte
+packet can straddle two pages. Eight packed packets occupy 24,576
+bytes, exactly six pages when aligned and at most seven starting at
+any offset within the first page (seven pages cover 28,672 bytes).
+The pointers encode one contiguous seven-page run beginning at the
+page of the first serviced packet in that request's frame, as in
+IsoSubmit. A later packet with a gap fits only if its start and, when
+nonempty, its final byte are in that run. A packet starting below the
+base or reaching an eighth page is outside the layout even if the sum
+of lengths is small. A zero-length packet still needs an encodable
+start. Validate DevAddr before the shared transfer record narrows it to
+32 bits. Check the actual start and end without wrap and only write
+representable pointer words. The host continues to supply
+contiguous DMA below 4 GiB. Page-listed isochronous buffers still
+return NOT_SUPPLIED.
+
+On the deep path, a packet over MaxPacket * Mult, a buffer range
+outside the request, address overflow or an unencodable layout for
+the placed frame returns USB_ERR_PARAM. A layout failure on a late
+packet matters only to the extent of the request's ordinary buffer
+and length validation, since that packet has no descriptor. Frame
+policy is decided by RdcuIsoPlace. A legal placement with an occupied
+ring returns USB_ERR_BUSY. In particular a permanent seven-page layout
+failure after successful placement takes PARAM on the deep path.
+The legacy bad-layout BUSY result stays in the zero and split paths.
+
+Keep the per-microframe periodic charge. IsoOpen passes the
+UsbSchedBusTime weight for one transaction times Mult to UsbSchedPlace
+at the existing phase, with the 100,000 ns high-speed periodic limit
+(80 percent of 125 us, USB 2.0 section 5.11.3 and record 0022).
+For intervals of at least a frame it conservatively charges microframe
+zero every frame. Extending the queue occupies more frames without
+buying more bus time in any one microframe.
+
+### 16.4 Request bytes and DOS admission
+
+The 0.2.1.0 EHCI MaxXfer of 65,536 bytes fits only 21 full 3,072-byte
+packets. Contract minor 0.46 adds RDCU_ISOF_DEEP (0x2) to the existing
+RDCU_ISO_INFO.Flags field, with no structure or settings-table change.
+The flag means the pipe's per-request ceiling is 256 KiB and MaxPackets
+is descriptor room across requests, still subject to Span. At 3,072 bytes the ceiling fits 85 full
+packets. The independent packet limit P also bounds each request.
+
+Publish the flag and the per-pipe IsoMaxPackets after successful
+opt-in high-speed EHCI open, including a grant at the 128-packet
+floor. The shared byte validation in rdcudev.c keys on the flag. The
+device-wide MaxTransfer stays at 65,536. Hosts must consult
+RdcuPipeIsoInfo and must not infer the ceiling from the controller type.
+Control, bulk, interrupt and legacy isochronous limits stay as before.
+
+The DOS camera planner (src/common/rdcucamp.c) aims at 150 ms using
+six to sixteen transfers of 32 or 64 packets. With 3,072 bytes per
+packet and the deep byte ceiling, it reaches 16 x 64 = 1,024 packets
+(128 ms), at 196,608 bytes per transfer and 3 MiB of caller DMA.
+P must be at least 1,024 for that plan. At interval 1, 128 ms already
+grants 1,032 packets, and the 150 and 320 ms settings also admit it
+by packet count. DOS keeps its single shared 320 ms setting because
+OHCI and xHCI sound admission is built on it (328 packets at a 1 ms
+interval). The camera planner uses 150 ms as its minimum sizing
+target and passes no separate camera setting.
+
+When the DOS pin moves, the planner must derive its per-request byte
+limit from the pipe flag and also check Transfers x Packets <=
+MaxPackets, the count whose descriptors always fit on a deep pipe, and
+the frames against Span, which long intervals reach first. Its current
+per-request packet check alone can let later submissions return BUSY. This admission change
+belongs in rdc-usb-dos.
+
+The DOS DMA pool is the binding constraint for this camera plan.
+At the maximum pool, a base of about 270 DMA pages from the DOS
+camera test record, 768 caller-buffer pages and 64 camera descriptor
+pages give about 1,100 pages against an estimated 1,018 to 1,036
+available. The roughly 1.8 MB frame store must also fit in the pool.
+With the current split, the planner must size to the 98 ms target
+plus 8 ms of restart lead and one transfer, about 112 to 116 ms.
+Fourteen 64-packet transfers cover 112 ms and use 672 caller DMA
+pages, leaving a narrow fit. A different pool split could support
+the full 16-transfer plan. Verify actual peak use in the emulator
+legs in section 16.7.
+
+### 16.5 Host memory and setting-zero compatibility
+
+At 3,072 bytes per packet the host supplies 2,408,448 data bytes for
+98 ms, or 2,433,024 bytes for the 792-packet grant. These caller
+buffers are separate from packet lists, request records and video
+frame storage. The core only chains their DMA addresses through the
+descriptors.
+
+DOS poolsplit.py already budgets 102 isochronous DMA pages for xHCI
+and OHCI. It needs an EHCI allowance when the DOS pin moves. Reserve
+for the worst case of one iTD per granted packet, even where packet
+packing would use fewer descriptors.
+
+| Queue setting | Pages reserved per camera pipe | Estimated pages for camera and high-speed duplex audio with feedback |
+|---|---:|---:|
+| 150 ms | 38 | 98 |
+| 320 ms | 64 | 187 |
+
+The combined figures are conservative planning estimates before
+crediting the feedback floor. The 128-packet feedback reservation
+uses four pages. The page budgets and pool fit above are estimates,
+using the recorded base usage where available. The emulator run
+will record peak concurrent pool use.
+
+DOS obtains the descriptor pages from its DMA pool. A 4 KiB page
+holds 32 descriptors. The ordinary pointer/address
+arrays cost P times 8 bytes on x86 and P times 12 on amd64, plus the
+pipe header and allocator overhead. For 792 entries that is 6,336
+or 9,504 bytes. Windows 9x and NT keep setting zero. If they ever
+opt in, the same descriptor DMA and arrays are nonpaged, giving
+roughly 106 KiB on x86 or 109 KiB on amd64 for the 98 ms setting
+including page rounding and excluding the header and caller buffers.
+The 150/160 ms descriptor extents alone are 152/164 KiB of backing.
+
+In EhciCtlDmaNeed, after a successful opted-in start, report
+PerIntPipe as the maximum of the existing interrupt estimate, the
+four-page split ring, and ceil(P at interval 1 / 32). That means
+25, 38, 41 or at most 64 pages in the examples. Other fields and
+alignment stay as before. The estimate covers retained sleep and
+returns to baseline after release. For a fixed pool sized before
+start, DOS provisions the same per-candidate periodic allowance
+itself and separately reserves the caller's DMA buffers.
+
+A deep ring must not cost a later pipe its open. The core's allocator never
+returns a page to the host before the release, so a ring drawn from it, or an
+attempt that failed part way, would leave the next bulk or interrupt pipe
+without pages. Two rules bound that:
+
+1. A ring above 128 descriptors owns whole host pages and returns them at a
+   failed attempt, a bandwidth refusal and a close. A ring of 128 keeps to
+   the allocator, as at setting zero, at every setting.
+2. With the ring's pages in hand, the open takes 50 further single pages and
+   gives them back. When the host cannot give all 50, the ring is given back
+   and the pipe opens with the setting-zero ring.
+
+The 50 pages are the DMA figures below added up for what a camera's
+neighbours open after it: one more device (PerDevice, 34), two bulk
+pipes (3 each), one interrupt pipe (2) and two 128-descriptor rings (4
+each). PerDevice is a device page, two pages for endpoint 0 and 31 pages for
+a 64 KiB configuration bounce wherever it falls. rdc-usb-dos has read a
+stick behind an EHCI at about 20 pages in all, its storage buffer included.
+The reserve holds such a stick, a hub, a keyboard and the descriptor rings of
+two sound pipes.
+
+It does not cover playing sound on DOS. rdc-usb-dos has read 66 bounce pages
+for the data and feedback pipes of one sound function, and its retained bridge
+can take 33 more in one run when its heap is short. A sound device opened after
+the camera needs its own share of the DOS budget.
+
+This is a bound, and an exact promise is not possible: the core cannot see
+how many pages the host has left after the reserve, nor what will be opened
+later. The limits are:
+
+- Later opens are covered up to 50 pages together. Past them a pipe can be
+  refused that setting zero would have opened.
+- The probe takes single pages. It does not show that a 64 KiB run is left.
+- Pages the host or a client takes for itself, such as transfer buffers,
+  come out of the same 50.
+- The probe is made per open and per controller. Controllers sharing one pool
+  share the reserve.
+- A host that sizes its pool from RdcuCtlDmaNeed must provision PerIntPipe
+  for each candidate pipe, and 50 pages beyond everything in use at the open,
+  or the pipe gets 128 packets. PerIntPipe does not include the 50.
+- A host that logs a refused page logs one line when the reserve is short.
+
+At zero, only the new internal size/count fields carry the baseline
+values. Keep the original allocation byte counts, request byte limit,
+descriptor allocation order, link writes, completion rules, return
+codes and DMA figures. Use the existing private header padding or
+derive sizes from the legacy layout where needed. Keep the original
+USB_HC.IsoMaxPackets fallback at 128. The baseline DMA figures in
+pages are Base 4, PerDevice 34, PerBulkPipe 3, PerIntPipe 2 and
+Margin 960, with 64 KiB Align and Boundary. The legacy isochronous
+allocation itself remains four pages despite that historical estimate.
+
+### 16.6 USBWIN 1.3 design reference
+
+USBWIN 1.3 has yet to ship and supplies no field proof. In its
+src/core/usb.c lines 556-590, npkt is ahead_us / period_us + 8
+(integer division), clamped to 16 through 1,024. The buffer ceiling
+defaults to 256 KiB, and src/core/uvc.c sets 2 MiB for video.
+Allocation failure retries at three quarters of the preceding
+packet count while the count is above 32, and effective ahead is
+recomputed from the resulting count minus eight. Its src/core/ehci.c
+lines 820-860 and the setup around lines 750-764 use one iTD per
+frame, ppf packets per iTD and nslot iTDs in a ring.
+
+At 125 us and 3,072 bytes the DOS 150 ms reference wants 1,208
+packets, clamps to 1,024, then fits 682 under 2 MiB. That is
+2,095,104 buffer bytes and 86 iTDs at eight packets per iTD.
+The recomputed lead is (682 - 8) * 125 us = 84.25 ms.
+Here the setting sizes the descriptor reservation at open and the
+host supplies transfer buffers. The camera plans against the grant
+the open reports, which an allocation failure leaves at 128. Hosts that
+leave the setting at zero keep the 0.2.1.0 behavior. Use the
+reference for sizing comparisons only.
+
+### 16.7 Checks and order of work
+
+- In tests/host/test_ehci_ct.c extend CaseIso through the contract
+  entry points. Check the single-request packet and byte bounds,
+  full ring and one-over BUSY, and a 98 ms 3,072-byte queue
+  covering at least 784 services with the 792 grant. Include 49
+  and 80 packets per request, packed iTD counts and request boundary
+  splits. Fill with one-packet interval-2 requests to prove the
+  worst descriptor use. Exercise multiple pipes in the same slot,
+  ring wrap and frame-list wrap, late explicit prefixes, a frame
+  slot shared with a prior lap, Span refusal, and restart after draining.
+- Check that 320 ms at interval 1 computes 2,568 and clamps to
+  2,048. Exercise QueueMs near 2^32 to prove the overflow guard.
+  Change the settings table after start and verify that the latched
+  value still sizes subsequently opened pipes. Check 16- and
+  32-microframe intervals and longer intervals with placements that
+  reach Span before P. Check that high-speed feedback IN reports the
+  128-packet floor at 320 ms.
+- Test Mult 1 through 3 and the unchanged periodic budget. At Mult 3
+  accept 3,072 bytes per packet and return PARAM for 3,073 bytes.
+  Accept aligned and unaligned 24,576-byte frames spanning six or
+  seven pages, including individual packets crossing a page. Refuse
+  an eighth page, an address below the base, overflow and oversized
+  packets. Compare PARAM and BUSY and verify no live chain, cursor,
+  bandwidth charge or packet result changes on a refused deep submit.
+  Prove default and opted-in-controller split siTD behavior behind
+  a TT, including one descriptor per packet and its existing masks.
+- Fail the ordinary allocation, each page of the ring and each page of the
+  reserve in turn, and each block of the setting-zero ring. Count allocations and frees, and separately check bandwidth
+  refusal after allocation. Inspect reclamation after late
+  completion racing close, whole-pipe cancel and suspend/resume,
+  including lost resume and unproven halt. A middle cancel-one
+  must leave the queue intact. Verify DMA need before start, at both
+  settings during start and kept sleep, and after release.
+- With every number of free host pages from 0 to 130, open a camera pipe, two
+  bulk pipes, an interrupt pipe, sound OUT, feedback IN and a third bulk pipe
+  at setting zero and at 320 ms, once with the camera kept open and once with
+  it closed before the others. Every open setting zero accepts, 320 ms
+  accepts. Cancel and close a ring with all of its 400 descriptors linked
+  and check each descriptor and frame slot.
+- Run the baseline figures case against the 0.2.1.0 values above,
+  including 128 slots and its original allocation sizes on each
+  compiler, 128/129 packet and 65,536/65,537 byte boundaries,
+  legacy page-layout status and unchanged register/link and callback
+  traces. Use altered copies to catch a default grant or sizing
+  change, off-by-one capacity or wrap, early reuse, a leaked
+  allocation and a partial publish.
+- Verify the flag on opted-in EHCI deep pipes, including feedback IN
+  at the floor. Verify that an OHCI or xHCI pipe with nonzero
+  IsoMaxPackets keeps the 65,536-byte request limit. Verify that
+  a submit during a cancel is held on a deep pipe as on any other. Replay
+  one random run of submits and polls on two pipes at setting zero and at deep
+  settings: what setting zero accepts, the deep pipe accepts.
+- Run the full host loop, including the EHCI and OHCI contract
+  suites and the xHCI suites, on MSVC 6.0 and Open Watcom 2.
+- The checked-in tests/harness runner already exercises QEMU
+  usb-ehci and the EHCI sleep legs. The existing rdc-models test
+  build adds usb-uvc to usb-ehci. Its high-speed descriptors in
+  hw/usb/dev-uvc.c offer three 1,024-byte transactions and the
+  YUY2 640 x 480 mode. The DOS camera runner in rdc-usb-dos,
+  tests/dos-host/camrun.py, uses that combination. With the new DOS
+  pin, run the isochronous large-mode leg on MS-DOS 6.22 and FreeDOS
+  1.4 at setting zero and at the shared 320 ms setting. Record the
+  negotiated alternate, frame spans, service gaps, packet and restart
+  results, captures and peak pool use. Include an observed or controlled 93 ms service gap
+  in the opt-in leg. Use the existing EHCI TT model for a split
+  regression and record peak pool use with camera and sound running
+  together in the opt-in leg.
+  Record these as emulator readings. They do not measure physical
+  bus timing. This design has no new guest reading.
+
+Review this design first. Then implement the EHCI ring, admission and
+DMA estimate in src/ehci/hcehci.c and scoped byte validation in
+src/common/rdcudev.c. Use the existing IsoMaxPackets
+field in src/include/usbnt.h. Publish RDCU_ISOF_DEEP with the
+per-pipe count through UsbIsoInfo in src/common/usbiso.c. Define
+and document the flag in src/include/rdcuhost.h as contract 0.46.
+Add the fixtures in tests/host/test_ehci_ct.c and run the normal
+build, host and provenance loop. Update applicable provenance ranges
+and destination hashes with the implementation and record what ran in
+docs/testing/. Then move the DOS pin, keep the shared 320 ms setting,
+update the DMA pool model and camera admission, and revise the DOS
+sound record 0035 introduction and docs/testing/dos-pin.md. Update
+their statement that "UHCI and EHCI keep their controller-specific
+capacities" to describe high-speed EHCI honoring setting 9 and
+full-speed EHCI behind a TT keeping 128 siTDs. The rdc-usb-windows
+hosts keep supplying zero on their next pin move. Run the guest legs after the DOS change and
+record their results before closing their reading.
+
+**Not for this record.** On 0.2.1.0, xHCI's deep cap of 512 packets
+gives at most 64 ms at high-speed interval 1. The segment bound
+(2P + 3 <= 1,022 TRBs for 3,072-byte packets) also caps P near 509.
+640 x 480 YUY2 on xHCI therefore cannot reach the planner's 98 ms
+target. Record this in the DOS camera record when updating that
+repository.

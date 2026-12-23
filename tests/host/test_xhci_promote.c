@@ -75,6 +75,10 @@ static ULONG SubmitAnswer;
 static ULONG Submits;
 static ULONG Finalised;
 static ULONG Stray;
+static ULONG CheckWide;
+static ULONG CheckDirect;
+static ULONG WideSubmits;
+static ULONG WideBytes;
 /* Reached by xhci_xferio.c only for a direct record or a retired one (design record 0061, step 2); no case here reaches them. */
 ULONG XhciXferQueueRemove(PXHCI_TRANSFER_QUEUE queue, PXHCI_TRANSFER transfer) { (VOID)queue; (VOID)transfer; Stray++; return 0; }
 ULONG XhciPagesToSg(PUSBPORT_SCATTER_GATHER_ELEMENT el, ULONG cap, const RDCU_DEVADDR *pages, ULONG pageCount, ULONG pageOffset, ULONG start, ULONG length)
@@ -102,7 +106,10 @@ ULONG XhciIsoTimingPublish(PXHCI_ISO_TIMING t, const XHCI_XSTAT_STAMP *claim,
     return TimingSays;
 }
 VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *label, ULONG value) { (VOID)ext; (VOID)label; (VOID)value; }
-ULONG XhciRingCapacity(const XHCI_RING *ring) { (VOID)ring; return 64; }
+ULONG XhciRingCapacity(const XHCI_RING *ring)
+{
+    return ring != NULL ? ring->Trbs - 2 : 0;
+}
 ULONG XhciRingFree(const XHCI_RING *ring) { (VOID)ring; return 64; }
 ULONG XhciXferIsoBei(ULONG i, ULONG packets, ULONG interval) { (VOID)i; (VOID)packets; (VOID)interval; return 0; }
 PUSBPORT_ISO_TRANSFER XhciXferIsoBlockAt(PVOID base, ULONG index, ULONG stride)
@@ -264,6 +271,35 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
 {
     (VOID)queue; (VOID)ring; (VOID)request; (VOID)transferFlagsIn; (VOID)transfer;
     (VOID)transferParameters; (VOID)scratch; (VOID)scratchCount;
+    if (CheckDirect) {
+        CHECK(request->PacketAlign == 1 && request->MaxPacketSize == 512 &&
+              request->MaxBurstSize == 0, "HS bulk submission uses one packet");
+        Submits++;
+        return XHCI_XFER_OK;
+    }
+    if (CheckWide) {
+        CHECK(request->MaxPacketSize == 1024 && request->MaxBurstSize == 15,
+              "wide submission uses programmed burst");
+        CHECK(scratchCount == (WNew.Pipe.BigRing ? HCD_WIDE_SCRATCH_TRBS :
+                               XHCI_XFER_MAX_CONTROL_TRBS), "wide TRB scratch");
+        CHECK(request->SgList->SgElementCount <= (WNew.Pipe.BigRing ?
+              (request->PacketAlign ? 511UL : 513UL) : XHCI_XPIPE_TD_ELEMENTS),
+              "wide submission respects the setting's cap");
+        CHECK(request->PacketAlign == WNew.Core.Hc.PacketAlign,
+              "wide submission preserves the setting");
+        CHECK(request->MaxDataTrbs == (WNew.Pipe.BigRing ?
+              (request->PacketAlign ? XHCI_XPIPE_STREAM_ELEMENTS :
+               XHCI_XFER_MAX_WIDE_DATA_TRBS) : 0),
+              "wide submission passes the data cap to the engine");
+        if (request->TransferLength < WNew.X.Length - WideBytes) {
+            CHECK(request->TransferLength % 1024 == 0 &&
+                  request->TransferLength % 16384 != 0,
+                  "wide non-final TD ends at a packet within a burst");
+        }
+        WideBytes += request->TransferLength;
+        WideSubmits++;
+        return XHCI_XFER_OK;
+    }
     Stray++;
     return 0;
 }
@@ -636,6 +672,139 @@ static VOID TestRawGrant(VOID)
           "no decision: nothing counted, the lock not taken");
 }
 
+static VOID TestDirectNormal(VOID)
+{
+    static XHCI_RING ring;
+    static XHCI_TRANSFER_QUEUE queue;
+
+    Case = "direct HS bulk";
+    Setup(&WNew, 0, 0, 0, 0, ST_PAUSED);
+    WNew.Pipe.Paused = 0;
+    WNew.Pipe.Ring = &ring;
+    WNew.Pipe.Queue = &queue;
+    WNew.Core.Hc.PacketAlign = 1;
+    Now = &WNew;
+    Submits = 0;
+    CheckDirect = 1;
+    HcdIoMapped(&WNew.Core, &WNew.X, 1);
+    CheckDirect = 0;
+    CHECK(Submits == 1 && WNew.X.State == HCD_XFER_ON_RING,
+          "direct builder publishes one TD");
+}
+
+static VOID TestWideStream(ULONG align, ULONG in, ULONG bigRing,
+                           ULONG earlyShort, LONG status)
+{
+    static struct {
+        XHCI_TRB Trbs[HCD_WIDE_SCRATCH_TRBS];
+        struct _HCD_WIDE_LIST Slice;
+    } scratch;
+    static XHCI_RING ring;
+    static XHCI_TRANSFER_QUEUE queue;
+
+    ULONG first;
+    ULONG moved;
+
+    if (!bigRing) {
+        Case = "fallback IN stream";
+    } else if (status == HCD_USBD_STALL_PID) {
+        Case = "aligned IN stream stall";
+    } else if (status == HCD_USBD_CANCELED) {
+        Case = "aligned IN stream cancel";
+    } else if (in) {
+        Case = earlyShort ? "aligned IN stream short" : "aligned IN stream full";
+    } else {
+        Case = align ? "aligned OUT stream" : "disabled wide stream alignment";
+    }
+    Setup(&WNew, 1, 1, XHCI_XPIPE_FREE_GRANT, XHCI_XPIPE_FREE_GRANT, ST_PAUSED);
+    WNew.Pipe.Paused = 0;
+    WNew.Pipe.BigRing = bigRing;
+    WNew.Pipe.StreamId = 1;
+    WNew.Pipe.MaxPacketSize = 1024;
+    WNew.Pipe.Ep.MaxBurstSize = 15;
+    WNew.Pipe.Ring = &ring;
+    WNew.Pipe.Queue = &queue;
+    ring.Trbs = bigRing ? XHCI_STREAM_BIG_RING_TRBS : XHCI_POOL_RING_TRBS;
+    WNew.Core.Hc.PacketAlign = align;
+    WNew.Core.WideScratch = scratch.Trbs;
+    WNew.X.In = in;
+    WNew.Pipe.EndpointAddress = in ? 0x82 : 0x02;
+    WNew.X.Promoted = 1;
+    WNew.X.State = HCD_XFER_ON_RING;
+    WNew.X.PipeCounted = 0;
+    WNew.X.Length = 2UL * 1024 * 1024;
+    WNew.X.Cursor.Element = WNew.X.Cursor.Skip = 0;
+    XhciXpipeRecInit(&WNew.X.Rec, WNew.X.Length, XHCI_XPIPE_MAP_ALLOCATED);
+    CHECK(XhciXpipeAppendRun(WNew.Entry.WideList.List.SgElement,
+                            &WNew.Entry.Count, XHCI_XPIPE_WIDE_ELEMENTS,
+                            0x400001UL, WNew.X.Length, 0), "wide mapping");
+    Now = &WNew;
+    WideSubmits = WideBytes = 0;
+    CheckWide = 1;
+    CHECK(hcdWidePump(&WNew.Core, &WNew.X) == 0, "pump publishes without stopping");
+    if (!bigRing) {
+        CHECK(WideSubmits == 2 && XhciXpipeOnRing(&WNew.X.Rec) == 2 &&
+              WNew.X.Rec.Planned < WNew.X.Length && WNew.Core.Xpipe.Pipelined == 1,
+              "fallback IN stream pipelines two TDs");
+    } else if (in) {
+        first = WNew.X.Rec.TdBytes[0];
+        CHECK(WideSubmits == 1 && XhciXpipeOnRing(&WNew.X.Rec) == 1 &&
+              first != 0 && first == WNew.X.Rec.Planned && first < WNew.X.Length,
+              "IN stream keeps one TD in flight");
+        moved = (earlyShort || status != XHCI_USBD_STATUS_SUCCESS) ? 1024UL : first;
+        WNew.X.Xfer.BytesTransferred = moved;
+        WNew.X.Xfer.UsbdStatus = status;
+        if (status == HCD_USBD_CANCELED) {
+            HcdIoWideStop(&WNew.Core, &WNew.X, status);
+            CHECK(!WNew.X.Rec.Finalized && !OnDone(&WNew) &&
+                  XhciXpipeOnRing(&WNew.X.Rec) == 1,
+                  "cancel waits for the IN TD on the ring");
+            WNew.X.Xfer.UsbdStatus = XHCI_USBD_STATUS_SUCCESS;
+        }
+        hcdWideRetired(&WNew.Core, &WNew.X, &WNew.X.Xfer,
+                       status == HCD_USBD_CANCELED);
+        if (status != XHCI_USBD_STATUS_SUCCESS) {
+            CHECK(WNew.Core.RefillHead == NULL &&
+                  hcdWidePump(&WNew.Core, &WNew.X) == 0 && WideSubmits == 1 &&
+                  WNew.X.Rec.Published == 1 && WNew.X.Rec.Planned == first,
+                  "ended IN stream submits no second TD");
+            CHECK(WNew.X.Rec.Finalized && XhciXpipeOnRing(&WNew.X.Rec) == 0 &&
+                  WNew.X.Rec.Committed == moved && OnDone(&WNew),
+                  "ended IN stream finishes with the committed count");
+            CHECK(XhciXpipeRecStatus(&WNew.X.Rec, 1, HCD_USBD_ERROR_SHORT_TRANSFER,
+                                    HCD_USBD_CANCELED) == status,
+                  status == HCD_USBD_STALL_PID ? "stall IN stream keeps the stall status"
+                                               : "cancel IN stream keeps the cancel status");
+        } else if (earlyShort) {
+            CHECK(WNew.Core.RefillHead == NULL, "short IN stream queues no refill");
+            CHECK(hcdWidePump(&WNew.Core, &WNew.X) == 0 && WideSubmits == 1 &&
+                  WNew.X.Rec.Published == 1 && WNew.X.Rec.Planned == first,
+                  "short IN stream submits no second TD");
+            CHECK(WNew.X.Rec.Finalized && XhciXpipeOnRing(&WNew.X.Rec) == 0 &&
+                  WNew.X.Rec.Committed == moved && OnDone(&WNew),
+                  "short IN stream finishes with the short count");
+            CHECK(XhciXpipeRecStatus(&WNew.X.Rec, 1, HCD_USBD_ERROR_SHORT_TRANSFER,
+                                    HCD_USBD_CANCELED) == XHCI_USBD_STATUS_SUCCESS &&
+                  XhciXpipeRecStatus(&WNew.X.Rec, 0, HCD_USBD_ERROR_SHORT_TRANSFER,
+                                    HCD_USBD_CANCELED) == HCD_USBD_ERROR_SHORT_TRANSFER,
+                  "short IN stream reports the status for the short-transfer policy");
+        } else {
+            CHECK(WNew.Core.RefillHead == &WNew.X, "full IN stream chunk queues a refill");
+            HcdIoRefillFlush(&WNew.Core);
+            CHECK(WideSubmits == 2 && XhciXpipeOnRing(&WNew.X.Rec) == 1 &&
+                  WideBytes == WNew.X.Length && WNew.X.Rec.Planned == WNew.X.Length,
+                  "full IN stream chunk publishes the remainder");
+        }
+        CHECK(WNew.Core.Xpipe.Pipelined == 0, "IN stream does not count as pipelined");
+    } else {
+        CHECK(WideSubmits == (align ? 2UL : 1UL), "expected number of wide TDs");
+        CHECK(WideBytes == WNew.X.Length && WNew.X.Rec.Planned == WNew.X.Length,
+              "wide pump publishes the whole URB");
+        CHECK(WNew.Core.Xpipe.Pipelined == align, "OUT stream counts pipelining");
+    }
+    CheckWide = 0;
+}
+
 int main(void)
 {
     memset(RecPattern, 0x5A, sizeof(RecPattern));
@@ -644,6 +813,14 @@ int main(void)
     Case = "the host";
     CHECK(Stray == 0, "nothing else of the host reached");
     CHECK(LockFaults == 0, "the lock taken and let go in pairs, the pass asked unlocked");
+    TestDirectNormal();
+    TestWideStream(1, 0, 1, 0, XHCI_USBD_STATUS_SUCCESS);
+    TestWideStream(0, 0, 1, 0, XHCI_USBD_STATUS_SUCCESS);
+    TestWideStream(1, 1, 1, 1, XHCI_USBD_STATUS_SUCCESS);
+    TestWideStream(1, 1, 1, 0, XHCI_USBD_STATUS_SUCCESS);
+    TestWideStream(1, 1, 0, 0, XHCI_USBD_STATUS_SUCCESS);
+    TestWideStream(1, 1, 1, 0, HCD_USBD_STALL_PID);
+    TestWideStream(1, 1, 1, 0, HCD_USBD_CANCELED);
     printf("test_xhci_promote: %lu cases (%lu promoted: %lu ended, %lu held); %d failures\n",
            Cases, PromotedCases, EndedCases, HeldCases, Fails);
     return Fails ? 1 : 0;

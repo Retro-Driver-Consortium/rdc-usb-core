@@ -808,6 +808,7 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
 {
     XHCI_LOCK_WORD oldIrql;
     ULONG count;
+    ULONG optional;
     ULONG sys;
 
     count = pipe->IsoCount;
@@ -816,6 +817,10 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
     }
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     pipe->IsoCount = 0;
+    optional = pipe->IsoOptional;
+    hc->IsoOptionalOut = (hc->IsoOptionalOut >= optional)
+                             ? hc->IsoOptionalOut - optional : 0UL;
+    pipe->IsoOptional = 0;
     if (pipe->IsoWideRing) {
         hc->IsoWideCapOut = (hc->IsoWideCapOut >= count)
                                ? hc->IsoWideCapOut - count : 0UL;
@@ -824,7 +829,8 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
     XhciControllerLockRelease(&hc->Hc, oldIrql);
     XhciLogNote(&hc->Hc, "iso.page.free",
                 (pipe->Device->SlotId << 24) |
-                    ((pipe->Dci & 0xFFUL) << 16) | (count & 0xFFFFUL));
+                    ((pipe->Dci & 0xFFUL) << 16) |
+                    ((count + optional) & 0xFFFFUL));
     /* The most records the pipe had out at once, and its count, so a leg reads
      * what depth its client used. */
     XhciLogNote(&hc->Hc, "iso.recs",
@@ -855,14 +861,103 @@ static VOID hcdCfgIsoCountReturn(PXHCI_CORE hc, PHCD_PIPE pipe)
     XhciControllerLockRelease(&hc->Hc, oldIrql);
 }
 
-/* Work context. Opted-in narrow endpoints must fit packets split over
- * two DMA runs, including with a page-listed buffer. */
-static ULONG hcdCfgIsoNarrowPackets(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
-                                    ULONG slots)
+/* Controller lock held, or work context before opens. The event entries this
+ * controller has at setting zero. The larger opt-in segment does not enter a
+ * setting-zero decision. */
+static ULONG hcdCfgIsoLegacyTrbs(PXHCI_CORE hc)
 {
-    /* The common segment fallback reports the legacy grant. */
-    return hc->IsoQueueMs != 0 && ep->MaxEsitPayload > 1 &&
-           (!hc->IsoEventTried || hc->IsoEventVa != NULL) ? slots / 2 : slots;
+    if (hc->Hc.EventRing.Trbs <= XHCI_EVENT_RING_BIG_TRBS) {
+        return hc->Hc.EventRing.Trbs;
+    }
+    return hc->IsoWideRings && hc->Hc.HcInfo.HciVersion >= XHCI_HCIVERSION_1_0
+               ? XHCI_EVENT_RING_BIG_TRBS : XHCI_EVENT_RING_TRBS;
+}
+
+/* Controller lock held. The host fixture can assert at the charge site. */
+#ifndef HCD_CFG_ISO_ASSERT
+#if DBG
+#define HCD_CFG_ISO_ASSERT(hc, condition) do { \
+    if (!(condition)) { \
+        XhciLogNoteLocked(&(hc)->Hc, "iso.cap.assert", (hc)->IsoOptionalOut); \
+    } \
+} while (0)
+#else
+#define HCD_CFG_ISO_ASSERT(hc, condition) ((VOID)0)
+#endif
+#endif
+
+/* The setting-zero open of one isochronous endpoint. */
+typedef struct _HCD_CFG_ISO_SIZE {
+    ULONG Wanted;           /* a ring page is a candidate                  */
+    ULONG Wide;
+    ULONG Runs;
+    ULONG Base;             /* the charge without a page                   */
+    ULONG Grant;            /* the page's extra charge, 0 without a page   */
+    ULONG Trbs;             /* the page ring's TRBs, 0 without a page      */
+} HCD_CFG_ISO_SIZE, *PHCD_CFG_ISO_SIZE;
+
+/* The setting-zero admission and size, the same at every setting: it reads
+ * only IsoCapOut and IsoWideCapOut, which hold setting-zero charges, and the
+ * setting-zero event ring's size. `borrow` is the counts of the pipes an
+ * interface switch's own command drops. Returns 0 when setting zero refuses
+ * the endpoint. Controller lock held. */
+static ULONG hcdCfgIsoSize(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
+                           ULONG borrow, PHCD_CFG_ISO_SIZE size)
+{
+    ULONG budget;
+    ULONG available;
+    ULONG eventTrbs;
+
+#if defined(XHCI_FLAVOUR_QEMU)
+    size->Wanted = XhciPipeIsoPageWanted(ep, hc->QemuIsoRing);
+#else
+    size->Wanted = XhciPipeIsoPageWanted(ep, 0);
+#endif
+    size->Wide = hc->IsoWideRings && ep->MaxEsitPayload > RDCU_PAGE_SIZE;
+    size->Runs = size->Wide ? HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging)
+                            : 1UL;
+    size->Base = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;
+    size->Grant = 0;
+    size->Trbs = 0;
+    if (size->Wide && 2UL * size->Runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {
+        size->Wanted = 1;
+    }
+    /* Point 2: a controller that may answer one TRB twice breaks the
+     * bound the budget rests on. */
+    if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {
+        size->Wanted = 0;
+        if (hc->IsoWideRings || hc->IsoQueueMs != 0) {
+            size->Base += XHCI_XFER_MAX_ISO_TRBS;
+        }
+    }
+    eventTrbs = hcdCfgIsoLegacyTrbs(hc);
+    if (size->Wide) {
+        budget = eventTrbs > XHCI_ISO_EVENT_RESERVE
+                     ? eventTrbs - XHCI_ISO_EVENT_RESERVE : 0UL;
+        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;
+        if (size->Wanted &&
+            available >= 2UL * size->Base + XHCI_ISO_PAGE_MIN_GRANT) {
+            size->Grant = available - 2UL * size->Base;
+            if (size->Grant >
+                XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS) {
+                size->Grant =
+                    XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS;
+            }
+            size->Trbs = XHCI_XFER_MAX_ISO_TRBS + size->Grant + 2UL;
+        }
+        return size->Base + size->Grant <= available &&
+               2UL * size->Runs - 1UL <= XHCI_XFER_MAX_ISO_TRBS + size->Grant;
+    }
+    if (size->Wanted) {
+        if (hc->IsoEventVa != NULL) {
+            eventTrbs = XHCI_EVENT_RING_TRBS;
+        }
+        size->Grant = XhciPipeIsoGrant(eventTrbs,
+                                       hc->IsoCapOut - hc->IsoWideCapOut,
+                                       borrow, XHCI_XFER_MAX_ISO_TRBS);
+        size->Trbs = XhciPipeIsoRingTrbs(size->Grant, XHCI_XFER_MAX_ISO_TRBS);
+    }
+    return 1;
 }
 
 /*
@@ -872,8 +967,7 @@ static ULONG hcdCfgIsoNarrowPackets(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
  * built in the page. Returns 1 with the page; 0 leaves the pipe on its pool
  * ring, counted at the pool ring's capacity plus XHCI_ISO_EVENTS_OVER_TRBS.
  * `iso.page` notes slot 31:24, DCI 23:16, then the allowance, or 0x8000
- * refused by the budget, 0x4000 by memory. A NULL pipe reads the legacy
- * packet grant without allocating or reserving credits. Context: work, the controller's
+ * refused by the budget, 0x4000 by memory. Context: work, the controller's
  * thread.
  */
 static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
@@ -881,138 +975,52 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                            ULONG borrow)
 {
     PXHCI_EXTENSION ext;
+    HCD_CFG_ISO_SIZE size;
     RDCU_DEVADDR pa;
     XHCI_LOCK_WORD oldIrql;
     PVOID va;
-    ULONG wanted;
-    ULONG grant;
     ULONG wide;
-    ULONG runs;
     ULONG base;
-    ULONG budget;
-    ULONG available;
-    ULONG eventTrbs;
     ULONG pad;
     ULONG trbs;
     ULONG bytes;
     ULONG i;
 
     ext = &hc->Hc;
-#if defined(XHCI_FLAVOUR_QEMU)
-    wanted = XhciPipeIsoPageWanted(ep, hc->QemuIsoRing);
-#else
-    wanted = XhciPipeIsoPageWanted(ep, 0);
-#endif
-    wide = hc->IsoWideRings && ep->MaxEsitPayload > RDCU_PAGE_SIZE;
-    if (pipe != NULL) {
-        pipe->IsoWideRing = wide;
-    }
-    runs = wide ? HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging) : 1UL;
-    base = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;
-    if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {
-        wanted = 1;
-    }
-    /* Point 2: a controller that may answer one TRB twice breaks the
-     * bound the budget rests on. */
-    if (XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {
-        wanted = 0;
-        if (hc->IsoWideRings || hc->IsoQueueMs != 0) {
-            base += XHCI_XFER_MAX_ISO_TRBS;
-        }
-    }
-    grant = 0;
-    trbs = 0;
     bytes = 0;
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-    eventTrbs = ext->EventRing.Trbs;
-    if (wide) {
-        budget = eventTrbs > XHCI_ISO_EVENT_RESERVE
-                     ? eventTrbs - XHCI_ISO_EVENT_RESERVE : 0UL;
-        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;
-        if (wanted && available >= 2UL * base + XHCI_ISO_PAGE_MIN_GRANT) {
-            grant = available - 2UL * base;
-            if (grant > XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS) {
-                grant = XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS;
-            }
-            trbs = XHCI_XFER_MAX_ISO_TRBS + grant + 2UL;
-        }
-        if (base + grant > available ||
-            2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS + grant) {
-            if (pipe != NULL) {
-                hc->IsoPagesRefusedBudget++;
-            }
-            XhciControllerLockRelease(&hc->Hc, oldIrql);
-            return 0;
-        }
-    } else if (wanted) {
-        if (hc->IsoEventVa != NULL && hc->IsoQueueMs == 0) {
-            eventTrbs = XHCI_EVENT_RING_TRBS;
-        }
-        grant = XhciPipeIsoGrant(eventTrbs, hc->IsoQueueMs != 0 ? hc->IsoCapOut
-                                                     : hc->IsoCapOut - hc->IsoWideCapOut,
-                                 hc->IsoQueueMs != 0 ? 0UL : borrow,
-                                 XHCI_XFER_MAX_ISO_TRBS);
-        trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);
-    }
-    /* Opt-in controllers use one ledger for every producer. Legacy
-     * replacement borrow cannot spend events a stopped producer may
-     * still have on the ring. */
-    if (hc->IsoQueueMs != 0 && !wide &&
-        !XhciPipeZeroBandwidth(ep)) {
-        budget = ext->EventRing.Trbs > XHCI_ISO_EVENT_RESERVE
-                     ? ext->EventRing.Trbs - XHCI_ISO_EVENT_RESERVE : 0UL;
-        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;
-        if (base > available) {
-            XhciControllerLockRelease(&hc->Hc, oldIrql);
-            return pipe == NULL ? XHCI_XFER_MAX_ISO_PACKETS : 0UL;
-        }
-        if (grant > available - base) {
-            grant = available - base;
-            if (grant < XHCI_ISO_PAGE_MIN_GRANT) {
-                grant = 0;
-            }
-            trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);
-        }
-    }
-    if (pipe == NULL) {
-        ULONG capacity;
-        ULONG packets;
-
+    i = hcdCfgIsoSize(hc, ep, borrow, &size);
+    wide = size.Wide;
+    base = size.Base;
+    trbs = size.Trbs;
+    pipe->IsoWideRing = wide;
+    if (!i) {
+        hc->IsoPagesRefusedBudget++;
         XhciControllerLockRelease(&hc->Hc, oldIrql);
-        capacity = grant != 0 ? trbs - 2UL : XHCI_XFER_MAX_ISO_TRBS;
-        packets = wide ? (capacity - (runs - 1UL)) / runs :
-                         hcdCfgIsoNarrowPackets(hc, ep, capacity);
-        if (packets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {
-            packets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;
-        }
-        if (wide && hc->Staging) {
-            packets = XhciStageIsoSharePacked(packets, ep->MaxEsitPayload) /
-                      ep->MaxEsitPayload;
-        }
-        return packets;
+        return 0;
     }
-    if (grant != 0) {
+    if (size.Grant != 0) {
         pad = XhciQuirkOn(&ext->Quirk, XHCI_QK_RING_PAD);
         bytes = wide ? XhciPipeIsoWidePageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES)
                      : XhciPipeIsoPageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES);
-    } else if (wanted) {
+    } else if (size.Wanted) {
         hc->IsoPagesRefusedBudget++;
     }
 
     /* Reserve before the allocator can release work to another open. */
     if ((!hc->IsoWideRings && hc->IsoQueueMs == 0) ||
         !XhciPipeZeroBandwidth(ep)) {
-        pipe->IsoCount = base + grant;
+        pipe->IsoCount = base + size.Grant;
         hc->IsoCapOut += pipe->IsoCount;
         if (wide) {
             hc->IsoWideCapOut += pipe->IsoCount;
         }
     }
     XhciControllerLockRelease(&hc->Hc, oldIrql);
-    if (!wanted) {
+    if (!size.Wanted) {
         return 0;
     }
-    if (grant == 0) {
+    if (size.Grant == 0) {
         XhciLogNote(ext, "iso.page",
                     (dev->SlotId << 24) | ((ep->Dci & 0xFFUL) << 16) |
                         0x8000UL);
@@ -1046,7 +1054,7 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     if (va == NULL) {
         ULONG returned;
 
-        if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {
+        if (wide && 2UL * size.Runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {
             base = 0;
         }
         returned = pipe->IsoCount - base;
@@ -1077,8 +1085,8 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     return 1;
 }
 
-/* Minimum storage requested for a nonempty isoch endpoint. Work context. */
-static ULONG hcdCfgIsoMinimum(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)
+/* Queue target for a nonempty isoch endpoint. Work context. */
+static ULONG hcdCfgIsoTarget(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)
 {
     ULONG interval;
     ULONG uframes;
@@ -1175,6 +1183,9 @@ VOID HcdCfgIsoReap(PXHCI_CORE hc, ULONG stopped)
                        ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;
         hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending
                            ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;
+        hc->IsoOptionalOut = hc->IsoOptionalOut >= hc->IsoOptionalPending
+                           ? hc->IsoOptionalOut - hc->IsoOptionalPending : 0UL;
+        hc->IsoOptionalPending = 0;
         hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;
     }
     XhciControllerLockRelease(&hc->Hc, lock);
@@ -1197,39 +1208,101 @@ VOID HcdCfgIsoReap(PXHCI_CORE hc, ULONG stopped)
     }
 }
 
+/* A private ring's size and its charge: the setting-zero charge of the same
+ * open, and the credits above it. */
+typedef struct _HCD_CFG_ISO_DEEP {
+    ULONG Packets;
+    ULONG Trbs;
+    ULONG Count;
+    ULONG Optional;
+} HCD_CFG_ISO_DEEP, *PHCD_CFG_ISO_DEEP;
+
+/* Controller lock held. Both halves of a charge move together. */
+static VOID hcdCfgIsoDeepCharge(PXHCI_CORE hc, const HCD_CFG_ISO_DEEP *deep)
+{
+    hc->IsoCapOut += deep->Count;
+    hc->IsoOptionalOut += deep->Optional;
+    HCD_CFG_ISO_ASSERT(hc, hc->IsoOptionalOut <=
+                       hc->Hc.EventRing.Trbs - hcdCfgIsoLegacyTrbs(hc));
+}
+
+/*
+ * Pick and reserve a private ring only if it improves on the setting-zero
+ * grant (record 0063, section 15.1.1). The setting-zero charge goes in the
+ * setting-zero ledger as the same open's would. Only the credits above it are
+ * optional, and they come from what the opt-in segment adds to the event
+ * ring, so no later setting-zero open can miss them. Returns 0 with nothing
+ * reserved to open as setting zero does. Work context.
+ */
+static ULONG hcdCfgIsoDeepGrant(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
+                                ULONG borrow, PHCD_CFG_ISO_DEEP deep)
+{
+    HCD_CFG_ISO_SIZE size;
+    XHCI_LOCK_WORD oldIrql;
+    ULONG target, legacy, perPacket, overhead, used, usable, limit;
+    ULONG eventOverhead = HCD_ISO_DEEP_XFERS + 1UL - 2UL;
+
+    target = hcdCfgIsoTarget(hc, ep);
+    if (target == 0 || hc->Staging || !hc->Hc.IsoFenceEnabled ||
+        ep->MaxEsitPayload > RDCU_PAGE_SIZE ||
+        XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {
+        return 0;
+    }
+    perPacket = ep->MaxEsitPayload == 1 ? 1UL : 2UL;
+    overhead = perPacket + 1UL;
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    /* A narrow endpoint is never refused for credits at setting zero. */
+    (VOID)hcdCfgIsoSize(hc, ep, borrow, &size);
+    /* The packets the setting-zero open reports. */
+    legacy = XHCI_XFER_MAX_ISO_TRBS + size.Grant;
+    if (legacy > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {
+        legacy = XHCI_XFER_MAX_ISO_PAGE_PACKETS;
+    }
+    if (target <= legacy) {
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
+        return 0;
+    }
+    deep->Count = size.Base + size.Grant;
+    /* Keep all the setting-zero ledger can charge, or this charge if that
+     * ledger is already past its own limit. */
+    used = hcdCfgIsoLegacyTrbs(hc) - XHCI_ISO_EVENT_RESERVE;
+    if (used < hc->IsoCapOut + deep->Count) {
+        used = hc->IsoCapOut + deep->Count;
+    }
+    used += hc->IsoOptionalOut;
+    usable = hc->Hc.EventRing.Trbs - XHCI_ISO_EVENT_RESERVE;
+    limit = deep->Count + (usable > used ? usable - used : 0UL) - eventOverhead;
+    if (limit > HCD_ISO_DEEP_TRBS) {
+        limit = HCD_ISO_DEEP_TRBS;
+    }
+    deep->Packets = (limit - overhead) / perPacket;
+    if (deep->Packets > target) {
+        deep->Packets = target;
+    }
+    if (deep->Packets <= legacy) {
+        hc->IsoPagesRefusedBudget++;
+        XhciControllerLockRelease(&hc->Hc, oldIrql);
+        return 0;
+    }
+    /* More packets than the setting-zero ring always need more credits. */
+    deep->Trbs = deep->Packets * perPacket + overhead;
+    deep->Optional = deep->Trbs + eventOverhead - deep->Count;
+    hcdCfgIsoDeepCharge(hc, deep);
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    return 1;
+}
+
 /* No endpoint context can see the ring until open succeeds. The caller
- * unwinds the arena, ring and ledger on failure. Work context. */
-static ULONG hcdCfgIsoDeepOpen(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG packets)
+ * unwinds the arena, ring and reserved credits on failure. Work context. */
+static ULONG hcdCfgIsoDeepOpen(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG packets,
+                               ULONG trbs)
 {
     PHCD_ISO_ARENA arena;
     PHCD_ISO_SCRATCH scratch;
     XHCI_LOCK_WORD oldIrql;
     RDCU_DEVADDR pa;
     PVOID va;
-    ULONG trbs, charge, events, bytes, i;
-
-    if (hc->Staging || !hc->Hc.IsoFenceEnabled ||
-        pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE ||
-        XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {
-        return 0;
-    }
-    trbs = pipe->Ep.MaxEsitPayload == 1 ? packets + 2UL : 2UL * packets + 3UL;
-    if (trbs > HCD_ISO_DEEP_TRBS) {
-        return 0;
-    }
-    charge = trbs - 2UL + HCD_ISO_DEEP_XFERS + 1UL;
-    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-    events = hc->Hc.EventRing.Trbs;
-    if (events <= XHCI_EVENT_RING_TRBS ||
-        charge + XHCI_ISO_EVENT_RESERVE > events ||
-        hc->IsoCapOut > events - charge - XHCI_ISO_EVENT_RESERVE) {
-        hc->IsoPagesRefusedBudget++;
-        XhciControllerLockRelease(&hc->Hc, oldIrql);
-        return 0;
-    }
-    pipe->IsoCount = charge;
-    hc->IsoCapOut += charge;
-    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    ULONG bytes, i;
 
     bytes = trbs * XHCI_TRB_BYTES;
     if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD)) {
@@ -1345,17 +1418,12 @@ static VOID hcdCfgIsoPagesReclaim(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
 }
 
-/* A new pipe for one endpoint, on a pool ring of its own - for an isochronous
- * endpoint granted a legacy ring page (hcdCfgIsoPage) the pool entry remains
- * reserved (point 1). Deep pipes use only their private ring.
- * NULL when the requested resources cannot be reserved;
- * *usbd says which. `reserved` is how many of the device's rings an interface
- * switch's own command will drop, outside the per-device cap
- * (XhciPoolAcquireReserved), and `isoBorrow` the event-budget counts it drops
- * (point 3); both 0 outside a switch. */
-static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
-                               const XHCI_PIPE_EP *ep, ULONG reserved,
-                               ULONG isoBorrow, LONG *usbd)
+/* One provisional open in work context. A deep charge is already reserved.
+ * On failure all resources, including that charge, are returned. */
+static PHCD_PIPE hcdCfgPipeAttempt(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                                  const XHCI_PIPE_EP *ep, ULONG reserved,
+                                  ULONG isoBorrow,
+                                  const HCD_CFG_ISO_DEEP *deep, LONG *usbd)
 {
     PXHCI_EXTENSION ext;
     PHCD_PIPE pipe;
@@ -1364,8 +1432,6 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG index;
     ULONG offset;
     ULONG records;
-    ULONG minimum;
-    ULONG deep;
     ULONG legacyIso;
     ULONG runs;
     ULONG capacity;
@@ -1374,22 +1440,18 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     ULONG i;
 
     ext = &hc->Hc;
-    minimum = hcdCfgIsoMinimum(hc, ep);
-    deep = minimum != 0 && minimum > hcdCfgIsoPage(hc, dev, NULL, ep, 0)
-               ? minimum : 0UL;
-    /* Only failure of the controller's opt-in segment permits a reduced
-     * grant. Per-pipe allocation or budget failures still refuse it. */
-    if (deep != 0 && hc->IsoEventTried && hc->IsoEventVa == NULL &&
-        !XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {
-        minimum = 0;
-        deep = 0;
-    }
-    legacyIso = deep == 0 && ep->TransferType == XHCI_PIPE_XFER_ISOCH;
-    records = deep != 0 ? HCD_ISO_DEEP_XFERS
+    legacyIso = deep == NULL && ep->TransferType == XHCI_PIPE_XFER_ISOCH;
+    records = deep != NULL ? HCD_ISO_DEEP_XFERS
                         : legacyIso ? HCD_ISO_PIPE_XFERS : HCD_PIPE_XFERS;
     bytes = XhciPipeRecordBytes(records) + HcdPipeHostBytes(records, legacyIso);
     pipe = (PHCD_PIPE)RdcuSvcMemAlloc(bytes);
     if (pipe == NULL) {
+        if (deep != NULL) {
+            XhciControllerLockAcquire(ext, &oldIrql);
+            hc->IsoCapOut -= deep->Count;
+            hc->IsoOptionalOut -= deep->Optional;
+            XhciControllerLockRelease(ext, oldIrql);
+        }
         *usbd = HCD_USBD_NO_MEMORY;
         return NULL;
     }
@@ -1420,15 +1482,11 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         dev->TtSlot != 0 ? 1UL : 0UL);
 
     pipe->PoolIndex = 0xFFFFFFFFUL;
-    if (deep != 0) {
-        if (!hcdCfgIsoDeepOpen(hc, pipe, deep)) {
-            *usbd = HCD_USBD_NO_MEMORY;
-            goto refused;
-        }
-        *usbd = XHCI_USBD_STATUS_SUCCESS;
-        return pipe;
+    if (deep != NULL) {
+        pipe->IsoCount = deep->Count;
+        pipe->IsoOptional = deep->Optional;
     }
-
+    /* A private ring holds the pool entry its setting-zero open would. */
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
     answer = XhciPoolAcquireReserved(&ext->RingPool, dev->SlotId,
                                      hcdCfgRingless(hc, dev), reserved,
@@ -1445,11 +1503,19 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             dev->PoolRings--;
             XhciControllerLockRelease(&hc->Hc, oldIrql);
         }
-        XhciMemFree(pipe);
         *usbd = HCD_USBD_NO_MEMORY;
-        return NULL;
+        goto refused;
     }
     pipe->PoolIndex = index;
+    if (deep != NULL) {
+        if (!hcdCfgIsoDeepOpen(hc, pipe, deep->Packets, deep->Trbs)) {
+            *usbd = HCD_USBD_NO_MEMORY;
+            goto refused;
+        }
+        *usbd = XHCI_USBD_STATUS_SUCCESS;
+        return pipe;
+    }
+
     hcdCfgZero(ext, offset, ext->Layout.PoolRingTrbs * XHCI_TRB_BYTES);
 
     if (legacyIso) {
@@ -1459,11 +1525,6 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PACKETS;
         if (hcdCfgIsoPage(hc, dev, pipe, ep, isoBorrow)) {
             pipe->IsoMaxPackets = XhciRingCapacity(&pipe->OwnRing);
-        }
-        if (hc->IsoQueueMs != 0 && pipe->IsoCount == 0 &&
-            !pipe->IsoWideRing && !XhciPipeZeroBandwidth(ep)) {
-            *usbd = HCD_USBD_NO_MEMORY;
-            goto refused;
         }
         if (pipe->IsoWideRing) {
             runs = HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging);
@@ -1493,15 +1554,12 @@ static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                                       ep->MaxEsitPayload,
                                                       hc->Staging);
         } else {
-            pipe->IsoMaxPackets = hcdCfgIsoNarrowPackets(hc, ep,
-                                                         pipe->IsoMaxPackets);
             if (pipe->IsoMaxPackets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {
                 pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;
             }
             pipe->IsoBlockBytes = XhciXferIsoBlockBytes(pipe->IsoMaxPackets);
         }
-        if (pipe->IsoMaxPackets < minimum ||
-            (pipe->IsoWideRing && pipe->IsoBlockBytes == 0)) {
+        if (pipe->IsoWideRing && pipe->IsoBlockBytes == 0) {
             *usbd = HCD_USBD_NO_MEMORY;
             goto refused;
         }
@@ -1551,6 +1609,36 @@ refused:
     XhciMemFree(pipe->Iso);
     XhciMemFree(pipe);
     return NULL;
+}
+
+/* Work context. A legacy page or a private ring also
+ * reserves a pool entry. During a switch, reserved and isoBorrow describe
+ * rings and credits the switch will drop. A private ring that cannot be built
+ * leaves the setting-zero open. */
+static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                               const XHCI_PIPE_EP *ep, ULONG reserved,
+                               ULONG isoBorrow, LONG *usbd)
+{
+    HCD_CFG_ISO_DEEP deep;
+    PHCD_PIPE pipe;
+
+    if (hcdCfgIsoDeepGrant(hc, ep, isoBorrow, &deep)) {
+        pipe = hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, &deep, usbd);
+        if (pipe != NULL) {
+            return pipe;
+        }
+    }
+    return hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, NULL, usbd);
+}
+
+/* Work context, after the transaction publishes a new endpoint. */
+static VOID hcdCfgIsoClampNote(PXHCI_CORE hc, PHCD_PIPE pipe)
+{
+    ULONG target = hcdCfgIsoTarget(hc, &pipe->Ep);
+
+    if (target > pipe->IsoMaxPackets) {
+        XhciLogNote(&hc->Hc, "iso.clamp", (target << 16) | pipe->IsoMaxPackets);
+    }
 }
 
 /* An endpoint's streams freed: every stream's pipe, and the block holding the
@@ -1619,7 +1707,9 @@ static ULONG hcdCfgEffectiveState(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
  * hcdCfgPipeFree is the call without. */
 /* Retire the reservation after an empty drain publishes ERDP. The pipe can
  * be freed before that drain, so keep the credit count on the controller.
- * An uncertain producer keeps its charge until the controller stops. Work. */
+ * An uncertain producer keeps its charge until the controller stops. A
+ * published private ring has optional credits too and is fenced with its
+ * storage in hcdCfgPipeFreeEx, never here. Work. */
 static VOID hcdCfgIsoCountFence(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG proven)
 {
     XHCI_LOCK_WORD oldIrql;
@@ -1644,6 +1734,24 @@ static VOID hcdCfgIsoCountFence(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG proven)
     }
 }
 
+/* A pipe's pool entry given back, once. Work context, lock not held. */
+static VOID hcdCfgPoolReturn(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                             PHCD_PIPE pipe)
+{
+    XHCI_LOCK_WORD oldIrql;
+
+    if (pipe->PoolIndex == 0xFFFFFFFFUL) {
+        return;
+    }
+    XhciControllerLockAcquire(&hc->Hc, &oldIrql);
+    (VOID)XhciPoolRelease(&hc->Hc.RingPool, dev->SlotId, pipe->PoolIndex);
+    if (dev->PoolRings != 0) {
+        dev->PoolRings--;
+    }
+    XhciControllerLockRelease(&hc->Hc, oldIrql);
+    pipe->PoolIndex = 0xFFFFFFFFUL;
+}
+
 static VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                              PHCD_PIPE pipe, ULONG released)
 {
@@ -1653,6 +1761,9 @@ static VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 
     deep = HCD_ISO_DEEP(pipe);
     if (deep) {
+        /* Its pool ring was never used, so the entry goes back here as the
+         * setting-zero pipe's does, even if the private ring must be held. */
+        hcdCfgPoolReturn(hc, dev, pipe);
         if (hc->CommonBufferPinned) {
             HcdDmaStreamKeep(hc->Host, pipe->IsoPageBytes);
             return;
@@ -1692,14 +1803,7 @@ static VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         }
     }
 
-    if (pipe->PoolIndex != 0xFFFFFFFFUL) {
-        XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-        (VOID)XhciPoolRelease(&hc->Hc.RingPool, dev->SlotId, pipe->PoolIndex);
-        if (dev->PoolRings != 0) {
-            dev->PoolRings--;
-        }
-        XhciControllerLockRelease(&hc->Hc, oldIrql);
-    }
+    hcdCfgPoolReturn(hc, dev, pipe);
     /* Every record free, so no TD names its staging. */
     HcdStagePipeClose(hc, pipe);
     /* Retired, the object publishes nothing again; its debt and contract end
@@ -1712,7 +1816,9 @@ static VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
              * Reusing its DMA address could make an old event name a new TD. */
             XhciControllerLockAcquire(&hc->Hc, &oldIrql);
             hc->IsoCreditsPending += pipe->IsoCount;
+            hc->IsoOptionalPending += pipe->IsoOptional;
             pipe->IsoCount = 0;
+            pipe->IsoOptional = 0;
             pipe->RetainNext = hc->IsoDeepRetiring;
             hc->IsoDeepRetiring = pipe;
             XhciControllerLockRelease(&hc->Hc, oldIrql);
@@ -2336,6 +2442,11 @@ LONG hcdCfgSelectOnce(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                    (dev->SlotId << 24) | (mask >> 8));
     XHCI_DBG_VALUE("hcd: configured, DCI mask", mask);
     sel->Outcome = XHCI_CFG_OUT_DONE;
+    for (dci = 2; dci < 32; dci++) {
+        if (add[dci] != NULL) {
+            hcdCfgIsoClampNote(hc, add[dci]);
+        }
+    }
     return hcdCfgCountEnd(hc, asked, XHCI_USBD_STATUS_SUCCESS);
 }
 
@@ -2493,7 +2604,7 @@ static ULONG hcdCfgSwitchIsoBorrow(const HCD_CFG_SWITCH *sw)
     n = 0;
     for (dci = 2; dci < 32; dci++) {
         if ((sw->OldMask & (1UL << dci)) != 0 && sw->Old[dci] != NULL &&
-            !sw->Old[dci]->IsoWideRing && !HCD_ISO_DEEP(sw->Old[dci])) {
+            !sw->Old[dci]->IsoWideRing) {
             n += sw->Old[dci]->IsoCount;
         }
     }
@@ -2585,6 +2696,11 @@ static VOID hcdCfgSwitchApply(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             }
         }
         XhciControllerLockRelease(&hc->Hc, oldIrql);
+        for (dci = 2; dci < 32; dci++) {
+            if (sw->New[dci] != NULL) {
+                hcdCfgIsoClampNote(hc, sw->New[dci]);
+            }
+        }
     }
     if ((actions & XHCI_OWN_A_REATTACH_OLD) != 0) {
         for (dci = 2; dci < 32; dci++) {
@@ -5632,7 +5748,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     for (i = 0; i < count; i++) {
         t = cancelled[i];
         if (t != head) {
-            for (index = t->FirstIndex;; index = XhciRingNextIndex(
+            for (index = XhciXferHeadIndex(t);; index = XhciRingNextIndex(
                                                  pipe->Ring, index)) {
                 (VOID)XhciRingNoOpAt(pipe->Ring, index);
                 if (index == t->LastIndex) {
@@ -5659,7 +5775,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         HcdTraceLocked(hc, XHCI_TRACE_K_CANCEL, dev->SlotId, pipe->Dci,
                        pipe->StreamId,
                        (head != NULL)
-                           ? XhciRingTrbPA(pipe->Ring, head->FirstIndex)
+                           ? XhciRingTrbPA(pipe->Ring, XhciXferHeadIndex(head))
                            : 0UL,
                        count | (move << 16));
     }
@@ -6259,7 +6375,8 @@ ULONG HcdCfgResumeReplay(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         }
         XhciControllerLockAcquire(ext, &oldIrql);
         if (add[dci]->IsoPageVa != NULL &&
-            (hc->IsoQueueMs != 0 || HCD_ISO_DEEP(add[dci]))) {
+            (hc->IsoQueueMs != 0 || HCD_ISO_DEEP(add[dci]) ||
+             (hc->IsoQueueFallback && add[dci]->IsoWideRing))) {
             /* The old slot is gone. Keep the private segment, and
              * restart with the new context's DCS. */
             ok = add[dci]->OwnQueue.Count == 0 &&
@@ -6273,7 +6390,8 @@ ULONG HcdCfgResumeReplay(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                  XhciRingInit(&add[dci]->OwnRing,
                               (volatile XHCI_TRB *)XhciCommonAt(ext, offset),
                               XhciCommonPA(ext, offset), ext->Layout.PoolRingTrbs,
-                              hc->IsoQueueMs != 0 &&
+                              (hc->IsoQueueMs != 0 ||
+                               (hc->IsoQueueFallback && add[dci]->IsoWideRing)) &&
                               add[dci]->TransferType == XHCI_PIPE_XFER_ISOCH
                                   ? XHCI_RING_KIND_ISOCH
                                   : XHCI_RING_KIND_ENDPOINT) == XHCI_RING_OK;

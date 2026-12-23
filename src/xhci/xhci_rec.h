@@ -283,8 +283,8 @@ typedef struct _HCD_WIDE_ENTRY {
         USBPORT_SCATTER_GATHER_ELEMENT More[XHCI_XPIPE_TD_ELEMENTS];
     } Sg;                           /* slot 1's TD list                   */
     /* The request's whole mapping, offsets from 0, as a list: on a big
-     * ring it is the one TD's own list; elsewhere the planner cuts TDs
-     * from its elements. */
+     * ring it can be the TD's own list. The planner cuts larger aligned
+     * requests and requests on ordinary rings into TDs. */
     struct _HCD_WIDE_LIST {
         USBPORT_SCATTER_GATHER_LIST List;
         USBPORT_SCATTER_GATHER_ELEMENT More[XHCI_XPIPE_WIDE_ELEMENTS - 2];
@@ -298,8 +298,8 @@ XHCI_C_ASSERT(hcd_wide_list_tail,
                   XHCI_OFFSET_OF(USBPORT_SCATTER_GATHER_LIST, SgElement) +
                       2 * sizeof(USBPORT_SCATTER_GATHER_ELEMENT));
 
-/* The TRB scratch a one-TD publication on a big ring builds into, beside
- * the entries in the pool's one allocation (the host's DMA layer). */
+/* TRB scratch for big stream rings, beside the entries in the pool's
+ * allocation. Packet alignment adds a sliced SG list after the scratch. */
 #define HCD_WIDE_SCRATCH_TRBS (XHCI_XPIPE_WIDE_ELEMENTS + 2UL)
 
 /* The same for a transfer record's list: SgElement[n] is written for n up
@@ -398,6 +398,7 @@ typedef struct _HCD_PIPE {
     ULONG IsoWideRing;
     ULONG IsoPublished;             /* producer needs an ERDP fence on close */
     ULONG IsoCount;
+    ULONG IsoOptional;              /* private ring credits above IsoCount */
     ULONG IsoNext;                  /* the frame after the last queued
                                      * packet's; controller lock          */
     ULONG IsoFlowFresh;             /* the next isochronous request

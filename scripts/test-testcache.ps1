@@ -1,5 +1,5 @@
 # test-testcache.ps1 - the cases of testcache.ps1 (beside this script), on files
-# of their own and a stand-in toolchain, no compiler: a test program whose inputs
+# of their own and a stand-in toolchain: a test program whose inputs
 # are unchanged is reused; a changed header it includes (its own, or a system
 # header found through INCLUDE, that of this process or that of the compiler's
 # own environment), a changed library in LIB or under lib386, a changed file
@@ -11,23 +11,28 @@
 # confidence, a response file, a forced include or FORCE gives no stamp;
 # toolchain bytes replaced with their length and time kept are seen; an image
 # or log not the one the stamp was written for is not reused; the stamp is
-# written whole; the image's lock keeps out another runner until the stamp.
+# written whole; the owning handle keeps out another runner until the run
+# ends.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File <folder>\test-testcache.ps1
-#       [-WorkDir <dir>]
+#       [-WorkDir <dir>] [-Compiler msvc6,ow]
 #
+# -Compiler checks relative runner output, VxD image reuse and separate
+# SMBIOS objects with each named kit.
 # RDCU_REBUILD, INCLUDE, LIB, WATCOM and the variables that steer the compiler
 # are cleared by the cases themselves, whatever the caller's environment holds,
 # and put back at the end. Exit 0 when every case behaved as expected; 1
 # otherwise.
 
-param([string]$WorkDir = "")
+param([string]$WorkDir = "", [ValidateSet("msvc6", "ow")][string[]]$Compiler = @())
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "testcache.ps1")
+. (Join-Path $PSScriptRoot "powershell-quote.ps1")
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 if ($WorkDir -eq "") { $WorkDir = [System.IO.Path]::GetTempPath() }
+$WorkDir = Get-TestImagePath $WorkDir
 $cd = Join-Path $WorkDir ("rdcu-testcache-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $cd | Out-Null
 $cleared = @("RDCU_REBUILD", "INCLUDE", "LIB", "WATCOM", "CL", "_CL_", "LINK", "WCL", "WCL386", "WCC", "WCC386", "WLINK", "FORCE")
@@ -262,50 +267,189 @@ try {
     Report "the stamp is written whole: the image's and log's lines beside the inputs', no temporary left" `
         ((@([System.IO.File]::ReadAllLines("$ce.stamp")).Count -eq 3) -and (@(Get-ChildItem -LiteralPath $src | Where-Object { $_.Name -like "prog.exe.stamp.*.tmp" }).Count -eq 0) -and (Test-TestReuse $ce $s1 $cl))
 
-    # The lock from the reuse check to the stamp: another runner waits for it.
-    $le = Join-Path $src "locked.exe"
-    $probe = "& { . '$tc'; if (Enter-TestLock '$le' 1) { exit 0 } else { exit 3 } }"
-    [void](Test-TestReuse $le $s1)
-    & $ps -NoProfile -Command $probe
-    $held = $LASTEXITCODE
-    Set-TestStamp $le $s1 ([DateTime]::UtcNow) 1
-    & $ps -NoProfile -Command $probe
-    $freed = $LASTEXITCODE
-    Report "another runner cannot take an image's lock between the reuse check and the stamp, and can after" (($held -eq 3) -and ($freed -eq 0))
-    Write-Ascii "$le.lock" "left"
-    Report "a lock file nobody holds is taken" ((Enter-TestLock $le 2) -and ($null -eq (Exit-TestLock $le)))
-    # With -Hold the lock stays until the test program has run: no other runner can put
-    # another image in the place of the one built, or of the one checked for a reuse.
-    $since = [DateTime]::UtcNow.AddSeconds(-5)
-    [void](Test-TestReuse $le $s1)
-    Write-Ascii $le "built image"
-    Set-TestStamp $le $s1 $since 0 -Hold
-    & $ps -NoProfile -Command $probe
-    $heldBuilt = $LASTEXITCODE
-    Exit-TestLock $le
-    $reused = Test-TestReuse $le $s1 -Hold
-    & $ps -NoProfile -Command $probe
-    $heldReused = $LASTEXITCODE
-    Exit-TestLock $le
-    & $ps -NoProfile -Command $probe
-    $freedRun = $LASTEXITCODE
-    Report "with -Hold an image's lock is kept past the stamp and past a reuse until the run is over" `
-        (($heldBuilt -eq 3) -and $reused -and ($heldReused -eq 3) -and ($freedRun -eq 0))
-    # A stamp that cannot be read (here a folder in its place) throws from the reuse check,
-    # and the lock is let go before the error leaves it.
-    Remove-Item -LiteralPath "$le.stamp" -Force
-    New-Item -ItemType Directory -Path "$le.stamp" | Out-Null
+    $blockedExe = Join-Path $src "x.exe"
+    New-Item -ItemType Directory -Path "$blockedExe.lock" | Out-Null
     $threw = $false
-    try { [void](Test-TestReuse $le $s1 -Hold) } catch { $threw = $true }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $lock = $null
+    try {
+        $lock = Enter-TestLock $blockedExe 5
+    } catch {
+        $threw = $true
+    } finally {
+        $timer.Stop()
+        if ($lock -is [IO.FileStream]) { $lock.Dispose() }
+    }
+    Report ("a directory at the lock path throws in under 1 s ({0:N3} s)" -f $timer.Elapsed.TotalSeconds) (
+        $threw -and $timer.Elapsed.TotalSeconds -lt 1)
+
+    & {
+        # Inject a disk-full error at open without depending on a filesystem or locale.
+        $message = "lock file disk-full fixture"
+        function Open-TestLockFile([string]$Path) {
+            throw [IO.IOException]::new($message, [int]0x80070070)
+        }
+        $failure = $null
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            Enter-TestLock (Join-Path $src "disk-full.exe") 5
+        } catch {
+            $failure = $_.Exception
+        } finally {
+            $timer.Stop()
+        }
+        Report ("a non-sharing I/O error escapes unchanged in under 1 s ({0:N3} s)" -f $timer.Elapsed.TotalSeconds) (
+            $failure -is [IO.IOException] -and $failure.Message -ceq $message -and
+            $failure.HResult -eq [int]0x80070070 -and $timer.Elapsed.TotalSeconds -lt 1)
+    }
+
+    $le = Join-Path $src ("writer's" + [char]0x2019 + " image.exe")
+    $quotedCache = ConvertTo-SingleQuotedContent $tc
+    $probe = "& { . '$quotedCache'; if (Enter-TestLock '$(ConvertTo-SingleQuotedContent $le)' 0) { exit 0 } else { exit 3 } }"
+    Write-Ascii "$le.lock" "left"
+    $lock = Enter-TestLock $le 0
+    try {
+        & $ps -NoProfile -Command $probe
+        $held = $LASTEXITCODE
+        $nestedBlocked = & {
+            . $tc
+            $nestedLock = Enter-TestLock $le 0
+            try { $null -eq $nestedLock }
+            finally { if ($null -ne $nestedLock) { $nestedLock.Dispose() } }
+        }
+        & $ps -NoProfile -Command $probe
+        $stillHeld = $LASTEXITCODE
+        Report "an invoked scope cannot acquire or release its caller's lock" ($nestedBlocked -and $stillHeld -eq 3)
+        [void](Test-TestReuse $le $s1)
+        Write-Ascii $le "built image"
+        Set-TestStamp $le $s1 ([DateTime]::UtcNow.AddSeconds(-5)) 0
+        $reused = Test-TestReuse $le $s1
+        & $ps -NoProfile -Command $probe
+        Report "the owning handle keeps the lock across the build, stamp and reuse" ($held -eq 3 -and $reused -and $LASTEXITCODE -eq 3)
+    } finally {
+        if ($null -ne $lock) { $lock.Dispose() }
+    }
     & $ps -NoProfile -Command $probe
-    $freedThrow = $LASTEXITCODE
-    Remove-Item -LiteralPath "$le.stamp" -Recurse -Force
-    Report "a reuse check that throws on a stamp it cannot read lets the image's lock go" ($threw -and ($freedThrow -eq 0))
+    Report "a stale lock file can be taken after the owning handle closes" ($LASTEXITCODE -eq 0)
+
+    # A new writer can hold the file while it still names the previous owner.
+    Write-Ascii "$le.lock" "PID $PID"
+    $ready = Join-Path $cd "writer.ready"
+    $retry = Join-Path $cd "contender.retry"
+    $writerCommand = @"
+`$ErrorActionPreference = 'Stop'
+`$handle = [IO.File]::Open('$(ConvertTo-SingleQuotedContent $le).lock', 'Open', 'ReadWrite', 'Read')
+try {
+    [IO.File]::WriteAllText('$(ConvertTo-SingleQuotedContent $ready)', 'ready')
+    `$deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not [IO.File]::Exists('$(ConvertTo-SingleQuotedContent $retry)') -and [DateTime]::UtcNow -lt `$deadline) {
+        Start-Sleep -Milliseconds 50
+    }
+    if (-not [IO.File]::Exists('$(ConvertTo-SingleQuotedContent $retry)')) {
+        throw 'Lock contender did not retry'
+    }
+} finally {
+    `$handle.Dispose()
+}
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($writerCommand))
+    $writer = Start-Process -FilePath $ps -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -WindowStyle Hidden -PassThru
+    $contender = $null
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while (-not (Test-Path -LiteralPath $ready) -and -not $writer.WaitForExit(50) -and [DateTime]::UtcNow -lt $deadline) {}
+        if (-not (Test-Path -LiteralPath $ready) -or $writer.HasExited) { throw "Lock writer did not become ready" }
+        $owner = $null
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $contender = Enter-TestLock $le 1 ([ref]$owner)
+        Report "a stale PID matching the contender is advisory and does not short-circuit the wait" (
+            $null -eq $contender -and $owner -eq "PID $PID" -and $timer.Elapsed.TotalSeconds -ge 1)
+        $owner = $null
+        $timer.Restart()
+        $holder = [ref]$owner
+        $contender = & {
+            function Start-Sleep([int]$Milliseconds) {
+                # Enter-TestLock reaches this sleep only after deciding to retry.
+                [IO.File]::WriteAllText($retry, "retry")
+                Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+            }
+            Enter-TestLock $le 5 $holder
+        }
+        $timer.Stop()
+        Report ("a waiting contender acquires after the writer releases ({0:N3} s)" -f $timer.Elapsed.TotalSeconds) (
+            $contender -is [IO.FileStream] -and $owner -eq "PID $PID" -and $timer.Elapsed.TotalSeconds -lt 5)
+    } finally {
+        if ($null -ne $contender) { $contender.Dispose() }
+        if (-not $writer.HasExited -and -not [IO.File]::Exists($retry)) { $writer.Kill() }
+        if (-not $writer.WaitForExit(5000)) { $writer.Kill(); [void]$writer.WaitForExit(5000) }
+        $writer.Dispose()
+    }
+
+    $rel = "relative\probe's" + [char]0x2019 + " image.exe"
+    $absolute = Join-Path $cd $rel
+    $processDir = Join-Path $cd "process"
+    New-Item -ItemType Directory -Path $processDir | Out-Null
+    $oldProcessDir = [Environment]::CurrentDirectory
+    Push-Location -LiteralPath $cd
+    try {
+        [Environment]::CurrentDirectory = $processDir
+        if ((Get-Location).Path -eq [Environment]::CurrentDirectory) { throw "Expected distinct working directories" }
+        $relativeLock = Enter-TestLock $rel 0
+        try {
+            $relativeProbe = "& { . '$quotedCache'; if (Enter-TestLock '$(ConvertTo-SingleQuotedContent $absolute)' 0) { exit 0 } else { exit 3 } }"
+            & $ps -NoProfile -Command $relativeProbe
+            Report "a relative lock contends with its absolute path at the PowerShell location" ($null -ne $relativeLock -and $LASTEXITCODE -eq 3)
+        } finally {
+            if ($null -ne $relativeLock) { $relativeLock.Dispose() }
+        }
+    } finally {
+        [Environment]::CurrentDirectory = $oldProcessDir
+        Pop-Location
+    }
+
+    if ($Compiler.Count -gt 0) {
+        # The stand-in cases clear WATCOM. Use the real kit for the runner cases.
+        $env:WATCOM = $saved["WATCOM"]
+        if (-not $env:WATCOM) { $kitDir = Join-Path (Split-Path -Parent $PSScriptRoot) "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
+        $runner = Join-Path $PSScriptRoot "test-usb.ps1"
+        $compilerList = ($Compiler | ForEach-Object { "'$_'" }) -join ","
+        $command = @"
+`$ErrorActionPreference = 'Stop'
+`$ProgressPreference = 'SilentlyContinue'
+Set-Location -LiteralPath '$(ConvertTo-SingleQuotedContent $cd)'
+[Environment]::CurrentDirectory = '$(ConvertTo-SingleQuotedContent $processDir)'
+if ((Get-Location).Path -eq [Environment]::CurrentDirectory) { throw 'Expected distinct working directories' }
+& '$(ConvertTo-SingleQuotedContent $runner)' -Compiler $compilerList -Rebuild -Suite test_vxd_pci,test_cm_oscs,test_cm_oscs_rel -Out relative-build 6>&1 | ForEach-Object { [string]`$_ }
+exit `$LASTEXITCODE
+"@
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $output = & $ps -NoProfile -OutputFormat Text -EncodedCommand $encoded
+        $code = $LASTEXITCODE
+        $rerun = $command.Replace('-Rebuild -Suite test_vxd_pci,test_cm_oscs,test_cm_oscs_rel', '-Suite test_vxd_pci')
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($rerun))
+        $reuseOutput = & $ps -NoProfile -OutputFormat Text -EncodedCommand $encoded
+        $reuseCode = $LASTEXITCODE
+        foreach ($c in $Compiler) {
+            $build = Join-Path $cd "relative-build\$c"
+            Report "$c runner builds the VxD suite at the relative PowerShell output path" (
+                $code -eq 0 -and "$c test_vxd_pci`: exit 0, 0 build warnings" -in $output -and
+                (Test-Path -LiteralPath (Join-Path $build "test_vxd_pci.exe")) -and
+                (Test-Path -LiteralPath (Join-Path $build "test_vxd_pci\rdcvswt.obj")) -and
+                -not (Test-Path -LiteralPath (Join-Path $processDir "relative-build")))
+            Report "$c runner reuses the VxD image on an unchanged run" (
+                $reuseCode -eq 0 -and "   $c\test_vxd_pci.exe: reused (inputs unchanged)" -in $reuseOutput)
+            $normal = Join-Path $build "test_cm_oscs\test_cm_oscs.obj"
+            $release = Join-Path $build "test_cm_oscs_rel\test_cm_oscs.obj"
+            Report "$c SMBIOS suites retain separate objects built with different defines" (
+                "$c test_cm_oscs`: exit 0, 0 build warnings" -in $output -and
+                "$c test_cm_oscs_rel`: exit 0, 0 build warnings" -in $output -and
+                (Test-Path -LiteralPath $normal) -and (Test-Path -LiteralPath $release) -and
+                (Get-FileHash -LiteralPath $normal).Hash -ne (Get-FileHash -LiteralPath $release).Hash)
+        }
+        if ($script:failed -gt 0) { ($output + $reuseOutput) | ForEach-Object { Write-Host $_ } }
+    }
 } finally {
     foreach ($n in $cleared) { [System.Environment]::SetEnvironmentVariable($n, $saved[$n]) }
-    # The locks still held (a case that checked for a reuse and built nothing) let go first.
-    foreach ($k in @($script:TestCacheLocks.Keys)) { $script:TestCacheLocks[$k].Dispose() }
-    $script:TestCacheLocks.Clear()
     Remove-Item -LiteralPath $cd -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host ("test-testcache: {0} cases, {1} failed" -f $script:cases, $script:failed)

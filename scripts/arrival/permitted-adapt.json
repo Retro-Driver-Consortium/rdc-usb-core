@@ -2,6 +2,382 @@
   "about": "The code changes made to files that arrived whole in candidate/xhci98 (now in src/ and tests/xhci98: src-xhci98.json with src/ARRIVAL-xhci98.tsv, tests-xhci98.json with tests/xhci98/ARRIVAL.tsv) after their arrival, as Phase 4 adapts the xHCI core in place (docs/roadmap.md, tasks 4.2 and 4.3; record 0030, section 2): regions and entries in the form of permitted-differences.json, each with its reason and the design record that decided it ('record'). The former comparison applied them with the arrival's permitted differences as one list. Record 0087 retired that comparison. A region here may not overlap a region there.",
   "entries": [
     {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "{\n    XHCI_LOCK_WORD oldIrql;\n    ULONG count;\n    ULONG sys;\n\n    count = pipe->IsoCount;\n",
+      "arrived": "{\n    XHCI_LOCK_WORD oldIrql;\n    ULONG count;\n    ULONG optional;\n    ULONG sys;\n\n    count = pipe->IsoCount;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    }\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    pipe->IsoCount = 0;\n    if (pipe->IsoWideRing) {\n        hc->IsoWideCapOut = (hc->IsoWideCapOut >= count)\n                               ? hc->IsoWideCapOut - count : 0UL;\n",
+      "arrived": "    }\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    pipe->IsoCount = 0;\n    optional = pipe->IsoOptional;\n    hc->IsoOptionalOut = (hc->IsoOptionalOut >= optional)\n                             ? hc->IsoOptionalOut - optional : 0UL;\n    pipe->IsoOptional = 0;\n    if (pipe->IsoWideRing) {\n        hc->IsoWideCapOut = (hc->IsoWideCapOut >= count)\n                               ? hc->IsoWideCapOut - count : 0UL;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    XhciLogNote(&hc->Hc, \"iso.page.free\",\n                (pipe->Device->SlotId << 24) |\n                    ((pipe->Dci & 0xFFUL) << 16) | (count & 0xFFFFUL));\n    /* The most records the pipe had out at once, and its count, so a leg reads\n     * what depth its client used. */\n    XhciLogNote(&hc->Hc, \"iso.recs\",\n",
+      "arrived": "    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    XhciLogNote(&hc->Hc, \"iso.page.free\",\n                (pipe->Device->SlotId << 24) |\n                    ((pipe->Dci & 0xFFUL) << 16) |\n                    ((count + optional) & 0xFFFFUL));\n    /* The most records the pipe had out at once, and its count, so a leg reads\n     * what depth its client used. */\n    XhciLogNote(&hc->Hc, \"iso.recs\",\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    XhciControllerLockRelease(&hc->Hc, oldIrql);\n}\n\n/* Work context. Opted-in narrow endpoints must fit packets split over\n * two DMA runs, including with a page-listed buffer. */\nstatic ULONG hcdCfgIsoNarrowPackets(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,\n                                    ULONG slots)\n{\n    /* The common segment fallback reports the legacy grant. */\n    return hc->IsoQueueMs != 0 && ep->MaxEsitPayload > 1 &&\n           (!hc->IsoEventTried || hc->IsoEventVa != NULL) ? slots / 2 : slots;\n}\n\n/*\n",
+      "arrived": "    XhciControllerLockRelease(&hc->Hc, oldIrql);\n}\n\n/* Controller lock held, or work context before opens. The event entries this\n * controller has at setting zero. The larger opt-in segment does not enter a\n * setting-zero decision. */\nstatic ULONG hcdCfgIsoLegacyTrbs(PXHCI_CORE hc)\n{\n    if (hc->Hc.EventRing.Trbs <= XHCI_EVENT_RING_BIG_TRBS) {\n        return hc->Hc.EventRing.Trbs;\n    }\n    return hc->IsoWideRings && hc->Hc.HcInfo.HciVersion >= XHCI_HCIVERSION_1_0\n               ? XHCI_EVENT_RING_BIG_TRBS : XHCI_EVENT_RING_TRBS;\n}\n\n/* Controller lock held. The host fixture can assert at the charge site. */\n#ifndef HCD_CFG_ISO_ASSERT\n#if DBG\n#define HCD_CFG_ISO_ASSERT(hc, condition) do { \\\n    if (!(condition)) { \\\n        XhciLogNoteLocked(&(hc)->Hc, \"iso.cap.assert\", (hc)->IsoOptionalOut); \\\n    } \\\n} while (0)\n#else\n#define HCD_CFG_ISO_ASSERT(hc, condition) ((VOID)0)\n#endif\n#endif\n\n/* The setting-zero open of one isochronous endpoint. */\ntypedef struct _HCD_CFG_ISO_SIZE {\n    ULONG Wanted;           /* a ring page is a candidate                  */\n    ULONG Wide;\n    ULONG Runs;\n    ULONG Base;             /* the charge without a page                   */\n    ULONG Grant;            /* the page's extra charge, 0 without a page   */\n    ULONG Trbs;             /* the page ring's TRBs, 0 without a page      */\n} HCD_CFG_ISO_SIZE, *PHCD_CFG_ISO_SIZE;\n\n/* The setting-zero admission and size, the same at every setting: it reads\n * only IsoCapOut and IsoWideCapOut, which hold setting-zero charges, and the\n * setting-zero event ring's size. `borrow` is the counts of the pipes an\n * interface switch's own command drops. Returns 0 when setting zero refuses\n * the endpoint. Controller lock held. */\nstatic ULONG hcdCfgIsoSize(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,\n                           ULONG borrow, PHCD_CFG_ISO_SIZE size)\n{\n    ULONG budget;\n    ULONG available;\n    ULONG eventTrbs;\n\n#if defined(XHCI_FLAVOUR_QEMU)\n    size->Wanted = XhciPipeIsoPageWanted(ep, hc->QemuIsoRing);\n#else\n    size->Wanted = XhciPipeIsoPageWanted(ep, 0);\n#endif\n    size->Wide = hc->IsoWideRings && ep->MaxEsitPayload > RDCU_PAGE_SIZE;\n    size->Runs = size->Wide ? HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging)\n                            : 1UL;\n    size->Base = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;\n    size->Grant = 0;\n    size->Trbs = 0;\n    if (size->Wide && 2UL * size->Runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {\n        size->Wanted = 1;\n    }\n    /* Point 2: a controller that may answer one TRB twice breaks the\n     * bound the budget rests on. */\n    if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n        size->Wanted = 0;\n        if (hc->IsoWideRings || hc->IsoQueueMs != 0) {\n            size->Base += XHCI_XFER_MAX_ISO_TRBS;\n        }\n    }\n    eventTrbs = hcdCfgIsoLegacyTrbs(hc);\n    if (size->Wide) {\n        budget = eventTrbs > XHCI_ISO_EVENT_RESERVE\n                     ? eventTrbs - XHCI_ISO_EVENT_RESERVE : 0UL;\n        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;\n        if (size->Wanted &&\n            available >= 2UL * size->Base + XHCI_ISO_PAGE_MIN_GRANT) {\n            size->Grant = available - 2UL * size->Base;\n            if (size->Grant >\n                XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS) {\n                size->Grant =\n                    XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS;\n            }\n            size->Trbs = XHCI_XFER_MAX_ISO_TRBS + size->Grant + 2UL;\n        }\n        return size->Base + size->Grant <= available &&\n               2UL * size->Runs - 1UL <= XHCI_XFER_MAX_ISO_TRBS + size->Grant;\n    }\n    if (size->Wanted) {\n        if (hc->IsoEventVa != NULL) {\n            eventTrbs = XHCI_EVENT_RING_TRBS;\n        }\n        size->Grant = XhciPipeIsoGrant(eventTrbs,\n                                       hc->IsoCapOut - hc->IsoWideCapOut,\n                                       borrow, XHCI_XFER_MAX_ISO_TRBS);\n        size->Trbs = XhciPipeIsoRingTrbs(size->Grant, XHCI_XFER_MAX_ISO_TRBS);\n    }\n    return 1;\n}\n\n/*\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": " * built in the page. Returns 1 with the page; 0 leaves the pipe on its pool\n * ring, counted at the pool ring's capacity plus XHCI_ISO_EVENTS_OVER_TRBS.\n * `iso.page` notes slot 31:24, DCI 23:16, then the allowance, or 0x8000\n * refused by the budget, 0x4000 by memory. A NULL pipe reads the legacy\n * packet grant without allocating or reserving credits. Context: work, the controller's\n * thread.\n */\nstatic ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n",
+      "arrived": " * built in the page. Returns 1 with the page; 0 leaves the pipe on its pool\n * ring, counted at the pool ring's capacity plus XHCI_ISO_EVENTS_OVER_TRBS.\n * `iso.page` notes slot 31:24, DCI 23:16, then the allowance, or 0x8000\n * refused by the budget, 0x4000 by memory. Context: work, the controller's\n * thread.\n */\nstatic ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                           ULONG borrow)\n{\n    PXHCI_EXTENSION ext;\n    RDCU_DEVADDR pa;\n    XHCI_LOCK_WORD oldIrql;\n    PVOID va;\n    ULONG wanted;\n    ULONG grant;\n    ULONG wide;\n    ULONG runs;\n    ULONG base;\n    ULONG budget;\n    ULONG available;\n    ULONG eventTrbs;\n    ULONG pad;\n    ULONG trbs;\n    ULONG bytes;\n    ULONG i;\n\n    ext = &hc->Hc;\n#if defined(XHCI_FLAVOUR_QEMU)\n    wanted = XhciPipeIsoPageWanted(ep, hc->QemuIsoRing);\n#else\n    wanted = XhciPipeIsoPageWanted(ep, 0);\n#endif\n    wide = hc->IsoWideRings && ep->MaxEsitPayload > RDCU_PAGE_SIZE;\n    if (pipe != NULL) {\n        pipe->IsoWideRing = wide;\n    }\n    runs = wide ? HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging) : 1UL;\n    base = XHCI_XFER_MAX_ISO_TRBS + XHCI_ISO_EVENTS_OVER_TRBS;\n    if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {\n        wanted = 1;\n    }\n    /* Point 2: a controller that may answer one TRB twice breaks the\n     * bound the budget rests on. */\n    if (XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n        wanted = 0;\n        if (hc->IsoWideRings || hc->IsoQueueMs != 0) {\n            base += XHCI_XFER_MAX_ISO_TRBS;\n        }\n    }\n    grant = 0;\n    trbs = 0;\n    bytes = 0;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    eventTrbs = ext->EventRing.Trbs;\n    if (wide) {\n        budget = eventTrbs > XHCI_ISO_EVENT_RESERVE\n                     ? eventTrbs - XHCI_ISO_EVENT_RESERVE : 0UL;\n        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;\n        if (wanted && available >= 2UL * base + XHCI_ISO_PAGE_MIN_GRANT) {\n            grant = available - 2UL * base;\n            if (grant > XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS) {\n                grant = XHCI_XFER_MAX_ISO_PAGE_TRBS - XHCI_XFER_MAX_ISO_TRBS;\n            }\n            trbs = XHCI_XFER_MAX_ISO_TRBS + grant + 2UL;\n        }\n        if (base + grant > available ||\n            2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS + grant) {\n            if (pipe != NULL) {\n                hc->IsoPagesRefusedBudget++;\n            }\n            XhciControllerLockRelease(&hc->Hc, oldIrql);\n            return 0;\n        }\n    } else if (wanted) {\n        if (hc->IsoEventVa != NULL && hc->IsoQueueMs == 0) {\n            eventTrbs = XHCI_EVENT_RING_TRBS;\n        }\n        grant = XhciPipeIsoGrant(eventTrbs, hc->IsoQueueMs != 0 ? hc->IsoCapOut\n                                                     : hc->IsoCapOut - hc->IsoWideCapOut,\n                                 hc->IsoQueueMs != 0 ? 0UL : borrow,\n                                 XHCI_XFER_MAX_ISO_TRBS);\n        trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);\n    }\n    /* Opt-in controllers use one ledger for every producer. Legacy\n     * replacement borrow cannot spend events a stopped producer may\n     * still have on the ring. */\n    if (hc->IsoQueueMs != 0 && !wide &&\n        !XhciPipeZeroBandwidth(ep)) {\n        budget = ext->EventRing.Trbs > XHCI_ISO_EVENT_RESERVE\n                     ? ext->EventRing.Trbs - XHCI_ISO_EVENT_RESERVE : 0UL;\n        available = budget > hc->IsoCapOut ? budget - hc->IsoCapOut : 0UL;\n        if (base > available) {\n            XhciControllerLockRelease(&hc->Hc, oldIrql);\n            return pipe == NULL ? XHCI_XFER_MAX_ISO_PACKETS : 0UL;\n        }\n        if (grant > available - base) {\n            grant = available - base;\n            if (grant < XHCI_ISO_PAGE_MIN_GRANT) {\n                grant = 0;\n            }\n            trbs = XhciPipeIsoRingTrbs(grant, XHCI_XFER_MAX_ISO_TRBS);\n        }\n    }\n    if (pipe == NULL) {\n        ULONG capacity;\n        ULONG packets;\n\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        capacity = grant != 0 ? trbs - 2UL : XHCI_XFER_MAX_ISO_TRBS;\n        packets = wide ? (capacity - (runs - 1UL)) / runs :\n                         hcdCfgIsoNarrowPackets(hc, ep, capacity);\n        if (packets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {\n            packets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;\n        }\n        if (wide && hc->Staging) {\n            packets = XhciStageIsoSharePacked(packets, ep->MaxEsitPayload) /\n                      ep->MaxEsitPayload;\n        }\n        return packets;\n    }\n    if (grant != 0) {\n        pad = XhciQuirkOn(&ext->Quirk, XHCI_QK_RING_PAD);\n        bytes = wide ? XhciPipeIsoWidePageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES)\n                     : XhciPipeIsoPageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES);\n    } else if (wanted) {\n        hc->IsoPagesRefusedBudget++;\n    }\n\n    /* Reserve before the allocator can release work to another open. */\n    if ((!hc->IsoWideRings && hc->IsoQueueMs == 0) ||\n        !XhciPipeZeroBandwidth(ep)) {\n        pipe->IsoCount = base + grant;\n        hc->IsoCapOut += pipe->IsoCount;\n        if (wide) {\n            hc->IsoWideCapOut += pipe->IsoCount;\n        }\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (!wanted) {\n        return 0;\n    }\n    if (grant == 0) {\n        XhciLogNote(ext, \"iso.page\",\n                    (dev->SlotId << 24) | ((ep->Dci & 0xFFUL) << 16) |\n                        0x8000UL);\n",
+      "arrived": "                           ULONG borrow)\n{\n    PXHCI_EXTENSION ext;\n    HCD_CFG_ISO_SIZE size;\n    RDCU_DEVADDR pa;\n    XHCI_LOCK_WORD oldIrql;\n    PVOID va;\n    ULONG wide;\n    ULONG base;\n    ULONG pad;\n    ULONG trbs;\n    ULONG bytes;\n    ULONG i;\n\n    ext = &hc->Hc;\n    bytes = 0;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    i = hcdCfgIsoSize(hc, ep, borrow, &size);\n    wide = size.Wide;\n    base = size.Base;\n    trbs = size.Trbs;\n    pipe->IsoWideRing = wide;\n    if (!i) {\n        hc->IsoPagesRefusedBudget++;\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        return 0;\n    }\n    if (size.Grant != 0) {\n        pad = XhciQuirkOn(&ext->Quirk, XHCI_QK_RING_PAD);\n        bytes = wide ? XhciPipeIsoWidePageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES)\n                     : XhciPipeIsoPageBytes(trbs, pad, XHCI_HOST_PAGE_BYTES);\n    } else if (size.Wanted) {\n        hc->IsoPagesRefusedBudget++;\n    }\n\n    /* Reserve before the allocator can release work to another open. */\n    if ((!hc->IsoWideRings && hc->IsoQueueMs == 0) ||\n        !XhciPipeZeroBandwidth(ep)) {\n        pipe->IsoCount = base + size.Grant;\n        hc->IsoCapOut += pipe->IsoCount;\n        if (wide) {\n            hc->IsoWideCapOut += pipe->IsoCount;\n        }\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (!size.Wanted) {\n        return 0;\n    }\n    if (size.Grant == 0) {\n        XhciLogNote(ext, \"iso.page\",\n                    (dev->SlotId << 24) | ((ep->Dci & 0xFFUL) << 16) |\n                        0x8000UL);\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    if (va == NULL) {\n        ULONG returned;\n\n        if (wide && 2UL * runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {\n            base = 0;\n        }\n        returned = pipe->IsoCount - base;\n",
+      "arrived": "    if (va == NULL) {\n        ULONG returned;\n\n        if (wide && 2UL * size.Runs - 1UL > XHCI_XFER_MAX_ISO_TRBS) {\n            base = 0;\n        }\n        returned = pipe->IsoCount - base;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    return 1;\n}\n\n/* Minimum storage requested for a nonempty isoch endpoint. Work context. */\nstatic ULONG hcdCfgIsoMinimum(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)\n{\n    ULONG interval;\n    ULONG uframes;\n",
+      "arrived": "    return 1;\n}\n\n/* Queue target for a nonempty isoch endpoint. Work context. */\nstatic ULONG hcdCfgIsoTarget(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)\n{\n    ULONG interval;\n    ULONG uframes;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                       ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;\n        hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending\n                           ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;\n        hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;\n    }\n    XhciControllerLockRelease(&hc->Hc, lock);\n",
+      "arrived": "                       ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;\n        hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending\n                           ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;\n        hc->IsoOptionalOut = hc->IsoOptionalOut >= hc->IsoOptionalPending\n                           ? hc->IsoOptionalOut - hc->IsoOptionalPending : 0UL;\n        hc->IsoOptionalPending = 0;\n        hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;\n    }\n    XhciControllerLockRelease(&hc->Hc, lock);\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    }\n}\n\n/* No endpoint context can see the ring until open succeeds. The caller\n * unwinds the arena, ring and ledger on failure. Work context. */\nstatic ULONG hcdCfgIsoDeepOpen(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG packets)\n{\n    PHCD_ISO_ARENA arena;\n    PHCD_ISO_SCRATCH scratch;\n    XHCI_LOCK_WORD oldIrql;\n    RDCU_DEVADDR pa;\n    PVOID va;\n    ULONG trbs, charge, events, bytes, i;\n\n    if (hc->Staging || !hc->Hc.IsoFenceEnabled ||\n        pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE ||\n        XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n        return 0;\n    }\n    trbs = pipe->Ep.MaxEsitPayload == 1 ? packets + 2UL : 2UL * packets + 3UL;\n    if (trbs > HCD_ISO_DEEP_TRBS) {\n        return 0;\n    }\n    charge = trbs - 2UL + HCD_ISO_DEEP_XFERS + 1UL;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    events = hc->Hc.EventRing.Trbs;\n    if (events <= XHCI_EVENT_RING_TRBS ||\n        charge + XHCI_ISO_EVENT_RESERVE > events ||\n        hc->IsoCapOut > events - charge - XHCI_ISO_EVENT_RESERVE) {\n        hc->IsoPagesRefusedBudget++;\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        return 0;\n    }\n    pipe->IsoCount = charge;\n    hc->IsoCapOut += charge;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n\n    bytes = trbs * XHCI_TRB_BYTES;\n    if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD)) {\n",
+      "arrived": "    }\n}\n\n/* A private ring's size and its charge: the setting-zero charge of the same\n * open, and the credits above it. */\ntypedef struct _HCD_CFG_ISO_DEEP {\n    ULONG Packets;\n    ULONG Trbs;\n    ULONG Count;\n    ULONG Optional;\n} HCD_CFG_ISO_DEEP, *PHCD_CFG_ISO_DEEP;\n\n/* Controller lock held. Both halves of a charge move together. */\nstatic VOID hcdCfgIsoDeepCharge(PXHCI_CORE hc, const HCD_CFG_ISO_DEEP *deep)\n{\n    hc->IsoCapOut += deep->Count;\n    hc->IsoOptionalOut += deep->Optional;\n    HCD_CFG_ISO_ASSERT(hc, hc->IsoOptionalOut <=\n                       hc->Hc.EventRing.Trbs - hcdCfgIsoLegacyTrbs(hc));\n}\n\n/*\n * Pick and reserve a private ring only if it improves on the setting-zero\n * grant (record 0063, section 15.1.1). The setting-zero charge goes in the\n * setting-zero ledger as the same open's would. Only the credits above it are\n * optional, and they come from what the opt-in segment adds to the event\n * ring, so no later setting-zero open can miss them. Returns 0 with nothing\n * reserved to open as setting zero does. Work context.\n */\nstatic ULONG hcdCfgIsoDeepGrant(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,\n                                ULONG borrow, PHCD_CFG_ISO_DEEP deep)\n{\n    HCD_CFG_ISO_SIZE size;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG target, legacy, perPacket, overhead, used, usable, limit;\n    ULONG eventOverhead = HCD_ISO_DEEP_XFERS + 1UL - 2UL;\n\n    target = hcdCfgIsoTarget(hc, ep);\n    if (target == 0 || hc->Staging || !hc->Hc.IsoFenceEnabled ||\n        ep->MaxEsitPayload > RDCU_PAGE_SIZE ||\n        XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n        return 0;\n    }\n    perPacket = ep->MaxEsitPayload == 1 ? 1UL : 2UL;\n    overhead = perPacket + 1UL;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    /* A narrow endpoint is never refused for credits at setting zero. */\n    (VOID)hcdCfgIsoSize(hc, ep, borrow, &size);\n    /* The packets the setting-zero open reports. */\n    legacy = XHCI_XFER_MAX_ISO_TRBS + size.Grant;\n    if (legacy > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {\n        legacy = XHCI_XFER_MAX_ISO_PAGE_PACKETS;\n    }\n    if (target <= legacy) {\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        return 0;\n    }\n    deep->Count = size.Base + size.Grant;\n    /* Keep all the setting-zero ledger can charge, or this charge if that\n     * ledger is already past its own limit. */\n    used = hcdCfgIsoLegacyTrbs(hc) - XHCI_ISO_EVENT_RESERVE;\n    if (used < hc->IsoCapOut + deep->Count) {\n        used = hc->IsoCapOut + deep->Count;\n    }\n    used += hc->IsoOptionalOut;\n    usable = hc->Hc.EventRing.Trbs - XHCI_ISO_EVENT_RESERVE;\n    limit = deep->Count + (usable > used ? usable - used : 0UL) - eventOverhead;\n    if (limit > HCD_ISO_DEEP_TRBS) {\n        limit = HCD_ISO_DEEP_TRBS;\n    }\n    deep->Packets = (limit - overhead) / perPacket;\n    if (deep->Packets > target) {\n        deep->Packets = target;\n    }\n    if (deep->Packets <= legacy) {\n        hc->IsoPagesRefusedBudget++;\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        return 0;\n    }\n    /* More packets than the setting-zero ring always need more credits. */\n    deep->Trbs = deep->Packets * perPacket + overhead;\n    deep->Optional = deep->Trbs + eventOverhead - deep->Count;\n    hcdCfgIsoDeepCharge(hc, deep);\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    return 1;\n}\n\n/* No endpoint context can see the ring until open succeeds. The caller\n * unwinds the arena, ring and reserved credits on failure. Work context. */\nstatic ULONG hcdCfgIsoDeepOpen(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG packets,\n                               ULONG trbs)\n{\n    PHCD_ISO_ARENA arena;\n    PHCD_ISO_SCRATCH scratch;\n    XHCI_LOCK_WORD oldIrql;\n    RDCU_DEVADDR pa;\n    PVOID va;\n    ULONG bytes, i;\n\n    bytes = trbs * XHCI_TRB_BYTES;\n    if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD)) {\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    }\n}\n\n/* A new pipe for one endpoint, on a pool ring of its own - for an isochronous\n * endpoint granted a legacy ring page (hcdCfgIsoPage) the pool entry remains\n * reserved (point 1). Deep pipes use only their private ring.\n * NULL when the requested resources cannot be reserved;\n * *usbd says which. `reserved` is how many of the device's rings an interface\n * switch's own command will drop, outside the per-device cap\n * (XhciPoolAcquireReserved), and `isoBorrow` the event-budget counts it drops\n * (point 3); both 0 outside a switch. */\nstatic PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                               const XHCI_PIPE_EP *ep, ULONG reserved,\n                               ULONG isoBorrow, LONG *usbd)\n{\n    PXHCI_EXTENSION ext;\n    PHCD_PIPE pipe;\n",
+      "arrived": "    }\n}\n\n/* One provisional open in work context. A deep charge is already reserved.\n * On failure all resources, including that charge, are returned. */\nstatic PHCD_PIPE hcdCfgPipeAttempt(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                                  const XHCI_PIPE_EP *ep, ULONG reserved,\n                                  ULONG isoBorrow,\n                                  const HCD_CFG_ISO_DEEP *deep, LONG *usbd)\n{\n    PXHCI_EXTENSION ext;\n    PHCD_PIPE pipe;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    ULONG index;\n    ULONG offset;\n    ULONG records;\n    ULONG minimum;\n    ULONG deep;\n    ULONG legacyIso;\n    ULONG runs;\n    ULONG capacity;\n",
+      "arrived": "    ULONG index;\n    ULONG offset;\n    ULONG records;\n    ULONG legacyIso;\n    ULONG runs;\n    ULONG capacity;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    ULONG i;\n\n    ext = &hc->Hc;\n    minimum = hcdCfgIsoMinimum(hc, ep);\n    deep = minimum != 0 && minimum > hcdCfgIsoPage(hc, dev, NULL, ep, 0)\n               ? minimum : 0UL;\n    /* Only failure of the controller's opt-in segment permits a reduced\n     * grant. Per-pipe allocation or budget failures still refuse it. */\n    if (deep != 0 && hc->IsoEventTried && hc->IsoEventVa == NULL &&\n        !XhciQuirkOn(&ext->Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n        minimum = 0;\n        deep = 0;\n    }\n    legacyIso = deep == 0 && ep->TransferType == XHCI_PIPE_XFER_ISOCH;\n    records = deep != 0 ? HCD_ISO_DEEP_XFERS\n                        : legacyIso ? HCD_ISO_PIPE_XFERS : HCD_PIPE_XFERS;\n    bytes = XhciPipeRecordBytes(records) + HcdPipeHostBytes(records, legacyIso);\n    pipe = (PHCD_PIPE)RdcuSvcMemAlloc(bytes);\n    if (pipe == NULL) {\n        *usbd = HCD_USBD_NO_MEMORY;\n        return NULL;\n    }\n",
+      "arrived": "    ULONG i;\n\n    ext = &hc->Hc;\n    legacyIso = deep == NULL && ep->TransferType == XHCI_PIPE_XFER_ISOCH;\n    records = deep != NULL ? HCD_ISO_DEEP_XFERS\n                        : legacyIso ? HCD_ISO_PIPE_XFERS : HCD_PIPE_XFERS;\n    bytes = XhciPipeRecordBytes(records) + HcdPipeHostBytes(records, legacyIso);\n    pipe = (PHCD_PIPE)RdcuSvcMemAlloc(bytes);\n    if (pipe == NULL) {\n        if (deep != NULL) {\n            XhciControllerLockAcquire(ext, &oldIrql);\n            hc->IsoCapOut -= deep->Count;\n            hc->IsoOptionalOut -= deep->Optional;\n            XhciControllerLockRelease(ext, oldIrql);\n        }\n        *usbd = HCD_USBD_NO_MEMORY;\n        return NULL;\n    }\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "        dev->TtSlot != 0 ? 1UL : 0UL);\n\n    pipe->PoolIndex = 0xFFFFFFFFUL;\n    if (deep != 0) {\n        if (!hcdCfgIsoDeepOpen(hc, pipe, deep)) {\n            *usbd = HCD_USBD_NO_MEMORY;\n            goto refused;\n        }\n        *usbd = XHCI_USBD_STATUS_SUCCESS;\n        return pipe;\n    }\n\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    answer = XhciPoolAcquireReserved(&ext->RingPool, dev->SlotId,\n                                     hcdCfgRingless(hc, dev), reserved,\n",
+      "arrived": "        dev->TtSlot != 0 ? 1UL : 0UL);\n\n    pipe->PoolIndex = 0xFFFFFFFFUL;\n    if (deep != NULL) {\n        pipe->IsoCount = deep->Count;\n        pipe->IsoOptional = deep->Optional;\n    }\n    /* A private ring holds the pool entry its setting-zero open would. */\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    answer = XhciPoolAcquireReserved(&ext->RingPool, dev->SlotId,\n                                     hcdCfgRingless(hc, dev), reserved,\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "            dev->PoolRings--;\n            XhciControllerLockRelease(&hc->Hc, oldIrql);\n        }\n        XhciMemFree(pipe);\n        *usbd = HCD_USBD_NO_MEMORY;\n        return NULL;\n    }\n    pipe->PoolIndex = index;\n    hcdCfgZero(ext, offset, ext->Layout.PoolRingTrbs * XHCI_TRB_BYTES);\n\n    if (legacyIso) {\n",
+      "arrived": "            dev->PoolRings--;\n            XhciControllerLockRelease(&hc->Hc, oldIrql);\n        }\n        *usbd = HCD_USBD_NO_MEMORY;\n        goto refused;\n    }\n    pipe->PoolIndex = index;\n    if (deep != NULL) {\n        if (!hcdCfgIsoDeepOpen(hc, pipe, deep->Packets, deep->Trbs)) {\n            *usbd = HCD_USBD_NO_MEMORY;\n            goto refused;\n        }\n        *usbd = XHCI_USBD_STATUS_SUCCESS;\n        return pipe;\n    }\n\n    hcdCfgZero(ext, offset, ext->Layout.PoolRingTrbs * XHCI_TRB_BYTES);\n\n    if (legacyIso) {\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "        pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PACKETS;\n        if (hcdCfgIsoPage(hc, dev, pipe, ep, isoBorrow)) {\n            pipe->IsoMaxPackets = XhciRingCapacity(&pipe->OwnRing);\n        }\n        if (hc->IsoQueueMs != 0 && pipe->IsoCount == 0 &&\n            !pipe->IsoWideRing && !XhciPipeZeroBandwidth(ep)) {\n            *usbd = HCD_USBD_NO_MEMORY;\n            goto refused;\n        }\n        if (pipe->IsoWideRing) {\n            runs = HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging);\n",
+      "arrived": "        pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PACKETS;\n        if (hcdCfgIsoPage(hc, dev, pipe, ep, isoBorrow)) {\n            pipe->IsoMaxPackets = XhciRingCapacity(&pipe->OwnRing);\n        }\n        if (pipe->IsoWideRing) {\n            runs = HcdIsoMaxRuns(ep->MaxEsitPayload, hc->Staging);\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                                                      ep->MaxEsitPayload,\n                                                      hc->Staging);\n        } else {\n            pipe->IsoMaxPackets = hcdCfgIsoNarrowPackets(hc, ep,\n                                                         pipe->IsoMaxPackets);\n            if (pipe->IsoMaxPackets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {\n                pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;\n            }\n            pipe->IsoBlockBytes = XhciXferIsoBlockBytes(pipe->IsoMaxPackets);\n        }\n        if (pipe->IsoMaxPackets < minimum ||\n            (pipe->IsoWideRing && pipe->IsoBlockBytes == 0)) {\n            *usbd = HCD_USBD_NO_MEMORY;\n            goto refused;\n        }\n",
+      "arrived": "                                                      ep->MaxEsitPayload,\n                                                      hc->Staging);\n        } else {\n            if (pipe->IsoMaxPackets > XHCI_XFER_MAX_ISO_PAGE_PACKETS) {\n                pipe->IsoMaxPackets = XHCI_XFER_MAX_ISO_PAGE_PACKETS;\n            }\n            pipe->IsoBlockBytes = XhciXferIsoBlockBytes(pipe->IsoMaxPackets);\n        }\n        if (pipe->IsoWideRing && pipe->IsoBlockBytes == 0) {\n            *usbd = HCD_USBD_NO_MEMORY;\n            goto refused;\n        }\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    XhciMemFree(pipe->Iso);\n    XhciMemFree(pipe);\n    return NULL;\n}\n\n/* An endpoint's streams freed: every stream's pipe, and the block holding the\n",
+      "arrived": "    XhciMemFree(pipe->Iso);\n    XhciMemFree(pipe);\n    return NULL;\n}\n\n/* Work context. A legacy page or a private ring also\n * reserves a pool entry. During a switch, reserved and isoBorrow describe\n * rings and credits the switch will drop. A private ring that cannot be built\n * leaves the setting-zero open. */\nstatic PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                               const XHCI_PIPE_EP *ep, ULONG reserved,\n                               ULONG isoBorrow, LONG *usbd)\n{\n    HCD_CFG_ISO_DEEP deep;\n    PHCD_PIPE pipe;\n\n    if (hcdCfgIsoDeepGrant(hc, ep, isoBorrow, &deep)) {\n        pipe = hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, &deep, usbd);\n        if (pipe != NULL) {\n            return pipe;\n        }\n    }\n    return hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, NULL, usbd);\n}\n\n/* Work context, after the transaction publishes a new endpoint. */\nstatic VOID hcdCfgIsoClampNote(PXHCI_CORE hc, PHCD_PIPE pipe)\n{\n    ULONG target = hcdCfgIsoTarget(hc, &pipe->Ep);\n\n    if (target > pipe->IsoMaxPackets) {\n        XhciLogNote(&hc->Hc, \"iso.clamp\", (target << 16) | pipe->IsoMaxPackets);\n    }\n}\n\n/* An endpoint's streams freed: every stream's pipe, and the block holding the\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": " * hcdCfgPipeFree is the call without. */\n/* Retire the reservation after an empty drain publishes ERDP. The pipe can\n * be freed before that drain, so keep the credit count on the controller.\n * An uncertain producer keeps its charge until the controller stops. Work. */\nstatic VOID hcdCfgIsoCountFence(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG proven)\n{\n    XHCI_LOCK_WORD oldIrql;\n",
+      "arrived": " * hcdCfgPipeFree is the call without. */\n/* Retire the reservation after an empty drain publishes ERDP. The pipe can\n * be freed before that drain, so keep the credit count on the controller.\n * An uncertain producer keeps its charge until the controller stops. A\n * published private ring has optional credits too and is fenced with its\n * storage in hcdCfgPipeFreeEx, never here. Work. */\nstatic VOID hcdCfgIsoCountFence(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG proven)\n{\n    XHCI_LOCK_WORD oldIrql;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    }\n}\n\nstatic VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                             PHCD_PIPE pipe, ULONG released)\n{\n",
+      "arrived": "    }\n}\n\n/* A pipe's pool entry given back, once. Work context, lock not held. */\nstatic VOID hcdCfgPoolReturn(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                             PHCD_PIPE pipe)\n{\n    XHCI_LOCK_WORD oldIrql;\n\n    if (pipe->PoolIndex == 0xFFFFFFFFUL) {\n        return;\n    }\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    (VOID)XhciPoolRelease(&hc->Hc.RingPool, dev->SlotId, pipe->PoolIndex);\n    if (dev->PoolRings != 0) {\n        dev->PoolRings--;\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    pipe->PoolIndex = 0xFFFFFFFFUL;\n}\n\nstatic VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                             PHCD_PIPE pipe, ULONG released)\n{\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "\n    deep = HCD_ISO_DEEP(pipe);\n    if (deep) {\n        if (hc->CommonBufferPinned) {\n            HcdDmaStreamKeep(hc->Host, pipe->IsoPageBytes);\n            return;\n",
+      "arrived": "\n    deep = HCD_ISO_DEEP(pipe);\n    if (deep) {\n        /* Its pool ring was never used, so the entry goes back here as the\n         * setting-zero pipe's does, even if the private ring must be held. */\n        hcdCfgPoolReturn(hc, dev, pipe);\n        if (hc->CommonBufferPinned) {\n            HcdDmaStreamKeep(hc->Host, pipe->IsoPageBytes);\n            return;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "        }\n    }\n\n    if (pipe->PoolIndex != 0xFFFFFFFFUL) {\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        (VOID)XhciPoolRelease(&hc->Hc.RingPool, dev->SlotId, pipe->PoolIndex);\n        if (dev->PoolRings != 0) {\n            dev->PoolRings--;\n        }\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n    }\n    /* Every record free, so no TD names its staging. */\n    HcdStagePipeClose(hc, pipe);\n    /* Retired, the object publishes nothing again; its debt and contract end\n",
+      "arrived": "        }\n    }\n\n    hcdCfgPoolReturn(hc, dev, pipe);\n    /* Every record free, so no TD names its staging. */\n    HcdStagePipeClose(hc, pipe);\n    /* Retired, the object publishes nothing again; its debt and contract end\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "             * Reusing its DMA address could make an old event name a new TD. */\n            XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n            hc->IsoCreditsPending += pipe->IsoCount;\n            pipe->IsoCount = 0;\n            pipe->RetainNext = hc->IsoDeepRetiring;\n            hc->IsoDeepRetiring = pipe;\n            XhciControllerLockRelease(&hc->Hc, oldIrql);\n",
+      "arrived": "             * Reusing its DMA address could make an old event name a new TD. */\n            XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n            hc->IsoCreditsPending += pipe->IsoCount;\n            hc->IsoOptionalPending += pipe->IsoOptional;\n            pipe->IsoCount = 0;\n            pipe->IsoOptional = 0;\n            pipe->RetainNext = hc->IsoDeepRetiring;\n            hc->IsoDeepRetiring = pipe;\n            XhciControllerLockRelease(&hc->Hc, oldIrql);\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                   (dev->SlotId << 24) | (mask >> 8));\n    XHCI_DBG_VALUE(\"hcd: configured, DCI mask\", mask);\n    sel->Outcome = XHCI_CFG_OUT_DONE;\n    return hcdCfgCountEnd(hc, asked, XHCI_USBD_STATUS_SUCCESS);\n}\n\n",
+      "arrived": "                   (dev->SlotId << 24) | (mask >> 8));\n    XHCI_DBG_VALUE(\"hcd: configured, DCI mask\", mask);\n    sel->Outcome = XHCI_CFG_OUT_DONE;\n    for (dci = 2; dci < 32; dci++) {\n        if (add[dci] != NULL) {\n            hcdCfgIsoClampNote(hc, add[dci]);\n        }\n    }\n    return hcdCfgCountEnd(hc, asked, XHCI_USBD_STATUS_SUCCESS);\n}\n\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    n = 0;\n    for (dci = 2; dci < 32; dci++) {\n        if ((sw->OldMask & (1UL << dci)) != 0 && sw->Old[dci] != NULL &&\n            !sw->Old[dci]->IsoWideRing && !HCD_ISO_DEEP(sw->Old[dci])) {\n            n += sw->Old[dci]->IsoCount;\n        }\n    }\n",
+      "arrived": "    n = 0;\n    for (dci = 2; dci < 32; dci++) {\n        if ((sw->OldMask & (1UL << dci)) != 0 && sw->Old[dci] != NULL &&\n            !sw->Old[dci]->IsoWideRing) {\n            n += sw->Old[dci]->IsoCount;\n        }\n    }\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "            }\n        }\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n    }\n    if ((actions & XHCI_OWN_A_REATTACH_OLD) != 0) {\n        for (dci = 2; dci < 32; dci++) {\n",
+      "arrived": "            }\n        }\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        for (dci = 2; dci < 32; dci++) {\n            if (sw->New[dci] != NULL) {\n                hcdCfgIsoClampNote(hc, sw->New[dci]);\n            }\n        }\n    }\n    if ((actions & XHCI_OWN_A_REATTACH_OLD) != 0) {\n        for (dci = 2; dci < 32; dci++) {\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "        }\n        XhciControllerLockAcquire(ext, &oldIrql);\n        if (add[dci]->IsoPageVa != NULL &&\n            (hc->IsoQueueMs != 0 || HCD_ISO_DEEP(add[dci]))) {\n            /* The old slot is gone. Keep the private segment, and\n             * restart with the new context's DCS. */\n            ok = add[dci]->OwnQueue.Count == 0 &&\n",
+      "arrived": "        }\n        XhciControllerLockAcquire(ext, &oldIrql);\n        if (add[dci]->IsoPageVa != NULL &&\n            (hc->IsoQueueMs != 0 || HCD_ISO_DEEP(add[dci]) ||\n             (hc->IsoQueueFallback && add[dci]->IsoWideRing))) {\n            /* The old slot is gone. Keep the private segment, and\n             * restart with the new context's DCS. */\n            ok = add[dci]->OwnQueue.Count == 0 &&\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                 XhciRingInit(&add[dci]->OwnRing,\n                              (volatile XHCI_TRB *)XhciCommonAt(ext, offset),\n                              XhciCommonPA(ext, offset), ext->Layout.PoolRingTrbs,\n                              hc->IsoQueueMs != 0 &&\n                              add[dci]->TransferType == XHCI_PIPE_XFER_ISOCH\n                                  ? XHCI_RING_KIND_ISOCH\n                                  : XHCI_RING_KIND_ENDPOINT) == XHCI_RING_OK;\n",
+      "arrived": "                 XhciRingInit(&add[dci]->OwnRing,\n                              (volatile XHCI_TRB *)XhciCommonAt(ext, offset),\n                              XhciCommonPA(ext, offset), ext->Layout.PoolRingTrbs,\n                              (hc->IsoQueueMs != 0 ||\n                               (hc->IsoQueueFallback && add[dci]->IsoWideRing)) &&\n                              add[dci]->TransferType == XHCI_PIPE_XFER_ISOCH\n                                  ? XHCI_RING_KIND_ISOCH\n                                  : XHCI_RING_KIND_ENDPOINT) == XHCI_RING_OK;\n",
+      "count": 1,
+      "reason": "Give every isochronous open the setting-zero admission, charge and pool entry, and clamp a private ring to the event entries the opt-in segment adds.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": " * start still carves; the ring in use is ext->EventRing, whichever it is.\n */\n#define XHCI_EVENT_RING_BIG_TRBS    1024UL\n/* Opt-in contract segment, within the ERST size range (xHCI 0.96 6.5). */\n#define XHCI_EVENT_RING_ISO_TRBS    2048UL\n#define XHCI_EVENT_RING_ISO_BYTES   (XHCI_EVENT_RING_ISO_TRBS * XHCI_TRB_BYTES)\n#define XHCI_EVENT_RING_BIG_BYTES   (XHCI_EVENT_RING_BIG_TRBS * XHCI_TRB_BYTES)\n/* The block asked for first, and the one asked for once when that has no\n * window: a block of twice the segment crosses at most one 64 KiB line,\n",
+      "arrived": " * start still carves; the ring in use is ext->EventRing, whichever it is.\n */\n#define XHCI_EVENT_RING_BIG_TRBS    1024UL\n/* Opt-in contract segments: the largest count one ERST entry can give (xHCI\n * 0.96 and 1.2, 6.5), 64 KiB on a 64 KiB line, then the count tried when that\n * block cannot be had. */\n#define XHCI_EVENT_RING_ISO_TRBS    4096UL\n#define XHCI_EVENT_RING_ISO_BYTES   (XHCI_EVENT_RING_ISO_TRBS * XHCI_TRB_BYTES)\n#define XHCI_EVENT_RING_ISO_LESS_TRBS 2048UL\n#define XHCI_EVENT_RING_BIG_BYTES   (XHCI_EVENT_RING_BIG_TRBS * XHCI_TRB_BYTES)\n/* The block asked for first, and the one asked for once when that has no\n * window: a block of twice the segment crosses at most one 64 KiB line,\n",
+      "count": 1,
+      "reason": "Size the opt-in event segment at one full ERST entry, with a half-size second choice.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "              XHCI_EVENT_RING_BIG_TRBS <= 4096UL);\nXHCI_C_ASSERT(big_event_ring_segment_within_64k,\n              XHCI_EVENT_RING_BIG_BYTES <= 65536UL);\nXHCI_C_ASSERT(big_event_ring_is_larger,\n              XHCI_EVENT_RING_BIG_TRBS > XHCI_EVENT_RING_TRBS);\nXHCI_C_ASSERT(big_event_ring_wide_block_holds_a_window,\n",
+      "arrived": "              XHCI_EVENT_RING_BIG_TRBS <= 4096UL);\nXHCI_C_ASSERT(big_event_ring_segment_within_64k,\n              XHCI_EVENT_RING_BIG_BYTES <= 65536UL);\nXHCI_C_ASSERT(iso_event_ring_is_one_whole_segment,\n              XHCI_EVENT_RING_ISO_TRBS <= 4096UL &&\n              XHCI_EVENT_RING_ISO_BYTES <= 65536UL);\nXHCI_C_ASSERT(iso_event_ring_less_is_between,\n              XHCI_EVENT_RING_ISO_LESS_TRBS < XHCI_EVENT_RING_ISO_TRBS &&\n              XHCI_EVENT_RING_ISO_LESS_TRBS > XHCI_EVENT_RING_BIG_TRBS);\nXHCI_C_ASSERT(big_event_ring_is_larger,\n              XHCI_EVENT_RING_BIG_TRBS > XHCI_EVENT_RING_TRBS);\nXHCI_C_ASSERT(big_event_ring_wide_block_holds_a_window,\n",
+      "count": 1,
+      "reason": "Size the opt-in event segment at one full ERST entry, with a half-size second choice.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */\n    ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */\n\n    ULONG IsoQueueMs;               /* opt-in start setting */\n    ULONG IsoDeepPipes;\n    PHCD_ISO_SCRATCH IsoDeepScratch;\n    ULONG IsoDrainRetry;            /* a mapped group awaits a clean drain */\n",
+      "arrived": "    ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */\n    ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */\n\n    ULONG IsoQueueMs;               /* effective queue setting for the start */\n    ULONG IsoQueueFallback;         /* opt-in segment refused: setting-zero start */\n    ULONG IsoDeepPipes;\n    PHCD_ISO_SCRATCH IsoDeepScratch;\n    ULONG IsoDrainRetry;            /* a mapped group awaits a clean drain */\n",
+      "count": 1,
+      "reason": "Count optional isochronous event credits apart from the setting-zero ledger and keep the event segment's size.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    PHCD_PIPE IsoDeepRetiring;\n    PHCD_PIPE IsoDeepReap;\n    ULONG IsoWideRings;             /* active for a contract controller start */\n    ULONG IsoCapOut;\n    ULONG IsoWideCapOut;\n    ULONG IsoCreditsPending;\n    ULONG IsoWideCreditsPending;\n    ULONG IsoEventTried;\n    PVOID IsoEventVa;\n    RDCU_DEVADDR IsoEventPa;\n    ULONG IsoPagesBuilt;\n",
+      "arrived": "    PHCD_PIPE IsoDeepRetiring;\n    PHCD_PIPE IsoDeepReap;\n    ULONG IsoWideRings;             /* active for a contract controller start */\n    ULONG IsoCapOut;                /* setting-zero event charges */\n    ULONG IsoOptionalOut;           /* opt-in charges above those, both with\n                                     * credits pending a clean drain */\n    ULONG IsoOptionalPending;\n    ULONG IsoWideCapOut;\n    ULONG IsoCreditsPending;\n    ULONG IsoWideCreditsPending;\n    ULONG IsoEventTried;\n    ULONG IsoEventTrbs;             /* the private segment's, 0 without one */\n    PVOID IsoEventVa;\n    RDCU_DEVADDR IsoEventPa;\n    ULONG IsoPagesBuilt;\n",
+      "count": 1,
+      "reason": "Count optional isochronous event credits apart from the setting-zero ledger and keep the event segment's size.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "    ULONG IsoWideRing;\n    ULONG IsoPublished;             /* producer needs an ERDP fence on close */\n    ULONG IsoCount;\n    ULONG IsoNext;                  /* the frame after the last queued\n                                     * packet's; controller lock          */\n    ULONG IsoFlowFresh;             /* the next isochronous request\n",
+      "arrived": "    ULONG IsoWideRing;\n    ULONG IsoPublished;             /* producer needs an ERDP fence on close */\n    ULONG IsoCount;\n    ULONG IsoOptional;              /* private ring credits above IsoCount */\n    ULONG IsoNext;                  /* the frame after the last queued\n                                     * packet's; controller lock          */\n    ULONG IsoFlowFresh;             /* the next isochronous request\n",
+      "count": 1,
+      "reason": "Keep a private ring's optional event credits with its pipe.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_devev.c",
+      "source": "                               ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;\n            hc->IsoWideCapOut = (hc->IsoWideCapOut >= hc->IsoWideCreditsPending)\n                                   ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;\n            hc->IsoCreditsPending = 0;\n            hc->IsoWideCreditsPending = 0;\n        }\n",
+      "arrived": "                               ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;\n            hc->IsoWideCapOut = (hc->IsoWideCapOut >= hc->IsoWideCreditsPending)\n                                   ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;\n            hc->IsoOptionalOut = hc->IsoOptionalOut >= hc->IsoOptionalPending\n                               ? hc->IsoOptionalOut - hc->IsoOptionalPending : 0UL;\n            hc->IsoOptionalPending = 0;\n            hc->IsoCreditsPending = 0;\n            hc->IsoWideCreditsPending = 0;\n        }\n",
+      "count": 1,
+      "reason": "Return optional event credits at the same clean drain as the setting-zero charge.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "    ext->IsoDrainPending = 0;\n    ext->IsoLossLatched = 0;\n    hc = XhciCoreFromExt(ext);\n    if (hc->IsoQueueMs != 0) {\n        /* HCRST discarded the events from producers retired before it.\n         * Free their memory in work context, including on recovery. */\n        XhciControllerLockAcquire(ext, &lock);\n",
+      "arrived": "    ext->IsoDrainPending = 0;\n    ext->IsoLossLatched = 0;\n    hc = XhciCoreFromExt(ext);\n    if (hc->IsoQueueMs != 0 || hc->IsoQueueFallback) {\n        /* HCRST discarded the events from producers retired before it.\n         * Free their memory in work context, including on recovery. */\n        XhciControllerLockAcquire(ext, &lock);\n",
+      "count": 1,
+      "reason": "Return optional event credits after a proven controller reset.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_init.c",
+      "source": "                           ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;\n        hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending\n                           ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;\n        hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;\n        if (hc->IsoDeepReap != NULL) {\n            RdcuSvcWakeWork((RDCU_HOST *)hc->Host);\n",
+      "arrived": "                           ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;\n        hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending\n                           ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;\n        hc->IsoOptionalOut = hc->IsoOptionalOut >= hc->IsoOptionalPending\n                           ? hc->IsoOptionalOut - hc->IsoOptionalPending : 0UL;\n        hc->IsoOptionalPending = 0;\n        hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;\n        if (hc->IsoDeepReap != NULL) {\n            RdcuSvcWakeWork((RDCU_HOST *)hc->Host);\n",
+      "count": 1,
+      "reason": "Return optional event credits after a proven controller reset.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_adapt.c",
+      "source": "        ULONG isoPages;\n        ULONG eventPages;\n\n        /* Provision one aligned, 64 KiB-bounded run for each candidate\n         * periodic endpoint. The ring-pad quirk can double the extent.\n         * The builder workspace and packet arena use MemAlloc. */\n        isoPages = xhciDmaPages(2UL * HCD_ISO_DEEP_TRBS * XHCI_TRB_BYTES);\n",
+      "arrived": "        ULONG isoPages;\n        ULONG eventPages;\n\n        /* The full 64 KiB segment, also when this start had to take less.\n         * Provision one aligned, 64 KiB-bounded run for each candidate\n         * periodic endpoint. The ring-pad quirk can double the extent.\n         * The builder workspace and packet arena use MemAlloc. */\n        isoPages = xhciDmaPages(2UL * HCD_ISO_DEEP_TRBS * XHCI_TRB_BYTES);\n",
+      "count": 1,
+      "reason": "Release the event segment at its own size, clear the whole event ledger at every release and provision the full segment.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_adapt.c",
+      "source": "    if (!core->CommonBufferPinned) {\n        if (core->IsoEventVa != NULL) {\n            RdcuSvcDmaFree(obj->Host, core->IsoEventVa,\n                           core->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_BYTES\n                                                 : XHCI_EVENT_RING_BIG_BYTES);\n        }\n        if (core->ConfigDmaVa != NULL) {\n            RdcuSvcDmaFree(obj->Host, core->ConfigDmaVa, HCD_CONFIG_DMA_BYTES);\n",
+      "arrived": "    if (!core->CommonBufferPinned) {\n        if (core->IsoEventVa != NULL) {\n            RdcuSvcDmaFree(obj->Host, core->IsoEventVa,\n                           core->IsoEventTrbs * XHCI_TRB_BYTES);\n        }\n        if (core->ConfigDmaVa != NULL) {\n            RdcuSvcDmaFree(obj->Host, core->ConfigDmaVa, HCD_CONFIG_DMA_BYTES);\n",
+      "count": 1,
+      "reason": "Release the event segment at its own size, clear the whole event ledger at every release and provision the full segment.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_adapt.c",
+      "source": "            RdcuSvcDmaFree(obj->Host, obj->Common, obj->CommonBytes);\n        }\n    }\n    if (core->IsoQueueMs != 0 && !core->CommonBufferPinned) {\n        HcdCfgIsoReap(core, 1);\n    }\n    core->IsoEventVa = NULL;\n    core->IsoEventPa = 0;\n    core->IsoEventTried = 0;\n    if ((core->IsoWideRings || core->IsoQueueMs != 0) &&\n        (core->IsoQueueMs == 0 || !core->CommonBufferPinned)) {\n        core->IsoCapOut = 0;\n        core->IsoWideCapOut = 0;\n        core->IsoCreditsPending = 0;\n        core->IsoWideCreditsPending = 0;\n    }\n    core->ConfigDmaVa = NULL;\n    core->ConfigDmaPa = 0;\n    core->ScratchVa = NULL;\n",
+      "arrived": "            RdcuSvcDmaFree(obj->Host, obj->Common, obj->CommonBytes);\n        }\n    }\n    if ((core->IsoQueueMs != 0 || core->IsoQueueFallback) &&\n        !core->CommonBufferPinned) {\n        HcdCfgIsoReap(core, 1);\n    }\n    core->IsoEventVa = NULL;\n    core->IsoEventPa = 0;\n    core->IsoEventTrbs = 0;\n    core->IsoEventTried = 0;\n    /* Pinned or not: the next start resets the controller and programs a new\n     * event ring, so no event of a pipe counted here can reach it. */\n    if (core->IsoWideRings || core->IsoQueueMs != 0) {\n        core->IsoCapOut = 0;\n        core->IsoOptionalOut = 0;\n        core->IsoOptionalPending = 0;\n        core->IsoWideCapOut = 0;\n        core->IsoCreditsPending = 0;\n        core->IsoWideCreditsPending = 0;\n    }\n    core->IsoQueueFallback = 0;\n    core->ConfigDmaVa = NULL;\n    core->ConfigDmaPa = 0;\n    core->ScratchVa = NULL;\n",
+      "count": 1,
+      "reason": "Release the event segment at its own size, clear the whole event ledger at every release and provision the full segment.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_adapt_off.c",
+      "source": "    ULONG bytes;\n\n    hc = XhciCoreFromExt(ext);\n    trbs = hc->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_TRBS\n                              : XHCI_EVENT_RING_BIG_TRBS;\n    bytes = trbs * XHCI_TRB_BYTES;\n    if (hc->IsoWideRings || hc->IsoQueueMs != 0) {\n        ext->IsoFenceEnabled = 1;\n        if (!hc->IsoEventTried && ext->HcInfoStatus == XHCI_HC_OK &&\n            (hc->IsoQueueMs != 0 ||\n             ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)) {\n            hc->IsoEventTried = 1;\n            address = 0;\n            segment = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host,\n                         bytes, XHCI_PAGE_SIZE, 0x10000UL,\n                         &address);\n            if (segment != NULL) {\n                if ((hc->IsoQueueMs != 0 && address == 0) ||\n                    (address & (XHCI_PAGE_SIZE - 1UL)) != 0 ||\n",
+      "arrived": "    ULONG bytes;\n\n    hc = XhciCoreFromExt(ext);\n    if (hc->IsoWideRings || hc->IsoQueueMs != 0) {\n        ext->IsoFenceEnabled = 1;\n        if (!hc->IsoEventTried && ext->HcInfoStatus == XHCI_HC_OK &&\n            (hc->IsoQueueMs != 0 ||\n             ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)) {\n            hc->IsoEventTried = 1;\n            trbs = hc->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_TRBS\n                                      : XHCI_EVENT_RING_BIG_TRBS;\nretryEvent:\n            bytes = trbs * XHCI_TRB_BYTES;\n            address = 0;\n            /* A whole 64 KiB block fits its boundary only on a line of it. */\n            segment = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes,\n                         bytes == 0x10000UL ? 0x10000UL : XHCI_PAGE_SIZE,\n                         0x10000UL, &address);\n            if (segment != NULL) {\n                if ((hc->IsoQueueMs != 0 && address == 0) ||\n                    (address & (XHCI_PAGE_SIZE - 1UL)) != 0 ||\n",
+      "count": 1,
+      "reason": "Take the full opt-in event segment, then the smaller one, and start with setting-zero queue behavior when neither can be allocated.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_adapt_off.c",
+      "source": "                    }\n                    hc->IsoEventVa = segment;\n                    hc->IsoEventPa = address;\n                }\n            }\n            if (hc->IsoQueueMs != 0 && hc->IsoEventVa == NULL) {\n                (VOID)RdcuSvcLogLine(\"xHCI: isochronous event segment unavailable, using legacy queue grants\");\n            }\n        }\n        if (hc->IsoEventVa != NULL) {\n            *va = (volatile XHCI_TRB *)hc->IsoEventVa;\n            *pa = hc->IsoEventPa;\n            return trbs;\n        }\n    }\n    *va = (volatile XHCI_TRB *)XhciCommonAt(ext, ext->Layout.EventRingOffset);\n",
+      "arrived": "                    }\n                    hc->IsoEventVa = segment;\n                    hc->IsoEventPa = address;\n                    hc->IsoEventTrbs = trbs;\n                }\n            }\n            if (hc->IsoEventVa == NULL && trbs == XHCI_EVENT_RING_ISO_TRBS) {\n                trbs = XHCI_EVENT_RING_ISO_LESS_TRBS;\n                XhciLogNote(ext, \"iso.segment\", trbs);\n                goto retryEvent;\n            }\n            if (hc->IsoQueueMs != 0 && hc->IsoEventVa == NULL) {\n                hc->IsoQueueFallback = 1;\n                hc->IsoQueueMs = 0;\n                (VOID)RdcuSvcLogLine(\"xHCI: isochronous event segment unavailable, using legacy queue grants\");\n                if (hc->IsoWideRings &&\n                    ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0) {\n                    trbs = XHCI_EVENT_RING_BIG_TRBS;\n                    goto retryEvent;\n                }\n            }\n        }\n        if (hc->IsoEventVa != NULL) {\n            *va = (volatile XHCI_TRB *)hc->IsoEventVa;\n            *pa = hc->IsoEventPa;\n            return hc->IsoEventTrbs;\n        }\n    }\n    *va = (volatile XHCI_TRB *)XhciCommonAt(ext, ext->Layout.EventRingOffset);\n",
+      "count": 1,
+      "reason": "Take the full opt-in event segment, then the smaller one, and start with setting-zero queue behavior when neither can be allocated.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_counters.c",
+      "source": "    XHCI_DBG_VALUE_CHANGED(\"iso pages refused - memory\",\n                           hc->IsoPagesRefusedMemory);\n    XHCI_DBG_VALUE_CHANGED(\"iso pages retired\", hc->IsoPagesRetiredCount);\n    XHCI_DBG_VALUE_CHANGED(\"iso budget counted\", hc->IsoCapOut);\n    XHCI_DBG_VALUE_CHANGED(\"iso page largest request TRBs\",\n                           hc->IsoPageLargestTrbs);\n    XHCI_DBG_VALUE_CHANGED(\"iso page largest request packets\",\n",
+      "arrived": "    XHCI_DBG_VALUE_CHANGED(\"iso pages refused - memory\",\n                           hc->IsoPagesRefusedMemory);\n    XHCI_DBG_VALUE_CHANGED(\"iso pages retired\", hc->IsoPagesRetiredCount);\n    XHCI_DBG_VALUE_CHANGED(\"iso budget counted\", hc->IsoCapOut + hc->IsoOptionalOut);\n    XHCI_DBG_VALUE_CHANGED(\"iso page largest request TRBs\",\n                           hc->IsoPageLargestTrbs);\n    XHCI_DBG_VALUE_CHANGED(\"iso page largest request packets\",\n",
+      "count": 1,
+      "reason": "Show both parts of the isochronous event ledger.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": " * C89, pure: IRQL any.\n */\n\n#include \"xhci.h\"\n#include \"xhci_pipe.h\"\n\n/* bmRequestType (USB 2.0 9.3, Table 9-2): direction 7, type 6:5,\n * recipient 4:0, of which 1:0 are used and 4:2 reserved. */\n#define XHCI_PIPE_RT_IN             0x80UL\n#define XHCI_PIPE_RT_STANDARD       0x00UL\n",
+      "arrived": " * C89, pure: IRQL any.\n */\n\n#include \"xhci.h\"\n#include \"xhci_pipe.h\"\n#include \"rdcuhost.h\"\n\n/* bmRequestType (USB 2.0 9.3, Table 9-2): direction 7, type 6:5,\n * recipient 4:0, of which 1:0 are used and 4:2 reserved. */\n#define XHCI_PIPE_RT_IN             0x80UL\n#define XHCI_PIPE_RT_STANDARD       0x00UL\n",
+      "count": 1,
+      "reason": "Share the production isochronous DMA run bound with descriptor-driven host tests.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.c",
+      "source": "        return XHCI_PIPE_SPEED_HIGH;\n    default:\n        return 0;\n    }\n}\n",
+      "arrived": "        return XHCI_PIPE_SPEED_HIGH;\n    default:\n        return 0;\n    }\n}\n\n/* The exact worst-offset run count at the endpoint maximum (record 0063,\n * section 14.3). An aligned page cannot itself cross a 64 KiB window.\n * Context: any, with the caller's sizing parameters. */\nULONG HcdIsoMaxRuns(ULONG payload, ULONG staged)\n{\n    return (payload < 2) ? 1UL :\n           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;\n}\n",
+      "count": 1,
+      "reason": "Share the production isochronous DMA run bound with descriptor-driven host tests.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_pipe.h",
+      "source": "/* *into = the later of *into and *with (either possibly none). */\nVOID XhciSeqLatest(PXHCI_SEQ64 into, const XHCI_SEQ64 *with);\n\n#endif /* XHCI_PIPE_H */\n",
+      "arrived": "/* *into = the later of *into and *with (either possibly none). */\nVOID XhciSeqLatest(PXHCI_SEQ64 into, const XHCI_SEQ64 *with);\n\n/* Worst-offset DMA runs for one isoch packet. Pure, any context. */\nULONG HcdIsoMaxRuns(ULONG payload, ULONG staged);\n\n#endif /* XHCI_PIPE_H */\n",
+      "count": 1,
+      "reason": "Share the production isochronous DMA run bound with descriptor-driven host tests.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        }\n    }\n    return 0;\n}\n\n/* The exact worst-offset run count at the endpoint maximum (record 0063,\n * section 14.3). An aligned page cannot itself cross a 64 KiB window.\n * Context: any, with the caller's sizing parameters. */\nULONG HcdIsoMaxRuns(ULONG payload, ULONG staged)\n{\n    return (payload < 2) ? 1UL :\n           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;\n}\n\n/* The packet array and tail table must agree at open, fill and publication.\n",
+      "arrived": "        }\n    }\n    return 0;\n}\n\n/* The packet array and tail table must agree at open, fill and publication.\n",
+      "count": 1,
+      "reason": "Share the production isochronous DMA run bound with descriptor-driven host tests.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.h",
+      "source": "PUSBPORT_ISO_TRANSFER hcdIsoBlock(PHCD_XFER x);\nULONG hcdIsoFill(PHCD_XFER x);\n/* Work at open, or fixture setup, before the pipe is shared. */\nULONG HcdIsoMaxRuns(ULONG payload, ULONG staged);\nULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged);\nLONG hcdIsoAdmit(PXHCI_CORE hc, PHCD_XFER x);\nLONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,\n",
+      "arrived": "PUSBPORT_ISO_TRANSFER hcdIsoBlock(PHCD_XFER x);\nULONG hcdIsoFill(PHCD_XFER x);\n/* Work at open, or fixture setup, before the pipe is shared. */\nULONG hcdIsoRunBlockBytes(ULONG packets, ULONG payload, ULONG staged);\nLONG hcdIsoAdmit(PXHCI_CORE hc, PHCD_XFER x);\nLONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,\n",
+      "count": 1,
+      "reason": "Share the production isochronous DMA run bound with descriptor-driven host tests.",
+      "record": "record 0063, section 15.1.1"
+    },
+    {
       "file": "src/xhci/xhci_enumctl.c",
       "source": "static ULONG hcdRkeepFlags(PXHCI_CORE hc, PHCD_PORT p,\n                           PHCD_USB_DEVICE dev)",
       "arrived": "static ULONG hcdRkeepFlags(PXHCI_CORE hc, PHCD_PORT p,\n                           PHCD_USB_DEVICE dev, ULONG allowDeepIso)",
@@ -9870,6 +10246,526 @@
       "count": 1,
       "reason": "Keep the clock resolution and dequeue refusal state in the controller core.",
       "record": "record 0118"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG IsoTbcRequested;\n    ULONG IsoTbcEnabled;\n    ULONG SuspendUsbCmd;\n    ULONG SuspendFailures;      /* would neither halt nor drop bus mastering */\n",
+      "arrived": "    ULONG IsoTbcRequested;\n    ULONG IsoTbcEnabled;\n    ULONG PacketAlign;          /* latched at start */\n    ULONG DoorbellReadback;     /* latched at start */\n    ULONG SuspendUsbCmd;\n    ULONG SuspendFailures;      /* would neither halt nor drop bus mastering */\n",
+      "count": 1,
+      "reason": "Latch the packet alignment and doorbell read-back settings for this controller.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "source": " * wrote.\n *\n * There is no read side. Doorbell registers read as zero, and doorbell writes\n * may be posted - a read here would answer nothing and flush the write for no\n * reason.\n *\n * Under a poll delivery the HCD then promotes the poller and peeks the\n",
+      "arrived": " * wrote.\n *\n * When enabled, a read of the endpoint doorbell flushes the posted write\n * while the controller lock is held. Doorbell registers read as zero\n * (xHCI section 5.6), so the value is discarded.\n *\n * Under a poll delivery the HCD then promotes the poller and peeks the\n",
+      "count": 1,
+      "reason": "Flush posted endpoint doorbell writes once under the existing lock and guards, before poll promotion.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "source": "{\n    ULONG dci;\n\n    if (slot > ext->HcInfo.MaxSlots) {\n",
+      "arrived": "{\n    ULONG dci;\n    ULONG offset;\n\n    if (slot > ext->HcInfo.MaxSlots) {\n",
+      "count": 1,
+      "reason": "Flush posted endpoint doorbell writes once under the existing lock and guards, before poll promotion.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_pci.c",
+      "source": "    }\n#endif\n    XhciWrite32(ext, ext->HcInfo.DoorbellOffset + slot * XHCI_DB_STRIDE, value);\n    dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */\n    if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {\n",
+      "arrived": "    }\n#endif\n    offset = ext->HcInfo.DoorbellOffset + slot * XHCI_DB_STRIDE;\n    XhciWrite32(ext, offset, value);\n    if (slot != 0 && ext->DoorbellReadback) {\n        (VOID)XhciRead32(ext, offset);\n    }\n    dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */\n    if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {\n",
+      "count": 1,
+      "reason": "Flush posted endpoint doorbell writes once under the existing lock and guards, before poll promotion.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "\n/* Wide isochronous groups keep every TD within the segment. Controller lock. */\nULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,\n                              ULONG count, const ULONG *tdLengths,\n",
+      "arrived": "\n/* Controller lock held; leading pads publish with the single TD. */\nULONG XhciRingEnqueuePaddedTd(PXHCI_RING ring, const XHCI_TRB *trbs,\n                              ULONG count, ULONG pads,\n                              PXHCI_TD_GROUP_PLACEMENT placement);\n\n/* Wide isochronous groups keep every TD within the segment. Controller lock. */\nULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,\n                              ULONG count, const ULONG *tdLengths,\n",
+      "count": 1,
+      "reason": "Keep leading Normal pads separate from the data range and expose atomic publication.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG IsoPadIndex;\n    ULONG IsoPadCount;\n} XHCI_TRANSFER, *PXHCI_TRANSFER;\n\n",
+      "arrived": "    ULONG IsoPadIndex;\n    ULONG IsoPadCount;\n    ULONG PadIndex;             /* leading Normal TD padding, outside data */\n    ULONG PadCount;\n} XHCI_TRANSFER, *PXHCI_TRANSFER;\n\n",
+      "count": 1,
+      "reason": "Keep leading Normal pads separate from the data range and expose atomic publication.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_hubctl.c",
+      "source": "    nreq.DirectionIn = 1;\n    nreq.MaxPacketSize = pipe->MaxPacketSize;\n    nreq.SgList = &sg;\n    nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);\n",
+      "arrived": "    nreq.DirectionIn = 1;\n    nreq.MaxPacketSize = pipe->MaxPacketSize;\n    nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;\n    nreq.PacketAlign = hc->Hc.PacketAlign;\n    nreq.SgList = &sg;\n    nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);\n",
+      "count": 1,
+      "reason": "Apply placement using the programmed endpoint burst.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "                             ULONG tdCount,\n                             PXHCI_TD_GROUP_PLACEMENT placement,\n                             ULONG padWrap)\n{\n    volatile XHCI_TRB *slot;\n",
+      "arrived": "                             ULONG tdCount,\n                             PXHCI_TD_GROUP_PLACEMENT placement,\n                             ULONG padWrap, ULONG leadingPads)\n{\n    volatile XHCI_TRB *slot;\n",
+      "count": 1,
+      "reason": "Reuse the ring group publisher for an explicit leading No-Op count.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "    padIndex = 0;\n    distance = ring->Trbs - 1 - ring->Enqueue;\n    i = 0;\n    for (td = 0; td < tdCount; td++) {\n",
+      "arrived": "    padIndex = 0;\n    distance = ring->Trbs - 1 - ring->Enqueue;\n    if (leadingPads > distance) {\n        return XHCI_RING_BAD_PARAM;\n    }\n    if (leadingPads != 0) {\n        padBefore = 0;\n        padCount = leadingPads;\n        padIndex = ring->Enqueue;\n    }\n    i = 0;\n    for (td = 0; td < tdCount; td++) {\n",
+      "count": 1,
+      "reason": "Reuse the ring group publisher for an explicit leading No-Op count.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "{\n    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,\n                                placement, 0);\n}\n\n",
+      "arrived": "{\n    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,\n                                placement, 0, 0);\n}\n\nULONG XhciRingEnqueuePaddedTd(PXHCI_RING ring, const XHCI_TRB *trbs,\n                              ULONG count, ULONG pads,\n                              PXHCI_TD_GROUP_PLACEMENT placement)\n{\n    return xhciRingEnqueueGroup(ring, trbs, count, &count, 1,\n                                placement, 0, pads);\n}\n\n",
+      "count": 1,
+      "reason": "Reuse the ring group publisher for an explicit leading No-Op count.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "{\n    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,\n                                placement, 1);\n}\n\n",
+      "arrived": "{\n    return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,\n                                placement, 1, 0);\n}\n\n",
+      "count": 1,
+      "reason": "Reuse the ring group publisher for an explicit leading No-Op count.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "     */\n    ULONG MaxDataTrbs;\n    /*\n     * XHCI_TD_SIZE_FORM_PACKETS on a controller of 1.0 or later,\n",
+      "arrived": "     */\n    ULONG MaxDataTrbs;\n    ULONG MaxBurstSize;\n    ULONG PacketAlign;\n    /*\n     * XHCI_TD_SIZE_FORM_PACKETS on a controller of 1.0 or later,\n",
+      "count": 1,
+      "reason": "Supply the programmed burst and expose Normal TD placement.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "                          ULONG capacity,\n                          ULONG *trbCount);\n\n/*\n",
+      "arrived": "                          ULONG capacity,\n                          ULONG *trbCount);\n\ntypedef struct _XHCI_NORMAL_PLACEMENT {\n    ULONG Pads;\n    ULONG SplitIndex;\n    ULONG SplitLength;\n    ULONG TrbCount;\n    ULONG Prefix;                       /* bytes through the split */\n} XHCI_NORMAL_PLACEMENT;\n\n/* Any context. Input TRBs supply only lengths. cap bounds the real TD,\n * including a split, and room and usable bound the whole publication. */\nULONG XhciXferPlanNormal(ULONG distance, const XHCI_TRB *trbs, ULONG count,\n                         ULONG mbp, ULONG cap, ULONG room, ULONG usable,\n                         XHCI_NORMAL_PLACEMENT *plan);\n\n/* Any context with stable ring geometry. */\n#define XhciXferNormalCap(ring) ((XhciRingCapacity(ring) + 1UL) / 2UL)\n\n/* Controller lock held, with a queued transfer. */\nULONG XhciXferNormalPadAt(const XHCI_TRANSFER *transfer, ULONG index);\n\n#define XhciXferHeadIndex(transfer) \\\n    ((transfer)->PadCount != 0 ? (transfer)->PadIndex : (transfer)->FirstIndex)\n\n/*\n",
+      "count": 1,
+      "reason": "Supply the programmed burst and expose Normal TD placement.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "            req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n            req.MaxDataTrbs = 0;\n            count = 0;\n            answer = XhciXferBuildNormal(&req, in, out,\n",
+      "arrived": "            req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n            req.MaxDataTrbs = 0;\n            req.PacketAlign = 0;\n            req.MaxBurstSize = 0;\n            count = 0;\n            answer = XhciXferBuildNormal(&req, in, out,\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing builder cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 0;\n    CHECK_EQ(XhciXferBuildNormal(&req, 1, out, XHCI_XFER_MAX_CONTROL_TRBS,\n                                 &count), XHCI_XFER_OK, \"built\");\n",
+      "arrived": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 0;\n    req.PacketAlign = 0;\n    req.MaxBurstSize = 0;\n    CHECK_EQ(XhciXferBuildNormal(&req, 1, out, XHCI_XFER_MAX_CONTROL_TRBS,\n                                 &count), XHCI_XFER_OK, \"built\");\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing builder cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 0;\n\n    bad = 0;\n",
+      "arrived": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 0;\n    req.PacketAlign = 0;\n    req.MaxBurstSize = 0;\n\n    bad = 0;\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing builder cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 0;\n\n    bad = 0;\n",
+      "arrived": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 0;\n    req.PacketAlign = 0;\n    req.MaxBurstSize = 0;\n\n    bad = 0;\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing builder cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "                    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n                    req.MaxDataTrbs = 0;\n                    count = 0;\n                    if (XhciXferBuildNormal(&req, 1, out,\n",
+      "arrived": "                    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n                    req.MaxDataTrbs = 0;\n                    req.PacketAlign = 0;\n                    req.MaxBurstSize = 0;\n                    count = 0;\n                    if (XhciXferBuildNormal(&req, 1, out,\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing builder cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_td.c",
+      "source": "                req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n                req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n                count = 0;\n                if (ok) {\n",
+      "arrived": "                req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n                req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n                req.PacketAlign = 0;\n                req.MaxBurstSize = 0;\n                count = 0;\n                if (ok) {\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing builder cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "    req->TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req->MaxDataTrbs = 0;\n}\n\n",
+      "arrived": "    req->TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req->MaxDataTrbs = 0;\n    req->PacketAlign = 0;\n    req->MaxBurstSize = 0;\n}\n\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing transfer cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = cap;\n    *count = 0;\n    return XhciXferBuildNormal(&req, 1, out, XHCI_XFER_MAX_WIDE_DATA_TRBS + 4,\n",
+      "arrived": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = cap;\n    req.PacketAlign = 0;\n    req.MaxBurstSize = 0;\n    *count = 0;\n    return XhciXferBuildNormal(&req, 1, out, XHCI_XFER_MAX_WIDE_DATA_TRBS + 4,\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing transfer cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 514;\n    CHECK_EQ(XhciXferBuildNormal(&req, 1, wout, 600, &count),\n             XHCI_XFER_BAD_PARAM, \"cap 514 refused, the list unread\");\n",
+      "arrived": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 514;\n    req.PacketAlign = 0;\n    req.MaxBurstSize = 0;\n    CHECK_EQ(XhciXferBuildNormal(&req, 1, wout, 600, &count),\n             XHCI_XFER_BAD_PARAM, \"cap 514 refused, the list unread\");\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing transfer cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 513;\n    CHECK_EQ(XhciXferBuildNormal(&req, 1, wout, 600, &count),\n             XHCI_XFER_TOO_MANY_TRBS, \"600 elements over 513, unread\");\n",
+      "arrived": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = 513;\n    req.PacketAlign = 0;\n    req.MaxBurstSize = 0;\n    CHECK_EQ(XhciXferBuildNormal(&req, 1, wout, 600, &count),\n             XHCI_XFER_TOO_MANY_TRBS, \"600 elements over 513, unread\");\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing transfer cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n    return XhciXferSubmitNormal(&big.queue, &big.ring, &req, 1,\n                                &big.td[which], (PVOID)0x9000UL, bscratch,\n",
+      "arrived": "    req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;\n    req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n    req.PacketAlign = 0;\n    req.MaxBurstSize = 0;\n    return XhciXferSubmitNormal(&big.queue, &big.ring, &req, 1,\n                                &big.td[which], (PVOID)0x9000UL, bscratch,\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing transfer cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_xfer.c",
+      "source": "        req.SgList = &wsg.List;\n        req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n        req.TdSizeForm = form;\n        CHECK_EQ(XhciXferBuildNormal(&req, 1, wout,\n",
+      "arrived": "        req.SgList = &wsg.List;\n        req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n        req.PacketAlign = 0;\n        req.MaxBurstSize = 0;\n        req.TdSizeForm = form;\n        CHECK_EQ(XhciXferBuildNormal(&req, 1, wout,\n",
+      "count": 1,
+      "reason": "Initialize the new Normal request fields in the existing transfer cases.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "        t = cancelled[i];\n        if (t != head) {\n            for (index = t->FirstIndex;; index = XhciRingNextIndex(\n                                                 pipe->Ring, index)) {\n                (VOID)XhciRingNoOpAt(pipe->Ring, index);\n",
+      "arrived": "        t = cancelled[i];\n        if (t != head) {\n            for (index = XhciXferHeadIndex(t);; index = XhciRingNextIndex(\n                                                 pipe->Ring, index)) {\n                (VOID)XhciRingNoOpAt(pipe->Ring, index);\n",
+      "count": 1,
+      "reason": "Preserve padding as a dequeue position on cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                       pipe->StreamId,\n                       (head != NULL)\n                           ? XhciRingTrbPA(pipe->Ring, head->FirstIndex)\n                           : 0UL,\n                       count | (move << 16));\n",
+      "arrived": "                       pipe->StreamId,\n                       (head != NULL)\n                           ? XhciRingTrbPA(pipe->Ring, XhciXferHeadIndex(head))\n                           : 0UL,\n                       count | (move << 16));\n",
+      "count": 1,
+      "reason": "Preserve padding as a dequeue position on cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "                              PXHCI_XFER_EVENT_RESULT result);\n\nULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue,\n                           PXHCI_RING ring,\n",
+      "arrived": "                              PXHCI_XFER_EVENT_RESULT result);\n\nULONG XhciXferPlanNormal(ULONG distance, const XHCI_TRB *trbs, ULONG count,\n                         ULONG mbp, ULONG cap, ULONG room, ULONG usable,\n                         XHCI_NORMAL_PLACEMENT *plan)\n{\n    ULONG i;\n    ULONG prefix;\n    ULONG end;\n    ULONG boundary;\n    ULONG split;\n\n    if (distance == 0 || trbs == NULL || count == 0 || mbp == 0 ||\n        plan == NULL) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n    if (count > cap || count > usable) {\n        return XHCI_XFER_TOO_MANY_TRBS;\n    }\n\n    plan->Pads = 0;\n    plan->SplitIndex = 0;\n    plan->SplitLength = 0;\n    plan->TrbCount = count;\n    plan->Prefix = 0;\n    if (count > distance) {\n        plan->Pads = distance;\n        prefix = 0;\n        /* xHCI 4.11.7.1. Visit candidate boundaries in prefix order;\n         * the last feasible one uses the fewest leading No-Ops. */\n        for (i = 0; i < distance; i++) {\n            end = prefix + XHCI_TRB_GET_LENGTH(trbs[i].Status);\n            boundary = end - end % mbp;\n            split = (boundary != end) ? 1UL : 0UL;\n            if (boundary > prefix && count + split <= cap &&\n                distance - i - 1 + count + split <= usable) {\n                plan->Pads = distance - i - 1;\n                plan->SplitIndex = i;\n                plan->SplitLength = split ? boundary - prefix : 0;\n                plan->TrbCount = count + split;\n                plan->Prefix = boundary;\n            }\n            prefix = end;\n        }\n    }\n    if (plan->Pads + plan->TrbCount > usable) {\n        return XHCI_XFER_TOO_MANY_TRBS;\n    }\n    return (plan->Pads + plan->TrbCount > room) ? XHCI_XFER_BUSY\n                                                : XHCI_XFER_OK;\n}\n\n/* Controller lock held, before the TD is published. */\nstatic VOID xhciXferSplitNormal(const XHCI_NORMAL_REQUEST *request,\n                                XHCI_TRB *trbs, ULONG count,\n                                const XHCI_NORMAL_PLACEMENT *plan)\n{\n    ULONG i;\n    ULONG length;\n    ULONG sizeMask;\n    XHCI_TRB *first;\n    XHCI_TRB *second;\n\n    i = plan->SplitIndex;\n    first = &trbs[i];\n    second = first + 1;\n    while (count > i) {\n        trbs[count] = trbs[count - 1];\n        count--;\n    }\n    length = XHCI_TRB_GET_LENGTH(first->Status);\n    sizeMask = XHCI_TRB_TD_SIZE(XHCI_TRB_TD_SIZE_MAX);\n    first->Status = (first->Status & ~(XHCI_TRB_LENGTH_MASK | sizeMask)) |\n        plan->SplitLength |\n        XHCI_TRB_TD_SIZE(xhciXferTdSize(request->TdSizeForm,\n                                        request->TransferLength,\n                                        plan->Prefix, plan->SplitLength,\n                                        request->MaxPacketSize));\n    second->Param0 += plan->SplitLength;\n    length -= plan->SplitLength;\n    second->Status = (second->Status & ~(XHCI_TRB_LENGTH_MASK | sizeMask)) |\n        length |\n        XHCI_TRB_TD_SIZE(xhciXferTdSize(request->TdSizeForm,\n                                        request->TransferLength,\n                                        plan->Prefix + length, length,\n                                        request->MaxPacketSize));\n}\n\n/* Controller lock held, with a queued transfer. */\nULONG XhciXferNormalPadAt(const XHCI_TRANSFER *transfer, ULONG index)\n{\n    return transfer->PadCount != 0 && index >= transfer->PadIndex &&\n           index - transfer->PadIndex < transfer->PadCount;\n}\n\nULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue,\n                           PXHCI_RING ring,\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "{\n    XHCI_TD_GROUP_PLACEMENT placement;\n    ULONG tdLengths[1];\n    ULONG trbCount;\n    ULONG status;\n\n    if (queue == NULL || ring == NULL || request == NULL ||\n        transfer == NULL || scratch == NULL) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n\n    status = XhciXferBuildNormal(request, transferFlagsIn, scratch,\n                                 scratchCount, &trbCount);\n    if (status != XHCI_XFER_OK) {\n",
+      "arrived": "{\n    XHCI_TD_GROUP_PLACEMENT placement;\n    XHCI_NORMAL_REQUEST bounded;\n    XHCI_NORMAL_PLACEMENT plan;\n    ULONG trbCount;\n    ULONG status;\n\n    if (queue == NULL || ring == NULL || request == NULL ||\n        transfer == NULL || scratch == NULL ||\n        request->MaxDataTrbs > XHCI_XFER_MAX_WIDE_DATA_TRBS) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n\n    bounded = *request;\n    plan.Pads = 0;\n    if (request->PacketAlign) {\n        bounded.MaxDataTrbs = XhciXferNormalCap(ring);\n        if (request->MaxDataTrbs != 0 &&\n            request->MaxDataTrbs < bounded.MaxDataTrbs) {\n            bounded.MaxDataTrbs = request->MaxDataTrbs;\n        }\n        if (bounded.MaxDataTrbs > XHCI_XFER_MAX_WIDE_DATA_TRBS) {\n            bounded.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n        }\n        if (bounded.MaxDataTrbs == 0 || request->MaxBurstSize > 15UL) {\n            return XHCI_XFER_BAD_PARAM;\n        }\n    }\n    status = XhciXferBuildNormal(&bounded, transferFlagsIn, scratch,\n                                 scratchCount, &trbCount);\n    if (status != XHCI_XFER_OK) {\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "     * contract whatever the TD count is.\n     */\n    tdLengths[0] = trbCount;\n    status = XhciRingEnqueueTdGroup(ring, scratch, trbCount, tdLengths, 1,\n                                    &placement);\n    if (status == XHCI_RING_FULL) {\n",
+      "arrived": "     * contract whatever the TD count is.\n     */\n    if (request->PacketAlign) {\n        ULONG usable;\n        ULONG cap;\n\n        usable = XhciRingCapacity(ring);\n        cap = bounded.MaxDataTrbs;\n        if (cap > scratchCount) {\n            cap = scratchCount;\n        }\n        status = XhciXferPlanNormal(ring->Trbs - 1UL - ring->Enqueue,\n                    scratch, trbCount,\n                    request->MaxPacketSize * (request->MaxBurstSize + 1UL),\n                    cap, XhciRingFree(ring), usable, &plan);\n        if (status != XHCI_XFER_OK) {\n            return status;\n        }\n        if (plan.SplitLength != 0) {\n            xhciXferSplitNormal(request, scratch, trbCount, &plan);\n        }\n        trbCount = plan.TrbCount;\n    }\n    status = XhciRingEnqueuePaddedTd(ring, scratch, trbCount, plan.Pads,\n                                    &placement);\n    if (status == XHCI_RING_FULL) {\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    }\n\n    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n    transfer->TrbCount = placement.TrbCount;\n    /* These TRBs are re-let as of now, so any tail this queue was still\n     * waiting for inside them can never legitimately arrive again. */\n",
+      "arrived": "    }\n\n    transfer->LastIndex = placement.LastIndex;\n    /* These TRBs are re-let as of now, so any tail this queue was still\n     * waiting for inside them can never legitimately arrive again. */\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "     * packet to the wrong TRBs.\n     */\n    transfer->DataFirstIndex = placement.FirstIndex;\n    transfer->DataTrbCount = trbCount;\n\n",
+      "arrived": "     * packet to the wrong TRBs.\n     */\n    transfer->PadIndex = placement.PadIndex;\n    transfer->PadCount = placement.PadCount;\n    transfer->FirstIndex = (placement.FirstIndex + plan.Pads) %\n                           (ring->Trbs - 1UL);\n    transfer->TrbCount = trbCount;\n    transfer->DataFirstIndex = transfer->FirstIndex;\n    transfer->DataTrbCount = trbCount;\n\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    }\n\n    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n",
+      "arrived": "    }\n\n    transfer->PadCount = 0;\n    transfer->PadIndex = 0;\n    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    owner = NULL;\n    for (walk = queue->Head; walk != NULL; walk = walk->Next) {\n        if (xhciXferRangeContains(ring, walk->FirstIndex, walk->TrbCount,\n                                  reportedIndex, NULL)) {\n",
+      "arrived": "    owner = NULL;\n    for (walk = queue->Head; walk != NULL; walk = walk->Next) {\n        if (XhciXferNormalPadAt(walk, reportedIndex)) {\n            return 1;           /* position evidence without a data residue */\n        }\n        if (xhciXferRangeContains(ring, walk->FirstIndex, walk->TrbCount,\n                                  reportedIndex, NULL)) {\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "     * If the ring was not retired, its dequeue pointer still sits on TRBs\n     * belonging to transfers that no longer exist. Place it on the next\n     * transfer's Setup Stage TRB - a TD head, which is the only position the\n     * xHC may be given (p.172) - or on the enqueue position if nothing is left.\n     * The caller programs the same value into Set TR Dequeue Pointer; the two\n     * pointers must not diverge.\n",
+      "arrived": "     * If the ring was not retired, its dequeue pointer still sits on TRBs\n     * belonging to transfers that no longer exist. Place it on the next\n     * transfer's first pad or TD head, which are valid positions the\n     * xHC may be given (p.172), or on the enqueue position if nothing is left.\n     * The caller programs the same value into Set TR Dequeue Pointer; the two\n     * pointers must not diverge.\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "\n        if (queue->Head != NULL) {\n            target = XhciRingTrbPA(ring, queue->Head->FirstIndex);\n        } else {\n            target = XhciRingTrbPA(ring, ring->Enqueue);\n",
+      "arrived": "\n        if (queue->Head != NULL) {\n            target = XhciRingTrbPA(ring, XhciXferHeadIndex(queue->Head));\n        } else {\n            target = XhciRingTrbPA(ring, ring->Enqueue);\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        want = ring->Cycle & XHCI_TRB_CYCLE;\n    } else if (XhciRingIsOutstanding(ring, i)) {\n        want = ring->Base[i].Control & XHCI_TRB_CYCLE;\n    } else {\n",
+      "arrived": "        want = ring->Cycle & XHCI_TRB_CYCLE;\n    } else if (XhciRingIsOutstanding(ring, i)) {\n        /* A standalone Transfer No-Op can be the saved position too. */\n        want = ring->Base[i].Control & XHCI_TRB_CYCLE;\n    } else {\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    passed = 0;\n    for (walk = queue->Head; walk != NULL; walk = walk->Next) {\n        if (xhciXferRangeContains(ring, walk->FirstIndex, walk->TrbCount,\n                                  index, NULL)) {\n            place->Verdict = XHCI_XFER_STOP_IN_TD;\n",
+      "arrived": "    passed = 0;\n    for (walk = queue->Head; walk != NULL; walk = walk->Next) {\n        if (XhciXferNormalPadAt(walk, index) ||\n            xhciXferRangeContains(ring, walk->FirstIndex, walk->TrbCount,\n                                  index, NULL)) {\n            place->Verdict = XHCI_XFER_STOP_IN_TD;\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        if ((walk->Flags & XHCI_XFER_FLAG_SHORT_DEFERRED) == 0) {\n            /* Unanswered earlier groups cannot be settled here, but a\n             * padding position still locates the stopped wide group. */\n            for (walk = walk->Next; walk != NULL; walk = walk->Next) {\n                if (xhciXferIsoPadAt(walk, index)) {\n                    place->Verdict = XHCI_XFER_STOP_IN_TD;\n                    place->Stopped = walk;\n",
+      "arrived": "        if ((walk->Flags & XHCI_XFER_FLAG_SHORT_DEFERRED) == 0) {\n            /* Unanswered earlier groups cannot be settled here, but a\n             * padding position still locates the following transfer. */\n            for (walk = walk->Next; walk != NULL; walk = walk->Next) {\n                if (XhciXferNormalPadAt(walk, index) ||\n                    xhciXferIsoPadAt(walk, index)) {\n                    place->Verdict = XHCI_XFER_STOP_IN_TD;\n                    place->Passed = passed;\n                    place->Stopped = walk;\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        return XHCI_XFER_NO_INDEX;\n    }\n    return (survivor != NULL) ? survivor->FirstIndex : ring->Enqueue;\n}\n\n",
+      "arrived": "        return XHCI_XFER_NO_INDEX;\n    }\n    return (survivor != NULL) ? XhciXferHeadIndex(survivor) : ring->Enqueue;\n}\n\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    }\n\n    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n",
+      "arrived": "    }\n\n    transfer->PadCount = 0;\n    transfer->PadIndex = 0;\n    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n",
+      "count": 1,
+      "reason": "Place burst-aligned Normal TDs, recompute split TD Size on both halves and treat padding as position on stop and cancel.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    ULONG room;\n    ULONG mps;\n\n    remaining = x->Length - x->Offset;\n",
+      "arrived": "    ULONG room;\n    ULONG mps;\n    ULONG cap;\n\n    remaining = x->Length - x->Offset;\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    if (pages > HCD_SG_ELEMENTS) {\n        pages = HCD_SG_ELEMENTS;\n    }\n    if (pages == 0) {\n",
+      "arrived": "    if (pages > HCD_SG_ELEMENTS) {\n        pages = HCD_SG_ELEMENTS;\n    }\n    if (hc->Hc.PacketAlign && !x->Control && !x->Isoch) {\n        cap = XhciXferNormalCap(x->Pipe->Ring);\n        if (pages > cap) {\n            pages = cap;\n        }\n    }\n    if (pages == 0) {\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;\n    nreq.MaxPacketSize = pipe->MaxPacketSize;\n    nreq.SgList = sg;\n    nreq.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n",
+      "arrived": "    nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;\n    nreq.MaxPacketSize = pipe->MaxPacketSize;\n    nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;\n    nreq.PacketAlign = hc->Hc.PacketAlign;\n    nreq.SgList = sg;\n    nreq.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    XHCI_NORMAL_REQUEST nreq;\n    XHCI_TRB trbs[XHCI_XFER_MAX_CONTROL_TRBS];\n    XHCI_XPIPE_CURSOR saved;\n    XHCI_XPIPE_TD td;\n",
+      "arrived": "    XHCI_NORMAL_REQUEST nreq;\n    XHCI_TRB trbs[XHCI_XFER_MAX_CONTROL_TRBS];\n    PXHCI_TRB scratch;\n    ULONG scratchCount;\n    XHCI_XPIPE_CURSOR saved;\n    XHCI_XPIPE_TD td;\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    ULONG slot;\n    ULONG i;\n\n    pipe = x->Pipe;\n",
+      "arrived": "    ULONG slot;\n    ULONG i;\n    ULONG cap;\n    ULONG limit;\n\n    pipe = x->Pipe;\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    w = x->Wide;\n    flags = 0;\n    while (!x->Rec.NoMore && XhciXpipeOnRing(&x->Rec) < 2 &&\n           x->Rec.Planned < x->Length) {\n",
+      "arrived": "    w = x->Wide;\n    flags = 0;\n    cap = XHCI_XPIPE_TD_ELEMENTS;\n    if (hc->Hc.PacketAlign) {\n        if (pipe->BigRing) {\n            cap = XHCI_XPIPE_STREAM_ELEMENTS;\n        }\n        if (cap > XhciXferNormalCap(pipe->Ring)) {\n            cap = XhciXferNormalCap(pipe->Ring);\n        }\n    }\n    limit = (x->In && pipe->BigRing) ? 1UL : 2UL;\n    while (!x->Rec.NoMore && XhciXpipeOnRing(&x->Rec) < limit &&\n           x->Rec.Planned < x->Length) {\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring. Keep one TD in flight for a split IN request on a 1024-TRB stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        }\n        HcdTscStamp(&entered);\n        if (pipe->BigRing) {\n            /* One TD, the whole\n             * URB, its list the wide list itself. */\n            flags |= hcdWideBigOne(hc, x);\n            break;\n",
+      "arrived": "        }\n        HcdTscStamp(&entered);\n        if (pipe->BigRing && x->Rec.Planned == 0 &&\n            (!hc->Hc.PacketAlign || w->Count <= cap)) {\n            /* The wide list fits in a single TD. */\n            flags |= hcdWideBigOne(hc, x);\n            break;\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "            t = &w->Xfer;\n        }\n        for (i = 0; i < sizeof(*sg) - sizeof(sg->SgElement); i++) {\n            ((PUCHAR)sg)[i] = 0;\n        }\n        if (XhciXpipePlan(w->WideList.List.SgElement, w->Count, x->Length,\n                          x->Rec.Planned, pipe->MaxPacketSize,\n                          XHCI_XPIPE_TD_ELEMENTS, &x->Cursor,\n                          &td) != XHCI_XPIPE_OK ||\n            XhciXpipeBuild(w->WideList.List.SgElement, w->Count, &td, sg,\n                           XHCI_XPIPE_TD_ELEMENTS) != td.Count) {\n            x->Cursor = saved;\n            hc->Xpipe.PreRing++;\n",
+      "arrived": "            t = &w->Xfer;\n        }\n        scratch = trbs;\n        scratchCount = XHCI_XFER_MAX_CONTROL_TRBS;\n        if (pipe->BigRing) {\n            if (hc->WideScratch == NULL) {\n                hc->Xpipe.PreRing++;\n                flags |= XhciXpipeRecStop(&x->Rec, XHCI_XPIPE_OUT_PREFAIL,\n                                          HCD_USBD_INTERNAL_HC_ERROR);\n                break;\n            }\n            scratch = hc->WideScratch;\n            scratchCount = HCD_WIDE_SCRATCH_TRBS;\n            sg = &((struct _HCD_WIDE_LIST *)(scratch + scratchCount))->List;\n        }\n        for (i = 0; i < sizeof(*sg) - sizeof(sg->SgElement); i++) {\n            ((PUCHAR)sg)[i] = 0;\n        }\n        /* A non-final chunk ends its TD on a packet boundary. The\n         * Normal placement planner handles burst alignment at a Link. */\n        if (XhciXpipePlan(w->WideList.List.SgElement, w->Count, x->Length,\n                          x->Rec.Planned, pipe->MaxPacketSize, cap,\n                          &x->Cursor, &td) != XHCI_XPIPE_OK ||\n            XhciXpipeBuild(w->WideList.List.SgElement, w->Count, &td, sg,\n                           cap) != td.Count) {\n            x->Cursor = saved;\n            hc->Xpipe.PreRing++;\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;\n        nreq.MaxPacketSize = pipe->MaxPacketSize;\n        nreq.SgList = sg;\n        nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);\n        answer = XhciXferSubmitNormal(pipe->Queue, pipe->Ring, &nreq, x->In,\n                                      t, x, trbs,\n                                      XHCI_XFER_MAX_CONTROL_TRBS);\n        if (answer == XHCI_XFER_BUSY && pipe->Queue->Count != 0) {\n            /* Only another TD can hold the room; its retirement retries\n",
+      "arrived": "        nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;\n        nreq.MaxPacketSize = pipe->MaxPacketSize;\n        nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;\n        nreq.PacketAlign = hc->Hc.PacketAlign;\n        nreq.SgList = sg;\n        nreq.MaxDataTrbs = pipe->BigRing ? cap : 0;\n        nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);\n        answer = XhciXferSubmitNormal(pipe->Queue, pipe->Ring, &nreq, x->In,\n                                      t, x, scratch, scratchCount);\n        if (answer == XHCI_XFER_BUSY && pipe->Queue->Count != 0) {\n            /* Only another TD can hold the room; its retirement retries\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "            nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;\n            nreq.MaxPacketSize = pipe->MaxPacketSize;\n            nreq.SgList = &x->Sg.List;\n            nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);\n",
+      "arrived": "            nreq.DirectionIn = (pipe->EndpointAddress & 0x80UL) != 0;\n            nreq.MaxPacketSize = pipe->MaxPacketSize;\n            nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;\n            nreq.PacketAlign = hc->Hc.PacketAlign;\n            nreq.SgList = &x->Sg.List;\n            nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    pool = NULL;\n    if (check == XHCI_XPIPE_CHECK_PASS) {\n        /* The entries, then the wide path's TRB scratch, one allocation:\n         * a pool a fail-closed stop keeps keeps its scratch with it. */\n        pool = (PHCD_WIDE_ENTRY)RdcuSvcMemAlloc(\n            HCD_WIDE_ENTRIES * (ULONG)sizeof(HCD_WIDE_ENTRY) +\n            HCD_WIDE_SCRATCH_TRBS * (ULONG)sizeof(XHCI_TRB));\n        if (pool == NULL) {\n            check = XHCI_XPIPE_CHECK_NO_MEMORY;\n",
+      "arrived": "    pool = NULL;\n    if (check == XHCI_XPIPE_CHECK_PASS) {\n        /* Keep scratch with a retained pool. Only the aligned split path\n         * needs the shared SG slice. Both are used under the controller lock. */\n        pool = (PHCD_WIDE_ENTRY)RdcuSvcMemAlloc(\n            HCD_WIDE_ENTRIES * (ULONG)sizeof(HCD_WIDE_ENTRY) +\n            HCD_WIDE_SCRATCH_TRBS * (ULONG)sizeof(XHCI_TRB) +\n            (hc->Hc.PacketAlign ? (ULONG)sizeof(struct _HCD_WIDE_LIST) : 0UL));\n        if (pool == NULL) {\n            check = XHCI_XPIPE_CHECK_NO_MEMORY;\n",
+      "count": 1,
+      "reason": "Cap direct and wide chunks and use the wide planner on a fixed-size stream ring.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.c",
+      "source": "    }\n    if (el == NULL || mps == 0 || maxElements == 0 ||\n        maxElements > XHCI_XPIPE_TD_ELEMENTS || cur->Element >= count ||\n        cur->Skip >= el[cur->Element].SgTransferLength) {\n        return XHCI_XPIPE_BAD_LIST;\n",
+      "arrived": "    }\n    if (el == NULL || mps == 0 || maxElements == 0 ||\n        maxElements > XHCI_XPIPE_STREAM_ELEMENTS || cur->Element >= count ||\n        cur->Skip >= el[cur->Element].SgTransferLength) {\n        return XHCI_XPIPE_BAD_LIST;\n",
+      "count": 1,
+      "reason": "Allow both ordinary and wide stream chunk limits in the planner and builder.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.c",
+      "source": "\n    if (td->Count == 0 || td->Count > outRoom ||\n        td->Count > XHCI_XPIPE_TD_ELEMENTS || td->First >= count ||\n        td->Count > count - td->First) {\n        return 0;\n",
+      "arrived": "\n    if (td->Count == 0 || td->Count > outRoom ||\n        td->Count > XHCI_XPIPE_STREAM_ELEMENTS || td->First >= count ||\n        td->Count > count - td->First) {\n        return 0;\n",
+      "count": 1,
+      "reason": "Allow both ordinary and wide stream chunk limits in the planner and builder.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.h",
+      "source": " * An eligible URB is mapped once into a wide scatter/gather list - one\n * element per page or part of a page, in order, covering the URB - and its\n * TDs are cut from that list here, each at most XHCI_XPIPE_TD_ELEMENTS\n * elements (half the usable TRBs of every ring this driver has, so two TDs\n * of one URB always fit an empty ring) and, when it is not the URB's last,\n * ending on a packet boundary. A TD may end inside an element; the next one\n * starts there. The cursor (element index and the bytes of it already\n * planned) is the record's, so a cut never walks the list from its start.\n",
+      "arrived": " * An eligible URB is mapped once into a wide scatter/gather list - one\n * element per page or part of a page, in order, covering the URB - and its\n * TDs are cut from that list here, with a caller-supplied element cap.\n * A non-final TD ends on the boundary supplied by the caller, a packet\n * or a burst. A TD may end inside an element; the next one\n * starts there. The cursor (element index and the bytes of it already\n * planned) is the record's, so a cut never walks the list from its start.\n",
+      "count": 1,
+      "reason": "Record the 511-element stream TD limit and the caller-supplied build capacity.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.h",
+      "source": "#include \"xhci_usbport.h\"\n\n/* A TD's elements at most: half of a 64-TRB ring's 62 usable TRBs. */\n#define XHCI_XPIPE_TD_ELEMENTS      31UL\n\n",
+      "arrived": "#include \"xhci_usbport.h\"\n\n/* At most half the usable slots on the 1024- and 64-TRB rings. */\n#define XHCI_XPIPE_STREAM_ELEMENTS 511UL\n#define XHCI_XPIPE_TD_ELEMENTS      31UL\n\n",
+      "count": 1,
+      "reason": "Record the 511-element stream TD limit and the caller-supplied build capacity.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.h",
+      "source": "    ULONG First;                /* its first element                   */\n    ULONG FirstSkip;            /* bytes of that element not its own    */\n    ULONG Count;                /* elements it touches, 1 to 31         */\n    ULONG Bytes;                /* its length                           */\n} XHCI_XPIPE_TD, *PXHCI_XPIPE_TD;\n",
+      "arrived": "    ULONG First;                /* its first element                   */\n    ULONG FirstSkip;            /* bytes of that element not its own    */\n    ULONG Count;                /* elements it touches                  */\n    ULONG Bytes;                /* its length                           */\n} XHCI_XPIPE_TD, *PXHCI_XPIPE_TD;\n",
+      "count": 1,
+      "reason": "Record the 511-element stream TD limit and the caller-supplied build capacity.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.h",
+      "source": "                                         * shorter than the URB, a cursor\n                                         * past it                          */\n#define XHCI_XPIPE_NO_PACKET        3UL /* 31 elements hold less than one\n                                         * packet: cannot cut a TD that is\n                                         * not the last                     */\n\n",
+      "arrived": "                                         * shorter than the URB, a cursor\n                                         * past it                          */\n#define XHCI_XPIPE_NO_PACKET        3UL /* the capped span is shorter than a\n                                         * unit: cannot cut a TD that is\n                                         * not the last                     */\n\n",
+      "count": 1,
+      "reason": "Record the 511-element stream TD limit and the caller-supplied build capacity.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.h",
+      "source": " * The next TD of a URB of `length` bytes whose wide list is `el[0..count)`,\n * `planned` bytes of it already in TDs, the cursor at `*cur`, the pipe's\n * packet size `mps` (non-zero) and at most `maxElements` (1 to 31)\n * elements a TD. Fills *td and moves *cur past it on XHCI_XPIPE_OK.\n */\n",
+      "arrived": " * The next TD of a URB of `length` bytes whose wide list is `el[0..count)`,\n * `planned` bytes of it already in TDs, the cursor at `*cur`, the pipe's\n * boundary unit `mps` (non-zero) and at most `maxElements` (1 to the stream TD limit)\n * elements a TD. Fills *td and moves *cur past it on XHCI_XPIPE_OK.\n */\n",
+      "count": 1,
+      "reason": "Record the 511-element stream TD limit and the caller-supplied build capacity.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_xpipe.h",
+      "source": "/*\n * The TD's own list for the engine: `td->Count` elements copied from `el`\n * into `out` (room for XHCI_XPIPE_TD_ELEMENTS), the first moved on by\n * FirstSkip and the last cut to the TD's length, each SgOffset the byte's\n * offset within the TD. Returns the element count, or 0 when `td` does not\n",
+      "arrived": "/*\n * The TD's own list for the engine: `td->Count` elements copied from `el`\n * into `out` (room for outRoom elements), the first moved on by\n * FirstSkip and the last cut to the TD's length, each SgOffset the byte's\n * offset within the TD. Returns the element count, or 0 when `td` does not\n",
+      "count": 1,
+      "reason": "Record the 511-element stream TD limit and the caller-supplied build capacity.",
+      "record": "record 0121"
+    },
+    {
+      "file": "tests/xhci98/test_xpipe.c",
+      "source": "    CHECK_EQ(XhciXpipePlan(wide, count, 0x10000UL, 0, 0, 31, &cur, &td),\n             XHCI_XPIPE_BAD_LIST, \"no packet size\");\n    CHECK_EQ(XhciXpipePlan(wide, count, 0x10000UL, 0, 1024, 32, &cur, &td),\n             XHCI_XPIPE_BAD_LIST, \"more than 31 elements a TD\");\n    CHECK_EQ(XhciXpipePlan(wide, count - 1, 0x10000UL, 0, 1024, 31, &cur,\n                           &td), XHCI_XPIPE_BAD_LIST, \"a list short of the URB\");\n",
+      "arrived": "    CHECK_EQ(XhciXpipePlan(wide, count, 0x10000UL, 0, 0, 31, &cur, &td),\n             XHCI_XPIPE_BAD_LIST, \"no packet size\");\n    CHECK_EQ(XhciXpipePlan(wide, count, 0x10000UL, 0, 1024,\n                          XHCI_XPIPE_STREAM_ELEMENTS + 1, &cur, &td),\n             XHCI_XPIPE_BAD_LIST, \"more than the stream TD limit\");\n    CHECK_EQ(XhciXpipePlan(wide, count - 1, 0x10000UL, 0, 1024, 31, &cur,\n                           &td), XHCI_XPIPE_BAD_LIST, \"a list short of the URB\");\n",
+      "count": 1,
+      "reason": "Check the invalid planner cap above the wide stream TD limit.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "            take = cap;\n        }\n        mps = HCD_NORMAL_MBP(pipe);\n    }\n    if (x->Control && take < need) {\n",
+      "arrived": "            take = cap;\n        }\n    }\n    if (x->Control && take < need) {\n",
+      "count": 1,
+      "reason": "End staging chunks at packet boundaries so the stream page reserve can make progress.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_staging.c",
+      "source": "        return 0;\n    }\n    chunk = XhciStageChunk(remaining, pipe->ReserveBytes, mps, x->Control);\n    if (chunk == 0 || (chunk != remaining && !excl)) {\n",
+      "arrived": "        return 0;\n    }\n    /* A stream's page reserve must make progress even when a burst spans\n     * several pages. A non-final chunk ends on a packet boundary. */\n    chunk = XhciStageChunk(remaining, pipe->ReserveBytes, mps, x->Control);\n    if (chunk == 0 || (chunk != remaining && !excl)) {\n",
+      "count": 1,
+      "reason": "End staging chunks at packet boundaries so the stream page reserve can make progress.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_suspedge.c",
+      "source": "\n/* Whether a Stopped event shows the pipe's head TD untouched: a bulk or\n * interrupt TD with nothing latched, the event at its first TRB, with that\n * TRB's whole length left or the length invalid. Controller lock held. */\nstatic ULONG hcdDevStopUntouched(PHCD_PIPE pipe, const XHCI_TRB *event,\n                                 ULONG cc)\n",
+      "arrived": "\n/* Whether a Stopped event shows the pipe's head TD untouched: a bulk or\n * interrupt TD with nothing latched, the event on a leading pad or on\n * its first TRB, with the whole TRB length left or the length invalid.\n * Controller lock held. */\nstatic ULONG hcdDevStopUntouched(PHCD_PIPE pipe, const XHCI_TRB *event,\n                                 ULONG cc)\n",
+      "count": 1,
+      "reason": "Use a Stopped position within the head TD padding as evidence that the TD was untouched.",
+      "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci_suspedge.c",
+      "source": "        XhciRingIndexFromPA(pipe->Ring, event->Param0 & ~0xFUL, &index) !=\n            XHCI_RING_OK ||\n        index != head->FirstIndex) {\n        return 0;\n    }\n",
+      "arrived": "        XhciRingIndexFromPA(pipe->Ring, event->Param0 & ~0xFUL, &index) !=\n            XHCI_RING_OK ||\n        (index != head->FirstIndex && !XhciXferNormalPadAt(head, index))) {\n        return 0;\n    }\n",
+      "count": 1,
+      "reason": "Use a Stopped position within the head TD padding as evidence that the TD was untouched.",
+      "record": "record 0121"
     }
   ]
 }

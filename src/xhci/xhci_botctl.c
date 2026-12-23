@@ -512,6 +512,8 @@ static ULONG hcdBotXfer(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     nreq.TransferLength = length;
     nreq.DirectionIn = in;
     nreq.MaxPacketSize = pipe->MaxPacketSize;
+    nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;
+    nreq.PacketAlign = hc->Hc.PacketAlign;
     nreq.SgList = &sg;
     nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);
 

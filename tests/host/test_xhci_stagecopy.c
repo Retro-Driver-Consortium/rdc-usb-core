@@ -613,6 +613,67 @@ static VOID TestBudgetRequeue(VOID)
           "the retry copies and publishes the result once");
 }
 
+/* Single-threaded model of a staged bulk or interrupt TD admission. */
+static VOID TestStageChunk(VOID)
+{
+    HCD_STAGE_SLAB slabs[16];
+    XHCI_RING ring;
+    PHCD_XFER x;
+    ULONG i;
+    ULONG pass;
+
+    x = Record(1, 0x1000);
+    ring.Trbs = 64;
+    Pipe.Ring = &ring;
+    Pipe.Exclusive = x;
+    Pipe.MaxPacketSize = 1024;
+    Pipe.Ep.MaxBurstSize = 2;
+    x->Length = 17UL * XHCI_STAGE_SLAB;
+    x->Offset = 0;
+    Core.Hc.PacketAlign = 1;
+    Core.StageSlabs = slabs;
+    Case = "staging cap and packet cut";
+    for (pass = 0; pass < 2; pass++) {
+        memset(slabs, 0, sizeof(slabs));
+        Core.StageSlabCount = Core.StageSlabsFree = pass ? 14 : 16;
+        for (i = 0; i < Core.StageSlabCount; i++) {
+            slabs[i].State = HCD_STAGE_SLAB_FREE;
+            slabs[i].Pa = 0x101000UL + i * 2UL * XHCI_STAGE_SLAB;
+            slabs[i].Va = Seg0;
+        }
+        CHECK(hcdStageTake(&Core, x), "staged chunk fits");
+        CHECK(x->StageCount == (pass ? 14UL : 15UL) &&
+              x->Sg.List.SgElementCount <= 31, "stage accounts for two TRBs per slab");
+        CHECK(x->Chunk == x->StageCount * XHCI_STAGE_SLAB,
+              "non-final staged chunk uses whole packets");
+    }
+    Core.StageSlabs = NULL;
+}
+
+static VOID TestStreamPageReserve(VOID)
+{
+    XHCI_RING ring;
+    PHCD_XFER x;
+
+    Case = "SuperSpeed stream reserve";
+    x = Record(1, 0x1000);
+    ring.Trbs = 1024;
+    Pipe.Ring = &ring;
+    Pipe.StreamId = 1;
+    Pipe.Exclusive = x;
+    Pipe.MaxPacketSize = 1024;
+    Pipe.Ep.MaxBurstSize = 15;
+    Pipe.ReserveKind = HCD_STAGE_RES_PAGE;
+    Pipe.ReserveVa = Seg0;
+    Pipe.ReservePa = 0x101000UL;
+    Pipe.ReserveBytes = XHCI_STAGE_PAGE;
+    x->Length = 2UL * XHCI_STAGE_PAGE;
+    x->Offset = 0;
+    Core.Hc.PacketAlign = 1;
+    CHECK(hcdStageTake(&Core, x) && x->StageKind == HCD_STAGE_K_RESERVE &&
+          x->Chunk == 4096, "stream page reserve guarantees progress");
+}
+
 int main(void)
 {
     TestMover();
@@ -620,6 +681,8 @@ int main(void)
     TestCopyOut();
     TestDeferredCopy();
     TestBudgetRequeue();
+    TestStageChunk();
+    TestStreamPageReserve();
     CHECK(Stray == 0, "nothing else of staging reached");
     CHECK(OpenStray == 0, "staging's open, drain and close not reached");
     if (Fails != 0) {

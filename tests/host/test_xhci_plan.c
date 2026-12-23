@@ -81,7 +81,7 @@ ULONG XhciIsoTimingPublish(PXHCI_ISO_TIMING t, const XHCI_XSTAT_STAMP *claim,
     return TimingSays;
 }
 VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *label, ULONG value) { (VOID)ext; (VOID)label; (VOID)value; }
-ULONG XhciRingCapacity(const XHCI_RING *ring) { (VOID)ring; return 64; }
+ULONG XhciRingCapacity(const XHCI_RING *ring) { return ring->Trbs - 2; }
 ULONG XhciRingFree(const XHCI_RING *ring) { (VOID)ring; return 64; }
 ULONG XhciXferIsoBei(ULONG i, ULONG packets, ULONG interval) { (VOID)i; (VOID)packets; (VOID)interval; return 0; }
 PUSBPORT_ISO_TRANSFER XhciXferIsoBlockAt(PVOID base, ULONG index, ULONG stride)
@@ -663,12 +663,42 @@ static VOID TestClaim(VOID)
     CHECK(Stray == 0, "nothing else of the host reached");
 }
 
+/* No hardware or locks in this planner fixture. */
+static void TestPacketChunk(void)
+{
+    HCD_XFER x;
+    XHCI_RING Ring;
+
+    memset(&x, 0, sizeof(x));
+    memset(&Pipe, 0, sizeof(Pipe));
+    Ring.Trbs = 64;
+    Pipe.Ring = &Ring;
+    Pipe.MaxPacketSize = 512;
+    Pipe.Ep.MaxBurstSize = 1;
+    x.Pipe = &Pipe;
+    x.StagePage = 512;
+    x.Length = 32 * PG;
+    CoreNew.MapGrant = 32;
+    CoreNew.Hc.PacketAlign = 1;
+    Case = "normal packet chunk";
+    CHECK(hcdPlanChunk(&CoreNew, &x) && x.Chunk == 31 * PG - 512,
+          "page cap and packet boundary at the end of the TD");
+    x.Offset = x.Chunk;
+    CHECK(hcdPlanChunk(&CoreNew, &x) && x.Chunk == PG + 512,
+          "final chunk retains the remaining bytes");
+    CoreNew.Hc.PacketAlign = 0;
+    x.Offset = 0;
+    CHECK(hcdPlanChunk(&CoreNew, &x) && x.Chunk == 32 * PG - 512,
+          "off retains the old cap and packet boundary");
+}
+
 int main(void)
 {
     LockOwner = &CoreNew;
     TestPlanSweep();
     TestPlanCases();
     TestClaim();
+    TestPacketChunk();
     printf("test_xhci_plan: %d failures\n", Fails);
     return Fails ? 1 : 0;
 }

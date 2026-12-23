@@ -104,3 +104,25 @@ Each is one run of the committed runner; an earlier run, whose runner took the d
 **Why (B) did not find the OHCI fault.** The lenient row traces it: after the short packet the core goes on with the next part and the next, seven at 64 bytes a packet from offset 0, and QEMU's device answers each IN past the end with no data and no error (`do_token_in`, in its state after the data), so each part is short by all its bytes, the parts run out, STATUS is queued and the transfer ends good with the right length. The only marks are the IN tokens past the end and their toggles, which nothing in (B) counts. A device is not bound to answer so; one that stalls them, as this reading's does, fails the transfer. So (B) could not find it with QEMU's own devices, and (C) does.
 
 **What (C) does not show.** It is an emulator's reading, and the device and the altered parts of the controllers were written for it. QEMU's EHCI gives the device a whole qTD as one token, so a packet's place in a qTD, and the packets a stalled qTD had moved, are not the bus's; its toggle is compared at each qTD's first packet only. QEMU's xHCI moves a control stage whole or not at all: a stall in the middle is a stall of the whole, `Actual` 0. UHCI's toggles are not compared. Full or low speed behind a transaction translator, a cancel in a data stage, and packets of 16 and 32 bytes are the host tests'. No fault of the cores was found.
+
+## UHCI's control chain
+
+The readings of design record 0055, section 11 (roadmap task 3.35-2) on branch `wt/core-uhcichain`. Host tests on the build host; nothing was read on a real controller, and no guest reading is made here: the guest readings are what task 3.35-2 still owes.
+
+| Reading | Result |
+|---|---|
+| `test_uhci_ct`, MSVC 6.0 and Open Watcom 2, the suite alone | pass, 81,246 checks in each |
+| `test_ctdev`, MSVC 6.0 and Open Watcom 2 | pass, 1,082 checks in each |
+| The eight altered copies of section 11.3 in `tests/test-queue-uhci-mutations.py` | each rejected in both host builds, in its named case |
+| `scripts/test-usb.ps1 -Rebuild`, every suite and altered-copy script, MSVC 6.0 and Open Watcom 2, at the code of `b5edc0b0` | exit 0 with each compiler; in each run every altered-copy script exited 0, 220 copies rejected: 186 of the six USB scripts, the eight new UHCI ones among them, and 34 of the heap script |
+
+What the host tests read, by case of `test_uhci_ct`:
+
+- **"UHCI control chain sized per transfer"**: the control pipe's 514 TDs; at 8, 16 and 64 bytes a packet, stages of 0, 1, 1,000, 2,049, 4,095 and 4,096 bytes, IN and OUT, polled and with the line, one chain of `packets + 2` TDs with nothing left to refill; each TD's PID, length and buffer address, the links depth first with STATUS terminating, the toggles alternating from DATA1, SPD on the data TDs of an IN alone, interrupt on completion on STATUS alone and only when the descriptors carry it; the TDs 32-byte blocks of the pool; the queue model runs the chain in one visit and the poll completes it once with its length, the queue head then idle.
+- **"UHCI control chain short in the middle"** (packets 3 at 64 bytes, 300 and 512 at 8): the element held on the short TD, the poll moving it to STATUS, STATUS alone run, `Actual` the bytes moved. **"... stall in the middle"** (packets 64 and 400): `USB_ERR_STALL` with the bytes before the stall.
+- **"UHCI client control at and above MaxControl"**: 4,096 bytes at an eight-byte default pipe through `RdcuXferSubmit`, one chain of 514 TDs, completed once with 4,096 bytes; 4,097 refused before queueing and logged ("exceeds 4096"): `RDCU_E_PARAM` from `RdcuXferSubmit`, `RDCU_CTL_NOT_SENT` with 0 bytes from `RdcuDevControl`.
+- **"large configuration through UHCI's schedule"**: 2,048, 2,056 and 4,096 bytes with no batch, 4,104 with one, 65,535 with 15, a 2,453-byte reply to 65,535 with one; the CRC/timeout and STALL cases after the first refill at packet 514, 4,104 bytes counted. `MaxControl` 4,096 with an eight-byte default pipe; `test_ctdev`'s UHCI `MaxControl` without a packet term.
+
+Compiled alone with MSVC 6.0 (`/c /O2`, `RDCU_ON_CONTRACT`) at `1703a411` and at `2f6bd381`, the objects of `hcuhci.c` and `rdcudev.c` had identical sets of undefined external symbols, 85 and 37.
+
+**What the line cases do not show.** With the line they read the interrupt-on-completion bits the descriptors carry; the poll is run directly, so the interrupt's delivery is not read here.

@@ -235,8 +235,9 @@ static void test_cuts(void)
                            &td), XHCI_XPIPE_DONE, "nothing left");
     CHECK_EQ(XhciXpipePlan(wide, count, 0x10000UL, 0, 0, 31, &cur, &td),
              XHCI_XPIPE_BAD_LIST, "no packet size");
-    CHECK_EQ(XhciXpipePlan(wide, count, 0x10000UL, 0, 1024, 32, &cur, &td),
-             XHCI_XPIPE_BAD_LIST, "more than 31 elements a TD");
+    CHECK_EQ(XhciXpipePlan(wide, count, 0x10000UL, 0, 1024,
+                          XHCI_XPIPE_STREAM_ELEMENTS + 1, &cur, &td),
+             XHCI_XPIPE_BAD_LIST, "more than the stream TD limit");
     CHECK_EQ(XhciXpipePlan(wide, count - 1, 0x10000UL, 0, 1024, 31, &cur,
                            &td), XHCI_XPIPE_BAD_LIST, "a list short of the URB");
     cur.Element = count;

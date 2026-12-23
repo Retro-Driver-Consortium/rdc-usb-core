@@ -1119,6 +1119,8 @@ static void normal_request_init(XHCI_NORMAL_REQUEST *req,
     req->SgList = (sg != NULL) ? &sg->List : NULL;
     req->TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req->MaxDataTrbs = 0;
+    req->PacketAlign = 0;
+    req->MaxBurstSize = 0;
 }
 
 static void test_build_normal_single(void)
@@ -4985,6 +4987,8 @@ static ULONG wbuild(ULONG cap, ULONG length, XHCI_TRB *out, ULONG *count)
     req.SgList = &wsg.List;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = cap;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
     *count = 0;
     return XhciXferBuildNormal(&req, 1, out, XHCI_XFER_MAX_WIDE_DATA_TRBS + 4,
                                count);
@@ -5018,6 +5022,8 @@ static void test_wide_cap(void)
     req.SgList = (const USBPORT_SCATTER_GATHER_LIST *)0x10;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = 514;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
     CHECK_EQ(XhciXferBuildNormal(&req, 1, wout, 600, &count),
              XHCI_XFER_BAD_PARAM, "cap 514 refused, the list unread");
     /* Guard 2: a count above a valid cap, elements past the header never
@@ -5027,6 +5033,8 @@ static void test_wide_cap(void)
     req.SgList = &tiny;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = 513;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
     CHECK_EQ(XhciXferBuildNormal(&req, 1, wout, 600, &count),
              XHCI_XFER_TOO_MANY_TRBS, "600 elements over 513, unread");
     /* Guard 3: within the cap, but one element crosses 64 KiB and needs
@@ -5091,6 +5099,8 @@ static ULONG big_submit(ULONG which, ULONG n)
     req.SgList = &wsg.List;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
     return XhciXferSubmitNormal(&big.queue, &big.ring, &req, 1,
                                 &big.td[which], (PVOID)0x9000UL, bscratch,
                                 XHCI_XFER_MAX_WIDE_DATA_TRBS + 2);
@@ -5519,6 +5529,8 @@ static void test_td_size_big_td_forms(void)
         req.MaxPacketSize = 1024;
         req.SgList = &wsg.List;
         req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;
+        req.PacketAlign = 0;
+        req.MaxBurstSize = 0;
         req.TdSizeForm = form;
         CHECK_EQ(XhciXferBuildNormal(&req, 1, wout,
                                      XHCI_XFER_MAX_WIDE_DATA_TRBS + 4,

@@ -51,7 +51,7 @@ VOID XhciCountersPoll(PXHCI_CORE hc)
     XHCI_DBG_VALUE_CHANGED("iso pages refused - memory",
                            hc->IsoPagesRefusedMemory);
     XHCI_DBG_VALUE_CHANGED("iso pages retired", hc->IsoPagesRetiredCount);
-    XHCI_DBG_VALUE_CHANGED("iso budget counted", hc->IsoCapOut);
+    XHCI_DBG_VALUE_CHANGED("iso budget counted", hc->IsoCapOut + hc->IsoOptionalOut);
     XHCI_DBG_VALUE_CHANGED("iso page largest request TRBs",
                            hc->IsoPageLargestTrbs);
     XHCI_DBG_VALUE_CHANGED("iso page largest request packets",

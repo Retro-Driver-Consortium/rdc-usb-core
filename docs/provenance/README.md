@@ -34,5 +34,8 @@ each mapped destination. The historical SHA-256 columns describe the
 CRLF bytes and the historical blob IDs describe the original stored Git
 objects. The historical tables require no source checkout.
 
+Record 0063, section 16 adaptations are listed in
+`scripts/arrival/ehci-iso-ranges.json`.
+
 See [legal provenance](../legal-provenance.md) and
 [record 0087](../design/0087-snapshot-arrival-provenance.md).

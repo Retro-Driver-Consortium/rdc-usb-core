@@ -72,7 +72,7 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 45UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 47UL);
 RDCU_C_ASSERT(CapDmaZeroed, RDCU_CAP_DMA_ZEROED == 0x00000040UL);
 RDCU_C_ASSERT(StartSegStall, RDCU_START_SEG_STALL_US == 100UL);
 RDCU_C_ASSERT(ZeroPiece, RDCU_ZERO_PIECE_PAGES == 4UL);
@@ -199,9 +199,9 @@ RDCU_C_ASSERT(LogMagic, RDCU_LOG_MAGIC == 0x584C4452UL);
 RDCU_C_ASSERT(LogSizes, RDCU_LOG_HEADER_BYTES == 64UL && RDCU_LOG_ENTRY_BYTES == 48UL && RDCU_LOGC_WORDS == 7);
 RDCU_C_ASSERT(LogHeaderWords, RDCU_LOGH_MODE == 12 && RDCU_LOGE_UNITS == 10);
 
-/* The table of settings, version 3 (record 0057, step 4a): each index
+/* The table of settings, version 6 (record 0121): each index
    once, in order, never renumbered, and the count one past the last. */
-RDCU_C_ASSERT(SetTableVersion, RDCU_SET_TABLE_VERSION == 5UL);
+RDCU_C_ASSERT(SetTableVersion, RDCU_SET_TABLE_VERSION == 6UL);
 RDCU_C_ASSERT(SetXhciTimeout, RDCU_SET_XHCI_COMMAND_TIMEOUT_MS == 0UL);
 RDCU_C_ASSERT(SetOhciOut, RDCU_SET_OHCI_OUT_PACKETS == 1UL);
 RDCU_C_ASSERT(SetDebugLevel, RDCU_SET_DEBUG_LEVEL == 2UL);
@@ -213,7 +213,11 @@ RDCU_C_ASSERT(SetMaxPciBus, RDCU_SET_MAX_PCI_BUS == 7UL);
 RDCU_C_ASSERT(SetXhciExtendedTbc, RDCU_SET_XHCI_EXTENDED_TBC == 8UL);
 RDCU_C_ASSERT(SetIsoQueueMs, RDCU_SET_ISO_QUEUE_MS == 9UL);
 RDCU_C_ASSERT(SetIsoQueueMsDefault, RDCU_SET_ISO_QUEUE_MS_DEFAULT == 0UL);
-RDCU_C_ASSERT(SetCount, RDCU_SET_COUNT == 10UL);
+RDCU_C_ASSERT(SetXhciPacketAlign, RDCU_SET_XHCI_PACKET_ALIGN == 10UL);
+RDCU_C_ASSERT(SetXhciPacketAlignDefault, RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT == 1UL);
+RDCU_C_ASSERT(SetXhciDoorbellReadback, RDCU_SET_XHCI_DOORBELL_READBACK == 11UL);
+RDCU_C_ASSERT(SetXhciDoorbellReadbackDefault, RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT == 1UL);
+RDCU_C_ASSERT(SetCount, RDCU_SET_COUNT == 12UL);
 
 /* The hand-back's outcomes (record 0057, step 4b): usbnt.h's USB_BIOS_*
    values, one each, so that a core's outcome crosses unmapped. */
@@ -861,6 +865,10 @@ RDCU_U32 ContractHostProbe(RDCU_HOST *host, RDCU_PIPE *pipe, RDCU_DEV *dev)
     settings[RDCU_SET_VENDOR_CONFIG].Value = RDCU_SET_VENDOR_CONFIG_DEFAULT;
     settings[RDCU_SET_AMD_SMBUS_REV].Value = RDCU_SET_AMD_SMBUS_REV_DEFAULT;
     settings[RDCU_SET_MAX_PCI_BUS].Value = RDCU_SET_MAX_PCI_BUS_DEFAULT;
+    settings[RDCU_SET_XHCI_EXTENDED_TBC].Value = RDCU_SET_XHCI_EXTENDED_TBC_DEFAULT;
+    settings[RDCU_SET_ISO_QUEUE_MS].Value = RDCU_SET_ISO_QUEUE_MS_DEFAULT;
+    settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
+    settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
     for (i = RDCU_SET_DEBUG_LEVEL; i < RDCU_SET_COUNT; i++) {
         settings[i].Id = i;
         settings[i].State = RDCU_SET_ABSENT;

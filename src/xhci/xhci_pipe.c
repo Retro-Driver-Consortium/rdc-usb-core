@@ -11,6 +11,7 @@
 
 #include "xhci.h"
 #include "xhci_pipe.h"
+#include "rdcuhost.h"
 
 /* bmRequestType (USB 2.0 9.3, Table 9-2): direction 7, type 6:5,
  * recipient 4:0, of which 1:0 are used and 4:2 reserved. */
@@ -2263,4 +2264,13 @@ ULONG XhciPipeSpeedFromClass(ULONG speedClass)
     default:
         return 0;
     }
+}
+
+/* The exact worst-offset run count at the endpoint maximum (record 0063,
+ * section 14.3). An aligned page cannot itself cross a 64 KiB window.
+ * Context: any, with the caller's sizing parameters. */
+ULONG HcdIsoMaxRuns(ULONG payload, ULONG staged)
+{
+    return (payload < 2) ? 1UL :
+           (payload - 2UL) / (staged ? 0x10000UL : RDCU_PAGE_SIZE) + 2UL;
 }

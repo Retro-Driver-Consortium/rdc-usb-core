@@ -949,9 +949,12 @@ XHCI_C_ASSERT(portsc_change_mask_is_within_rw1c_range,
  * start still carves; the ring in use is ext->EventRing, whichever it is.
  */
 #define XHCI_EVENT_RING_BIG_TRBS    1024UL
-/* Opt-in contract segment, within the ERST size range (xHCI 0.96 6.5). */
-#define XHCI_EVENT_RING_ISO_TRBS    2048UL
+/* Opt-in contract segments: the largest count one ERST entry can give (xHCI
+ * 0.96 and 1.2, 6.5), 64 KiB on a 64 KiB line, then the count tried when that
+ * block cannot be had. */
+#define XHCI_EVENT_RING_ISO_TRBS    4096UL
 #define XHCI_EVENT_RING_ISO_BYTES   (XHCI_EVENT_RING_ISO_TRBS * XHCI_TRB_BYTES)
+#define XHCI_EVENT_RING_ISO_LESS_TRBS 2048UL
 #define XHCI_EVENT_RING_BIG_BYTES   (XHCI_EVENT_RING_BIG_TRBS * XHCI_TRB_BYTES)
 /* The block asked for first, and the one asked for once when that has no
  * window: a block of twice the segment crosses at most one 64 KiB line,
@@ -1132,6 +1135,12 @@ XHCI_C_ASSERT(big_event_ring_meets_spec_maximum,
               XHCI_EVENT_RING_BIG_TRBS <= 4096UL);
 XHCI_C_ASSERT(big_event_ring_segment_within_64k,
               XHCI_EVENT_RING_BIG_BYTES <= 65536UL);
+XHCI_C_ASSERT(iso_event_ring_is_one_whole_segment,
+              XHCI_EVENT_RING_ISO_TRBS <= 4096UL &&
+              XHCI_EVENT_RING_ISO_BYTES <= 65536UL);
+XHCI_C_ASSERT(iso_event_ring_less_is_between,
+              XHCI_EVENT_RING_ISO_LESS_TRBS < XHCI_EVENT_RING_ISO_TRBS &&
+              XHCI_EVENT_RING_ISO_LESS_TRBS > XHCI_EVENT_RING_BIG_TRBS);
 XHCI_C_ASSERT(big_event_ring_is_larger,
               XHCI_EVENT_RING_BIG_TRBS > XHCI_EVENT_RING_TRBS);
 XHCI_C_ASSERT(big_event_ring_wide_block_holds_a_window,
@@ -3165,6 +3174,11 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring,
                              ULONG tdCount,
                              PXHCI_TD_GROUP_PLACEMENT placement);
 
+/* Controller lock held; leading pads publish with the single TD. */
+ULONG XhciRingEnqueuePaddedTd(PXHCI_RING ring, const XHCI_TRB *trbs,
+                              ULONG count, ULONG pads,
+                              PXHCI_TD_GROUP_PLACEMENT placement);
+
 /* Wide isochronous groups keep every TD within the segment. Controller lock. */
 ULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,
                               ULONG count, const ULONG *tdLengths,
@@ -4042,6 +4056,8 @@ typedef struct _XHCI_TRANSFER {
     ULONG IsoWideGroup;
     ULONG IsoPadIndex;
     ULONG IsoPadCount;
+    ULONG PadIndex;             /* leading Normal TD padding, outside data */
+    ULONG PadCount;
 } XHCI_TRANSFER, *PXHCI_TRANSFER;
 
 #define XHCI_XFER_NO_INDEX          0xFFFFFFFFUL
@@ -5888,6 +5904,8 @@ typedef struct _XHCI_EXTENSION {
     ULONG SuspendCount;
     ULONG IsoTbcRequested;
     ULONG IsoTbcEnabled;
+    ULONG PacketAlign;          /* latched at start */
+    ULONG DoorbellReadback;     /* latched at start */
     ULONG SuspendUsbCmd;
     ULONG SuspendFailures;      /* would neither halt nor drop bus mastering */
     ULONG ResumeReinits;

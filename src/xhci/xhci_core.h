@@ -513,7 +513,8 @@ typedef struct _XHCI_CORE {
     ULONG IsoStartsSia;             /* explicit StartFrame sent as SIA     */
     ULONG IsoStartsFirstFrameId;    /* no CFC: a flow's first TD's Frame ID */
 
-    ULONG IsoQueueMs;               /* opt-in start setting */
+    ULONG IsoQueueMs;               /* effective queue setting for the start */
+    ULONG IsoQueueFallback;         /* opt-in segment refused: setting-zero start */
     ULONG IsoDeepPipes;
     PHCD_ISO_SCRATCH IsoDeepScratch;
     ULONG IsoDrainRetry;            /* a mapped group awaits a clean drain */
@@ -521,11 +522,15 @@ typedef struct _XHCI_CORE {
     PHCD_PIPE IsoDeepRetiring;
     PHCD_PIPE IsoDeepReap;
     ULONG IsoWideRings;             /* active for a contract controller start */
-    ULONG IsoCapOut;
+    ULONG IsoCapOut;                /* setting-zero event charges */
+    ULONG IsoOptionalOut;           /* opt-in charges above those, both with
+                                     * credits pending a clean drain */
+    ULONG IsoOptionalPending;
     ULONG IsoWideCapOut;
     ULONG IsoCreditsPending;
     ULONG IsoWideCreditsPending;
     ULONG IsoEventTried;
+    ULONG IsoEventTrbs;             /* the private segment's, 0 without one */
     PVOID IsoEventVa;
     RDCU_DEVADDR IsoEventPa;
     ULONG IsoPagesBuilt;

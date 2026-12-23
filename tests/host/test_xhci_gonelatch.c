@@ -80,13 +80,27 @@ static ULONG wlogCount;
 static int lockHeld;
 static ULONG lockPairs;
 static ULONG unlockedWrites;
+static ULONG readCount;
+static ULONG readOffset;
+static ULONG writesAtRead;
+static ULONG promotionsAtRead;
+static int readUnderLock;
+static volatile void *readBase;
 static ULONG svcDoorbells;
 static ULONG svcDoorbellSlot;
 static ULONG svcDoorbellValue;
 
 RDCU_U32 RdcuSvcRegRead32(volatile void *base, RDCU_U32 offset)
 {
-    (void)base;
+    readCount++;
+    readOffset = offset;
+    writesAtRead = wlogCount;
+    promotionsAtRead = svcDoorbells;
+    readUnderLock = lockHeld;
+    readBase = base;
+    if (offset >= DBS && offset <= DBS + gExt.HcInfo.MaxSlots * XHCI_DB_STRIDE) {
+        return 0;
+    }
     return (offset / 4UL < BAR_WORDS) ? bar[offset / 4UL] : 0xFFFFFFFFUL;
 }
 
@@ -454,7 +468,9 @@ static void fresh(ULONG removed)
     gExt.HcInfo.MaxSlots = 8;
     gExt.Flags = XHCI_EXT_FLAG_INITIALIZED | XHCI_EXT_FLAG_INTERRUPTS;
     gExt.RemovedLatch = removed;
+    gExt.DoorbellReadback = 1;
     wlogCount = 0;
+    readCount = 0;
     lockHeld = 0;
     lockPairs = 0;
     unlockedWrites = 0;
@@ -497,6 +513,16 @@ static void test_doorbell_rung(void)
         CHECK_EQ(wlogCount, 1, "latch clear: one register write");
         CHECK_EQ(wlogOff[0], DBS + 4UL * ringSlot[i], "at DB[slot]");
         CHECK_EQ(wlogVal[0], ringValue[i], "with the doorbell's value");
+        if (ringSlot[i] == 0) {
+            CHECK_EQ(readCount, 0, "command doorbell has no read-back");
+        } else {
+            CHECK_EQ(readCount, 1, "endpoint doorbell has exactly one read-back");
+            CHECK_EQ(readOffset, wlogOff[0], "read-back at the written offset");
+            CHECK(readBase == bar, "read-back through the same register window");
+            CHECK_EQ(writesAtRead, 1, "read-back after the write");
+            CHECK_EQ(promotionsAtRead, 0, "read-back before poll promotion");
+            CHECK(readUnderLock, "read-back under the controller lock");
+        }
         CHECK_EQ(svcDoorbells, 1, "the promotion follows it");
         CHECK(svcDoorbellSlot == ringSlot[i] &&
                   svcDoorbellValue == ringValue[i],
@@ -506,6 +532,14 @@ static void test_doorbell_rung(void)
                  ringSlot[i] != 0 ? 1UL << (ringValue[i] & 0xFFUL) : 0,
                  "only a transfer doorbell records its Target");
     }
+    fresh(0);
+    gExt.DoorbellReadback = 0;
+    lockHeld = 1;
+    XhciWriteDoorbell(&gExt, 5, 4);
+    CHECK_EQ(wlogCount, 1, "disabled read-back still writes");
+    CHECK_EQ(readCount, 0, "disabled read-back does not read");
+    CHECK_EQ(svcDoorbells, 1, "disabled read-back still promotes");
+
     fresh(0);
     lockHeld = 1;
     XhciWriteDoorbell(&gExt, 5, 0);
@@ -538,6 +572,7 @@ static void test_doorbell_withheld(void)
     for (i = 0; i < RINGS; i++) {
         XhciWriteDoorbell(&gExt, ringSlot[i], ringValue[i]);
         CHECK_EQ(wlogCount, 0, "latch set: no register written");
+        CHECK_EQ(readCount, 0, "latch set: no register read");
         CHECK_EQ(svcDoorbells, 0, "no promotion");
         CHECK_EQ(gExt.RemovedDoorbells, i + 1, "each withheld counted");
     }
@@ -553,6 +588,7 @@ static void test_doorbell_withheld(void)
     lockHeld = 1;
     XhciWriteDoorbell(&gExt, 9, 1);
     CHECK_EQ(wlogCount, 0, "latch clear: the bound still refuses");
+    CHECK_EQ(readCount, 0, "a slot past MaxSlots: no read-back");
 
     /* The mark between two doorbells of one pass: the first written, the
      * second withheld. */
@@ -562,6 +598,7 @@ static void test_doorbell_withheld(void)
     gExt.RemovedLatch = 1;
     XhciWriteDoorbell(&gExt, 5, 4);
     CHECK_EQ(wlogCount, 1, "the doorbell before the mark only");
+    CHECK_EQ(readCount, 1, "only the write before the mark is flushed");
     CHECK_EQ(gExt.RemovedDoorbells, 1, "the one after it withheld");
 }
 

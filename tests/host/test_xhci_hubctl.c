@@ -573,6 +573,8 @@ PHCD_PIPE HcdCfgHubOpen(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     }
     StatusPipe.Dci = 3;
     StatusPipe.MaxPacketSize = 2;
+    StatusPipe.Ep.MaxBurstSize = 3;
+    Core.Hc.PacketAlign = 1;
     return &StatusPipe;
 }
 
@@ -790,6 +792,8 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
     if (!LockHeld) {
         ArmUnlocked++;
     }
+    CHECK(request->PacketAlign == 1 && request->MaxPacketSize == 2 &&
+          request->MaxBurstSize == 3, "hub interrupt uses programmed burst");
     logEv(EV_ARM, request->TransferLength, request->DirectionIn, 0, 0, 0);
     return XHCI_XFER_OK;
 }

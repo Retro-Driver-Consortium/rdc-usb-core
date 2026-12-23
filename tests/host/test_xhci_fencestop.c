@@ -1568,7 +1568,8 @@ static void deep_stop_and_close(ULONG reset)
         return;
     }
     deep_configure_model(p);
-    Core.IsoCapOut = p->IsoCount = 682;
+    Core.IsoCapOut = p->IsoCount = 71;
+    Core.IsoOptionalOut = p->IsoOptional = 611;
     deep_submit(p, 0, 1, 0);
     DeepClients[0].Complete = deep_client_done;
     CHECK(p->IsoPublished && p->Queue->Count == 1, "lone producer published");
@@ -1623,7 +1624,8 @@ static void deep_stop_and_close(ULONG reset)
     CHECK(FenceKick && Device.Pipes[2] == NULL && Core.IsoDeepRetiring == retired,
           "closing the last pipe requests its own follow-up drain");
     run_close_work();
-    CHECK(!DeepDmaFrees && Core.IsoDeepScratch != NULL,
+    CHECK(!DeepDmaFrees && Core.IsoDeepScratch != NULL &&
+          Core.IsoOptionalOut == 611 && Core.IsoOptionalPending == 611,
           "work retains the pipe and its workspace before a fence");
     wakes = Wakes;
 
@@ -1636,6 +1638,7 @@ static void deep_stop_and_close(ULONG reset)
     CHECK(Wakes > wakes, "the fence wakes the work reaper");
     run_close_work();
     CHECK(DeepDmaFrees == 1 && !Core.IsoCapOut && !Core.IsoCreditsPending &&
+          !Core.IsoOptionalOut && !Core.IsoOptionalPending &&
           Core.IsoDeepRetiring == NULL && Core.IsoDeepReap == NULL &&
           Core.IsoDeepScratch == NULL && !Core.IsoDeepPipes,
           "work frees the retired backing, workspace and credits after the fence");
@@ -1763,6 +1766,50 @@ static void private_replay(ULONG legacy, ULONG queueMs)
     DeepWork = 0;
 }
 
+/* A start that had to fall back to the setting-zero segment. The controller
+ * reset discards the events of a closed pipe, so its fenced charge returns
+ * there, and an open wide pipe keeps its page over the replay. */
+static void fallback_replay(ULONG fallback)
+{
+    PHCD_PIPE p;
+
+    p = deep_arm();
+    if (p == NULL) {
+        return;
+    }
+    deep_configure_model(p);
+    Core.IsoQueueMs = 0;
+    Core.IsoQueueFallback = fallback;
+    Core.IsoWideRings = 1;
+    p->XferCount = HCD_ISO_PIPE_XFERS;
+    p->IsoMaxPackets = 56;
+    p->IsoWideRing = 1;
+    p->IsoCount = 71;
+    CHECK_EQ(XhciRingInit(p->Ring, DeepRing, PIPE_PA, 114,
+                          XHCI_RING_KIND_ISOCH), XHCI_RING_OK,
+             "initialize the wide page");
+    Core.IsoCapOut = Core.IsoWideCapOut = 142;
+    Core.IsoCreditsPending = Core.IsoWideCreditsPending = 71;
+    HcdIoPipePause(&Core, p);
+    Device.ConfigValue = 1;
+    CHECK(deep_restart(), "production reinitialization restarts the event ring");
+    CHECK(Core.IsoCapOut == (fallback ? 71UL : 142UL) &&
+          Core.IsoWideCapOut == Core.IsoCapOut &&
+          Core.IsoCreditsPending == (fallback ? 0UL : 71UL) &&
+          Core.IsoWideCreditsPending == Core.IsoCreditsPending,
+          "only a fallback start returns the fenced charge at the reset");
+    Core.SlotDevice[Device.SlotId] = &Device;
+    CHECK(HcdCfgResumeReplay(&Core, &Device, 0) && !p->Paused,
+          "production replay completes");
+    CHECK(p->Ring->Kind == (ULONG)(fallback ? XHCI_RING_KIND_ISOCH : XHCI_RING_KIND_ENDPOINT) &&
+          p->Ring->BasePA == (fallback ? (ULONG)PIPE_PA :
+              XhciCommonPA(&Core.Hc, Core.Hc.Layout.PoolRingOffset)) &&
+          XhciRingCapacity(p->Ring) == (fallback ? 112UL : 62UL),
+          "the fallback keeps the wide page, setting zero takes the pool ring");
+    Core.IsoQueueFallback = 0;
+    DeepWork = 0;
+}
+
 static void deep_drain_retry(void)
 {
     PHCD_PIPE p;
@@ -1837,6 +1884,8 @@ int main(void)
     private_replay(1, 320);
     private_replay(1, 0);
     private_replay(2, 320);
+    fallback_replay(1);
+    fallback_replay(0);
     deep_split_tail();
     trailing_cancel(0);
     trailing_cancel(1);

@@ -385,6 +385,8 @@ typedef struct _XHCI_NORMAL_REQUEST {
      * output capacity stays the caller's scratch count, apart from it.
      */
     ULONG MaxDataTrbs;
+    ULONG MaxBurstSize;
+    ULONG PacketAlign;
     /*
      * XHCI_TD_SIZE_FORM_PACKETS on a controller of 1.0 or later,
      * XHCI_TD_SIZE_FORM_KIB below it, from XhciTdSizeFormOf on the controller's
@@ -409,6 +411,29 @@ ULONG XhciXferBuildNormal(const XHCI_NORMAL_REQUEST *request,
                           XHCI_TRB *out,
                           ULONG capacity,
                           ULONG *trbCount);
+
+typedef struct _XHCI_NORMAL_PLACEMENT {
+    ULONG Pads;
+    ULONG SplitIndex;
+    ULONG SplitLength;
+    ULONG TrbCount;
+    ULONG Prefix;                       /* bytes through the split */
+} XHCI_NORMAL_PLACEMENT;
+
+/* Any context. Input TRBs supply only lengths. cap bounds the real TD,
+ * including a split, and room and usable bound the whole publication. */
+ULONG XhciXferPlanNormal(ULONG distance, const XHCI_TRB *trbs, ULONG count,
+                         ULONG mbp, ULONG cap, ULONG room, ULONG usable,
+                         XHCI_NORMAL_PLACEMENT *plan);
+
+/* Any context with stable ring geometry. */
+#define XhciXferNormalCap(ring) ((XhciRingCapacity(ring) + 1UL) / 2UL)
+
+/* Controller lock held, with a queued transfer. */
+ULONG XhciXferNormalPadAt(const XHCI_TRANSFER *transfer, ULONG index);
+
+#define XhciXferHeadIndex(transfer) \
+    ((transfer)->PadCount != 0 ? (transfer)->PadIndex : (transfer)->FirstIndex)
 
 /*
  * Build, preflight and publish one interrupt or bulk transfer onto `ring`, and

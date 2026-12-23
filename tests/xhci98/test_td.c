@@ -448,6 +448,8 @@ static void normal_transfer(ULONG vo, ULONG length, ULONG mps, ULONG regs,
             req.SgList = &sg.List;
             req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
             req.MaxDataTrbs = 0;
+            req.PacketAlign = 0;
+            req.MaxBurstSize = 0;
             count = 0;
             answer = XhciXferBuildNormal(&req, in, out,
                                          XHCI_XFER_MAX_CONTROL_TRBS, &count);
@@ -554,6 +556,8 @@ static void test_normal_pinned(void)
     req.SgList = &sg.List;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = 0;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
     CHECK_EQ(XhciXferBuildNormal(&req, 1, out, XHCI_XFER_MAX_CONTROL_TRBS,
                                  &count), XHCI_XFER_OK, "built");
     CHECK_EQ(count, 32, "32 TRBs");
@@ -754,6 +758,8 @@ static void test_submit_and_short(void)
     req.SgList = &sg.List;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = 0;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
 
     bad = 0;
     for (k = 0; k < 32; k++) {
@@ -867,6 +873,8 @@ static void test_submit_and_success_short(void)
     req.SgList = &sg.List;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = 0;
+    req.PacketAlign = 0;
+    req.MaxBurstSize = 0;
 
     bad = 0;
     for (tail = 0; tail < 2; tail++) {
@@ -1747,6 +1755,8 @@ static void test_wide_mapper_sweep(void)
                     req.SgList = &tdOwn.List;
                     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
                     req.MaxDataTrbs = 0;
+                    req.PacketAlign = 0;
+                    req.MaxBurstSize = 0;
                     count = 0;
                     if (XhciXferBuildNormal(&req, 1, out,
                                             XHCI_XFER_MAX_CONTROL_TRBS,
@@ -1826,6 +1836,8 @@ static void test_wide_one_td(void)
                 req.SgList = &oneTd.List;
                 req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
                 req.MaxDataTrbs = XHCI_XFER_MAX_WIDE_DATA_TRBS;
+                req.PacketAlign = 0;
+                req.MaxBurstSize = 0;
                 count = 0;
                 if (ok) {
                     ok = XhciXferBuildNormal(&req, 1, oneOut,

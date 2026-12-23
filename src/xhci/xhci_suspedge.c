@@ -20,8 +20,9 @@
 #include "xhci_suspctl.h"
 
 /* Whether a Stopped event shows the pipe's head TD untouched: a bulk or
- * interrupt TD with nothing latched, the event at its first TRB, with that
- * TRB's whole length left or the length invalid. Controller lock held. */
+ * interrupt TD with nothing latched, the event on a leading pad or on
+ * its first TRB, with the whole TRB length left or the length invalid.
+ * Controller lock held. */
 static ULONG hcdDevStopUntouched(PHCD_PIPE pipe, const XHCI_TRB *event,
                                  ULONG cc)
 {
@@ -37,7 +38,7 @@ static ULONG hcdDevStopUntouched(PHCD_PIPE pipe, const XHCI_TRB *event,
                         XHCI_XFER_FLAG_ISOCH)) != 0 ||
         XhciRingIndexFromPA(pipe->Ring, event->Param0 & ~0xFUL, &index) !=
             XHCI_RING_OK ||
-        index != head->FirstIndex) {
+        (index != head->FirstIndex && !XhciXferNormalPadAt(head, index))) {
         return 0;
     }
     if (cc == XHCI_CC_STOPPED_LENGTH_INVALID) {

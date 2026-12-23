@@ -368,19 +368,21 @@ ULONG HcdSvcEventRing(PXHCI_EXTENSION ext, volatile XHCI_TRB **va,
     ULONG bytes;
 
     hc = XhciCoreFromExt(ext);
-    trbs = hc->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_TRBS
-                              : XHCI_EVENT_RING_BIG_TRBS;
-    bytes = trbs * XHCI_TRB_BYTES;
     if (hc->IsoWideRings || hc->IsoQueueMs != 0) {
         ext->IsoFenceEnabled = 1;
         if (!hc->IsoEventTried && ext->HcInfoStatus == XHCI_HC_OK &&
             (hc->IsoQueueMs != 0 ||
              ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)) {
             hc->IsoEventTried = 1;
+            trbs = hc->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_TRBS
+                                      : XHCI_EVENT_RING_BIG_TRBS;
+retryEvent:
+            bytes = trbs * XHCI_TRB_BYTES;
             address = 0;
-            segment = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host,
-                         bytes, XHCI_PAGE_SIZE, 0x10000UL,
-                         &address);
+            /* A whole 64 KiB block fits its boundary only on a line of it. */
+            segment = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes,
+                         bytes == 0x10000UL ? 0x10000UL : XHCI_PAGE_SIZE,
+                         0x10000UL, &address);
             if (segment != NULL) {
                 if ((hc->IsoQueueMs != 0 && address == 0) ||
                     (address & (XHCI_PAGE_SIZE - 1UL)) != 0 ||
@@ -392,16 +394,29 @@ ULONG HcdSvcEventRing(PXHCI_EXTENSION ext, volatile XHCI_TRB **va,
                     }
                     hc->IsoEventVa = segment;
                     hc->IsoEventPa = address;
+                    hc->IsoEventTrbs = trbs;
                 }
             }
+            if (hc->IsoEventVa == NULL && trbs == XHCI_EVENT_RING_ISO_TRBS) {
+                trbs = XHCI_EVENT_RING_ISO_LESS_TRBS;
+                XhciLogNote(ext, "iso.segment", trbs);
+                goto retryEvent;
+            }
             if (hc->IsoQueueMs != 0 && hc->IsoEventVa == NULL) {
+                hc->IsoQueueFallback = 1;
+                hc->IsoQueueMs = 0;
                 (VOID)RdcuSvcLogLine("xHCI: isochronous event segment unavailable, using legacy queue grants");
+                if (hc->IsoWideRings &&
+                    ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0) {
+                    trbs = XHCI_EVENT_RING_BIG_TRBS;
+                    goto retryEvent;
+                }
             }
         }
         if (hc->IsoEventVa != NULL) {
             *va = (volatile XHCI_TRB *)hc->IsoEventVa;
             *pa = hc->IsoEventPa;
-            return trbs;
+            return hc->IsoEventTrbs;
         }
     }
     *va = (volatile XHCI_TRB *)XhciCommonAt(ext, ext->Layout.EventRingOffset);

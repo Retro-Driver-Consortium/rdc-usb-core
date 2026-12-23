@@ -1019,7 +1019,10 @@ static const struct {
     { "RdcUsbAmdSmbusRev", RDCU_SET_AMD_SMBUS_REV_DEFAULT },
     { "RdcUsbMaxPciBus", RDCU_SET_MAX_PCI_BUS_DEFAULT },
     { "RdcUsbXhciExtendedTbc", RDCU_SET_XHCI_EXTENDED_TBC_DEFAULT },
-    { "RdcUsbIsoQueueMs", RDCU_SET_ISO_QUEUE_MS_DEFAULT }
+    /* Entry 9 also sizes high-speed EHCI queues. Keep the baseline by default. */
+    { "RdcUsbIsoQueueMs", RDCU_SET_ISO_QUEUE_MS_DEFAULT },
+    { "RdcUsbXhciPacketAlign", RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT },
+    { "RdcUsbXhciDoorbellReadback", RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT }
 };
 
 static RDCU_SETTING Settings[RDCU_SET_COUNT];

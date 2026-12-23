@@ -91,6 +91,7 @@ if (-not $env:RDCU_NASM) { $kitDir = Join-Path $Root "tools\nasm\nasm.exe"; if (
 if ($Out -eq "") {
     $Out = Join-Path $Root $(if ($WarningFixture) { "out\usb-test-warning" } else { "out\usb-test" })
 }
+$Out = Get-TestImagePath $Out
 
 # The time limit of one test program: the parameter, else RDCU_TEST_TIMEOUT,
 # else 120 seconds. Only a whole number of seconds from 1 to 2147483 (the
@@ -172,7 +173,7 @@ $Tests["test_xhci_timers"] = @("tests\host\test_xhci_timers.c", "src\xhci\xhci_t
 # The xHCI core's DMA retention (design record 0034, step 5): the test
 # includes staging's file and the pure half it calls, the rest of staging's
 # calls stubbed.
-$Tests["test_xhci_dmakeep"] = @("tests\host\test_xhci_dmakeep.c")
+$Tests["test_xhci_dmakeep"] = @("tests\host\test_xhci_dmakeep.c", "src\xhci\xhci_ring.c")
 # The xHCI core's poller (design record 0034, step 4): the test includes
 # src\xhci\xhci_poller.c and links its pure half and the timer table.
 $Tests["test_xhci_msg4"] = @("tests\host\test_xhci_msg4.c", "src\xhci\xhci_msg4.c")
@@ -259,6 +260,7 @@ $Tests["test_xhci_frameax"] = @("tests\host\test_xhci_frameax.c")
 # The xHCI core's part of a record's fill (design record 0047, slice 3), on
 # test_xhci_iso.c's stubs.
 $Tests["test_xhci_fill"] = @("tests\host\test_xhci_fill.c", "src\xhci\xhci_pipe.c")
+$Tests["test_xhci_packetalign"] = @("tests\host\test_xhci_packetalign.c", "src\xhci\xhci_quirk.c", "src\xhci\xhci_tol.c", "src\xhci\xhci_xpipe.c", "src\xhci\xhci_xfer.c", "src\xhci\xhci_ring.c", "src\xhci\xhci_stream.c")
 # The xHCI core's pre-pass (design record 0039, its commit 3): the test
 # includes src\xhci\xhci_ctl.c and links the pure tolerance rules
 # and record 0038's helper, the rest of its calls stubbed.
@@ -271,9 +273,9 @@ $Tests["test_xhci_gate"] = @("tests\host\test_xhci_gate.c")
 # 0047, slice 4): the test includes staging's file and its pure half, as
 # test_xhci_dmakeep does.
 $Tests["test_xhci_isofill"] = @("tests\host\test_xhci_isofill.c", "src\xhci\xhci_pipe.c")
-$Tests["test_xhci_isostageopen"] = @("tests\host\test_xhci_isostageopen.c")
-$Tests["test_xhci_isostage"] = @("tests\host\test_xhci_isostage.c")
-$Tests["test_xhci_stagecopy"] = @("tests\host\test_xhci_stagecopy.c")
+$Tests["test_xhci_isostageopen"] = @("tests\host\test_xhci_isostageopen.c", "src\xhci\xhci_ring.c")
+$Tests["test_xhci_isostage"] = @("tests\host\test_xhci_isostage.c", "src\xhci\xhci_ring.c")
+$Tests["test_xhci_stagecopy"] = @("tests\host\test_xhci_stagecopy.c", "src\xhci\xhci_ring.c")
 # The xHCI core's claim and start of a record (design record 0047, slice
 # 5), on test_xhci_iso.c's stubs.
 $Tests["test_xhci_claim"] = @("tests\host\test_xhci_claim.c", "src\xhci\xhci_pipe.c")
@@ -309,7 +311,7 @@ $Tests["test_xhci_hubctl"] = @("tests\host\test_xhci_hubctl.c") + @("xhci_core",
 $Tests["test_x98_speedhub"] = @("tests\host\test_x98_speedhub.c", "src\xhci\xhci_core.c", "src\xhci\xhci_hub.c", "src\xhci\xhci_sshub.c", "src\xhci\xhci_topo.c", "src\xhci\xhci_pipe.c", "src\xhci\xhci_enum.c", "src\xhci\xhci_link.c", "src\xhci\xhci_tol.c", "src\xhci\xhci_caps.c")
 # The xHCI core's staging open, drain, readings and close (design record
 # 0047, slice 8), on test_xhci_dmakeep.c's fake host.
-$Tests["test_xhci_stageopen"] = @("tests\host\test_xhci_stageopen.c")
+$Tests["test_xhci_stageopen"] = @("tests\host\test_xhci_stageopen.c", "src\xhci\xhci_ring.c")
 $Tests["test_xhci_stageopen_qemu"] = $Tests["test_xhci_stageopen"]
 # The kept transfers of a core on the host contract (design record 0038),
 # src\common\rdcukept.c alone on the fake host of the host contract.
@@ -412,7 +414,7 @@ $Defines["test_ohci_ct"] = @("RDCU_ON_CONTRACT")
 $Defines["test_ctdev"] = @("RDCU_ON_CONTRACT")
 $Defines["test_uhci_ct"] = @("RDCU_ON_CONTRACT")
 $Defines["test_x98_uhci"] = @("RDCU_ON_CONTRACT")
-$Defines["test_ehci_ct"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ehci_ct"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
 $Defines["test_x98_ehci"] = @("RDCU_ON_CONTRACT")
 # The include folders of the xHCI tests, before src\include and tests\host
 # (record 0048, step 0): src\xhci; src\common after src\include. The
@@ -420,7 +422,7 @@ $Defines["test_x98_ehci"] = @("RDCU_ON_CONTRACT")
 # src\xhci, so that a suite includes the files of tiers A and P by bare name.
 $XhciIncs = @("src\xhci", "src\usb4")
 $XhciIncsAfter = @("src\common")
-$XhciTests = @("test_xhci_waitbudget", "test_xhci_msg4", "test_xhci_msg4ctl", "test_xhci_tickctl", "test_xhci_timers", "test_xhci_dmakeep", "test_xhci_poller", "test_xhci_pages", "test_xhci_corestate", "test_xhci_ep0ctl", "test_xhci_xfermark", "test_xhci_iso", "test_xhci_isopub", "test_xhci_frameax","test_xhci_fill", "test_xhci_claim", "test_xhci_done", "test_xhci_ringagain", "test_xhci_gone", "test_xhci_plan", "test_xhci_promote", "test_xhci_wideopen", "test_xhci_stageopen", "test_xhci_stageopen_qemu", "test_xhci_stagecopy", "test_xhci_isofill", "test_xhci_isostage", "test_xhci_isostageopen", "test_xhci_ctl", "test_xhci_adapt", "test_xhci_logx")
+$XhciTests = @("test_xhci_packetalign", "test_xhci_waitbudget", "test_xhci_msg4", "test_xhci_msg4ctl", "test_xhci_tickctl", "test_xhci_timers", "test_xhci_dmakeep", "test_xhci_poller", "test_xhci_pages", "test_xhci_corestate", "test_xhci_ep0ctl", "test_xhci_xfermark", "test_xhci_iso", "test_xhci_isopub", "test_xhci_frameax","test_xhci_fill", "test_xhci_claim", "test_xhci_done", "test_xhci_ringagain", "test_xhci_gone", "test_xhci_plan", "test_xhci_promote", "test_xhci_wideopen", "test_xhci_stageopen", "test_xhci_stageopen_qemu", "test_xhci_stagecopy", "test_xhci_isofill", "test_xhci_isostage", "test_xhci_isostageopen", "test_xhci_ctl", "test_xhci_adapt", "test_xhci_logx")
 $cmSuites = @{
     "test_cm" = @("cm\cm_vals.c")
     "test_tbt_ring" = @("cm\tbt_ring.c")
@@ -708,15 +710,15 @@ $Tests["test_xhci_suspctl"] = @("tests\host\test_xhci_suspctl.c", "src\xhci\xhci
     "src\xhci\xhci_stream.c", "src\xhci\xhci_hub.c", "src\xhci\xhci_quirk.c")
 $XhciTests += @("test_xhci_suspedge", "test_xhci_suspctl")
 
-# The VxD helpers (design record 0035, section 9): the switch assembled once
-# for the build host, linked with each of their tests.
+# The VxD helpers (design record 0035, section 9) link the assembled switch.
 $vxdTests = @("test_vxd_pump", "test_vxd_defer", "test_vxd_vmm", "test_vxd_switch", "test_vxd_heap", "test_vxd_exec",
     "test_vxd_clock", "test_vxd_pci", "test_vxd_log")
-$swtObj = Join-Path $Out "rdcvswt.obj"
 $bad = $false
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
 $PythonTests = [ordered]@{
+    "test_xhci_packetalign_mutations" = @("tests\test-xhci-packetalign-mutations.py")
+    "test_xhci_doorbell_mutations" = @("tests\test-xhci-doorbell-mutations.py")
     "test_queue_shared_mutations" = @("tests\test-queue-shared-mutations.py")
     "test_queue_ohci_mutations" = @("tests\test-queue-ohci-mutations.py")
     "test_queue_uhci_mutations" = @("tests\test-queue-uhci-mutations.py")
@@ -743,66 +745,67 @@ if (!$WarningFixture) {
     }
 }
 
-# Link the actual wait tick with the isolated controller and enumeration
-# fixtures, whose host sleeps are scripted and which do not link the adapter.
-$adaptSource = [IO.File]::ReadAllText((Join-Path $Root "src\xhci\xhci_adapt.c")).Replace("`r`n", "`n")
-$waitTick = [regex]::Match($adaptSource, '(?ms)^VOID HcdIoWaitTick\(struct _HCD_CONTROLLER \*hc\)\n\{.*?^\}')
-if (!$waitTick.Success) { throw "xHCI wait tick: expected HcdIoWaitTick's definition" }
-$waitTickFile = Join-Path (Resolve-Path -LiteralPath $Out).Path "xhci_waittick.c"
-$waitTickSource = "#include ""xhci_xferio.h""`r`n#include ""rdcuhost.h""`r`n#include ""rdcuxhc.h""`r`n" +
-    $waitTick.Value.Replace("`n", "`r`n") + "`r`n"
-[IO.File]::WriteAllText($waitTickFile, $waitTickSource, [Text.Encoding]::ASCII)
-foreach ($t in @("test_xhci_ctl", "test_xhci_ep0ctl", "test_xhci_enumctl", "test_x98_enumport", "test_x98_speedroot")) {
-    $Tests[$t] += $waitTickFile
+# These fixtures link the actual wait tick without linking the adapter.
+$waitTickTests = @("test_xhci_ctl", "test_xhci_ep0ctl", "test_xhci_enumctl", "test_x98_enumport", "test_x98_speedroot")
+function New-WaitTickSource([string]$Path) {
+    $adaptSource = [IO.File]::ReadAllText((Join-Path $Root "src\xhci\xhci_adapt.c")).Replace("`r`n", "`n")
+    $waitTick = [regex]::Match($adaptSource, '(?ms)^VOID HcdIoWaitTick\(struct _HCD_CONTROLLER \*hc\)\n\{.*?^\}')
+    if (!$waitTick.Success) { throw "xHCI wait tick: expected HcdIoWaitTick's definition" }
+    $source = "#include ""xhci_xferio.h""`r`n#include ""rdcuhost.h""`r`n#include ""rdcuxhc.h""`r`n" +
+        $waitTick.Value.Replace("`n", "`r`n") + "`r`n"
+    [IO.File]::WriteAllText($Path, $source, [Text.Encoding]::ASCII)
 }
 
-if ($WarningFixture) {
-    $Tests = @{ "warning_fixture" = @("tests\fixtures\host-build-warning.c") }
-    $vxdTests = @()
-} elseif (-not $env:RDCU_NASM -or -not (Test-Path -LiteralPath $env:RDCU_NASM)) {
-    Write-Host "vxd: RDCU_NASM does not name nasm.exe: the VxD helpers' tests cannot be built"
-    $bad = $true
-    $vxdTests = @()
-} else {
+function Build-HostTestSwitch([string]$ObjDir, [string]$SwitchObject) {
+    if (-not $env:RDCU_NASM -or -not (Test-Path -LiteralPath $env:RDCU_NASM)) {
+        Write-Host "vxd: RDCU_NASM does not name nasm.exe: the VxD helpers' tests cannot be built"
+        return $false
+    }
     # Each output made fresh: what an earlier run left is removed first, and the
     # generator's and the assembler's exit codes are the verdict, with the new
     # file required, so that a stale object cannot stand in for a failure.
     $py = (Get-Command python -ErrorAction SilentlyContinue)
-    $inc = Join-Path $Out "vxdsvc.inc"
-    foreach ($old in @($inc, $swtObj)) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force } }
+    $inc = Join-Path $ObjDir "vxdsvc.inc"
+    foreach ($old in @($inc, $SwitchObject)) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force } }
     $ErrorActionPreference = "Continue"
     $genRc = 1
     $asmRc = 1
     if ($null -ne $py) {
-        & $py.Source -B (Join-Path $Root "scripts\vxdh-services.py") gen $inc *> (Join-Path $Out "vxdsvc.log")
+        & $py.Source -B (Join-Path $Root "scripts\vxdh-services.py") gen $inc *> (Join-Path $ObjDir "vxdsvc.log")
         $genRc = $LASTEXITCODE
     }
     if ($genRc -eq 0 -and (Test-Path -LiteralPath $inc)) {
-        & $env:RDCU_NASM -f win32 "-I$Out\" -o $swtObj (Join-Path $Root "hostlib\vxd\rdcvswt.asm") 2>&1 |
-            ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath (Join-Path $Out "rdcvswt.log")
+        # Keep the assembled stamp input stable across runs.
+        & $env:RDCU_NASM --reproducible -f win32 "-I$ObjDir\" -o $SwitchObject (Join-Path $Root "hostlib\vxd\rdcvswt.asm") 2>&1 |
+            ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath (Join-Path $ObjDir "rdcvswt.log")
         $asmRc = $LASTEXITCODE
     }
     $ErrorActionPreference = "Stop"
     $asmWarnings = @()
     if ($genRc -eq 0 -and (Test-Path -LiteralPath $inc)) {
-        $asmWarnings = @(Get-BuildWarnings (Join-Path $Out "rdcvswt.log"))
+        $asmWarnings = @(Get-BuildWarnings (Join-Path $ObjDir "rdcvswt.log"))
     }
-    if ($genRc -ne 0 -or $asmRc -ne 0 -or $asmWarnings.Count -ne 0 -or -not (Test-Path -LiteralPath $swtObj)) {
+    if ($genRc -ne 0 -or $asmRc -ne 0 -or $asmWarnings.Count -ne 0 -or -not (Test-Path -LiteralPath $SwitchObject)) {
         Write-Host "vxd: hostlib\vxd\rdcvswt.asm build failed (the placeholder include exit $genRc, NASM exit $asmRc, $($asmWarnings.Count) build warnings)"
         foreach ($l in @("vxdsvc.log", "rdcvswt.log")) {
-            $lp = Join-Path $Out $l
+            $lp = Join-Path $ObjDir $l
             if (Test-Path -LiteralPath $lp) { Get-Content -LiteralPath $lp | ForEach-Object { Write-Host "   $_" } }
         }
-        $bad = $true
-        $vxdTests = @()
+        return $false
     }
+    return $true
 }
-foreach ($t in $vxdTests) {
-    $Tests[$t] = @("tests\host\$t.c", $swtObj)
-}
-if ($vxdTests -contains "test_vxd_exec") {
-    $Tests["test_tbt_park"] = @("tests\host\test_tbt_park.c", $swtObj) + $tierA
+
+if ($WarningFixture) {
+    $Tests = @{ "warning_fixture" = @("tests\fixtures\host-build-warning.c") }
+    $vxdTests = @()
+} else {
+    foreach ($t in $vxdTests) {
+        $Tests[$t] = @("tests\host\$t.c")
+    }
+    $Tests["test_tbt_park"] = @("tests\host\test_tbt_park.c") + $tierA
     $Defines["test_tbt_park"] = @("XHCI_HOST_TEST")
+    $vxdTests += "test_tbt_park"
 }
 
 # Isolated init fixtures use the production wait counter with a modeled host.
@@ -856,8 +859,6 @@ foreach ($c in $Compiler) {
             # Every image, including a suite copied and altered by a check,
             # enters through the same process-local crash-dialog policy.
             $srcs += Join-Path $Root "tests\host\testmain.c"
-            # Check only logs captured by this version of the runner.
-            $stampInputs = $srcs + $PSCommandPath
             $defs = @()
             if ($Defines.ContainsKey($t)) { $defs = @($Defines[$t]) }
             $defs += @("main=RdcuTestMain", "RDCU_TEST_WRAPPED")
@@ -867,50 +868,75 @@ foreach ($c in $Compiler) {
                 $incs = @($XhciIncs | ForEach-Object { Join-Path $Root $_ }) + @("$Root\src\include") +
                     @($XhciIncsAfter | ForEach-Object { Join-Path $Root $_ }) + @("$Root\tests\host")
             }
-            $since = [DateTime]::UtcNow
-            $built = 0
-            # The image's lock, taken by the reuse check, is held through the
-            # build, the stamp and the test program's run, so the image built
-            # or checked is the one run, and let go on every path, a throw
-            # included.
+            $objDir = Join-Path $dir $t
+            $owner = $null
+            $imageLock = Enter-TestLock $exe -Holder ([ref]$owner)
+            if ($null -eq $imageLock) {
+                if (-not $owner) { $owner = "holder PID unavailable" }
+                throw "$exe is locked ($exe.lock, $owner)"
+            }
             try {
-                # Log native stderr as text so PowerShell cannot wrap a
-                # diagnostic between the warning marker and its code.
-                $ErrorActionPreference = "Continue"
-                if ($c -eq "msvc6") {
-                    $dflags = @($defs | ForEach-Object { "-D$_" })
-                    $stamp = Get-TestStamp "cl.exe" ($stampInputs + $HostTestManifestInputs) $incs "-nologo -W3 $($dflags -join ' ') -Fe$exe -Fo$dir\" -ToolDirs $kitDirs
-                    $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-                    $iflags = @($incs | ForEach-Object { "-I$_" })
-                    if (-not $reuse) {
-                        Invoke-HostTestCl $exe -nologo -W3 @dflags @iflags "-Fe$exe" "-Fo$dir\" @srcs 2>&1 |
-                            ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath $log
-                        $built = $LASTEXITCODE
+                New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+                if ($t -in $waitTickTests) {
+                    $waitTickFile = Join-Path $objDir "xhci_waittick.c"
+                    New-WaitTickSource $waitTickFile
+                    $srcs += $waitTickFile
+                }
+                if ($t -in $vxdTests) {
+                    $swtObj = Join-Path $objDir "rdcvswt.obj"
+                    if (-not (Build-HostTestSwitch $objDir $swtObj)) {
+                        $bad = $true
+                        continue
                     }
-                } else {
-                    $dflags = @($defs | ForEach-Object { "-d$_" })
-                    $stamp = Get-TestStamp "wcl386.exe" ($stampInputs + $HostTestManifestInputs) $incs "-zq -w3 -bt=nt $($dflags -join ' ') -fe=$exe -fo=$dir\" -ToolDirs $kitDirs
-                    $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-                    $iflags = @($incs | ForEach-Object { "-i=$_" })
-                    if (-not $reuse) {
-                        Invoke-HostTestWcl $exe -zq -w3 -bt=nt @dflags @iflags "-fe=$exe" "-fo=$dir\" @srcs 2>&1 |
-                            ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath $log
-                        $built = $LASTEXITCODE
+                    $srcs += $swtObj
+                }
+                # Check only logs captured by this version of the runner.
+                $stampInputs = $srcs + $PSCommandPath
+                $since = [DateTime]::UtcNow
+                $built = 0
+                Push-Location -LiteralPath $objDir -ErrorAction Stop
+                try {
+                    if ($c -eq "msvc6") {
+                        $dflags = @($defs | ForEach-Object { "-D$_" })
+                        $stamp = Get-TestStamp "cl.exe" ($stampInputs + $HostTestManifestInputs) $incs "-nologo -W3 $($dflags -join ' ') -Fe$exe -Fo$objDir\" -ToolDirs $kitDirs -WorkDir $objDir
+                        $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild
+                        $iflags = @($incs | ForEach-Object { "-I$_" })
+                        if (-not $reuse) {
+                            # Log native stderr as text so PowerShell cannot wrap diagnostics.
+                            $ErrorActionPreference = "Continue"
+                            Invoke-HostTestCl $exe -nologo -W3 @dflags @iflags "-Fe$exe" "-Fo$objDir\" @srcs 2>&1 |
+                                ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath $log
+                            $built = $LASTEXITCODE
+                        }
+                    } else {
+                        $dflags = @($defs | ForEach-Object { "-d$_" })
+                        $stamp = Get-TestStamp "wcl386.exe" ($stampInputs + $HostTestManifestInputs) $incs "-zq -w3 -bt=nt $($dflags -join ' ') -fe=$exe -fo=$objDir\" -ToolDirs $kitDirs -WorkDir $objDir
+                        $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild
+                        $iflags = @($incs | ForEach-Object { "-i=$_" })
+                        if (-not $reuse) {
+                            # Log native stderr as text so PowerShell cannot wrap diagnostics.
+                            $ErrorActionPreference = "Continue"
+                            Invoke-HostTestWcl $exe -zq -w3 -bt=nt @dflags @iflags "-fe=$exe" "-fo=$objDir\" @srcs 2>&1 |
+                                ForEach-Object { $_.ToString() } | Out-File -Encoding ASCII -LiteralPath $log
+                            $built = $LASTEXITCODE
+                        }
                     }
+                } finally {
+                    Pop-Location
                 }
                 $ErrorActionPreference = "Stop"
                 $warn = @(Get-BuildWarnings $log)
                 if ($warn.Count -ne 0) {
                     Write-Host "$c $t`: BUILD FAILED ($($warn.Count) build warnings)"
                     $warn | ForEach-Object { Write-Host "   $_" }
-                    Set-TestStamp $exe $stamp $since 1 $log -Hold
+                    Set-TestStamp $exe $stamp $since 1 $log
                     $bad = $true
                     continue
                 }
                 # The stamp, written only when this build made the image. An
                 # image this build did not make (a failed build that could not
                 # replace an older one) is a failed build.
-                if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+                if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log }
                 if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
                     Write-Host "$c $t`: BUILD FAILED"
                     Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
@@ -923,7 +949,7 @@ foreach ($c in $Compiler) {
                 $timedOut = $run.TimedOut
             } finally {
                 $ErrorActionPreference = "Stop"
-                Exit-TestLock $exe
+                $imageLock.Dispose()
             }
             $outText | ForEach-Object { Write-Host "   $_" }
             if ($timedOut) {

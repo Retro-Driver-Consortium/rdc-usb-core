@@ -65,6 +65,18 @@ MUTATIONS = (
      "short_packet && !(status & 0x40) && !(qh[5] & 1)",
      "short_packet && !(status & 0x40)",
      "qh[4] == 0x40 && QfakeEhciFetch(&e) && qh[3] == 0x40"),
+    ("src/common/rdcudev.c", "test_ctdev",
+     "    if (hc->DoneHead != NULL) {\n        ended = TRUE;\n    }\n",
+     "",
+     "a request ended inside the core's cancel asks for its callback"),
+    ("src/common/usbxfer.c", "test_ctdev",
+     "    Pipe->Dev->Hc->Ops->PipeClose(Pipe);\n    DoneAsk(Pipe->Dev->Hc);\n",
+     "    Pipe->Dev->Hc->Ops->PipeClose(Pipe);\n",
+     "a request another pipe's close ended asks for its callback"),
+    ("src/common/usbxfer.c", "test_ctdev",
+     "        r = Pipe->Dev->Hc->Ops->PipeReset(Pipe);\n        DoneAsk(Pipe->Dev->Hc);\n",
+     "        r = Pipe->Dev->Hc->Ops->PipeReset(Pipe);\n",
+     "a request another pipe's reset ended asks for its callback"),
 )
 
 
@@ -97,11 +109,12 @@ def main():
                 )
             finally:
                 path.write_bytes(clean)
-            both_failed = all(f"{kit} {suite}: exit 1, 0 build warnings" in run.stdout
-                              for kit in ("msvc6", "ow"))
-            if (run.returncode != 1 or not both_failed or
-                    sum(expected in line and "FAIL" in line
-                        for line in run.stdout.splitlines()) < 2):
+            # each build's own lines come before its summary
+            msvc, sep, ow = run.stdout.partition(f"msvc6 {suite}: exit 1, 0 build warnings")
+            if (run.returncode != 1 or not sep or
+                    f"ow {suite}: exit 1, 0 build warnings" not in ow or
+                    not all(any(expected in line and "FAIL" in line
+                                for line in output.splitlines()) for output in (msvc, ow))):
                 print(run.stdout, run.stderr)
                 raise RuntimeError("Alteration survived or failed outside its case: " + expected)
             print("Rejected in both host builds: " + expected)

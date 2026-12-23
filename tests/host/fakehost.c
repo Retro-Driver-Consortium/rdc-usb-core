@@ -233,6 +233,9 @@ FH_MEM_HOOK FhMemHook;
 void *FhMemHookContext;
 int FhDmaLive;
 int FhDmaFailAt;
+RDCU_SIZE FhDmaSizeLimit;
+FH_DMA_ASK FhDmaAsk[FH_DMA_ASKS];
+int FhDmaAskCount;
 RDCU_DEVADDR FhDmaForceNext;
 RDCU_U32 FhDmaNext = 0x00100000UL;
 void (*FhPciWriteHook)(RDCU_HOST *Host, RDCU_U32 Offset, RDCU_U32 Length);
@@ -457,6 +460,7 @@ void FhReset(void)
     memset(DmaBlocks, 0, sizeof(DmaBlocks));
     FhDmaLive = 0;
     FhDmaFailAt = 0;
+    FhDmaSizeLimit = 0;
     FhDmaForceNext = 0;
     FhDmaNext = 0x00100000UL;
     FhPciWriteHook = NULL;
@@ -627,13 +631,20 @@ void *RdcuSvcDmaAlloc(RDCU_HOST *host, RDCU_SIZE size, RDCU_SIZE align,
 
     CheckHost(FH_SVC_DMA_ALLOC, host);
     *devaddr = 0;
+    if (FhDmaAskCount < FH_DMA_ASKS) {
+        FhDmaAsk[FhDmaAskCount].Size = size;
+        FhDmaAsk[FhDmaAskCount].Align = align;
+        FhDmaAsk[FhDmaAskCount].Boundary = boundary;
+        FhDmaAskCount++;
+    }
     if (size == 0 || !IsPowerOfTwo(align) || !IsPowerOfTwo(boundary) || boundary < RDCU_PAGE_SIZE) {
         Violate(FH_SVC_DMA_ALLOC, FH_WHY_ARG);
         return RDCU_NULL;
     }
     if (size > boundary)
         return RDCU_NULL;
-    if (FhDmaFailAt > 0 && --FhDmaFailAt == 0)
+    if ((FhDmaSizeLimit && size > FhDmaSizeLimit) ||
+        (FhDmaFailAt > 0 && --FhDmaFailAt == 0))
         return RDCU_NULL;
     for (i = 0; i < FH_DMA_MAX; i++) {
         if (DmaBlocks[i].Raw == NULL) {
@@ -1523,6 +1534,8 @@ void FhSettingsAbsent(RDCU_SETTING settings[RDCU_SET_COUNT])
         settings[i].State = RDCU_SET_ABSENT;
         settings[i].Value = 0;
     }
+    settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
+    settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
 }
 
 /* ---- Log --------------------------------------------------------------- */

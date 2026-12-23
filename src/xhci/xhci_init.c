@@ -1582,7 +1582,7 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
     ext->IsoDrainPending = 0;
     ext->IsoLossLatched = 0;
     hc = XhciCoreFromExt(ext);
-    if (hc->IsoQueueMs != 0) {
+    if (hc->IsoQueueMs != 0 || hc->IsoQueueFallback) {
         /* HCRST discarded the events from producers retired before it.
          * Free their memory in work context, including on recovery. */
         XhciControllerLockAcquire(ext, &lock);
@@ -1595,6 +1595,9 @@ static ULONG xhciProgramEventRing(PXHCI_EXTENSION ext)
                            ? hc->IsoCapOut - hc->IsoCreditsPending : 0UL;
         hc->IsoWideCapOut = hc->IsoWideCapOut >= hc->IsoWideCreditsPending
                            ? hc->IsoWideCapOut - hc->IsoWideCreditsPending : 0UL;
+        hc->IsoOptionalOut = hc->IsoOptionalOut >= hc->IsoOptionalPending
+                           ? hc->IsoOptionalOut - hc->IsoOptionalPending : 0UL;
+        hc->IsoOptionalPending = 0;
         hc->IsoCreditsPending = hc->IsoWideCreditsPending = 0;
         if (hc->IsoDeepReap != NULL) {
             RdcuSvcWakeWork((RDCU_HOST *)hc->Host);

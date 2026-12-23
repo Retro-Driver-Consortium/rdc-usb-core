@@ -299,7 +299,8 @@ struct _USB_PIPE {
     USB_PIPE       *Parent;         /* stream pipes: the endpoint pipe */
     UCHAR           Mult;           /* high speed periodic: transactions per microframe */
     UCHAR           IsoLate;        /* isochronous: the schedule ran dry at least once */
-    USHORT          Pad3;
+    UCHAR           IsoUsage;       /* bmAttributes usage bits */
+    UCHAR           IsoFlags;       /* RDCU_ISOF_* for the shared pipe path */
     ULONG           IsoNext;        /* isochronous: next free slot, host controller units */
     ULONG           IsoSlots;       /* isochronous: slots per packet in microframes */
     /* the contract build alone: the next pipe UsbOpenPipe opened on the
@@ -1007,9 +1008,12 @@ void    UsbXferDone(USB_XFER *Xfer, LONG Status, ULONG Actual);
    DirIn then not read); Phys is physically contiguous, and a page list
    (Pfn) is not taken. A Length above 65,535 or a page list is refused with
    USB_ERR_PARAM before any core sees it. EHCI, OHCI and the interim xHCI
-   take every stage to 65,535 bytes; UHCI takes 256 packets (2,048 bytes at
-   8 bytes a packet to 16,384 at 64) and answers USB_ERR_PARAM above.
-   Nothing is queued or sent when a submit is refused. */
+   take every stage to 65,535 bytes. UHCI builds a stage of up to 512
+   packets, which its control pipe's TDs hold (every client stage, 4,096
+   bytes at most), as one chain sized for it, and a longer one, which only
+   the shared enumerator's configuration read submits, in batches of those
+   TDs within the one transfer (design records 0055, section 11, and
+   0089). Nothing is queued or sent when a submit is refused. */
 int     UsbSubmit(USB_XFER *Xfer);
 ULONG   UsbXferPhys(USB_XFER *X, ULONG Off, ULONG *Run);
 int     UsbControl(USB_DEV *Dev, UCHAR ReqType, UCHAR Req, USHORT Value, USHORT Index,
@@ -1139,9 +1143,9 @@ int     UsbFrame(USB_HC *Hc, ULONG *Frame, ULONG *Uf);
    MaxPackets is the pipe's granted figure, using USB_HC.IsoMaxPackets
    when USB_PIPE.IsoMaxPackets is 0. A narrow xHCI ring uses one TRB per
    packet, and a packet needing two TRBs counts twice against ring capacity.
-   With RdcUsbIsoQueueMs zero the grant is based on one TRB per packet.
-   The opt-in narrow grant budgets for two TRBs per packet when a packet
-   may split in contiguous or page-listed DMA. Only
+   The grant is based on one TRB per packet. A deeper ring given by
+   RdcUsbIsoQueueMs has room for two TRBs per packet when a packet may
+   split in contiguous or page-listed DMA. Only
    Frame and Microframe change between two calls on one pipe. Deferred or
    work context, no lock held: takes the lock. Never waits. */
 int     UsbIsoInfo(USB_PIPE *Pipe, USB_ISO_INFO *Info);

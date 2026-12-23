@@ -1367,6 +1367,7 @@ int UsbOpenPipe(USB_DEV *Dev, USB_PIPE *Pipe, const UCHAR *Ep)
     }
     if (Pipe->Type == USB_EP_ISOCH) {
         Pipe->IsoSlots = UsbIsoSlotUframes(Pipe);
+        Pipe->IsoUsage = (UCHAR)(Ep[3] & 0x30);
     }
     if (Dev->Speed == USB_SPEED_SUPER && Dev->Config != NULL) {
         const UCHAR *comp = UsbNextDesc(Ep, Dev->Config + Dev->ConfigLen);
@@ -1398,6 +1399,21 @@ int UsbOpenPipe(USB_DEV *Dev, USB_PIPE *Pipe, const UCHAR *Ep)
     return r;
 }
 
+/* After a core's close or reset of a pipe: an isochronous one's can poll
+   every such pipe first (UHCI's and EHCI's close, OHCI's and EHCI's
+   reset) and so end another pipe's transfer, whose callback is asked for
+   here. Work context, no lock held. */
+static void DoneAsk(USB_HC *Hc)
+{
+    OS_IRQL irql = HsLock(Hc);
+    BOOLEAN done = (BOOLEAN)(Hc->DoneHead != NULL);
+
+    HsUnlock(Hc, irql);
+    if (done) {
+        HsKick(Hc);
+    }
+}
+
 void UsbClosePipe(USB_PIPE *Pipe)
 {
     USB_PIPE **at;
@@ -1412,6 +1428,7 @@ void UsbClosePipe(USB_PIPE *Pipe)
        read (design record 0056, section 5.5) */
     if (!Pipe->Dev->Hc->DmaKept)
     Pipe->Dev->Hc->Ops->PipeClose(Pipe);
+    DoneAsk(Pipe->Dev->Hc);
     UsbTtClearForget(Pipe);
     Pipe->Opened = 0;
     /* unlinked under the lock, which the snapshot's walk holds (design
@@ -1436,6 +1453,7 @@ int UsbResetPipeToggle(USB_PIPE *Pipe)
     }
     if (Pipe->Dev->Hc->Ops->PipeReset != NULL) {
         r = Pipe->Dev->Hc->Ops->PipeReset(Pipe);
+        DoneAsk(Pipe->Dev->Hc);
     }
     if (r == USB_OK) {
         Pipe->Toggle = 0;

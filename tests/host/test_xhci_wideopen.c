@@ -52,6 +52,8 @@ static char CaseBuf[160];
  * pool's memory, the notes, the lock's takings, the pool's allocations
  * and frees, and what the verdict saw. */
 #define POOL_ROOM   (256UL * 1024UL)
+#define LEGACY_POOL_BYTES (HCD_WIDE_ENTRIES * (ULONG)sizeof(HCD_WIDE_ENTRY) + \
+                           HCD_WIDE_SCRATCH_TRBS * (ULONG)sizeof(XHCI_TRB))
 #define NOTES_MAX   8
 
 typedef struct _NOTE {
@@ -67,6 +69,7 @@ typedef struct _WORLD {
     ULONG Locks;
     ULONG Allocs;
     ULONG AllocBytes;
+    ULONG AllocLimit;
     ULONG AllocUnlocked;        /* the pool asked for with the lock not held */
     ULONG Frees;
     PVOID Freed;
@@ -291,7 +294,7 @@ void *RdcuSvcMemAlloc(RDCU_SIZE bytes)
     if (!Held) {
         Now->AllocUnlocked++;
     }
-    if (PoolFails || bytes > POOL_ROOM) {
+    if (PoolFails || bytes > Now->AllocLimit) {
         return NULL;
     }
     return Now->Pool;
@@ -373,8 +376,8 @@ static VOID OldOpenDirect(WORLD *w, const VERDICT *v)
     }
     if (check == XHCI_XPIPE_CHECK_PASS) {
         pool = (PHCD_WIDE_ENTRY)RdcuSvcMemAlloc(
-            HCD_WIDE_ENTRIES * (ULONG)sizeof(HCD_WIDE_ENTRY) +
-            HCD_WIDE_SCRATCH_TRBS * (ULONG)sizeof(XHCI_TRB));
+            LEGACY_POOL_BYTES +
+            (c->Hc.PacketAlign ? (ULONG)sizeof(struct _HCD_WIDE_LIST) : 0UL));
         if (pool == NULL) {
             check = XHCI_XPIPE_CHECK_NO_MEMORY;
         } else {
@@ -517,9 +520,11 @@ static VOID Reset(WORLD *w, int which, ULONG staging)
     memset(w, 0, sizeof(*w));
     memset(&w->Core, 0x5A, sizeof(w->Core));
     w->Pool = PoolMem[which];
+    w->AllocLimit = POOL_ROOM;
     memset(w->Pool, 0xA5, POOL_ROOM);
     w->Core.Host = (PVOID)&HostTag;
     w->Core.Staging = staging;
+    w->Core.Hc.PacketAlign = 0;
     w->Core.WidePoolsKept = 0;
     w->Core.WideEnabled = 7;
     w->Core.WidePool = TAG_POOL;
@@ -640,9 +645,9 @@ static VOID OneOpen(ULONG staging, const VERDICT *v, ULONG fails)
     }
     CHECK(WNew.Allocs == pass, "the pool asked for on a pass alone");
     if (pass) {
-        CHECK(WNew.AllocBytes == HCD_WIDE_ENTRIES * (ULONG)sizeof(HCD_WIDE_ENTRY) +
-                                 HCD_WIDE_SCRATCH_TRBS * (ULONG)sizeof(XHCI_TRB),
-              "the entries and the scratch in one allocation");
+        CHECK(WNew.AllocBytes == LEGACY_POOL_BYTES +
+              (WNew.Core.Hc.PacketAlign ? (ULONG)sizeof(struct _HCD_WIDE_LIST) : 0UL),
+              "pool allocation size follows the alignment setting");
     }
     if (pass && fails) {
         want = XHCI_XPIPE_CHECK_NO_MEMORY;
@@ -794,14 +799,22 @@ static VOID TestAgain(VOID)
     PoolFails = 0;
     Reset(&WNew, 1, 0);
     Now = &WNew;
+    WNew.AllocLimit = LEGACY_POOL_BYTES;
     NewOpen(&WNew, &v);
-    CHECK(WNew.Core.WideEnabled == 1, "the first start's pool");
+    CHECK(WNew.AllocBytes == LEGACY_POOL_BYTES,
+          "alignment off requests the legacy pool size");
+    CHECK(WNew.Core.WideEnabled == 1 && WNew.Core.WidePool == (PHCD_WIDE_ENTRY)WNew.Pool,
+          "the legacy allocation limit still permits the pool");
     NewClose(&WNew);
     CHECK(WNew.Frees == 1 && WNew.Freed == WNew.Pool && WNew.Core.WidePool == NULL,
           "the stop frees it");
+    WNew.AllocLimit = POOL_ROOM;
+    WNew.Core.Hc.PacketAlign = 1;
     NewOpen(&WNew, &v);
     CHECK(WNew.Allocs == 2 && WNew.Core.WideEnabled == 1 &&
           WNew.Core.WidePool == (PHCD_WIDE_ENTRY)WNew.Pool, "the next start makes it again");
+    CHECK(WNew.AllocBytes == LEGACY_POOL_BYTES + (ULONG)sizeof(struct _HCD_WIDE_LIST),
+          "the aligned restart allocates the shared SG list");
     CHECK(WNew.Locks == 3, "the lock once at each");
 }
 

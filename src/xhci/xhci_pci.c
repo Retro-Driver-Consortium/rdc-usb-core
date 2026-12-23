@@ -172,9 +172,9 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
  * eight bits of device-supplied data and a slot number is arithmetic this driver
  * wrote.
  *
- * There is no read side. Doorbell registers read as zero, and doorbell writes
- * may be posted - a read here would answer nothing and flush the write for no
- * reason.
+ * When enabled, a read of the endpoint doorbell flushes the posted write
+ * while the controller lock is held. Doorbell registers read as zero
+ * (xHCI section 5.6), so the value is discarded.
  *
  * Under a poll delivery the HCD then promotes the poller and peeks the
  * event ring (HcdSvcDoorbell), which is why every caller holds the
@@ -191,6 +191,7 @@ VOID XhciWritePortsc(PXHCI_EXTENSION ext, ULONG port, ULONG value)
 VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
 {
     ULONG dci;
+    ULONG offset;
 
     if (slot > ext->HcInfo.MaxSlots) {
         XHCI_DBG_VALUE("doorbell: refused write to slot", slot);
@@ -210,7 +211,11 @@ VOID XhciWriteDoorbell(PXHCI_EXTENSION ext, ULONG slot, ULONG value)
         return;
     }
 #endif
-    XhciWrite32(ext, ext->HcInfo.DoorbellOffset + slot * XHCI_DB_STRIDE, value);
+    offset = ext->HcInfo.DoorbellOffset + slot * XHCI_DB_STRIDE;
+    XhciWrite32(ext, offset, value);
+    if (slot != 0 && ext->DoorbellReadback) {
+        (VOID)XhciRead32(ext, offset);
+    }
     dci = value & 0xFFUL;             /* xHCI 5.6, DB Target */
     if (slot != 0 && slot <= XHCI_MAX_SLOTS && dci != 0 && dci < 32) {
         ext->EndpointDoorbells[slot] |= 1UL << dci;

@@ -132,4 +132,6 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0116](0116-vxd-split-pool-and-dos-pin.md) | The VxD host's split pool, the controllers' bounds and the DOS pin | Proposed for design review, release 2 task 8.4 |
 | [0117](0117-queued-transfers-uhci-ohci-ehci.md) | Several outstanding transfers per bulk or interrupt pipe on UHCI, OHCI and EHCI | Proposed for design review, release 2 task 3.39 |
 | [0118](0118-xhci-stale-stopped-context-and-dequeue-refusal.md) | Guard xHCI Stop decisions against stale Stopped contexts, contain dequeue refusals and restart strict-checker logging at controller reinitialization | Proposed, release 2 task 4.16 |
+| [0119](0119-test-program-lock-ownership.md) | Resolve test program lock paths and report their holders | Agreed for the lock fix |
 | [0120](0120-cancelled-transfer-read-as-finished.md) | A poll during a cancel no longer reports the cancelled transfer as finished: EHCI isochronous and control, UHCI and OHCI isochronous | Built, with host tests |
+| [0121](0121-xhci-packet-aligned-link-crossing-and-doorbell-readback.md) | xHCI bulk and interrupt TDs end on a whole burst before a Link TRB, and the endpoint doorbell is read back, each with a setting | Proposed, release 2 task 4.18 |

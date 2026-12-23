@@ -75,13 +75,19 @@ static RDCU_STATUS TPciRead(RDCU_HOST *Host, RDCU_U32 Offset, void *Buffer,
 #define RdcuSvcCtlLock(h)           TLock((h))
 
 static unsigned DmaFrees;
+static ULONG DmaBlockFailAt;
 static int ReleaseFreeKeptDone; /* kept end notices at the first private DMA free */
 static void CountDmaFree(USB_HC *Hc, void *Ptr, ULONG Size);
 
 /* The descriptor pool zeros one whole size-class block on each take. */
 static void *CountDmaAlloc(USB_HC *hc, ULONG size, ULONG *phys)
 {
-    void *p = HsDmaAlloc(hc, size, phys);
+    void *p;
+
+    if (DmaBlockFailAt != 0 && --DmaBlockFailAt == 0) {
+        return NULL;
+    }
+    p = HsDmaAlloc(hc, size, phys);
 
     if (p != NULL)
         FhRecordStartWork(size, 0);
@@ -841,6 +847,10 @@ static void FillStart(RDCU_U32 Vendor, RDCU_U32 Device)
     }
     Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 1;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -1398,7 +1408,7 @@ static void CaseTwoStarts(void)
     CHECK(E->HostHalt == 0 && E->CoreHalt == 0 && E->Suspending == 0 && E->Asleep == 0, "the marks reset");
     CHECK(E->CtlWriters == 0 && E->RegUsers == 0 && E->FatalWord == 0, "the counts and the pending word reset");
     CHECK(E->Kept == NULL && E->Held == NULL && E->Tts == NULL && E->IsoList == NULL, "the lists reset");
-    CHECK(E->Fence == 0 && E->HaltMark == 0 && E->SmbusRevRead == 0 && E->HandoffResult == 0, "the rest reset");
+    CHECK(E->Fence == 0 && E->ClockResolutionMs == 0 && E->SmbusRevRead == 0 && E->HandoffResult == 0, "the rest reset");
     CHECK(E->Fatal == 0 && E->SuspendAt == 0 && E->IrqEnable == 0 && E->StepFail == RDCU_OK, "and the words of the row");
     dirty = 0;
     for (i = 0; i < USB_SCHED_FRAMES * 8; i++) {
@@ -1678,7 +1688,7 @@ static void CaseRetireProven(void)
     IsoLink(E, iso, 0, 5);
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "the stop proven");
     CHECK(qb->Qh[4] == qb->TdPhys[qb->Dummy] && qb->Qh[5] == LINK_T, "the queue head's overlay idle");
-    CHECK(SW_LINKED(iso->Td[0]) == 0 && E->IsoFirst[5] == NULL, "the isochronous descriptor unlinked");
+    CHECK(SW_LINKED(IsoTd(iso)[0]) == 0 && E->IsoFirst[5] == NULL, "the isochronous descriptor unlinked");
     CHECK(pb.HcPriv != NULL && pi.HcPriv != NULL && ps.HcPriv != NULL, "the pipes' state still named");
     CHECK(Hc->KeptHead == NULL, "nothing held");
     RdcuCoreEhci.CtlClose(Ctl);
@@ -2472,7 +2482,7 @@ static void CaseRWait(int Iso)
     Hc->Ops->Cancel(Iso ? &ps : &pi);
     CHECK(RdcuSvcClockMs() - t0 >= 2 && Stalls100 == 20, "the whole 2 ms passed, in 20 stalls of 100 us");
     if (Iso) {
-        CHECK(SW_LINKED(iso->Td[0]) == 0 && E->IsoFirst[5] == NULL, "the descriptor unlinked");
+        CHECK(SW_LINKED(IsoTd(iso)[0]) == 0 && E->IsoFirst[5] == NULL, "the descriptor unlinked");
     } else {
         CHECK(pi.HcPriv == q && q->Linked && E->Kept == NULL, "proven, the queue head linked again");
     }
@@ -2869,7 +2879,7 @@ static void CaseRetireUnprovenFull(void)
         while (k != NULL && k != iso) {
             k = k->Next;
         }
-        CHECK(iso != NULL && k == iso && iso->Used == 1 && SW_LINKED(iso->Td[0]) && linked == 1,
+        CHECK(iso != NULL && k == iso && iso->Used == 1 && SW_LINKED(IsoTd(iso)[0]) && linked == 1,
               "the isochronous descriptor kept on its list and the frame list");
     }
     CHECK(qb != NULL && (qb->Td[0][2] & TOK_ACTIVE) && (qb->Td[0][3] & ~0xFFFUL) == 0x00200000UL,
@@ -3117,7 +3127,7 @@ static void CaseCancelStorm(UCHAR Type, int In, int Ended, int Contract, int Spl
         }
         if (Ended) {
             for (k = 0; k < 4; k++) {
-                ULONG *t = ring->Td[k];
+                ULONG *t = IsoTd(ring)[k];
                 ULONG left = (k == 3 && Ended == 2) ? 16 : 0;
 
                 if (Split) {
@@ -3264,11 +3274,11 @@ static void CaseIso(void)
     now = Hc->IsoAxis.Frame;
     CHECK(now == 1, "the axis's first reading: FRINDEX >> 3");
     CHECK(p.Cur != NULL && p.Cur->IsoFrame == now + USB_ISO_RESTART_FRAMES, "IsoFrame from the plan");
-    CHECK(SW_FRAME(iso->Td[0]) == now + USB_ISO_RESTART_FRAMES &&
-          SW_FRAME(iso->Td[1]) == now + USB_ISO_RESTART_FRAMES + 1,
+    CHECK(SW_FRAME(IsoTd(iso)[0]) == now + USB_ISO_RESTART_FRAMES &&
+          SW_FRAME(IsoTd(iso)[1]) == now + USB_ISO_RESTART_FRAMES + 1,
           "each packet in its own frame, at the restart lead");
-    CHECK(E->Frames[(now + USB_ISO_RESTART_FRAMES) & 1023] == iso->TdPhys[0] &&
-          E->Frames[(now + USB_ISO_RESTART_FRAMES + 1) & 1023] == iso->TdPhys[1],
+    CHECK(E->Frames[(now + USB_ISO_RESTART_FRAMES) & 1023] == IsoPhys(iso)[0] &&
+          E->Frames[(now + USB_ISO_RESTART_FRAMES + 1) & 1023] == IsoPhys(iso)[1],
           "the iTDs linked in the frame list");
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "the stop proven");
     IsoEnd(d, &p);
@@ -3294,8 +3304,8 @@ static void CaseIso(void)
           p.Cur->Iso[1].Status == USB_ERR_FRAME && p.Cur->Iso[1].Actual == 0,
           "the late packets answered USB_ERR_FRAME, Actual 0");
     CHECK(p.Cur != NULL && p.Cur->Iso[2].Status == USB_ERR_BUSY, "the last packet queued");
-    CHECK(iso->Used == 1 && SW_FRAME(iso->Td[0]) == fr.Frame + 3 && SW_FIRST(iso->Td[0]) == 2 &&
-          SW_LINKED(iso->Td[0]) && !SW_LINKED(iso->Td[1]),
+    CHECK(iso->Used == 1 && SW_FRAME(IsoTd(iso)[0]) == fr.Frame + 3 && SW_FIRST(IsoTd(iso)[0]) == 2 &&
+          SW_LINKED(IsoTd(iso)[0]) && !SW_LINKED(IsoTd(iso)[1]),
           "only the last packet linked, in its frame's entry");
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "the stop proven");
     IsoEnd(d, &p);
@@ -3366,7 +3376,7 @@ static void CaseIso(void)
     CHECK(IsoGoX(&XfIsoC, PkSeamC, &p, 2, RDCU_ISO_ASAP, 0) == USB_OK, "two more");
     CHECK(XfIsoC.IsoFrame == 0x2000001AUL, "continued at the first transfer's next position");
     CHECK(p.IsoLate == 0, "no restart marked");
-    CHECK(E->Frames[0x2000001AUL & 1023] == iso->TdPhys[16],
+    CHECK(E->Frames[0x2000001AUL & 1023] == IsoPhys(iso)[16],
           "the second transfer's first iTD in its frame's entry");
     CHECK(IsoGoX(&XfIsoD, PkSeamD, &p, 2, RDCU_ISO_AT_FRAME, 0x20000010UL) == USB_ERR_FRAME,
           "an explicit start over the queued frames refused");
@@ -3374,6 +3384,870 @@ static void CaseIso(void)
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "the stop proven");
     IsoEnd(d, &p);
     CHECK(FhMemLive == 0 && FhDmaLive == 0, "all freed");
+    NoViolation();
+}
+
+/* Start with an explicit setting, then exercise the controller's copy. */
+static void StartIsoQueue(const char *name, ULONG ms)
+{
+    Fresh(name, 0x8086, 0x293A);
+    Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_FOUND;
+    Settings[RDCU_SET_ISO_QUEUE_MS].Value = ms;
+    CHECK(StartIt() == RDCU_OK, "started with queue setting");
+    FrameFreeze = 1;
+    Frx = 0;
+    Settings[RDCU_SET_ISO_QUEUE_MS].Value = 0;
+}
+
+static void CaseIsoGrants(void)
+{
+    static const struct { ULONG Ms; UCHAR Interval; ULONG Count; ULONG Pages; } cases[] = {
+        { 0, 1, 128, 2 }, { 1, 1, 128, 4 }, { 15, 1, 128, 4 },
+        { 16, 1, 136, 5 }, { 98, 1, 792, 25 }, { 98, 2, 400, 25 },
+        { 150, 1, 1208, 38 }, { 160, 1, 1288, 41 },
+        { 255, 1, 2048, 64 }, { 320, 1, 2048, 64 },
+        { 320, 2, 1288, 64 }, { 320, 4, 328, 64 },
+        { 320, 5, 168, 64 }, { 321, 5, 169, 64 }, { 320, 6, 128, 64 }, { 0xFFFFFFFFUL, 16, 2048, 64 }
+    };
+    ULONG i;
+    USB_DEV *d;
+    USB_PIPE p;
+    RDCU_ISO_INFO info;
+    RDCU_DMA_NEED need;
+    int mem, dma;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        StartIsoQueue("EHCI isochronous grants and DMA estimate", cases[i].Ms);
+        d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+        mem = FhMemLive;
+        CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && need.PerIntPipe == cases[i].Pages &&
+              need.Base == 4 && need.PerDevice == 34 && need.PerBulkPipe == 3 &&
+              need.Margin == 960 && need.Align == 65536 && need.Boundary == 65536,
+              "only the periodic pipe estimate grows");
+        dma = FhDmaLive;
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, cases[i].Interval) == USB_OK, "open");
+        CHECK(RdcuCoreEhci.PipeIsoInfo((RDCU_PIPE *)&p, &info) == RDCU_OK &&
+              info.MaxPackets == cases[i].Count && ((EISO *)p.HcPriv)->Count == cases[i].Count &&
+              info.Flags == (cases[i].Ms ? RDCU_ISOF_DEEP : 0),
+              "latched setting sizes both the advertised grant and the descriptor ring");
+        UsbClosePipe(&p);
+        CHECK(FhMemLive == mem && E->IsoList == NULL, "close returns the arrays and the schedule");
+        CHECK(FhDmaLive == dma + (cases[i].Count == 128 ? 4 : 0),
+              "close returns a larger ring's pages to the host");
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH | 0x10, 64, 1) == USB_OK &&
+              RdcuCoreEhci.PipeIsoInfo((RDCU_PIPE *)&p, &info) == RDCU_OK &&
+              info.MaxPackets == 128 && info.Flags == (cases[i].Ms ? RDCU_ISOF_DEEP : 0),
+              "feedback IN stays at 128");
+        CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+        IsoEnd(d, &p);
+        CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns the descriptor pages");
+        NoViolation();
+    }
+}
+
+static void CaseIsoFallback(void)
+{
+    int failure;
+    USB_DEV *d;
+    USB_PIPE p;
+    int mem, dma;
+    unsigned frees;
+
+    /* Ordinary memory, each of the 25 pages of 792 descriptors and each of
+       the 50 pages of the reserve refused in turn. */
+    StartIsoQueue("EHCI isochronous allocation fallback", 98);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    /* the fallback's pool pages taken now, so that every count below is the
+       larger ring's alone */
+    E->IsoQueueMs = 0;
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 1) == USB_OK, "the usual ring");
+    UsbClosePipe(&p);
+    E->IsoQueueMs = 98;
+    mem = FhMemLive;
+    dma = FhDmaLive;
+    for (failure = 0; failure <= 75; failure++) {
+        frees = DmaFrees;
+        FhMemFailAt = failure == 0;
+        FhDmaFailAt = failure;
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 1) == USB_OK &&
+              p.IsoFlags == 0 && p.IsoMaxPackets == 0 && ((EISO *)p.HcPriv)->Count == 128,
+              "allocation failure retries with the setting-zero grant");
+        CHECK(FhDmaLive == dma && FhDmaFailAt == 0, "a failed ring leaves no page behind it");
+        UsbClosePipe(&p);
+        CHECK(FhMemLive == mem && FhDmaLive == dma && E->IsoList == NULL &&
+              DmaFrees - frees == 128, "fallback and close unwind allocations");
+    }
+    FhDmaFailAt = 76;
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 1) == USB_OK &&
+          p.IsoFlags == RDCU_ISOF_DEEP && p.IsoMaxPackets == 792 && FhDmaLive == dma + 25 &&
+          FhDmaFailAt == 1, "25 pages and a reserve of 50 give the requested grant");
+    FhDmaFailAt = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    IsoEnd(d, &p);
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns memory");
+    NoViolation();
+
+    /* the usual ring's own blocks fail one by one after the larger ring */
+    StartIsoQueue("EHCI unwinds every partially allocated descriptor ring", 98);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    mem = FhMemLive;
+    for (failure = 1; failure <= 128; failure++) {
+        frees = DmaFrees;
+        FhDmaFailAt = 1;
+        DmaBlockFailAt = (ULONG)failure;
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 1) == USB_ERR_NOMEM &&
+              DmaFrees - frees == (unsigned)(failure - 1) && FhMemLive == mem && E->IsoList == NULL,
+              "a refused open gives back exactly what it took");
+    }
+    d->InUse = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns pooled pages");
+    NoViolation();
+}
+
+/* The host's free pages at the first open, which the deep ring's reserve
+   must leave usable by the pipes opened after it (section 16.5). */
+#define POOL_MOST 130
+#define POOL_PIPES 7
+static void *PoolHog[FH_DMA_MAX];
+
+static ULONG PoolRun(ULONG ms, ULONG left, int mode, ULONG *ring)
+{
+    static const struct { UCHAR Addr, Attr; USHORT Mps; UCHAR Interval; } eps[POOL_PIPES] = {
+        { 0x81, USB_EP_ISOCH, 0x1400, 1 }, { 0x82, USB_EP_BULK, 512, 0 },
+        { 0x03, USB_EP_BULK, 512, 0 }, { 0x84, USB_EP_INTERRUPT, 64, 4 },
+        { 0x05, USB_EP_ISOCH, 192, 4 }, { 0x86, USB_EP_ISOCH | 0x10, 4, 4 },
+        { 0x87, USB_EP_BULK, 512, 0 }
+    };
+    USB_DEV *d;
+    USB_PIPE pipes[POOL_PIPES];
+    ULONG phys, i, n = 0, opened = 0;
+
+    StartIsoQueue("EHCI pool shared by a camera and the pipes after it", ms);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    memset(pipes, 0, sizeof(pipes));
+    while (n < FH_DMA_MAX && (PoolHog[n] = HsPageAlloc(Hc, USB_PAGE_SIZE, &phys)) != NULL) {
+        n++;
+    }
+    CHECK(n >= left && n < FH_DMA_MAX, "the host has no page left");
+    for (i = 0; i < left && n != 0; i++) {
+        HsPageFree(Hc, PoolHog[--n], USB_PAGE_SIZE);
+    }
+    *ring = 0;
+    for (i = 0; i < POOL_PIPES; i++) {
+        if (OpenEp(d, &pipes[i], eps[i].Addr, eps[i].Attr, eps[i].Mps, eps[i].Interval) == USB_OK) {
+            opened |= 1UL << i;
+        }
+        if (i == 0 && opened) {
+            *ring = ((EISO *)pipes[0].HcPriv)->Count;
+            if (mode) {
+                UsbClosePipe(&pipes[0]);
+            }
+        }
+    }
+    while (n != 0) {
+        HsPageFree(Hc, PoolHog[--n], USB_PAGE_SIZE);
+    }
+    for (i = 0; i < POOL_PIPES; i++) {
+        if (pipes[i].Opened) {
+            UsbClosePipe(&pipes[i]);
+        }
+    }
+    CoDeferred();
+    d->InUse = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
+    NoViolation();
+    return opened;
+}
+
+static void CaseIsoSharedPool(void)
+{
+    int mode;
+    ULONG left, zero, deep, ring, first;
+
+    for (mode = 0; mode < 2; mode++) {
+        first = 0;
+        for (left = 0; left <= POOL_MOST; left++) {
+            zero = PoolRun(0, left, mode, &ring);
+            deep = PoolRun(320, left, mode, &ring);
+            CHECK((zero & ~deep) == 0, "320 ms opens every pipe setting zero opens");
+            if (first == 0 && ring == 2048) {
+                first = left;
+            }
+        }
+        CHECK(first == 64 + 50, "the deep ring opens from its 64 pages and the reserve");
+    }
+}
+
+static RDCU_XFER CameraReq[17];
+static RDCU_ISO_PACKET CameraPk[17][130];
+static UCHAR CameraData[16 * 64 * 3072];
+static ULONG CameraDone;
+
+static void CameraComplete(RDCU_XFER *x)
+{
+    (void)x;
+    CameraDone++;
+}
+
+static void CameraAsk(USB_PIPE *p, ULONG index, ULONG count, ULONG bytes, ULONG skew)
+{
+    ULONG i;
+    RDCU_XFER *x = &CameraReq[index];
+
+    IsoAsk(p, CameraPk[index], count, RDCU_ISO_ASAP, 0);
+    *x = RxIso;
+    for (i = 0; i < count; i++) {
+        x->Packets[i].Offset = i * bytes;
+        x->Packets[i].Length = bytes;
+    }
+    x->Length = count * bytes;
+    x->DevAddr += (index % 16) * 64 * 3072 + skew;
+    x->Buffer = CameraData + (index % 16) * 64 * 3072;
+    x->Complete = CameraComplete;
+}
+
+/* The hand-built pipe does not have a heap-owned contract handle. */
+static void FreeIsoFixture(USB_PIPE *p)
+{
+    CoDeferred();
+    while (p->Free != NULL) {
+        USB_XFER *x = p->Free;
+        p->Free = x->OutNext;
+        OsFree(x->IsoMem);
+        OsFree(x);
+    }
+}
+
+static void CaseIsoCamera(void)
+{
+    USB_DEV *d;
+    USB_PIPE p, refused;
+    EISO *iso;
+    ULONG i, head;
+    ULONG load;
+    int mem, dma;
+    RDCU_DMA_NEED need;
+
+    StartIsoQueue("EHCI high-bandwidth camera admission and replay", 150);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 0x1400, 1) == USB_OK, "three 1024-byte transactions");
+    iso = (EISO *)p.HcPriv;
+    dma = FhDmaLive;
+    mem = FhMemLive;
+    load = E->Load[0];
+    CHECK(OpenEp(d, &refused, 0x86, USB_EP_ISOCH, 0x1400, 1) == USB_ERR_NOBW &&
+          FhMemLive == mem && FhDmaLive == dma &&
+          E->Load[0] == load && E->IsoList == iso,
+          "bandwidth refusal gives back its full reservation");
+    CameraDone = 0;
+    for (i = 0; i < 16; i++) {
+        CameraAsk(&p, i, 64, 3072, 64);
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[i]) == RDCU_OK,
+              "196608-byte request with page-straddling packets");
+    }
+    CHECK(iso->Used == 128 && iso->NextFrame - p.Cur->IsoFrame == 128,
+          "16 times 64 packets cover 128 ms and consume 128 packed iTDs");
+    CHECK(SW_COUNT(IsoTd(iso)[0]) == 8 &&
+          (IsoTd(iso)[0][15] & ~0xFFFUL) == (CameraReq[0].DevAddr & ~0xFFFUL) + 0x6000,
+          "an unaligned packed frame uses the seventh page");
+    CHECK(!RdcuCoreEhci.XferCancelOne((RDCU_PIPE *)&p, &CameraReq[8]), "middle cancel refused");
+    head = iso->Head;
+    CameraAsk(&p, 16, 8, 3072, 0);
+    CameraReq[16].Packets[1].Offset = 0x7000;
+    CameraReq[16].Length = 0x8000;
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_E_PARAM &&
+          iso->Head == head && iso->Used == 128 && SW_LINKED(IsoTd(iso)[0]),
+          "eighth page leaves live descriptors and charges intact");
+    CameraReq[16].Packets[1].Offset = 0x7000 - 3071;
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_E_PARAM &&
+          iso->Head == head && iso->Used == 128,
+          "a packet that starts in the seventh page and ends in the eighth is refused");
+    CameraAsk(&p, 16, 1, 3073, 0);
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_E_PARAM,
+          "3073 exceeds Mult 3");
+    CameraAsk(&p, 16, 1, 64, 0);
+    CameraReq[16].DevAddr = 0xFFFFFFE0UL;
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_E_PARAM,
+          "DMA extent crosses 4 GiB");
+    CameraReq[16].DevAddr = 0x300000UL;
+    CameraReq[16].Length = RDCU_ISO_DEEP_MAX_BYTES + 1;
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_E_PARAM,
+          "deep byte ceiling");
+    CameraReq[16].Length--;
+    CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_OK && iso->Used == 0,
+          "kept suspend retires all charges");
+    CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && need.PerIntPipe == 38, "sleep keeps DMA estimate");
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_E_BUSY,
+          "sleep refuses admission");
+    CHECK(RdcuCoreEhci.CtlResume(Ctl) == RDCU_OK, "kept resume");
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_OK &&
+          iso->Used == 1, "resume replays with the exact byte ceiling");
+    UsbCancelPipe(&p);
+    CHECK(iso->Used == 0, "cancel releases charges for replay");
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[16]) == RDCU_OK,
+          "request can be submitted again");
+    UsbClosePipe(&p);
+    FreeIsoFixture(&p);
+    d->InUse = 0;
+    CHECK(E->IsoList == NULL && CameraDone == 18, "close drains every accepted request once");
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    RdcuCoreEhci.CtlClose(Ctl);
+    RdcuCoreEhci.CtlRelease(Ctl);
+    CHECK(RdcuCtlDmaNeed(Ctl, &need) == RDCU_OK && need.PerIntPipe == 2, "release restores baseline estimate");
+    RdcuCoreEhci.CtlDestroy(Ctl);
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
+    NoViolation();
+}
+
+static RDCU_ISO_PACKET DeepLimitPk[793];
+
+static void CaseIsoPacked(void)
+{
+    USB_DEV *d;
+    USB_PIPE p, other;
+    EISO *iso, *otherIso;
+    ULONG i, n, frame;
+    ULONG *prior;
+
+    StartIsoQueue("EHCI packed queue and prior-lap admission", 98);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 0x1400, 1) == USB_OK, "camera pipe");
+    CHECK(OpenEp(d, &other, 0x86, USB_EP_ISOCH, 64, 1) == USB_OK, "small pipe sharing a frame");
+    iso = (EISO *)p.HcPriv;
+    otherIso = (EISO *)other.HcPriv;
+    CameraDone = 0;
+    CameraAsk(&other, 16, 1, 64, 0);
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&other, &CameraReq[16]) == RDCU_OK, "queue the other pipe");
+    prior = IsoTd(otherIso)[0];
+    frame = SW_FRAME(prior);
+    SW_FRAME(prior) = frame - 1024;
+    CameraAsk(&p, 0, 49, 3072, 0);
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[0]) == RDCU_OK &&
+          E->IsoFirst[frame & 1023] == IsoTd(iso)[0] && SW_NEXT(IsoTd(iso)[0]) == prior,
+          "a new lap links before a descriptor awaiting retirement");
+    SW_FRAME(prior) = frame;
+    for (i = 1; i < 12; i++) {
+        n = (i < 10 ? 80 : (i == 10 ? 15 : 8));
+        CameraAsk(&p, i, n, 3072, 0);
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[i]) == RDCU_OK,
+              "high-bandwidth request uses the reported grant");
+        if (i == 10) {
+            CHECK(iso->NextFrame - frame == 98, "98 ms of camera services");
+        }
+    }
+    CHECK(iso->Used == 109 && SW_COUNT(IsoTd(iso)[6]) == 1 &&
+          SW_FRAME(IsoTd(iso)[6]) == SW_FRAME(IsoTd(iso)[7]) &&
+          SW_NEXT(IsoTd(iso)[0]) == prior, "request boundaries split iTDs and share frame links");
+    CameraAsk(&p, 12, 1, 3072, 0);
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[12]) == RDCU_OK &&
+          iso->Used == 110, "a request over the grant fits while iTDs remain free");
+    IsoAsk(&p, DeepLimitPk, 793, RDCU_ISO_ASAP, 0);
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &RxIso) == RDCU_E_PARAM,
+          "one request above the grant is PARAM");
+    UsbClosePipe(&p);
+    FreeIsoFixture(&p);
+    CHECK(SW_LINKED(prior) && E->IsoFirst[frame & 1023] == prior,
+          "close preserves the other pipe in the shared frame slot");
+    UsbClosePipe(&other);
+    FreeIsoFixture(&other);
+    d->InUse = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(CameraDone == 14 && FhMemLive == 0 && FhDmaLive == 0, "requests and allocations reclaimed");
+    NoViolation();
+}
+
+static void CaseIsoLegacyLimits(void)
+{
+    ULONG enabled;
+    USB_DEV *d, *hub;
+    USB_PIPE p;
+    RDCU_ISO_INFO info;
+
+    /* high speed at setting zero, then one split pipe at both settings */
+    for (enabled = 0; enabled < 3; enabled++) {
+        StartIsoQueue("EHCI legacy byte limit and split ring", enabled == 2 ? 320 : 0);
+        hub = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+        d = MkDev(2, (UCHAR)(enabled ? USB_SPEED_FULL : USB_SPEED_HIGH), 3, enabled ? hub : NULL, 1);
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, (UCHAR)(enabled ? 1 : 4)) == USB_OK, "legacy pipe");
+        CHECK(RdcuCoreEhci.PipeIsoInfo((RDCU_PIPE *)&p, &info) == RDCU_OK &&
+              info.Flags == 0 && info.MaxPackets == 128 && ((EISO *)p.HcPriv)->Count == 128,
+              "legacy pipe reports 128 with no deep flag");
+        CameraAsk(&p, 0, 2, 64, 0);
+        CameraReq[0].Length = 65537;
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[0]) == RDCU_E_PARAM,
+              "65537 bytes refused");
+        CameraReq[0].Length--;
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[0]) == RDCU_OK &&
+              ((EISO *)p.HcPriv)->Used == 2, "65536 bytes accepted with one descriptor per service");
+        if (enabled) {
+            CHECK(((EISO *)p.HcPriv)->Split && IsoTd((EISO *)p.HcPriv)[0][2] == 0x1C01,
+                  "split IN keeps its start and complete masks");
+        }
+        UsbClosePipe(&p);
+        FreeIsoFixture(&p);
+        d->InUse = hub->InUse = 0;
+        CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+        EndIt();
+        CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
+        NoViolation();
+    }
+}
+
+/* A deep pipe across the 2^29-frame lap of the microframe count. */
+static void CaseIsoDeepLap(void)
+{
+    USB_DEV *d;
+    USB_PIPE p;
+    EISO *iso;
+    RDCU_FRAME fr;
+
+    StartIsoQueue("EHCI deep pipe across the microframe count's lap", 98);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 4) == USB_OK, "deep pipe");
+    iso = (EISO *)p.HcPriv;
+    CHECK(RdcuCoreEhci.CtlFrame(Ctl, &fr) == RDCU_OK, "the first reading");
+    FhSetClock(Hc->IsoAxis.Ms + 0x20000000UL);
+    CHECK(RdcuCoreEhci.CtlFrame(Ctl, &fr) == RDCU_OK && fr.Frame >= 0x20000000UL, "past the lap");
+    CameraDone = 0;
+    CameraAsk(&p, 0, 4, 64, 0);
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[0]) == RDCU_OK &&
+          p.Cur->IsoFrame >= 0x20000000UL && SW_FRAME(IsoTd(iso)[0]) == p.Cur->IsoFrame &&
+          SW_FRAME(IsoTd(iso)[1]) == p.Cur->IsoFrame + 1,
+          "each descriptor carries its frame on the axis");
+    UsbClosePipe(&p);
+    FreeIsoFixture(&p);
+    d->InUse = 0;
+    CHECK(CameraDone == 1 && StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
+    NoViolation();
+}
+
+static USB_PIPE *WaitPipe;
+static ULONG WaitPolls;
+static ULONG WaitSubmit;
+
+/* A deferred poll past every request's last frame, inside the cancel's
+   unlocked wait. */
+static void IsoWaitPoll(RDCU_HOST *h, void *context)
+{
+    EISO *iso = (EISO *)WaitPipe->HcPriv;
+
+    (void)h;
+    (void)context;
+    if (iso != NULL && !iso->Started && WaitPolls == 0) {
+        WaitPolls++;
+        Frx = (Frx + 100 * 8) & 0x3FFF;
+        UsbCtlDeferred(Hc);
+        if (WaitSubmit) {
+            CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)WaitPipe, &CameraReq[1]) == RDCU_OK &&
+                  WaitPipe->HeldHead != NULL, "a submit during the cancel is held");
+        }
+    } else if (WaitPolls != 0) {
+        UsbCtlDeferred(Hc);
+    }
+}
+
+static void CaseIsoCancelPoll(void)
+{
+    USB_DEV *d, *hub;
+    USB_PIPE p;
+    ULONG split;
+
+    for (split = 0; split < 2; split++) {
+        StartIsoQueue("EHCI opted-in cancel against a deferred poll", 320);
+        hub = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+        d = MkDev(2, (UCHAR)(split ? USB_SPEED_FULL : USB_SPEED_HIGH), 3, split ? hub : NULL, 1);
+        CHECK(OpenEp(d, &p, 0x05, USB_EP_ISOCH, 64, (UCHAR)(split ? 1 : 4)) == USB_OK, "OUT pipe");
+        CHECK(!split == ((p.IsoFlags & RDCU_ISOF_DEEP) != 0), "deep or split ring");
+        CameraDone = 0;
+        CameraAsk(&p, 0, 8, 64, 0);
+        CameraReq[0].Direction = RDCU_DIR_OUT;
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[0]) == RDCU_OK, "queued OUT");
+        CameraAsk(&p, 1, 8, 64, 0);
+        CameraReq[1].Direction = RDCU_DIR_OUT;
+        WaitPipe = &p;
+        WaitPolls = 0;
+        WaitSubmit = 1;
+        Host.WaitHook = IsoWaitPoll;
+        CHECK(RdcuCoreEhci.XferCancel((RDCU_PIPE *)&p) == RDCU_OK, "cancel drained");
+        Host.WaitHook = Hook;
+        CoDeferred();
+        CHECK(WaitPolls == 1 && CameraDone == 1 && CameraReq[0].Status == RDCU_E_CANCELLED &&
+              CameraReq[0].Actual == 0, "a cancelled OUT is never credited as sent");
+        CHECK(p.HeldHead == NULL && ((EISO *)p.HcPriv)->Used != 0,
+              "the held request is given after the cancel");
+        WaitPolls = WaitSubmit = 0;
+        Host.WaitHook = IsoWaitPoll;
+        UsbClosePipe(&p);
+        Host.WaitHook = Hook;
+        CoDeferred();
+        CHECK(WaitPolls == 1 && CameraDone == 2 && CameraReq[1].Status == RDCU_E_CANCELLED &&
+              CameraReq[1].Actual == 0, "a poll inside the close credits nothing");
+        FreeIsoFixture(&p);
+        d->InUse = hub->InUse = 0;
+        CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+        EndIt();
+        CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
+        NoViolation();
+    }
+}
+
+/* A resume that lost the state, then a suspend whose halt is not seen, each
+   with a deep queue live before the suspend. */
+static void CaseIsoSleepLoss(void)
+{
+    USB_DEV *d;
+    USB_PIPE p;
+    EISO *iso;
+    ULONG unproven;
+
+    for (unproven = 0; unproven < 2; unproven++) {
+        StartIsoQueue("EHCI deep queue through a failed sleep", 98);
+        d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 1024, 1) == USB_OK, "deep pipe");
+        iso = (EISO *)p.HcPriv;
+        CameraDone = 0;
+        CameraAsk(&p, 0, 64, 1024, 0);
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[0]) == RDCU_OK, "queued");
+        if (unproven) {
+            HaltNever = 1;
+            CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_E_FAILED && Hc->DmaKept,
+                  "the halt not seen, the DMA kept");
+        } else {
+            CHECK(RdcuCoreEhci.CtlSuspend(Ctl) == RDCU_OK && iso->Used == 0, "suspended");
+            CfgFlag = 0;
+            CHECK(RdcuCoreEhci.CtlResume(Ctl) == RDCU_E_LOST, "lost, the halt proven");
+        }
+        CHECK(!Hc->Running, "stopped");
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &CameraReq[0]) != RDCU_OK,
+              "no submit after the stop");
+        UsbClosePipe(&p);
+        FreeIsoFixture(&p);
+        CHECK(CameraDone == 1, "the request ended once");
+        d->InUse = 0;
+        EndIt();
+        CHECK(unproven ? FhDmaLive != 0 : FhMemLive == 0 && FhDmaLive == 0,
+              "release returns the memory, or keeps the DMA the controller may read");
+        NoViolation();
+    }
+}
+
+static RDCU_XFER SparseReq[401];
+static RDCU_ISO_PACKET SparsePk[401];
+
+/* The random run of two pipes: requests of 1 to 128 packets, packed or not,
+   polls and restarts. Setting zero's run records what it accepts. A deep run
+   submits only that and must accept all of it. */
+#define PAIR_STEPS 600
+#define PAIR_LIVE 160
+static UCHAR PairZero[PAIR_STEPS];
+static RDCU_XFER PairReq[PAIR_LIVE];
+static RDCU_ISO_PACKET PairPk[PAIR_LIVE][128];
+static UCHAR PairBusy[PAIR_LIVE];
+static ULONG PairMost, PairRefused;
+
+static void PairComplete(RDCU_XFER *x)
+{
+    PairBusy[x - PairReq] = 0;
+}
+
+static void PairRun(ULONG ms, ULONG seed, UCHAR interval, UCHAR attr)
+{
+    USB_DEV *d;
+    USB_PIPE pipes[2];
+    USB_PIPE *p;
+    EISO *iso;
+    ULONG i, k, n, op, live;
+    RDCU_STATUS r;
+
+    StartIsoQueue("EHCI paired admission with setting zero", ms);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    CHECK(OpenEp(d, &pipes[0], 0x85, attr, 64, interval) == USB_OK &&
+          OpenEp(d, &pipes[1], 0x86, USB_EP_ISOCH, 64, interval) == USB_OK, "paired pipes");
+    memset(PairBusy, 0, sizeof(PairBusy));
+    for (i = 0; i < PAIR_STEPS; i++) {
+        seed = seed * 1664525UL + 1013904223UL;
+        op = (seed >> 24) & 15;
+        n = op < 4 ? 1 : 1 + ((seed >> 12) & 127);
+        if (op >= 14) {
+            Frx = (Frx + (1 + ((seed >> 16) & 63)) * 8) & 0x3FFF;
+            CoDeferred();
+            continue;
+        }
+        for (k = 0; k < PAIR_LIVE && PairBusy[k]; k++) {
+        }
+        if (k == PAIR_LIVE || (ms != 0 && !PairZero[i])) {
+            if (ms == 0) {
+                PairZero[i] = 0;
+            }
+            continue;
+        }
+        /* one in four on the second pipe, one in seven at a named frame */
+        p = &pipes[((seed >> 20) & 3) == 0];
+        iso = (EISO *)p->HcPriv;
+        if (op >= 12) {
+            RDCU_ISO_INFO info;
+
+            CHECK(RdcuCoreEhci.PipeIsoInfo((RDCU_PIPE *)p, &info) == RDCU_OK, "frame read");
+            IsoAsk(p, PairPk[k], n, RDCU_ISO_AT_FRAME, info.Frame + ((seed >> 4) & 511));
+        } else {
+            IsoAsk(p, PairPk[k], n, RDCU_ISO_ASAP, 0);
+        }
+        PairReq[k] = RxIso;
+        PairReq[k].Complete = PairComplete;
+        PairBusy[k] = 1;
+        r = RdcuCoreEhci.XferSubmit((RDCU_PIPE *)p, &PairReq[k]);
+        if (r != RDCU_OK) {
+            PairBusy[k] = 0;
+        }
+        if (ms == 0) {
+            PairZero[i] = (UCHAR)(r == RDCU_OK);
+            PairRefused += r != RDCU_OK;
+            for (live = 0, k = 0; k < PAIR_LIVE; k++) {
+                live += PairBusy[k] && PairReq[k].Pipe == (RDCU_PIPE *)&pipes[0]
+                            ? PairReq[k].PacketCount : 0;
+            }
+            if (live > PairMost) {
+                PairMost = live;
+            }
+        } else {
+            CHECK(r == RDCU_OK, "a deep pipe accepts what setting zero accepts");
+        }
+        CHECK(iso->Used <= iso->Count, "descriptors within the ring");
+    }
+    for (k = 0; k < 2; k++) {
+        UsbClosePipe(&pipes[k]);
+        FreeIsoFixture(&pipes[k]);
+    }
+    d->InUse = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
+    NoViolation();
+}
+
+/* More than 128 linked descriptors taken off the schedule by a cancel and by
+   a close, and the memory of a ring whose controller's memory became kept
+   inside the close's wait. */
+static ULONG KeepWaits, KeepAt;
+
+static void IsoWaitKeep(RDCU_HOST *h, void *context)
+{
+    (void)h;
+    (void)context;
+    if (++KeepWaits == KeepAt) {
+        Hc->DmaKept = 1;
+    }
+}
+
+/* The controller reads physical addresses alone: each descriptor's own, and
+   what the frame list and the links name. */
+static void IsoCheckPhys(EISO *iso)
+{
+    ULONG i, k, named = 0, wrong = 0;
+
+    for (i = 0; i < iso->Count; i++) {
+        ULONG *t = IsoTd(iso)[i];
+        ULONG phys = IsoPhys(iso)[i];
+        ULONG fi = SW_FRAME(t) & 1023;
+
+        k = i - i % 32;
+        wrong += (IsoPhys(iso)[k] & 0xFFF) != 0 || phys != IsoPhys(iso)[k] + (i - k) * 128 ||
+                 (UCHAR *)t != (UCHAR *)IsoTd(iso)[k] + (i - k) * 128;
+        for (k = 0; k < i; k++) {
+            wrong += IsoPhys(iso)[k] == phys;
+        }
+        if (E->IsoFirst[fi] == t) {
+            wrong += E->Frames[fi] != phys;
+            named++;
+        }
+        for (k = 0; k < iso->Count; k++) {
+            if (SW_NEXT(IsoTd(iso)[k]) == t) {
+                wrong += IsoTd(iso)[k][0] != phys;
+                named++;
+            }
+        }
+    }
+    CHECK(wrong == 0, "each descriptor's address is its own, and is the one its frame or link names");
+    CHECK(named == iso->Count, "every descriptor is named once");
+}
+
+/* A failed controller with its memory kept still takes an open: a ring that
+   is refused was never on the schedule and leaves no page behind. */
+static void CaseIsoRefusedKept(void)
+{
+    static const int fail[] = { 5, 14, 63 };
+    USB_DEV *d;
+    USB_PIPE camera, p;
+    int dma, mem, i;
+
+    StartIsoQueue("EHCI refused deep opens with the memory kept", 98);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    /* the usual ring's pool pages taken first */
+    FhDmaFailAt = 1;
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 2) == USB_OK && p.IsoFlags == 0, "the usual ring");
+    UsbClosePipe(&p);
+    dma = FhDmaLive;
+    /* part way through 13 pages, then the reserve's first and last page */
+    for (i = 0; i < 3; i++) {
+        Hc->DmaKept = 1;
+        FhDmaFailAt = fail[i];
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 2) == USB_OK && p.IsoFlags == 0 &&
+              FhDmaFailAt == 0 && FhDmaLive == dma, "a ring given up returns its pages");
+        Hc->DmaKept = 0;
+        UsbClosePipe(&p);
+    }
+    CHECK(OpenEp(d, &camera, 0x85, USB_EP_ISOCH, 0x1400, 1) == USB_OK, "camera pipe");
+    dma = FhDmaLive;
+    mem = FhMemLive;
+    Hc->DmaKept = 1;
+    for (i = 0; i < 3; i++) {
+        CHECK(OpenEp(d, &p, 0x86, USB_EP_ISOCH, 0x1400, 1) == USB_ERR_NOBW &&
+              FhDmaLive == dma && FhMemLive == mem, "a bandwidth refusal returns its pages");
+    }
+    Hc->DmaKept = 0;
+    UsbClosePipe(&camera);
+    d->InUse = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
+    NoViolation();
+}
+
+static void CaseIsoCancelFull(void)
+{
+    USB_DEV *d;
+    USB_PIPE p;
+    EISO *iso;
+    ULONG i, round, linked;
+    int dma;
+
+    StartIsoQueue("EHCI cancel and close of a full deep ring", 98);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    dma = FhDmaLive;
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 2) == USB_OK, "interval two");
+    iso = (EISO *)p.HcPriv;
+    CHECK(iso->Count == 400 && FhDmaLive == dma + 13, "13 pages of the host");
+    for (round = 0; round < 2; round++) {
+        CameraDone = 0;
+        for (i = 0; i < 400; i++) {
+            IsoAsk(&p, &SparsePk[i], 1, RDCU_ISO_ASAP, 0);
+            SparseReq[i] = RxIso;
+            SparseReq[i].Complete = CameraComplete;
+            CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &SparseReq[i]) == RDCU_OK, "queued");
+        }
+        for (linked = 0, i = 0; i < 400; i++) {
+            linked += SW_LINKED(IsoTd(iso)[i]) != 0;
+        }
+        CHECK(linked == 400, "every descriptor linked");
+        IsoCheckPhys(iso);
+        if (round == 0) {
+            DeferOn = 1;
+            CHECK(RdcuCoreEhci.XferCancel((RDCU_PIPE *)&p) == RDCU_OK, "cancel drained");
+            DeferOn = 0;
+            for (linked = 0, i = 0; i < 400; i++) {
+                linked += SW_LINKED(IsoTd(iso)[i]) != 0 || (IsoTd(iso)[i][1 + SW_SLOT(IsoTd(iso)[i])] & ITD_ACTIVE);
+            }
+            CHECK(linked == 0 && iso->Used == 0, "no descriptor linked or active");
+        } else {
+            UsbClosePipe(&p);
+            CHECK(FhDmaLive == dma, "close returns the ring's pages");
+        }
+        CoDeferred();
+        for (linked = 0, i = 0; i < 1024; i++) {
+            linked += E->IsoFirst[i] != NULL;
+        }
+        CHECK(linked == 0 && CameraDone == 400, "no frame keeps a descriptor and each request ended once");
+    }
+    FreeIsoFixture(&p);
+    /* the first close counts its waits, the second sets the mark in the last */
+    KeepAt = 0;
+    for (round = 0; round < 2; round++) {
+        CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 2) == USB_OK && FhDmaLive == dma + 13, "opened again");
+        KeepWaits = 0;
+        Host.WaitHook = IsoWaitKeep;
+        UsbClosePipe(&p);
+        Host.WaitHook = Hook;
+        CHECK(E->IsoList == NULL && Hc->DmaKept == (round != 0) &&
+              FhDmaLive == dma + (round != 0 ? 13 : 0),
+              "a ring's pages are kept with the controller's memory");
+        KeepAt = KeepWaits;
+    }
+    Hc->DmaKept = 0;
+    d->InUse = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 13, "only the kept ring's pages remain");
+    NoViolation();
+}
+
+static void CaseIsoPaired(void)
+{
+    static const ULONG settings[] = { 1, 98, 320 };
+    static const UCHAR intervals[] = { 1, 2, 4, 5 };
+    ULONG n, s;
+
+    PairMost = PairRefused = 0;
+    for (n = 0; n < 16; n++) {
+        PairRun(0, 0x63 + n * 0x71B11UL, intervals[n % 4], USB_EP_ISOCH);
+        for (s = 0; s < 3; s++) {
+            PairRun(settings[s], 0x63 + n * 0x71B11UL, intervals[n % 4],
+                    (UCHAR)(USB_EP_ISOCH | (n >= 12 && s == 2 ? 0x10 : 0)));
+        }
+    }
+    CHECK(PairMost > 792 && PairRefused != 0,
+          "setting zero packs above the grant and also fills its ring");
+}
+
+static void CaseIsoSparse(void)
+{
+    USB_DEV *d;
+    USB_PIPE p;
+    EISO *iso;
+    ULONG i;
+    RDCU_U32 first;
+
+    StartIsoQueue("EHCI sparse ring admission", 98);
+    d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+    CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 2) == USB_OK, "interval two");
+    iso = (EISO *)p.HcPriv;
+    Frx = 1013 * 8;
+    for (i = 0; i < 401; i++) {
+        IsoAsk(&p, &SparsePk[i], 1, RDCU_ISO_ASAP, 0);
+        SparseReq[i] = RxIso;
+        SparseReq[i].Complete = CameraComplete;
+    }
+    CameraDone = 0;
+    for (i = 0; i < 400; i++) {
+        CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &SparseReq[i]) == RDCU_OK,
+              "single-packet submission uses one descriptor");
+    }
+    first = p.Cur->IsoFrame;
+    CHECK(iso->Used == 400 && iso->Head == 0 &&
+          SW_FRAME(IsoTd(iso)[0]) == first &&
+          SW_FRAME(IsoTd(iso)[399]) == first + 99,
+          "400 descriptors cross the frame-list wrap and fill the ring");
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &SparseReq[400]) == RDCU_E_BUSY &&
+          SW_LINKED(IsoTd(iso)[0]) && SW_LINKED(IsoTd(iso)[399]) && iso->Head == 0,
+          "one over the ring leaves older descriptors linked");
+    Frx = (Frx + 112 * 8) & 0x3FFF;
+    CoDeferred();
+    CHECK(CameraDone == 400 && iso->Used == 0, "poll returns every charge");
+    CHECK(RdcuCoreEhci.XferSubmit((RDCU_PIPE *)&p, &SparseReq[400]) == RDCU_OK &&
+          iso->Head == 1 && SW_LINKED(IsoTd(iso)[0]), "restart reuses the wrapped ring");
+    UsbClosePipe(&p);
+    FreeIsoFixture(&p);
+    CHECK(CameraDone == 401 && E->IsoList == NULL, "close retires the restarted request");
+    d->InUse = 0;
+    CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stop");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "release returns all memory");
     NoViolation();
 }
 
@@ -5792,6 +6666,32 @@ static void CaseQueueRefreshRecheck(void)
     QueueEnd(&p);
 }
 
+/* The work entry's own unlink not proven: it ends the pipe's requests. */
+static void CaseQueueRefreshUnproven(void)
+{
+    USB_PIPE p;
+    QFAKE_EHCI model;
+    EQH *q;
+    RDCU_U32 nb = 0;
+    int kicks;
+
+    QueueStart(&p, &model, 0x81, USB_EP_BULK);
+    q = model.Context;
+    CHECK(CoSubmit(0, &p) == USB_OK, "request ready at terminated overlay");
+    model.Qh[4] = LINK_T;
+    CoDeferred();
+    CHECK(q->RefreshOwed, "terminated overlay owes work");
+    DoorbellDead = 1;
+    kicks = Host.Kicks;
+    (void)RdcuCoreEhci.CtlWork(Ctl, &nb);
+    DoorbellDead = 0;
+    CHECK(p.Cur == NULL && CoDone[0] == 0, "ended by the work entry, not called back by it");
+    CHECK(Host.Kicks > kicks, "the callback of a request the refresh ended is asked for");
+    CoDeferred();
+    CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_ABORTED, "called back once, aborted");
+    QueueEnd(&p);
+}
+
 static void CaseQueueSleep(void)
 {
     USB_PIPE p;
@@ -6096,6 +6996,42 @@ static void CaseQueueLateMark(void)
     QueueEnd(&p);
 }
 
+/* In the cancel's wait for the doorbell, the queue head off the schedule:
+   the controller finishes the qTD, and the deferred run of its interrupt
+   cannot see the queue. */
+static void QueueSpentWait(RDCU_HOST *host, void *context)
+{
+    QFAKE_EHCI *model = context;
+
+    host->WaitHook = Hook;
+    QfakeEhciProgress(model, 0x7fff);
+    QfakeEhciRetire(model, 0, 0);
+    CoDeferred();
+    CHECK(CoDone[0] == 0 && Cox[0].Busy, "the interrupt's deferred run passes the unlinked queue");
+}
+
+static void CaseQueueEndsInCancel(void)
+{
+    USB_PIPE p;
+    QFAKE_EHCI model;
+    int kicks;
+
+    QueueStart(&p, &model, 0x81, USB_EP_INTERRUPT);
+    CHECK(CoSubmit(0, &p) == USB_OK && QfakeEhciFetch(&model), "request on the controller");
+    CHECK(UsbDlXferCancelRequest((RDCU_PIPE *)(void *)&p) == 1, "request marked");
+    kicks = Host.Kicks;
+    Host.WaitHook = QueueSpentWait;
+    Host.WaitHookContext = &model;
+    UsbDlWork(Hc);
+    CHECK(Host.WaitHook == Hook && p.Cur == NULL && CoDone[0] == 0, "ended in the cancel, not called back by it");
+    Host.WaitHook = Hook;
+    Host.WaitHookContext = NULL;
+    CHECK(Host.Kicks == kicks + 1, "the callback of a request ended during its cancel is asked for");
+    CoDeferred();
+    CHECK(CoDone[0] == 1 && CoStatus[0] == USB_OK, "called back once with the controller's status");
+    QueueEnd(&p);
+}
+
 static ULONG ProbeStalls, WaitLooks, WaitMaximum, MatchAtProbe, CancelAtProbe;
 static const char *WaitBound;
 static ULONG HaltStalls;
@@ -6368,8 +7304,10 @@ int main(void)
     CaseQueueStop();
     CaseQueueRetained();
     CaseQueueRefreshRecheck();
+    CaseQueueRefreshUnproven();
     CaseQueueSleep();
     CaseQueueLateMark();
+    CaseQueueEndsInCancel();
     CaseQueueSubmitProbe();
     CaseQueueOrder(0, 64);
     CaseQueueOrder(0, EHCI_QUEUE_BULK * 0x5000UL);
@@ -6421,6 +7359,19 @@ int main(void)
     CaseRegUsersRace();
     CaseRaces();
     CaseIso();
+    CaseIsoGrants();
+    CaseIsoFallback();
+    CaseIsoSharedPool();
+    CaseIsoCamera();
+    CaseIsoPacked();
+    CaseIsoLegacyLimits();
+    CaseIsoSparse();
+    CaseIsoPaired();
+    CaseIsoCancelPoll();
+    CaseIsoCancelFull();
+    CaseIsoRefusedKept();
+    CaseIsoDeepLap();
+    CaseIsoSleepLoss();
     CaseCancelStorms();
     CaseCancelOne();
     CaseBoundedStartWaits();

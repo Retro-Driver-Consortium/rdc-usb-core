@@ -149,6 +149,8 @@ static PXHCI_TRANSFER td(ULONG which, ULONG length, ULONG nfrag)
     req.SgList = &Sg.List;
     req.TdSizeForm = XHCI_TD_SIZE_FORM_PACKETS;
     req.MaxDataTrbs = 0;
+    req.PacketAlign = Core.Hc.PacketAlign;
+    req.MaxBurstSize = 0;
     if (XhciXferSubmitNormal(Pipe.Queue, Pipe.Ring, &req, 1, &Xfers[which],
                              (PVOID)&Xfers[which], Scratch,
                              XHCI_XFER_MAX_CONTROL_TRBS) != XHCI_XFER_OK)
@@ -196,6 +198,26 @@ static void case_not_watched(void)
     stop_event(&ev, 0, XHCI_CC_STOPPED, 0);
     XhciSuspEdgeStopSeen(&Pipe, &ev, XHCI_CC_STOPPED);
     CHECK(Pipe.SuspStopUntouched == 1, "no watch: the earlier answer kept");
+}
+
+static void case_head_padding(void)
+{
+    PXHCI_TRANSFER t;
+
+    Case = "stop: leading pads";
+    reset_fake();
+    Pipe.Ring->Enqueue = Pipe.Ring->Dequeue = 29;
+    Core.Hc.PacketAlign = 1;
+    t = td(0, 90, 3);
+    CHECK(t != NULL && t->PadCount == 2, "head TD has two leading pads");
+    if (t == NULL || t->PadCount != 2)
+        return;
+    CHECK(evidence(t->PadIndex, XHCI_CC_STOPPED_LENGTH_INVALID, 0) == 1,
+          "head pad is untouched with invalid length");
+    CHECK(evidence(t->PadIndex + 1, XHCI_CC_STOPPED, 0) == 1,
+          "interior head pad is untouched");
+    CHECK(evidence(t->PadIndex + 1, XHCI_CC_STOPPED, 1) == 0,
+          "pad cannot have a nonzero residue");
 }
 
 static void case_untouched(void)
@@ -420,6 +442,7 @@ int main(int argc, char **argv)
         puts("test_xhci_suspedge");
     case_not_watched();
     case_untouched();
+    case_head_padding();
     case_not_head_first_trb();
     case_pointer_off_ring();
     case_head_kinds();

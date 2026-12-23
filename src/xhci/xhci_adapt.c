@@ -1586,6 +1586,57 @@ static VOID xhciAdaptRootPortsStart(PXHCI_ADAPT_CTL obj)
     RdcuSvcWakeWork(obj->Host);
 }
 
+/* Record 0121, section 8: the controllers on which the value 1 of
+ * RdcUsbXhciPacketAlign and of RdcUsbXhciDoorbellReadback turns the rule
+ * on, by PCI vendor and device. Data only: a controller is one row. */
+static const struct {
+    USHORT Vendor;
+    USHORT Device;
+} xhciAdaptRuleListed[] = {
+    { 0x1912, 0x0014 },     /* Renesas uPD720201 */
+    { 0x1912, 0x0015 }      /* Renesas uPD720202 */
+};
+
+/* 1 when a rule whose setting reads `mode` (0 to 2, as
+ * RdcuStartXhciSetting gives it) is on for the controller `id`: 0 off,
+ * 1 on a listed controller only, 2 on every one. Pure. */
+static ULONG xhciAdaptRuleOn(RDCU_U32 mode, const RDCU_PCI_ID *id)
+{
+    ULONG i;
+
+    if (mode == RDCU_START_XHCI_RULE_ALL) {
+        return 1;
+    }
+    if (mode != RDCU_START_XHCI_RULE_LISTED) {
+        return 0;
+    }
+    for (i = 0;
+         i < sizeof(xhciAdaptRuleListed) / sizeof(xhciAdaptRuleListed[0]);
+         i++) {
+        if (id->Vendor == xhciAdaptRuleListed[i].Vendor &&
+            id->Device == xhciAdaptRuleListed[i].Device) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Record 0121, section 8: a found value above 2 reads as the default 1;
+ * `line` names the setting and ends in the value's eight hex digits, so
+ * each setting is logged once a start. Context: start work, the table
+ * validated. */
+static VOID xhciAdaptRuleRangeNote(const RDCU_START *start, RDCU_U32 index,
+                                   char *line, ULONG bytes)
+{
+    if (RdcuStartHasXhciSettings(start) &&
+        start->Settings[index].State == RDCU_SET_FOUND &&
+        start->Settings[index].Value > RDCU_START_XHCI_RULE_ALL) {
+        XhciLogHex32((PUCHAR)line + bytes - sizeof("00000000\n"),
+                     start->Settings[index].Value);
+        RdcuLogPut(line);
+    }
+}
+
 /*
  * RdcuCtlStart's core part (record 0061, step 3; record 0039, section 3.1;
  * rdc-usb-windows's hcdStartBody as its model). The start's own checks
@@ -1753,6 +1804,31 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
     ext->IsoTbcRequested =
         start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].State == RDCU_SET_FOUND &&
         start->Settings[RDCU_SET_XHCI_EXTENDED_TBC].Value == 1;
+    ext->PacketAlign = xhciAdaptRuleOn(
+        RdcuStartXhciSetting(start, RDCU_SET_XHCI_PACKET_ALIGN,
+                             RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT),
+        &obj->Id);
+    ext->DoorbellReadback = xhciAdaptRuleOn(
+        RdcuStartXhciSetting(start, RDCU_SET_XHCI_DOORBELL_READBACK,
+                             RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT),
+        &obj->Id);
+    {
+        char align[] = "xhci: RdcUsbXhciPacketAlign above 2, "
+                       "read as 1: 0x00000000\n";
+        char readback[] = "xhci: RdcUsbXhciDoorbellReadback above 2, "
+                          "read as 1: 0x00000000\n";
+
+        xhciAdaptRuleRangeNote(start, RDCU_SET_XHCI_PACKET_ALIGN, align,
+                               sizeof(align));
+        xhciAdaptRuleRangeNote(start, RDCU_SET_XHCI_DOORBELL_READBACK, readback,
+                               sizeof(readback));
+    }
+    if (!ext->PacketAlign) {
+        RdcuLogPut("xhci: packet align off\n");
+    }
+    if (!ext->DoorbellReadback) {
+        RdcuLogPut("xhci: doorbell readback off\n");
+    }
     core->GoneTicketPoll = obj->RemovalNotSignalled;
     ext->EventDelivery = (start->IrqMode == RDCU_IRQ_NONE)
                              ? XHCI_POLL_DELIVERY_POLL
@@ -2222,7 +2298,8 @@ static RDCU_STATUS xhciAdaptCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
         ULONG isoPages;
         ULONG eventPages;
 
-        /* Provision one aligned, 64 KiB-bounded run for each candidate
+        /* The full 64 KiB segment, also when this start had to take less.
+         * Provision one aligned, 64 KiB-bounded run for each candidate
          * periodic endpoint. The ring-pad quirk can double the extent.
          * The builder workspace and packet arena use MemAlloc. */
         isoPages = xhciDmaPages(2UL * HCD_ISO_DEEP_TRBS * XHCI_TRB_BYTES);
@@ -3302,8 +3379,7 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
     if (!core->CommonBufferPinned) {
         if (core->IsoEventVa != NULL) {
             RdcuSvcDmaFree(obj->Host, core->IsoEventVa,
-                           core->IsoQueueMs != 0 ? XHCI_EVENT_RING_ISO_BYTES
-                                                 : XHCI_EVENT_RING_BIG_BYTES);
+                           core->IsoEventTrbs * XHCI_TRB_BYTES);
         }
         if (core->ConfigDmaVa != NULL) {
             RdcuSvcDmaFree(obj->Host, core->ConfigDmaVa, HCD_CONFIG_DMA_BYTES);
@@ -3315,19 +3391,25 @@ VOID HcdDmaClose(struct _HCD_CONTROLLER *hc)
             RdcuSvcDmaFree(obj->Host, obj->Common, obj->CommonBytes);
         }
     }
-    if (core->IsoQueueMs != 0 && !core->CommonBufferPinned) {
+    if ((core->IsoQueueMs != 0 || core->IsoQueueFallback) &&
+        !core->CommonBufferPinned) {
         HcdCfgIsoReap(core, 1);
     }
     core->IsoEventVa = NULL;
     core->IsoEventPa = 0;
+    core->IsoEventTrbs = 0;
     core->IsoEventTried = 0;
-    if ((core->IsoWideRings || core->IsoQueueMs != 0) &&
-        (core->IsoQueueMs == 0 || !core->CommonBufferPinned)) {
+    /* Pinned or not: the next start resets the controller and programs a new
+     * event ring, so no event of a pipe counted here can reach it. */
+    if (core->IsoWideRings || core->IsoQueueMs != 0) {
         core->IsoCapOut = 0;
+        core->IsoOptionalOut = 0;
+        core->IsoOptionalPending = 0;
         core->IsoWideCapOut = 0;
         core->IsoCreditsPending = 0;
         core->IsoWideCreditsPending = 0;
     }
+    core->IsoQueueFallback = 0;
     core->ConfigDmaVa = NULL;
     core->ConfigDmaPa = 0;
     core->ScratchVa = NULL;

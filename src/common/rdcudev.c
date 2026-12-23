@@ -706,6 +706,14 @@ static void HwPart(USB_PIPE *P, ULONG N)
     if (left) {
         Listed(P);
     }
+    /* The core's cancel ends a request the controller finished before it
+       let go, off P->Cur by now, and a deferred run during its wait may
+       have spent that request's interrupt without seeing it. Whatever is
+       on the done list needs a run asked for: a host with interrupts on
+       owes none otherwise, and the cancel waits for the callback. */
+    if (hc->DoneHead != NULL) {
+        ended = TRUE;
+    }
     HsUnlock(hc, irql);
     /* the callbacks are a deferred run's */
     if (ended) {
@@ -902,14 +910,13 @@ RDCU_STATUS UsbDlXferCancel(RDCU_PIPE *Pipe)
 
 /* ---- A client's transfer (section 6.5) ------------------------------ */
 
-/* The largest data stage of a client's control transfer (question 1160) */
+/* The largest data stage of a client's control transfer (question 1160).
+   UHCI's is its largest transfer at every packet size: its control pipe
+   holds a chain of that many packets (design record 0055, section 11) */
 static ULONG MaxControl(USB_DEV *D)
 {
     ULONG m = 65535;
 
-    if (D->Hc->Type == HC_UHCI && D->Ep0.MaxPacket != 0 && 256UL * D->Ep0.MaxPacket < m) {
-        m = 256UL * D->Ep0.MaxPacket;
-    }
     /* never above what Check lets through, the core's largest transfer */
     if (D->Hc->MaxXfer != 0 && D->Hc->MaxXfer < m) {
         m = D->Hc->MaxXfer;
@@ -1035,8 +1042,12 @@ static RDCU_STATUS Check(USB_PIPE *P, RDCU_XFER *O)
 {
     USB_HC *hc = P->Dev->Hc;
     ULONG max = (P->Type == USB_EP_CONTROL) ? MaxControl(P->Dev) : hc->MaxXfer;
+    BOOLEAN deep = (BOOLEAN)((P->IsoFlags & RDCU_ISOF_DEEP) != 0);
     ULONG i;
 
+    if (deep) {
+        max = RDCU_ISO_DEEP_MAX_BYTES;
+    }
     if (O->Complete == RDCU_NULL || O->Pipe != (RDCU_PIPE *)(void *)P || O->Direction > RDCU_DIR_IN ||
         (RDCU_SIZE)(ULONG)O->Length != O->Length) {
         return RDCU_E_PARAM;
@@ -1086,6 +1097,11 @@ static RDCU_STATUS Check(USB_PIPE *P, RDCU_XFER *O)
             return RDCU_E_PARAM;
         }
         if (maxPackets != 0 && O->PacketCount > maxPackets) {
+            return RDCU_E_PARAM;
+        }
+        /* DevAddr is already 32 bits in the contract. Check the extent
+           before it is used to make transaction addresses. */
+        if (deep && O->Length != 0 && O->Length - 1 > 0xFFFFFFFFUL - O->DevAddr) {
             return RDCU_E_PARAM;
         }
         for (i = 0; i < O->PacketCount; i++) {

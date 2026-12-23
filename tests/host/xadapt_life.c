@@ -228,6 +228,7 @@ ULONG LifeEventVersion;
 ULONG LifeEventFail;
 ULONG LifeEventLogged;
 int LifeEventDmaDelta;
+int LifeEventAsks;                  /* DMA requests of the event ring step */
 static ULONG LifeEventErdp;
 static ULONG lifeProgramEventRing(PXHCI_EXTENSION ext);
 
@@ -300,8 +301,21 @@ MPSTATUS XhciInitController(PXHCI_EXTENSION ext, PUSBPORT_RESOURCES resources)
             FhDmaGive(rejected, 0, sizeof(rejected));
         } else if (LifeEventFail == 3) {
             FhDmaForceNext = 0x10F000;
+        } else if (LifeEventFail >= 4) {
+            /* 6 to 8 refuse the 64 KiB block. 7 and 8 also reject the
+             * 32 KiB one's address, across a 64 KiB line and zero. */
+            FhDmaSizeLimit = LifeEventFail == 4 ? 16384UL :
+                             LifeEventFail == 5 ? 4096UL : 32768UL;
+            if (LifeEventFail == 7) {
+                FhDmaForceNext = 0x10F000;
+            } else if (LifeEventFail == 8) {
+                FhDmaGive(rejected, 0, sizeof(rejected));
+            }
         }
+        FhDmaAskCount = 0;
         status = lifeProgramEventRing(ext);
+        LifeEventAsks = FhDmaAskCount;
+        FhDmaSizeLimit = 0;
         LifeEventDmaDelta = FhDmaLive - live;
         LifeEventLogged = strstr(FhLogLast, "using legacy queue grants") != NULL;
         if (status != XHCI_RING_OK) {
@@ -790,7 +804,7 @@ static void LifeReset2(void)
 {
     LifeInitLegacy = 0;
     LifeEventVersion = LifeEventFail = LifeEventLogged = 0;
-    LifeEventDmaDelta = 0;
+    LifeEventDmaDelta = LifeEventAsks = 0;
     LifeEventErdp = 0;
     LifeInitNoClaim = 0;
     LifeCmdHeld = 0;

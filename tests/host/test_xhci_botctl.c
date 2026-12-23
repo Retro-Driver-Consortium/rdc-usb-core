@@ -70,6 +70,8 @@ ULONG XhciXferSubmitNormal(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
     (void)queue; (void)ring; (void)transfer; (void)parameter;
     (void)trbs; (void)count;
     CHECK(FhCtlHeld() && !FhSerialHeld());
+    CHECK(req->PacketAlign == 1 && req->MaxPacketSize == 1024 &&
+          req->MaxBurstSize == 15);
     Transfers++;
     if (Reject) { return XHCI_XFER_BUSY; }
     at = req->SgList->SgElement[0].SgPhysicalAddressLo - Core.ScratchPa;
@@ -248,7 +250,9 @@ static void mediumRig(void)
     MediumDev.Pipes[3]=&MediumIn; MediumDev.Pipes[4]=&MediumOut;
     MediumDev.BotRecorded.Cap.Kind=XHCI_BOT_CAP_SIZE;
     MediumDev.BotRecorded.Cap.LastLbaLo=42; MediumDev.BotRecorded.Cap.BlockLength=512;
-    MediumIn.MaxPacketSize=MediumOut.MaxPacketSize=512;
+    MediumIn.MaxPacketSize=MediumOut.MaxPacketSize=1024;
+    MediumIn.Ep.MaxBurstSize=MediumOut.Ep.MaxBurstSize=15;
+    Core.Hc.PacketAlign=1;
     Mode=Pending=Commands=Transfers=Resets=Replays=Unpaused=Released=0;
     Reject=NeverDone=BadCsw=ShortData=DelayEach=Read16=ClockTicks=TurCount=0;
     ReplayOk=CoreIdle=1;

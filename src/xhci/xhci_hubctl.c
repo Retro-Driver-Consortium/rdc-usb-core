@@ -1531,6 +1531,8 @@ VOID HcdHubRearm(PXHCI_CORE hc, PHCD_HUB hub)
     nreq.TransferLength = hub->StatusBytes;
     nreq.DirectionIn = 1;
     nreq.MaxPacketSize = pipe->MaxPacketSize;
+    nreq.MaxBurstSize = pipe->Ep.MaxBurstSize;
+    nreq.PacketAlign = hc->Hc.PacketAlign;
     nreq.SgList = &sg;
     nreq.TdSizeForm = XhciTdSizeFormOf(hc->Hc.HcInfo.HciVersion);
 

@@ -22,7 +22,7 @@ ULONG XhciXpipePlan(const USBPORT_SCATTER_GATHER_ELEMENT *el, ULONG count,
         return XHCI_XPIPE_DONE;
     }
     if (el == NULL || mps == 0 || maxElements == 0 ||
-        maxElements > XHCI_XPIPE_TD_ELEMENTS || cur->Element >= count ||
+        maxElements > XHCI_XPIPE_STREAM_ELEMENTS || cur->Element >= count ||
         cur->Skip >= el[cur->Element].SgTransferLength) {
         return XHCI_XPIPE_BAD_LIST;
     }
@@ -98,7 +98,7 @@ ULONG XhciXpipeBuild(const USBPORT_SCATTER_GATHER_ELEMENT *el, ULONG count,
     PUSBPORT_SCATTER_GATHER_ELEMENT to;
 
     if (td->Count == 0 || td->Count > outRoom ||
-        td->Count > XHCI_XPIPE_TD_ELEMENTS || td->First >= count ||
+        td->Count > XHCI_XPIPE_STREAM_ELEMENTS || td->First >= count ||
         td->Count > count - td->First) {
         return 0;
     }

@@ -1,0 +1,25 @@
+{
+  "record": "0063, section 16",
+  "post_arrival": [
+    {
+      "file": "src/ehci/hcehci.c",
+      "regions": ["EHC", "EISO", "EhciStartReset", "EhciRelease", "EhciCtlStart", "EhciCtlDmaNeed"],
+      "reason": "Latch the setting through retained sleep and size the periodic DMA estimate for the largest grant."
+    },
+    {
+      "file": "src/ehci/hcehci.c",
+      "regions": ["IsoGrant", "IsoReserveLeft", "IsoAlloc", "IsoOpen", "IsoFree", "IsoLink", "IsoUnlinkAll", "IsoCancel", "IsoClose", "IsoPreflight", "IsoSubmit", "IsoPoll"],
+      "reason": "Reserve descriptors per pipe, a larger ring on whole host pages with a reserve left for later pipes, unwind to the baseline on allocation failure, and preflight and account for each deep request through retirement."
+    },
+    {
+      "file": "src/include/usbnt.h",
+      "regions": ["USB_PIPE"],
+      "reason": "Use existing pipe padding to carry the endpoint usage and published isochronous flags."
+    },
+    {
+      "file": "src/common/usbxfer.c",
+      "regions": ["UsbOpenPipe"],
+      "reason": "Read the endpoint usage bits so EHCI can identify explicit feedback IN."
+    }
+  ]
+}

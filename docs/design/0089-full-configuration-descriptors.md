@@ -110,6 +110,14 @@ over MaxControl are also traced there (`src/common/rdcudev.c:1465`).
 Neither path sends a prefix of a refused request. Release 2 task 3.35-2
 covers the client packet limit.
 
+Since design record 0055, section 11 (task 3.35-2), the UHCI control pipe
+holds 514 TDs, a 4,096-byte stage at eight bytes a packet with SETUP and
+STATUS, and MaxControl is UHCI's MaxTransfer, 4,096 bytes, at every packet
+size. Every client transfer is then one chain, and so is a configuration
+read of 512 packets or fewer; a longer one keeps the batches above, the
+first of 512 data TDs after SETUP and each later one of up to 513, and the
+host tests read their TD addresses and toggles at 512 and 513 packets.
+
 As in Linux, a valid nine-byte header with zero interfaces and
 wTotalLength of nine or less completes the configuration read without a
 second request. The current xHCI core accepts it as the shared enumerator

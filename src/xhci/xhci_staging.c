@@ -385,6 +385,7 @@ static ULONG hcdStageTake(PXHCI_CORE hc, PHCD_XFER x)
     ULONG used;
     ULONG i;
     ULONG k;
+    ULONG cap;
 
     pipe = x->Pipe;
     remaining = x->Length - x->Offset;
@@ -426,6 +427,13 @@ static ULONG hcdStageTake(PXHCI_CORE hc, PHCD_XFER x)
         need = HCD_STAGE_TD_SLABS;
     }
     take = (need <= hc->StageSlabsFree) ? need : hc->StageSlabsFree;
+    if (hc->Hc.PacketAlign && !x->Control && !x->Isoch) {
+        /* A page-aligned slab can span a 64 KiB line and need two TRBs. */
+        cap = XhciXferNormalCap(pipe->Ring) / 2UL;
+        if (take > cap) {
+            take = cap;
+        }
+    }
     if (x->Control && take < need) {
         take = 0;
     }
@@ -478,6 +486,8 @@ static ULONG hcdStageTake(PXHCI_CORE hc, PHCD_XFER x)
     if (pipe->ReserveKind == HCD_STAGE_RES_NONE || pipe->ReserveBusy) {
         return 0;
     }
+    /* A stream's page reserve must make progress even when a burst spans
+     * several pages. A non-final chunk ends on a packet boundary. */
     chunk = XhciStageChunk(remaining, pipe->ReserveBytes, mps, x->Control);
     if (chunk == 0 || (chunk != remaining && !excl)) {
         return 0;

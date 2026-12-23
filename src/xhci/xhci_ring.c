@@ -617,7 +617,7 @@ static ULONG xhciRingEnqueueGroup(PXHCI_RING ring,
                              const ULONG *tdLengths,
                              ULONG tdCount,
                              PXHCI_TD_GROUP_PLACEMENT placement,
-                             ULONG padWrap)
+                             ULONG padWrap, ULONG leadingPads)
 {
     volatile XHCI_TRB *slot;
     volatile XHCI_TRB *link;
@@ -657,6 +657,14 @@ static ULONG xhciRingEnqueueGroup(PXHCI_RING ring,
     padCount = 0;
     padIndex = 0;
     distance = ring->Trbs - 1 - ring->Enqueue;
+    if (leadingPads > distance) {
+        return XHCI_RING_BAD_PARAM;
+    }
+    if (leadingPads != 0) {
+        padBefore = 0;
+        padCount = leadingPads;
+        padIndex = ring->Enqueue;
+    }
     i = 0;
     for (td = 0; td < tdCount; td++) {
         if (tdLengths[td] == 0 || tdLengths[td] > count - i) {
@@ -776,7 +784,15 @@ ULONG XhciRingEnqueueTdGroup(PXHCI_RING ring, const XHCI_TRB *trbs,
                              ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement)
 {
     return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,
-                                placement, 0);
+                                placement, 0, 0);
+}
+
+ULONG XhciRingEnqueuePaddedTd(PXHCI_RING ring, const XHCI_TRB *trbs,
+                              ULONG count, ULONG pads,
+                              PXHCI_TD_GROUP_PLACEMENT placement)
+{
+    return xhciRingEnqueueGroup(ring, trbs, count, &count, 1,
+                                placement, 0, pads);
 }
 
 ULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,
@@ -784,7 +800,7 @@ ULONG XhciRingEnqueueIsoGroup(PXHCI_RING ring, const XHCI_TRB *trbs,
                               ULONG tdCount, PXHCI_TD_GROUP_PLACEMENT placement)
 {
     return xhciRingEnqueueGroup(ring, trbs, count, tdLengths, tdCount,
-                                placement, 1);
+                                placement, 1, 0);
 }
 
 /*

@@ -177,9 +177,18 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
     }
     /* the host gives its own default as the Value of an absent or invalid
        setting, so every Value is the one to use */
-    for (i = 0; i < RDCU_SET_COUNT; i++) {
+    for (i = 0; i < RDCU_START_MIN_SETTING_COUNT; i++) {
         Hc->Set[i] = (ULONG)Start->Settings[i].Value;
     }
+    /* the two xHCI rules' values, 0 to 2, latched like every other entry;
+       nothing in the shared layer reads them, and the xHCI adapter reads
+       RDCU_START.Settings itself (record 0121, section 8) */
+    Hc->Set[RDCU_SET_XHCI_PACKET_ALIGN] =
+        RdcuStartXhciSetting(Start, RDCU_SET_XHCI_PACKET_ALIGN,
+                             RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT);
+    Hc->Set[RDCU_SET_XHCI_DOORBELL_READBACK] =
+        RdcuStartXhciSetting(Start, RDCU_SET_XHCI_DOORBELL_READBACK,
+                             RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT);
     /* one word of the image, the last start's setting (section 5.1) */
     UsbDebugLevel = Hc->Set[RDCU_SET_DEBUG_LEVEL];
     /* a firmware record taken keeps its PCI Command value over every

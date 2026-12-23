@@ -644,6 +644,10 @@ static void FillStart(void)
     }
     Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = ConfigBytes != 0 ? LOG_ERR : 0;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -1273,7 +1277,7 @@ static void TestPresent(void)
     Dev->TtPort = 0;
     Case = "the presentation and the device's information";
     Hc->Type = HC_UHCI;
-    CHECK(UsbDlDevInfo(RDev, &info) == RDCU_OK && info.MaxControl == 256UL * 64, "UHCI: 256 packets");
+    CHECK(UsbDlDevInfo(RDev, &info) == RDCU_OK && info.MaxControl == 65535, "UHCI: no packet count of its own (record 0055, section 11)");
     Hc->MaxXfer = 4096;
     CHECK(UsbDlDevInfo(RDev, &info) == RDCU_OK && info.MaxControl == 4096 && info.MaxTransfer == 4096,
           "never above the core's largest transfer, which a submit's check takes");
@@ -3703,6 +3707,111 @@ static void TestQueueCancelWithoutCore(int stopped)
     NoViolation();
 }
 
+/* The core's cancel as the three cores make it: what the controller has
+   finished by the end of its wait is ended here, in work context, and is
+   off the pipe when it returns. */
+static void MCancelEnds(USB_PIPE *p)
+{
+    OS_IRQL irql = HsLock(Hc);
+
+    M.FlightCount = 0;
+    while (p->Cur != NULL) {
+        UsbXferDone(p->Cur, USB_ERR_IO, 0);
+    }
+    HsUnlock(Hc, irql);
+}
+
+/* Work context. No deferred run comes by itself: one has to be asked for. */
+static void TestCancelEndsInCore(int queued)
+{
+    RDCU_PIPE *in;
+    void (*cancel)(USB_PIPE *) = ModelOps.Cancel;
+    RDCU_U32 nb = 0;
+    int kicks;
+
+    if (!Fresh(queued ? "the core's marked cancel ends the request itself" :
+               "the core's cancel ends the request itself")) {
+        return;
+    }
+    in = Open(EP_IN);
+    Hc->QueueOk = (BOOLEAN)queued;
+    ModelOps.CancelMarked = queued ? MCancelEnds : NULL;
+    ModelOps.Cancel = queued ? cancel : MCancelEnds;
+    M.Hold = 1;
+    CHECK(UsbDlXferSubmit(in, Make(0, in, RDCU_DIR_IN, 64)) == RDCU_OK && M.FlightCount == 1,
+          "request given");
+    CHECK(UsbDlXferCancelRequest(in) == 1, "request marked");
+    kicks = Host.Kicks;
+    UsbCtlWork(Hc, &nb);
+    CHECK(Host.Kicks == kicks + 1, "a request ended inside the core's cancel asks for its callback");
+    CHECK(Own[0].Calls == 0, "no callback inside the work entry");
+    Tick();
+    CHECK(Own[0].Calls == 1 && Own[0].Status == RDCU_E_IO, "called back once, with the status it ended with");
+    ModelOps.CancelMarked = NULL;
+    ModelOps.Cancel = cancel;
+    M.Hold = 0;
+    Finish();
+    NoViolation();
+}
+
+/* The core's close and reset as its isochronous pipes make them: every
+   such pipe polled first, another pipe's finished transfer ended. */
+static void EndFlight(void)
+{
+    OS_IRQL irql = HsLock(Hc);
+
+    while (M.FlightCount > 0) {
+        UsbXferDone(M.Flight[--M.FlightCount], USB_OK, 0);
+    }
+    HsUnlock(Hc, irql);
+}
+
+static void MCloseEnds(USB_PIPE *p)
+{
+    MPipeClose(p);
+    EndFlight();
+}
+
+static int MResetEnds(USB_PIPE *p)
+{
+    (void)p;
+    EndFlight();
+    return USB_OK;
+}
+
+static void TestOtherEndsInCore(int reset)
+{
+    RDCU_PIPE *in, *out;
+    int kicks;
+
+    if (!Fresh(reset ? "a pipe's reset ends another pipe's request" : "a pipe's close ends another pipe's request")) {
+        return;
+    }
+    in = Open(EP_IN);
+    out = Open(EP_OUT);
+    M.Hold = 1;
+    CHECK(UsbDlXferSubmit(out, Make(0, out, RDCU_DIR_OUT, 64)) == RDCU_OK && M.FlightCount == 1,
+          "the other pipe's request given");
+    ModelOps.PipeClose = MCloseEnds;
+    ModelOps.PipeReset = MResetEnds;
+    kicks = Host.Kicks;
+    if (reset) {
+        CHECK(UsbResetPipeToggle((USB_PIPE *)(void *)in) == USB_OK, "reset");
+    } else {
+        CHECK(UsbDlPipeClose(in) == RDCU_OK, "closed");
+    }
+    ModelOps.PipeClose = MPipeClose;
+    ModelOps.PipeReset = MPipeReset;
+    CHECK(Host.Kicks == kicks + 1, reset ? "a request another pipe's reset ended asks for its callback" :
+          "a request another pipe's close ended asks for its callback");
+    CHECK(Own[0].Calls == 0, "no callback inside the call");
+    Tick();
+    CHECK(Own[0].Calls == 1 && Own[0].Status == RDCU_OK, "called back once");
+    M.Hold = 0;
+    Finish();
+    NoViolation();
+}
+
 static void TestQueueFeed(void)
 {
     RDCU_PIPE *in;
@@ -3840,6 +3949,10 @@ int main(void)
     TestQueueCancel();
     TestQueueCancelWithoutCore(1);
     TestQueueCancelWithoutCore(0);
+    TestCancelEndsInCore(1);
+    TestCancelEndsInCore(0);
+    TestOtherEndsInCore(0);
+    TestOtherEndsInCore(1);
     TestTurnRecovery();
     TestIso();
     TestIsoWire();

@@ -4,6 +4,7 @@
 
 Records of test runs: what was run, on what, and what was read. A record carries no date; it names the commit of the build it read and the versions of what it ran on (`AGENTS.md`, "Maintainers decide").
 
+- [cancel-callback-asked.md](cancel-callback-asked.md): design record 0117, a transfer ended in work context whose callback nothing asked for, so that a cancel waited for ever: the guest loop before and after, the host tests and five altered copies, the build with MSVC 6.0 and Open Watcom 2; emulator readings and host tests.
 - [uhci-ohci-suspend-resume.md](uhci-ohci-suspend-resume.md): record 0110, retained suspend and resume, failed-power stop, and the interrupt and done-queue interleavings on the build host.
 - [xhci-invalid-stream-type-drain.md](xhci-invalid-stream-type-drain.md): record 0098, build-host readings of the code 10 endpoint drain and its code 34 and pointer-zero controls.
 - [xhci-link-recovery-continuation.md](xhci-link-recovery-continuation.md): record 0100, build-host readings of downstream reset follow-up and the root fallback budget transition.

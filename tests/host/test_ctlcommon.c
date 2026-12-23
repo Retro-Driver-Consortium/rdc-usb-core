@@ -418,6 +418,10 @@ static void FillStart(void)
     }
     Settings[RDCU_SET_XHCI_EXTENDED_TBC].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_ISO_QUEUE_MS].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_OHCI_OUT_PACKETS].Value = 0;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 3;
@@ -578,7 +582,7 @@ static void TestStartChecks(void)
     Start.Size = sizeof(RDCU_START) - 4;
     CHECK(UsbCtlStart(Hc, &Start) == USB_ERR_PARAM, "a Size too small refused");
     FillStart();
-    Start.SettingCount = RDCU_SET_COUNT - 1;
+    Start.SettingCount = RDCU_SET_ISO_QUEUE_MS;
     CHECK(UsbCtlStart(Hc, &Start) == USB_ERR_PARAM, "a count short refused");
     FillStart();
     Settings[4].Id = 5;
@@ -588,7 +592,16 @@ static void TestStartChecks(void)
     CHECK(UsbCtlStart(Hc, &Start) == USB_ERR_PARAM, "no table refused");
     CHECK(M.Starts == 0 && !Hc->Running, "the core not asked");
     FillStart();
-    CHECK(UsbCtlStart(Hc, &Start) == USB_OK, "started");
+    Start.SettingsVersion = 5;
+    Start.SettingCount = 10;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].State = RDCU_SET_FOUND;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = 0;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_FOUND;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = 0;
+    CHECK(UsbCtlStart(Hc, &Start) == USB_OK, "started with a version 5 table");
+    CHECK(Hc->Set[RDCU_SET_XHCI_PACKET_ALIGN] == RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT &&
+          Hc->Set[RDCU_SET_XHCI_DOORBELL_READBACK] == RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT,
+          "version 5 supplies neither xHCI setting");
     CHECK(Hc->Running && !Hc->Shut, "running, admission open");
     CHECK(Hc->Set[RDCU_SET_VENDOR_CONFIG] == 0 && Hc->Set[RDCU_SET_DEBUG_LEVEL] == 3, "the settings latched");
     CHECK(Hc->Set[RDCU_SET_AMD_SMBUS_REV] == 0xFFFFFFFFUL, "every setting latched");
@@ -596,6 +609,41 @@ static void TestStartChecks(void)
     CHECK(Hc->Bios.PciCmd == 0x0006 && Hc->Bios.CmdValid == 1, "the Command register noted");
     CHECK(UsbCtlStart(Hc, &Start) == USB_ERR_BUSY, "a second start refused while running");
     CHECK(UsbCtlStop(Hc, FALSE), "stopped, proven");
+    Finish();
+    NoViolation();
+
+    /* record 0121, section 8: the shared layer keeps each xHCI rule's
+       value, 0 to 2, the default for one above 2; the xHCI core judges it */
+    Fresh("start: the xHCI rules' values");
+    FillStart();
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].State = RDCU_SET_FOUND;
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = 2;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_FOUND;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = 0;
+    CHECK(UsbCtlStart(Hc, &Start) == USB_OK, "started with the rules 2 and 0");
+    CHECK(Hc->Set[RDCU_SET_XHCI_PACKET_ALIGN] == 2 &&
+          Hc->Set[RDCU_SET_XHCI_DOORBELL_READBACK] == 0,
+          "the rules' values 2 and 0 kept");
+    CHECK(UsbCtlStop(Hc, FALSE), "stopped after the rules 2 and 0");
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = 3;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = 0xFFFFFFFFUL;
+    CHECK(UsbCtlStart(Hc, &Start) == USB_OK, "started with the rules above 2");
+    CHECK(Hc->Set[RDCU_SET_XHCI_PACKET_ALIGN] ==
+              RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT &&
+          Hc->Set[RDCU_SET_XHCI_DOORBELL_READBACK] ==
+              RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT,
+          "a rule's value above 2 is the default");
+    CHECK(UsbCtlStop(Hc, FALSE), "stopped after the rules above 2");
+    Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = 1;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_INVALID;
+    Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = 2;
+    CHECK(UsbCtlStart(Hc, &Start) == USB_OK,
+          "started with the rules 1 and invalid");
+    CHECK(Hc->Set[RDCU_SET_XHCI_PACKET_ALIGN] == 1 &&
+          Hc->Set[RDCU_SET_XHCI_DOORBELL_READBACK] ==
+              RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT,
+          "the rules' values 1 and invalid");
+    CHECK(UsbCtlStop(Hc, FALSE), "stopped after the rules 1 and invalid");
     Finish();
     NoViolation();
 

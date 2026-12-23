@@ -1182,4 +1182,7 @@ ULONG XhciSeqCovers(const XHCI_SEQ64 *horizon, ULONG stamp,
 /* *into = the later of *into and *with (either possibly none). */
 VOID XhciSeqLatest(PXHCI_SEQ64 into, const XHCI_SEQ64 *with);
 
+/* Worst-offset DMA runs for one isoch packet. Pure, any context. */
+ULONG HcdIsoMaxRuns(ULONG payload, ULONG staged);
+
 #endif /* XHCI_PIPE_H */

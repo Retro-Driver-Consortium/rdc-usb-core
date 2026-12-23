@@ -34,6 +34,7 @@ extern ULONG LifeEventVersion;
 extern ULONG LifeEventFail;
 extern ULONG LifeEventLogged;
 extern int LifeEventDmaDelta;
+extern int LifeEventAsks;
 extern ULONG LifeInits;
 extern USBPORT_RESOURCES LifeInitRes;   /* the last start's resource packet */
 extern ULONG LifeCommandInits;

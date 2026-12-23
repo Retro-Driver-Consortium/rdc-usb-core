@@ -173,7 +173,9 @@ typedef void (*FH_KEPT_HOOK)(RDCU_HOST *host, RDCU_XFER *xfer, void *context);
 
 #define FH_HOST_MAGIC       0x46484F53UL
 #define FH_KEPT_MAX         16
+#ifndef FH_DMA_MAX
 #define FH_DMA_MAX          64
+#endif
 #define FH_STEP_MAX         8
 
 struct RdcuHost {
@@ -422,6 +424,13 @@ extern FH_MEM_HOOK FhMemHook;
 extern void *FhMemHookContext;
 extern int FhDmaLive;
 extern int FhDmaFailAt;
+extern RDCU_SIZE FhDmaSizeLimit;
+/* What RdcuSvcDmaAlloc was asked, refused requests too: the first
+   FH_DMA_ASKS since a test set FhDmaAskCount to 0. */
+#define FH_DMA_ASKS     8
+typedef struct FhDmaAsk { RDCU_SIZE Size, Align, Boundary; } FH_DMA_ASK;
+extern FH_DMA_ASK FhDmaAsk[FH_DMA_ASKS];
+extern int FhDmaAskCount;
 /* Force the next device address to model an allocator that ignores alignment. */
 extern RDCU_DEVADDR FhDmaForceNext;
 extern RDCU_U32 FhDmaNext;              /* where the next device address is placed from */

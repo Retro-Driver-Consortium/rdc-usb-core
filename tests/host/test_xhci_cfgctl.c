@@ -266,9 +266,19 @@ VOID HcdIoPipeRelease(PXHCI_CORE hc, PHCD_PIPE pipe)
     rs_note(RS_RELEASE);
 }
 
+#if defined(XHCI_ISOBUDGET_TEST)
+static ULONG IsoClampNotes, IsoClampValue;
+#endif
+
 VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
 {
     (void)ext;
+#if defined(XHCI_ISOBUDGET_TEST)
+    if (strcmp(label, "iso.clamp") == 0) {
+        IsoClampNotes++;
+        IsoClampValue = value;
+    }
+#endif
     (void)label;
     (void)value;
 }
@@ -412,12 +422,16 @@ RDCU_U32 RdcuSvcClockMs(void)
     return 0;
 }
 
+static ULONG SleepDrains;     /* a sleep lets a clean event drain run */
+
 RDCU_U32 RdcuSvcSleep(RDCU_HOST *host, RDCU_U32 ms)
 {
     if (host != RHOST)
         WrongHost++;
     Sleeps++;
     SleepMs = ms;
+    if (SleepDrains)
+        Core.IsoFenceEpoch++;
     return 0;
 }
 
@@ -513,7 +527,8 @@ ULONG XhciStreamCompanionExponent(const UCHAR *config, ULONG length,
 static ULONG Common[COMMON_WORDS];
 static ULONG CommonBad;
 static ULONG PoolHeld;          /* bit per pool index held                  */
-static ULONG PoolTakes, PoolGives, PoolBadGives, PoolFailAt;
+static ULONG PoolOwners[POOL_RINGS];
+static ULONG PoolTakes, PoolGives, PoolBadGives, PoolFailAt, PoolOtherHeld;
 static ULONG PoolLastReserved, PoolCapRejects;
 static XHCI_EP_PARAMS LastEndpoint;
 static ULONG Commands, CommandDc, CommandType, CommandCode, LastAdd, LastDrop;
@@ -524,8 +539,9 @@ static ULONG StageOpens, StageCloses, Drains, PipeWaits, HostInits, Resumes;
 static void open_reset(void)
 {
     memset(Common, 0, sizeof(Common));
+    memset(PoolOwners, 0, sizeof(PoolOwners));
     PoolHeld = PoolLastReserved = PoolCapRejects = 0;
-    PoolTakes = PoolGives = PoolBadGives = PoolFailAt = 0;
+    PoolTakes = PoolGives = PoolBadGives = PoolFailAt = PoolOtherHeld = 0;
     Commands = CommandDc = CommandType = LastAdd = LastDrop = 0;
     CommandCode = XHCI_CC_SUCCESS;
     StageOpenStatus = XHCI_USBD_STATUS_SUCCESS;
@@ -559,13 +575,12 @@ ULONG XhciPoolAcquireReserved(PXHCI_RING_POOL pool, ULONG deviceRef,
     ULONG held;
 
     (void)pool;
-    (void)deviceRef;
     (void)ringless;
     PoolLastReserved = reserved;
     PoolTakes++;
     held = 0;
     for (i = 0; i < POOL_RINGS; i++) {
-        if ((PoolHeld & (1UL << i)) != 0) {
+        if ((PoolHeld & (1UL << i)) != 0 && PoolOwners[i] == deviceRef) {
             held++;
         }
     }
@@ -576,8 +591,9 @@ ULONG XhciPoolAcquireReserved(PXHCI_RING_POOL pool, ULONG deviceRef,
     if (PoolTakes == PoolFailAt)
         return XHCI_POOL_EMPTY;
     for (i = 0; i < POOL_RINGS; i++) {
-        if ((PoolHeld & (1UL << i)) == 0) {
+        if (((PoolHeld | PoolOtherHeld) & (1UL << i)) == 0) {
             PoolHeld |= 1UL << i;
+            PoolOwners[i] = deviceRef;
             *poolIndex = i;
             return XHCI_POOL_OK;
         }
@@ -588,8 +604,8 @@ ULONG XhciPoolAcquireReserved(PXHCI_RING_POOL pool, ULONG deviceRef,
 ULONG XhciPoolRelease(PXHCI_RING_POOL pool, ULONG deviceRef, ULONG poolIndex)
 {
     (void)pool;
-    (void)deviceRef;
-    if (poolIndex >= POOL_RINGS || (PoolHeld & (1UL << poolIndex)) == 0) {
+    if (poolIndex >= POOL_RINGS || (PoolHeld & (1UL << poolIndex)) == 0 ||
+        PoolOwners[poolIndex] != deviceRef) {
         PoolBadGives++;
         return XHCI_POOL_EMPTY;
     }

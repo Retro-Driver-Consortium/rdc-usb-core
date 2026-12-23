@@ -49,11 +49,9 @@
 # image's and that of the build's log, if one is named; a reuse checks all
 # three, so an image or log another build wrote since is never taken for this
 # one. It is written to a temporary name and renamed into place. A lock
-# (<image>.lock, removed by the system when its holder ends) is held from the
-# reuse check to the stamp, so two runners never build or stamp one image at
-# once; a runner passes -Hold and keeps it until the test program has finished
-# (Exit-TestLock), so the image it checked or built is the image it runs, never
-# one another runner put in its place. RDCU_REBUILD=1 in the environment, or
+# (<image>.lock, which records an advisory PID) is held from input preparation
+# until the test program has finished. The runner disposes the acquired handle
+# afterwards, so the image it checked or built is the image it runs. RDCU_REBUILD=1 in the environment, or
 # the script's -Rebuild, builds everything.
 #
 # What it does not model, left as limits: a file the compiler or linker reads
@@ -61,10 +59,8 @@
 # whose text is assembled by the preprocessor in a way the scanner reads as a
 # plain include (none is known); a comment before the # (/* c */ #include X),
 # which hides the directive from the scan; and a relative include folder, which
-# is resolved against the folder of the process that stamps, even when
+# is resolved against the PowerShell location of the stamping script, even when
 # -WorkDir names another.
-
-$script:TestCacheLocks = @{}
 
 function Get-TestFileHash {
     param([System.Security.Cryptography.HashAlgorithm]$Sha, [string]$Path)
@@ -225,74 +221,87 @@ function Get-TestStamp {
     return (& $hex ([System.Text.Encoding]::ASCII.GetBytes(($lines -join "`n"))))
 }
 
-function Enter-TestLock {
-    # Takes $Exe's lock (<image>.lock, opened alone and deleted by the system
-    # when its holder closes it or ends), waiting up to $WaitSeconds; true when
-    # held. A lock file nobody holds (left where the system could not delete
-    # it) is removed and taken. Taking a lock this process holds is a no-op.
-    param([string]$Exe, [int]$WaitSeconds = 600)
-    $key = $Exe.ToLowerInvariant()
-    if ($script:TestCacheLocks.ContainsKey($key)) { return $true }
-    $lf = "$Exe.lock"
-    $parent = Split-Path -Parent $Exe
-    if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-    $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
-    while ($true) {
+function Get-TestImagePath {
+    param([string]$Path)
+    [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
+function Read-TestLockOwner {
+    param([string]$Path)
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         try {
-            $fs = New-Object System.IO.FileStream($lf, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::ReadWrite,
-                [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::DeleteOnClose)
-            $script:TestCacheLocks[$key] = $fs
-            return $true
-        } catch {
-            # Held by another, or left behind: a file that can be deleted is held by nobody.
-            try { [System.IO.File]::Delete($lf) } catch { }
+            $reader = [IO.StreamReader]::new($stream)
+            $reader.ReadLine()
+        } finally {
+            $stream.Dispose()
         }
-        if ([DateTime]::UtcNow -ge $deadline) { return $false }
-        Start-Sleep -Milliseconds 200
+    } catch [IO.IOException] {
+        # The owner may have released the file before it could be read.
+    } catch [UnauthorizedAccessException] {
+        # The sharing or access policy may allow acquisition but deny inspection.
     }
 }
 
-function Exit-TestLock {
-    param([string]$Exe)
-    $key = $Exe.ToLowerInvariant()
-    if ($script:TestCacheLocks.ContainsKey($key)) {
-        $script:TestCacheLocks[$key].Dispose()
-        $script:TestCacheLocks.Remove($key)
+function Open-TestLockFile([string]$Path) {
+    [IO.File]::Open($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+}
+
+function Enter-TestLock {
+    # Return the owning writer, or null on timeout. The caller disposes it.
+    # The file can stay on disk after release
+    # because OpenOrCreate acquires the writer and replaces the owner record.
+    param([string]$Exe, [int]$WaitSeconds = 600, [ref]$Holder)
+    $key = Get-TestImagePath $Exe
+    $lf = "$key.lock"
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($lf))
+    $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+    while ($true) {
+        try {
+            $fs = Open-TestLockFile $lf
+        } catch [IO.IOException] {
+            # Windows ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
+            $code = $_.Exception.HResult -band 0xffff
+            if ($code -ne 32 -and $code -ne 33) { throw }
+            $owner = Read-TestLockOwner $lf
+            if ($null -ne $Holder) { $Holder.Value = $owner }
+            # The PID may still belong to a previous writer.
+            if ([DateTime]::UtcNow -ge $deadline) { return $null }
+            Start-Sleep -Milliseconds 200
+            continue
+        }
+        try {
+            $bytes = [Text.Encoding]::ASCII.GetBytes("PID $PID`r`n")
+            $fs.Write($bytes, 0, $bytes.Length)
+            $fs.SetLength($bytes.Length)
+            $fs.Flush()
+            return $fs
+        } catch {
+            $fs.Dispose()
+            throw
+        }
     }
 }
 
 function Test-TestReuse {
-    # True when $Exe, its $Log if one is named and its stamp are there, the
-    # stamp's inputs are $Stamp (never an empty stamp) and the image and log
-    # are the ones the stamp was written for. Otherwise the image and its stamp
-    # are removed where they can be, so that an image left by a build that
-    # failed is never run, and the result is false. Holds $Exe's lock from the
-    # check: on a reuse released here, or with -Hold kept until Exit-TestLock,
-    # so the image checked is the image run; else released by Set-TestStamp
-    # (or Exit-TestLock) after the build. A lock not had within $LockWait
-    # seconds is an error. Anything that throws here, a stamp or image that
-    # cannot be read included, lets the lock go before the error leaves.
-    param([string]$Exe, [string]$Stamp, [string]$Log = "", [switch]$Rebuild, [int]$LockWait = 600, [switch]$Hold)
-    if (-not (Enter-TestLock $Exe $LockWait)) { throw "$Exe is locked by another runner ($Exe.lock)" }
-    try {
-        $sf = "$Exe.stamp"
-        if (-not $Rebuild -and $env:RDCU_REBUILD -ne "1" -and $Stamp -ne "" -and (Test-Path -LiteralPath $Exe -PathType Leaf) -and (Test-Path -LiteralPath $sf) `
-                -and ($Log -eq "" -or (Test-Path -LiteralPath $Log -PathType Leaf))) {
-            $rec = @([System.IO.File]::ReadAllLines($sf))
-            $sha = [System.Security.Cryptography.SHA256]::Create()
-            if ($rec.Count -ge 3 -and $rec[0].Trim() -ceq $Stamp -and $rec[1].Trim() -ceq "exe $(Get-TestFileHash $sha $Exe)" `
-                    -and $rec[2].Trim() -ceq "log $(if ($Log -eq '') { '-' } else { Get-TestFileHash $sha $Log })") {
-                if (-not $Hold) { Exit-TestLock $Exe }
-                Write-Host "   $(Split-Path -Leaf (Split-Path -Parent $Exe))\$(Split-Path -Leaf $Exe): reused (inputs unchanged)"
-                return $true
-            }
+    # The caller holds the image lock across this check, the build and the run.
+    # Remove an image and stamp that cannot be reused before rebuilding.
+    param([string]$Exe, [string]$Stamp, [string]$Log = "", [switch]$Rebuild)
+    $Exe = Get-TestImagePath $Exe
+    if ($Log -ne "") { $Log = Get-TestImagePath $Log }
+    $sf = "$Exe.stamp"
+    if (-not $Rebuild -and $env:RDCU_REBUILD -ne "1" -and $Stamp -ne "" -and (Test-Path -LiteralPath $Exe -PathType Leaf) -and (Test-Path -LiteralPath $sf) `
+            -and ($Log -eq "" -or (Test-Path -LiteralPath $Log -PathType Leaf))) {
+        $rec = @([System.IO.File]::ReadAllLines($sf))
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        if ($rec.Count -ge 3 -and $rec[0].Trim() -ceq $Stamp -and $rec[1].Trim() -ceq "exe $(Get-TestFileHash $sha $Exe)" `
+                -and $rec[2].Trim() -ceq "log $(if ($Log -eq '') { '-' } else { Get-TestFileHash $sha $Log })") {
+            Write-Host "   $(Split-Path -Leaf (Split-Path -Parent $Exe))\$(Split-Path -Leaf $Exe): reused (inputs unchanged)"
+            return $true
         }
-        foreach ($p in @($sf, $Exe)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } }
-        return $false
-    } catch {
-        Exit-TestLock $Exe
-        throw
     }
+    foreach ($p in @($sf, $Exe)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } }
+    return $false
 }
 
 function Test-TestBuilt {
@@ -309,21 +318,18 @@ function Set-TestStamp {
     # when that build made it (Test-TestBuilt) and the stamp is not empty,
     # writes its stamp (the inputs, the image's SHA-256, the log's) under a
     # temporary name and renames it into place; otherwise removes any stamp,
-    # so the next run builds it again. Releases $Exe's lock either way, or with
-    # -Hold keeps it until Exit-TestLock, so the image built is the image run.
-    param([string]$Exe, [string]$Stamp, [DateTime]$Since, [int]$ExitCode, [string]$Log = "", [switch]$Hold)
+    # so the next run builds it again. The caller holds the image lock.
+    param([string]$Exe, [string]$Stamp, [DateTime]$Since, [int]$ExitCode, [string]$Log = "")
+    $Exe = Get-TestImagePath $Exe
+    if ($Log -ne "") { $Log = Get-TestImagePath $Log }
     $sf = "$Exe.stamp"
-    try {
-        if ($Stamp -ne "" -and (Test-TestBuilt $Exe $Since $ExitCode) -and ($Log -eq "" -or (Test-Path -LiteralPath $Log -PathType Leaf))) {
-            $sha = [System.Security.Cryptography.SHA256]::Create()
-            $logHash = if ($Log -eq "") { "-" } else { Get-TestFileHash $sha $Log }
-            $tmp = "$sf.$([guid]::NewGuid().ToString('N')).tmp"
-            [System.IO.File]::WriteAllText($tmp, "$Stamp`r`nexe $(Get-TestFileHash $sha $Exe)`r`nlog $logHash`r`n")
-            if (Test-Path -LiteralPath $sf) { [System.IO.File]::Replace($tmp, $sf, [NullString]::Value) } else { [System.IO.File]::Move($tmp, $sf) }
-            return
-        }
-        if (Test-Path -LiteralPath $sf) { Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue }
-    } finally {
-        if (-not $Hold) { Exit-TestLock $Exe }
+    if ($Stamp -ne "" -and (Test-TestBuilt $Exe $Since $ExitCode) -and ($Log -eq "" -or (Test-Path -LiteralPath $Log -PathType Leaf))) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $logHash = if ($Log -eq "") { "-" } else { Get-TestFileHash $sha $Log }
+        $tmp = "$sf.$([guid]::NewGuid().ToString('N')).tmp"
+        [System.IO.File]::WriteAllText($tmp, "$Stamp`r`nexe $(Get-TestFileHash $sha $Exe)`r`nlog $logHash`r`n")
+        if (Test-Path -LiteralPath $sf) { [System.IO.File]::Replace($tmp, $sf, [NullString]::Value) } else { [System.IO.File]::Move($tmp, $sf) }
+        return
     }
+    if (Test-Path -LiteralPath $sf) { Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue }
 }

@@ -1030,3 +1030,203 @@ covered 118 units with zero exemptions and the arrival check matched
 288 rows across seven manifests. ASCII, CRLF and Git whitespace checks
 passed. The DOS inventory already lists `src/xhci/xhci_enumctl.c`, the
 only changed build unit under `src/`. Verification was host-only.
+
+## xHCI queue-grant clamp (record 0063, section 15.1.1)
+
+On 0.2.1.0 (227085d9), a host fixture called hcdCfgPipeNew for a
+125 us endpoint with a 2-byte payload, 320 ms requested and 2,048
+event entries. Both MSVC 6.0 and Open Watcom 2 reported a failed check
+because the open returned no pipe. The clamp replaces that refusal.
+
+These are host readings on the fake controller, without a guest run.
+
+**Paired replay.** test_xhci_isobudget runs one seeded sequence of opens,
+closes, configuration selects, alternate switches and clean drains at
+setting zero with 1,024 event entries, then again with 320 ms requested
+and 2,048 entries, and again with 4,096. It uses 48 seeds of 410 steps
+each, with 15, 8, 2 or no bulk rings already held on the same device. The
+endpoints are narrow, wide, zero-bandwidth and long-interval ones,
+private-ring candidates and wide ones that need a page to open. After
+every step an opt-in run must have the same admission, setting-zero
+ledger, wide and fenced counts and pool counts as the first, no pipe with
+fewer packets, and S9 <= S0 + (U9 - U0). It may pass its own usable
+credits only where setting zero has passed its own. The seeds must
+reach the per-device pool cap, a granted and a refused mandatory page,
+an overcommitted setting-zero ledger and a private ring, or the test
+fails. The replay models a drain by the return a proven stop
+makes. test_xhci_fencestop takes a private ring's two-part charge through the
+deferred service's own drain.
+
+**Alternate replay.** The first replay's alternate has one long-interval
+endpoint, which never asks for a page, so nothing there depends on the
+charges a switch lends. A second replay of 40 seeds and 240 steps switches
+among three alternates of one to three narrow and wide endpoints at 125 us
+to 1 ms, which do ask for pages. Commands fail, SET_INTERFACE stalls,
+the switch rolls back, and private rings lose their memory. It
+runs on xHCI 1.0 and 0.96 with both opt-in segments. Each step keeps the
+rules above, the same alternate, and both counters equal to the charges of
+the open, held and fenced pipes.
+
+**Fixed sequences.** With 4,096 entries both 320 ms full-speed pipes get
+328 packets, five such pipes fit and leave 17 optional credits, and three
+high-speed ones leave 197. A headset's two directions and its feedback
+endpoint are followed by a camera's 500 us and 1 ms endpoints, and every
+pipe reports 62 packets or more on either segment. Fifteen bulk rings
+and one private ring fill a device's
+pool cap, and the next narrow endpoint is refused at both settings with
+923 credits out at setting zero and 1,947 at 320 ms with 2,048 entries.
+A switch at that cap replaces a private ring by another. Twelve narrow pipes
+leave 108 setting-zero credits, and a wide endpoint of 33 runs is
+refused at both settings and on the degraded 1,024-entry segment.
+Fourteen narrow opens after two private rings give 2,018 credits where
+setting zero has 994. A private ring whose endpoint is still enabled is held
+with its credits while its pool entry goes back. A published pool-ring
+pipe closed while its endpoint runs keeps its charge at both settings.
+
+**Segments and restarts.** test_xhci_isoevent starts the controller through
+the contract. The 64 KiB block refused, given at address zero or across a
+64 KiB line leads to the 2,048-entry segment with the setting kept. The
+smaller block lost in the same ways leads to a setting-zero start on 1,024
+or 256 entries. The 64 KiB
+block is requested with 64 KiB alignment and the smaller ones with page
+alignment, all within a 64 KiB boundary. Each allocation is freed at its own size, ERST and ERDP name
+the segment taken, and a later reinitialization gets the same one. With credits
+seeded in all six counters, a proven and an unproven stop each release and
+restart with every counter at zero, at setting zero and at 320 ms. In
+test_xhci_fencestop a fallback start returns a fenced charge at the controller
+reset and replays an open wide pipe on its page.
+
+**Unwinding.** Each allocation of a private ring fails in turn. The pipe
+that opens instead has only the setting-zero charge, and close returns every ring,
+pool entry, credit and memory block. Closed pipes keep both parts
+of their charge until the clean drain, and a return after a stop has cleared
+the counters leaves them at zero. The boundary table's rows check the
+grant, ring size, charge, and submit at the grant and at one more.
+
+**Altered copies.** Thirty-three copies with one change each ran on MSVC 6.0
+against seven suites, and every one fails. Among them are a switch that
+does not lend a private ring's charge, a private ring or its legacy retry
+that ignores the charge lent, one that ignores the reserved pool entry, a
+release that keeps the optional credits or keeps all credits after an
+unproven stop, a reset in a fallback start that keeps the fenced charge, a
+fallback replay onto the pool ring, a 64 KiB block asked for on a page, a close that takes every proof as
+given, and a legacy grant of half the packets.
+
+**Results.** On MSVC 6.0 and Open Watcom 2 test_xhci_isobudget passed
+2,615,257 checks and test_xhci_isoevent 367. All 164 registered host suites passed with
+zero build warnings on each compiler. The 44 WDM compiles passed on
+MSVC 6.0 x86 and WDK 7.1 amd64, Release and QEMU, with warnings treated as
+errors. No guest was run.
+
+## EHCI reserved queues (record 0063, section 16)
+
+The contract fixture opened high-speed pipes at setting zero and at
+nonzero settings through the 2,048-packet cap. It changed the input
+settings after start and observed the latched values on new opens. At
+98 ms it read 792 packets at interval 1 and 400 at interval 2. At 150
+and 160 ms it read 1,208 and 1,288 at interval 1. At 320 ms the
+interval-1 grant was 2,048, the interval-8 grant was 328, and the
+interval-16 and interval-32 grants were 168 and 128. At 321 ms the
+interval-16 grant was 169, rounded up. The largest
+32-bit setting also reached the cap. Feedback IN retained 128 packets
+and reported the deep flag. A full-speed pipe on an opted-in
+controller used 128 siTDs and kept its start and complete masks. Both
+that pipe and a setting-zero high-speed pipe accepted a 65,536-byte
+request and refused 65,537 bytes.
+
+The interval-1 test submitted 49- and 80-packet requests at 3,072
+bytes per packet. It covered 784 services in 98 ms, then took 792
+packets in 109 iTDs. The next request was accepted because descriptors
+were still free. A single 793-packet request returned PARAM. Another fixture filled all 400 interval-2 descriptors
+with single-packet requests, crossed the frame-list wrap, drained,
+and reused its wrapped ring. A request placed on a slot that still held a
+prior lap's descriptor was linked before it, as at setting zero. Closing one pipe preserved another
+pipe's existing link in the same frame slot.
+
+The 150 ms fixture submitted sixteen 64-packet requests, or 1,024
+packets across that pipe's queue. Each request carried
+196,608 bytes and the set represented 3 MiB of caller DMA and 128 ms
+of service. The fixture observed 128 packed iTDs, an unaligned frame
+using seven pages, and PARAM for an eighth page, a 3,073-byte packet,
+an extent crossing 4 GiB, and a request above 256 KiB.
+The fixture checked kept suspend, resumed submission, cancel and
+replay, callback counts, and full release. A middle cancel-one was
+refused. These host tests model the schedule and do not transfer
+camera data.
+
+The fixture injected the ordinary allocation failure, a failure of each of
+the 25 pages of the 792-descriptor grant and of each of the 50 pages of the
+reserve (section 16.5), and a failure of each block of the setting-zero ring.
+An open with a failed opt-in allocation returned every page to the host,
+retried at the setting-zero grant and published the fallback without the
+deep flag. A bandwidth refusal and a close returned every page of the ring,
+the refusal without changing the existing load. When the controller's memory
+became kept inside a close's wait, the ring's pages were not given back. With
+the memory already kept, an open refused part way, at the reserve or for
+bandwidth returned all its pages. The DMA need test kept Base 4, PerDevice 34,
+PerBulkPipe 3, Margin 960, and 64 KiB alignment and boundary. The
+setting-zero PerIntPipe stayed at two pages and the enabled estimate
+rose to at most 64 pages. Kept sleep retained the estimate and
+release restored the baseline. Compile-time comparisons against the
+previous controller state and ring layouts matched the controller-state
+allocation and the 128-entry ring allocation on MSVC 6.0, Open Watcom
+2, and WDK 7.1 x86 and amd64.
+
+A paired run opens two pipes and gives them one random sequence of 600
+packed and single-packet submits, ASAP or at a named frame, and polls at
+setting zero, then again at 1, 98 and 320 ms, at intervals 1, 2, 4 and 16 microframes and with feedback
+usage, for 16 seeds. The deep pipes accepted every request that setting zero
+had accepted. Setting zero had more than 792 packets queued in that run, so
+a packet total capped at the grant would have failed it.
+
+A deferred poll run inside a cancel's unlocked wait credited no cancelled
+OUT packet, on a deep pipe and on a split pipe of an opted-in controller.
+Neither did one inside a close's wait. A submit made during the cancel was
+held and given after it. A deep queue ended its
+request once through a resume that lost the state and through a suspend
+whose halt was not seen. The same split pipe gave the same limits at
+setting zero and at 320 ms.
+
+A deep ring takes its pages from the host other pipes use. A sweep gave the
+host 0 to 130 free pages before the first open, then opened a camera pipe,
+two bulk pipes, an interrupt pipe, sound OUT, feedback IN and a third bulk
+pipe, at setting zero and at 320 ms, with the camera kept open and with it
+closed again before the others. At each of the 131 counts in both orders,
+320 ms opened every pipe setting zero opened. The 2,048-packet ring was first
+granted at 114 free pages, its 64 and the reserve of 50. The sweep takes
+single pages only and does not include a second device or a client's own
+buffers. Drawn from the core's allocator without the reserve, the same ring
+failed the sweep.
+
+A cancel and a close of a ring with all 400 interval-2 descriptors linked left
+no descriptor linked or active and no frame slot occupied. While they were
+linked, each descriptor's DMA address was its own place in its page, and the
+frame list or the link before it named that address. A deep pipe placed
+past the 2^29-frame lap of the microframe count kept each descriptor's frame
+on the axis. A packet starting in the seventh page and ending in the eighth
+was refused.
+
+Thirteen altered copies of `hcehci.c` each failed `test_ehci_ct` on MSVC 6.0: the
+reserve ignored, a reserve of 40, the ring drawn from the allocator, the
+kept-memory rule ignored, the ring's later pages not given back, an unlink
+that stops at 128, the end-of-packet page check widened, the grant rounded
+down, the frame taken from the microframe count, the poll reading a
+request marked off the hardware, one address for a whole page of descriptors,
+the frame entry one descriptor off, and the kept-memory rule applied to a
+refused open.
+
+MSVC 6.0 and Open Watcom 2 each passed 81,707 checks in
+`test_ehci_ct` with zero build warnings, and each passed the 149 host suites
+for xHCI, OHCI, UHCI, EHCI and the shared contract fixtures. The contract compile check
+passed 20 legs using MSVC 6.0, Open Watcom 2, WDK 7.1 and the Windows
+2000 DDK. The WDK 7.1 shared-source WDM check compiled six units
+(`rdcudev.c`, `usbiso.c`, `usbxfer.c`, `rdcuctl.c`, `hcehci.c`,
+and `xhci_adapt.c`) for x86 and amd64, Release and QEMU, with
+warnings treated as errors. Suite coverage passed for 118 units with
+zero exemptions. Its 19 self-tests and the arrival check for 288 rows
+in seven manifests passed.
+
+No guest jobs ran. The 3 MiB camera plan is a host-test admission
+reading, and the DOS pool fit at simultaneous camera and sound load
+remains unmeasured. The DOS camera planner and the hosts' pins are
+unchanged.

@@ -13,3 +13,5 @@ Known issues and field reports, each with what was observed, on what, and its st
 - [04-isochronous-cancel-can-report-success.md](04-isochronous-cancel-can-report-success.md): an isochronous request marked for a cancel can end with success during the cancel's wait, on the UHCI, OHCI and EHCI cores. Known issue, open.
 
 - [05-ohci-refuses-zero-length-isochronous-packets.md](05-ohci-refuses-zero-length-isochronous-packets.md): the OHCI core refuses an isochronous request with a zero-length packet among those it can still schedule. Known issue, open.
+
+- [06-renesas-upd720201-wifi-and-uas.md](06-renesas-upd720201-wifi-and-uas.md): a High Speed Wi-Fi adapter and a UAS stick fail on a Renesas uPD720201 while they work on an Intel controller with this core and on the Renesas card with Microsoft's stack; the logs show no transfer error. Field report, open (roadmap task 4.18).

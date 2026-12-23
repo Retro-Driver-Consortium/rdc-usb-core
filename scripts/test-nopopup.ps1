@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 if ($Out -eq "") { $Out = Join-Path $root "out\nopopup-proof" }
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 New-Item -ItemType Directory -Force $Out | Out-Null
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
@@ -48,7 +49,7 @@ try {
             Invoke-HostTestCl $exe -nologo -W3 -WX -Dmain=RdcuTestMain -DRDCU_TEST_MAIN_ARGS "-Fe$exe" "-Fo$dir\" @src *> $log
         }
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
-            Get-Content $log
+            Get-Content -LiteralPath $log
             throw "$kit proof build failed"
         }
         foreach ($mode in @("return", "crash", "abort")) {
