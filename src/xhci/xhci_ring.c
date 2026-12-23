@@ -564,6 +564,113 @@ ULONG XhciRingSumTrbLengths(const XHCI_RING *ring,
     return XHCI_RING_NOT_ON_RING;
 }
 
+VOID XhciRingWriteBegin(PXHCI_RING ring, PXHCI_RING_WRITER writer)
+{
+    writer->Ring = ring;
+    writer->FirstControl = 0;
+    writer->FirstCycle = ring->Cycle;
+    writer->Index = ring->Enqueue;
+    writer->Cycle = ring->Cycle;
+    writer->LastIndex = ring->Enqueue;
+    writer->Count = 0;
+}
+
+VOID XhciRingWritePut(PXHCI_RING_WRITER writer, const XHCI_TRB *source)
+{
+    PXHCI_RING ring;
+    volatile XHCI_TRB *slot;
+    volatile XHCI_TRB *link;
+    ULONG control;
+
+    ring = writer->Ring;
+    slot = &ring->Base[writer->Index];
+    slot->Param0 = source->Param0;
+    slot->Param1 = source->Param1;
+    slot->Status = source->Status;
+
+    control = source->Control & ~XHCI_TRB_CYCLE;
+    if (writer->Cycle) {
+        control |= XHCI_TRB_CYCLE;
+    }
+    if (writer->Count == 0) {
+        /* Hold the head of the group invalid until the tail exists. */
+        writer->FirstControl = control;
+        control = control ^ XHCI_TRB_CYCLE;
+    }
+    slot->Control = control;
+    writer->LastIndex = writer->Index;
+    writer->Count++;
+
+    if (writer->Index + 1 == ring->Trbs - 1) {
+        /*
+         * Crossing the Link TRB. Handing it the cycle the hardware is
+         * consuming is safe even mid-TD, because the hardware cannot
+         * reach it: the head of this group is still invalid and sits in
+         * front of it.
+         */
+        link = &ring->Base[ring->Trbs - 1];
+        control = link->Control & ~(XHCI_TRB_CYCLE | XHCI_TRB_CH);
+        if (writer->Cycle) {
+            control |= XHCI_TRB_CYCLE;
+        }
+        if (source->Control & XHCI_TRB_CH) {
+            control |= XHCI_TRB_CH;
+        }
+        link->Control = control;
+        writer->Cycle = writer->Cycle ^ 1;
+        writer->Index = 0;
+    } else {
+        writer->Index = writer->Index + 1;
+    }
+}
+
+VOID XhciRingWriteEnd(PXHCI_RING_WRITER writer, ULONG padIndex,
+                      ULONG padCount, PXHCI_TD_GROUP_PLACEMENT placement)
+{
+    PXHCI_RING ring;
+    ULONG firstIndex;
+
+    ring = writer->Ring;
+    firstIndex = ring->Enqueue;
+    ring->Enqueue = writer->Index;
+    ring->Cycle = writer->Cycle;
+
+    if (placement != NULL) {
+        placement->FirstIndex = firstIndex;
+        placement->FirstTrbPA = ring->BasePA + firstIndex * XHCI_TRB_BYTES;
+        placement->LastIndex = writer->LastIndex;
+        placement->TrbCount = writer->Count;
+        placement->FirstCycle = writer->FirstCycle;
+        placement->PadIndex = padIndex;
+        placement->PadCount = padCount;
+    }
+
+    /* The publishing store. Nothing above this line is visible to the
+     * hardware as work; nothing below it may be added to this group. */
+    ring->Base[firstIndex].Control = writer->FirstControl;
+}
+
+VOID XhciRingWriteAbort(PXHCI_RING_WRITER writer)
+{
+    PXHCI_RING ring;
+    ULONG index;
+    ULONG n;
+
+    ring = writer->Ring;
+    index = ring->Enqueue;
+    for (n = 0; n < writer->Count; n++) {
+        if (n != 0) {               /* the head never became valid */
+            ring->Base[index].Control ^= XHCI_TRB_CYCLE;
+        }
+        index++;
+        if (index == ring->Trbs - 1) {
+            ring->Base[index].Control ^= XHCI_TRB_CYCLE;
+            index = 0;
+        }
+    }
+    writer->Count = 0;
+}
+
 /*
  * Enqueue a group of consecutive Transfer Descriptors that the hardware must
  * either see complete or not see at all - `count` TRBs partitioned into
@@ -619,14 +726,7 @@ static ULONG xhciRingEnqueueGroup(PXHCI_RING ring,
                              PXHCI_TD_GROUP_PLACEMENT placement,
                              ULONG padWrap, ULONG leadingPads)
 {
-    volatile XHCI_TRB *slot;
-    volatile XHCI_TRB *link;
-    ULONG firstIndex;
-    ULONG lastIndex;
-    ULONG firstControl;
-    ULONG index;
-    ULONG cycle;
-    ULONG control;
+    XHCI_RING_WRITER writer;
     ULONG td;
     ULONG i;
     ULONG n;
@@ -634,10 +734,8 @@ static ULONG xhciRingEnqueueGroup(PXHCI_RING ring,
     ULONG padCount;
     ULONG padIndex;
     ULONG distance;
-    ULONG firstCycle;
     ULONG written;
     XHCI_TRB noop;
-    const XHCI_TRB *source;
 
     if (ring == NULL || ring->Base == NULL || trbs == NULL || count == 0) {
         return XHCI_RING_BAD_PARAM;
@@ -698,84 +796,19 @@ static ULONG xhciRingEnqueueGroup(PXHCI_RING ring,
         return XHCI_RING_FULL;
     }
 
-    firstIndex = ring->Enqueue;
-    lastIndex = firstIndex;
-    index = firstIndex;
-    firstCycle = cycle = ring->Cycle;
     noop.Param0 = 0;
     noop.Param1 = 0;
     noop.Status = 0;
     noop.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_NOOP);
 
-    source = (padBefore == 0) ? &noop : trbs;
-    firstControl = source->Control & ~XHCI_TRB_CYCLE;
-    if (cycle) {
-        firstControl |= XHCI_TRB_CYCLE;
-    }
-
+    XhciRingWriteBegin(ring, &writer);
     i = 0;
     for (written = 0; written < count + padCount; written++) {
-        if (written >= padBefore && written - padBefore < padCount) {
-            source = &noop;
-        } else {
-            source = &trbs[i++];
-        }
-        slot = &ring->Base[index];
-
-        slot->Param0 = source->Param0;
-        slot->Param1 = source->Param1;
-        slot->Status = source->Status;
-
-        control = (source->Control & ~XHCI_TRB_CYCLE);
-        if (cycle) {
-            control |= XHCI_TRB_CYCLE;
-        }
-        if (written == 0) {
-            /* Hold the head of the group invalid until the tail exists. */
-            control = control ^ XHCI_TRB_CYCLE;
-        }
-        slot->Control = control;
-        lastIndex = index;
-
-        if (index + 1 == ring->Trbs - 1) {
-            /*
-             * Crossing the Link TRB. Handing it the cycle the hardware is
-             * consuming is safe even mid-TD, because the hardware cannot
-             * reach it: the head of this group is still invalid and sits in
-             * front of it.
-             */
-            link = &ring->Base[ring->Trbs - 1];
-            control = link->Control & ~(XHCI_TRB_CYCLE | XHCI_TRB_CH);
-            if (cycle) {
-                control |= XHCI_TRB_CYCLE;
-            }
-            if (source->Control & XHCI_TRB_CH) {
-                control |= XHCI_TRB_CH;
-            }
-            link->Control = control;
-            cycle = cycle ^ 1;
-            index = 0;
-        } else {
-            index = index + 1;
-        }
+        XhciRingWritePut(&writer,
+                         (written >= padBefore &&
+                          written - padBefore < padCount) ? &noop : &trbs[i++]);
     }
-
-    ring->Enqueue = index;
-    ring->Cycle = cycle;
-
-    if (placement != NULL) {
-        placement->FirstIndex = firstIndex;
-        placement->FirstTrbPA = ring->BasePA + firstIndex * XHCI_TRB_BYTES;
-        placement->LastIndex = lastIndex;
-        placement->TrbCount = count + padCount;
-        placement->FirstCycle = firstCycle;
-        placement->PadIndex = padIndex;
-        placement->PadCount = padCount;
-    }
-
-    /* The publishing store. Nothing above this line is visible to the
-     * hardware as work; nothing below it may be added to this group. */
-    ring->Base[firstIndex].Control = firstControl;
+    XhciRingWriteEnd(&writer, padIndex, padCount, placement);
     return XHCI_RING_OK;
 }
 

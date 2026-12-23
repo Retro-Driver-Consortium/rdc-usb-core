@@ -107,7 +107,7 @@ Each is one run of the committed runner; an earlier run, whose runner took the d
 
 ## UHCI's control chain
 
-The readings of design record 0055, section 11 (roadmap task 3.35-2) on branch `wt/core-uhcichain`. Host tests on the build host; nothing was read on a real controller, and no guest reading is made here: the guest readings are what task 3.35-2 still owes.
+The readings of design record 0055, section 11 (roadmap task 3.35-2) on branch `wt/core-uhcichain`. Host tests on the build host, and a guest reading in the harness (below); nothing was read on a real controller. The reading on Windows 98 SE is what task 3.35-2 still owes.
 
 | Reading | Result |
 |---|---|
@@ -126,3 +126,39 @@ What the host tests read, by case of `test_uhci_ct`:
 Compiled alone with MSVC 6.0 (`/c /O2`, `RDCU_ON_CONTRACT`) at `1703a411` and at `2f6bd381`, the objects of `hcuhci.c` and `rdcudev.c` had identical sets of undefined external symbols, 85 and 37.
 
 **What the line cases do not show.** With the line they read the interrupt-on-completion bits the descriptors carry; the poll is run directly, so the interrupt's delivery is not read here.
+
+### The guest reading
+
+The configuration `uhci-chain-ct` of the harness (`tests/harness/README.md`, "UHCI's control chain") at the merge of the UHCI rig: the bare-metal test kernel on QEMU's `piix3-usb-uhci`, with the real `src/` of `0d9d07bc` (the rig changes `tests/harness` and documents alone), the harness at `a5aac4ca` and the test device at `854f92e7`. Each result line is held to its device and request, an IN's buffer filled with what is not its data, and each stall counted in its data stage. The first two rows were read again with the cancel's correction below, at `fd02c116`, with the same counts but for the configuration it corrects. It is a single emulator reading, one run of each configuration, with no operating system in the guest; nothing was read on a real controller. GCC 15.2.0 in WSL for the kernels, run with `--prebuilt`; TCG.
+
+| Reading | Result |
+|---|---|
+| `uhci-chain-ct`, the QEMU with `usb-ctlsplit` below | 115 checks: 115 pass, at both |
+| Every other configuration, QEMU 11.1.0 (`v11.1.0-12130-ge470268ff4`) unaltered, `qemu-system-i386`, SHA-256 `dbbf7242e5b0d295e54336c69034a266ee1cc117d7ac6e3060e38bb61651200b` | At `0d9d07bc`, 18 of 19 configurations with no failure and `ehci-uhci-irq-ct` stopped (13 of its 82 checks fail; below). At `fd02c116`, 19 configurations, 1,120 checks: 1,097 pass, 0 fail, 23 not read |
+| Seven altered copies of `src/` in `uhci-chain-ct` | each fails, below |
+
+What the 115 checks read, on three `usb-ctlsplit` (8-byte packets with a configuration of 4,104 bytes; 64 bytes with 2,600; 8 bytes with 65,535; the last two and `usb-net` behind a hub):
+
+- **A configuration above 2,048 bytes.** The enumeration's own read had the whole length and the expected 32-bit FNV-1a hash of its bytes: 2,600 bytes in 41 packets, one chain; 4,104 bytes in 513 packets and 65,535 in 8,192, more than the 512 data packets of a chain, so through record 0089's refills. A client's read of 4,096 bytes (2,600 from the device with that configuration) had its length and hash too: 512 packets at 8 bytes a packet. Descriptors are compared by length and hash, not byte by byte.
+- **The largest client stage.** Control IN and OUT of 2,049, 4,095 and 4,096 bytes completed with their lengths and every byte right, an IN's compared by the test kernel and an OUT's by the device; at 8 bytes a packet 4,096 bytes are the whole chain of 514 descriptors.
+- **4,097 bytes refused.** On each device `RdcuXferSubmit` answered `RDCU_E_PARAM` for an IN, an OUT and a configuration read and `RdcuDevControl` answered `RDCU_CTL_NOT_SENT`, nothing moved, and the device counted no SETUP of them; an RNDIS message of 4,097 bytes to `usb-net` was refused at its submit. The core logged one line "exceeds 4096" for each of the 13 requests.
+- **Short and stalled stages.** An IN of 4,096 answered with fewer bytes (at 8 bytes a packet 1, 1,001, 2,048 and 4,095; at 64 bytes 100, 2,048 and 4,095) ended with the exact length and one completed STATUS. The device counted one more IN token after the 2,048-byte data, the one its ending zero-length packet answers, and none after the others. A stall asked of the device at a byte of the first packet, a middle one or the last ended with `RDCU_E_STALL` and the bytes before that packet, and the device counted each stall in its data stage; a whole IN of 4,096 followed each stall and the short INs.
+- **RNDIS.** Control OUTs of 2,048 and 4,096 bytes to `usb-net` went as one request each and were answered by their RequestID.
+
+Altered copies of `src/`, one run each, the same harness and QEMU:
+
+| Copy | Failed |
+|---|---|
+| `src/` of `1703a411`, before the chain (`MaxControl` of 256 packets) | 53 of 115: at 8-byte packets every client stage above 2,048 bytes refused, so its short and stalled cases and the device's counts of them with it; and the core's lines, which name 2,048 there. The 64-byte device passes |
+| `MaxControl` without the core's largest transfer: no refusal | 8 of 115: on each `usb-ctlsplit` the three 4,097-byte requests through `RdcuXferSubmit` and the count of SETUPs, the RNDIS refusal, the core's lines; `RdcuDevControl` still refused, by its own scratch limit |
+| no refill of a configuration read | 3 of 115: the configurations of 4,104 and 65,535 bytes, and the row of the core's error lines, one for each of the two |
+| the refill starts one packet early | 2 of 115: the configurations of 4,104 and 65,535 bytes, the length right and the hash wrong |
+| SPD left off an IN's data descriptors | 8 of 115: IN tokens counted after the short packet, in 8 of the 11 short stages |
+| after a short packet the element moved to the next data descriptor in place of STATUS | 4 of 15: every device arrives without its product string, so no transfer case of `usb-ctlsplit` runs; the three RNDIS ones pass |
+| a stall's `Actual` one byte too long | 11 of 115: every stall case |
+
+**What the run found: a cancel left waiting with interrupts live.** At `0d9d07bc` `ehci-uhci-irq-ct` stopped at the unplug of a full-speed keyboard behind a UHCI companion, after the core's line "removed" and before the pipe's close returned: once in the run above, and once in 40 runs of that configuration alone. The cancel of the pipe's transfer (`HwPart`, `src/common/rdcudev.c`) reads the queue once it is off the schedule; a transfer the unplug had ended with an error meanwhile went on the done list there, nothing was left to abort, and no deferred run was asked for, so that with no other interrupt due the callback the close waits for was never made. The code is the shared layer's and the same for UHCI, OHCI and EHCI, and is in releases before this one. A host that polls each controller besides its interrupts makes the callback at its next poll. Corrected at `fd02c116`: the cancel asks for the run whenever the done list is not empty; `test_ctdev`, "cancel of a transfer the core finds ended", and its altered copy in `tests/test-queue-shared-mutations.py`, rejected in both host builds. With it, 200 runs of `ehci-uhci-irq-ct` alone, none stopped. That is an emulator's timing; the explanation is from the code and the logs of the two stopped runs, which show no more than where each stopped.
+
+**The altered QEMU.** QEMU 11.1.2 (`4fc49f46`) with the local commits to `854f92e7` of branch `qm-ctlsplit` of the maintainers' QEMU tree, `x86_64-softmmu`, the program's SHA-256 `bed1d3b0636d4c944de4ad7b8e9ddbccbacae3708ca28e4d2bc74b66379e8f26`; not published. It is written again for this reading and is not the one of (C) above. It alters: `usb.h` and `core.c`, a control buffer of 65,536 bytes, taken above QEMU's 4,096 by the test device alone, a stall at a byte of a data stage, and counts of the IN tokens after an IN data stage has ended and of the STATUS stages; `dev-smartcard-reader.c` and `redirect.c`, kept at 4,096 bytes; `dev-ctlsplit.c`, the device `usb-ctlsplit` (properties `small`, 8-byte control packets, and `cfglen`, the configuration's length), whose head lists its requests. The UHCI model is QEMU's own, unaltered. Two build steps that do not reach the program were changed in the built copy: the script that links an install tree did nothing, and a failure to install the Python packages of QEMU's test tools, which the box had not got, did not stop the build.
+
+**What the guest reading does not show.** QEMU's UHCI does not compare toggles, and it follows a chain without the bus time of a real frame, so neither the toggles nor the pace of a long chain is read here. The kernel polls: the interrupt on completion of a chain is not read. Packets of 16 and 32 bytes, low speed and a cancel in a data stage are not read here. Task 3.35-2's reading on Windows 98 SE is not made.

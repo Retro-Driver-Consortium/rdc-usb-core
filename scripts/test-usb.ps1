@@ -359,6 +359,26 @@ $Tests["test_ohci_ct"] = @("tests\host\test_ohci_ct.c", "src\common\usblogw.c", 
     "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
     "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
     "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+# The interim seam's OHCI cases moved onto the fake host of the contract
+# (release 2, task 2.3-2; docs/testing/seam-cases-ohci.md): each includes
+# test_ohci_ct.c (ctirq, ctdone) or test_ohci_ctm.c (ctsched, ctparts) for
+# its model and runs its own cases; RDCU_ON_CONTRACT below.
+$Tests["test_ohci_ctirq"] = @("tests\host\test_ohci_ctirq.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcufront.c",
+    "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
+    "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
+    "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_ohci_ctdone"] = @("tests\host\test_ohci_ctdone.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcufront.c",
+    "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
+    "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
+    "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_ohci_ctsched"] = @("tests\host\test_ohci_ctsched.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcufront.c",
+    "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbhub.c",
+    "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
+    "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_ohci_ctparts"] = @("tests\host\test_ohci_ctparts.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcufront.c",
+    "src\common\rdcuctl.c", "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbhub.c",
+    "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
+    "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 # Queue hardware models and descriptor publication on the fake host.
 $Tests["test_qfake"] = @("tests\host\test_qfake.c", "tests\host\fakehost.c")
 # The device layer of src\common's contract build (design record 0056,
@@ -368,6 +388,30 @@ $Tests["test_ctdev"] = @("tests\host\test_ctdev.c", "src\common\usblogw.c", "tes
     "src\common\rdcuctl.c", "src\common\rdcukept.c", "src\common\usbxfer.c", "src\common\usbenum.c",
     "src\common\usbhub.c", "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c",
     "src\common\usbiso.c", "src\common\rdcuiso.c", "src\xhci\xhci_func.c")
+# The interim seam's cases of the shared layer moved onto the fake host of
+# the contract (release 2, task 2.3-2; docs/testing/seam-cases-common.md),
+# over the model core of tests\host\ct_model.h: test_ct_drain includes
+# src\common\usbxfer.c and dmapool.c, test_ct_hub and test_ct_sleep
+# include src\common\usbhub.c, test_ct_irqthread includes usbxfer.c, so
+# each links the rest of the shared layer; RDCU_ON_CONTRACT below.
+$Tests["test_ct_drain"] = @("tests\host\test_ct_drain.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbenum.c", "src\common\usbhub.c", "src\common\usbclass.c", "src\common\usbutil.c",
+    "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_ct_hub"] = @("tests\host\test_ct_hub.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbclass.c", "src\common\usbutil.c",
+    "src\common\dmapool.c", "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c",
+    "src\common\rdcuiso.c")
+$Tests["test_ct_sleep"] = @("tests\host\test_ct_sleep.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "src\common\usbclass.c", "src\common\usbutil.c",
+    "src\common\dmapool.c", "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c",
+    "src\common\rdcuiso.c")
+$Tests["test_ct_irqthread"] = @("tests\host\test_ct_irqthread.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbenum.c", "src\common\usbhub.c", "src\common\usbclass.c", "src\common\usbutil.c",
+    "src\common\dmapool.c", "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c",
+    "src\common\rdcuiso.c")
+# test_ct_iso reads src\common\usbiso.c alone, on a controller made by hand.
+$Tests["test_ct_iso"] = @("tests\host\test_ct_iso.c", "tests\host\fakehost.c", "src\common\usbiso.c", "src\common\rdcuiso.c",
+    "src\common\usbutil.c")
 # The UHCI core on the host contract (design record 0056, step 6):
 # src\uhci\hcuhci.c, which the test includes, through its table and the
 # front over src\common's contract build, against a register model on the
@@ -380,6 +424,17 @@ $Tests["test_x98_uhci"] = @("tests\host\test_x98_uhci.c", "src\common\usblogw.c"
     "src\common\rdcufront.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
     "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
     "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+# The interim seam's UHCI cases moved onto the fake host of the contract
+# (release 2, task 2.3-2; docs/testing/seam-cases-uhci.md): each includes
+# test_uhci_ct.c for its model and runs its own cases; RDCU_ON_CONTRACT below.
+$Tests["test_uhci_ctirq"] = @("tests\host\test_uhci_ctirq.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\rdcufront.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
+    "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
+    "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_uhci_ctsched"] = @("tests\host\test_uhci_ctsched.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\rdcufront.c", "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c",
+    "src\common\usbclass.c", "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c",
+    "src\common\rdcudev.c", "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 # The EHCI core on the host contract (design record 0056, step 6): it
 # includes src\ehci\hcehci.c, built with RDCU_ON_CONTRACT, its table
 # RdcuCoreEhci over the shared layer's contract build, against a register
@@ -389,6 +444,36 @@ $Tests["test_ehci_ct"] = @("tests\host\test_ehci_ct.c", "src\common\usblogw.c", 
     "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
     "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
 $Tests["test_x98_ehci"] = @("tests\host\test_x98_ehci.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
+    "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
+    "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+# The interim seam's EHCI cases of chip fixes, take-over, companion mode,
+# hand-back, interrupt path, stop and doorbell, moved onto the fake host of
+# the contract (release 2, task 2.3-2; docs/testing/seam-cases-ehcia.md):
+# each includes test_ehci_ct.c for its model and runs its own cases;
+# RDCU_ON_CONTRACT and test_ehci_ct's FH_DMA_MAX below.
+$Tests["test_ehci_ctchip"] = @("tests\host\test_ehci_ctchip.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
+    "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
+    "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_ehci_ctirq"] = @("tests\host\test_ehci_ctirq.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
+    "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
+    "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+# The interim seam's EHCI cases of the schedule, the zero-length packet,
+# the control split and the sleep, moved onto the fake host of the contract
+# (release 2, task 2.3-2; docs/testing/seam-cases-ehcib.md): each includes
+# test_ehci_ct.c for its model and runs its own cases; RDCU_ON_CONTRACT and
+# test_ehci_ct's FH_DMA_MAX below.
+$Tests["test_ehci_ctsched"] = @("tests\host\test_ehci_ctsched.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
+    "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
+    "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_ehci_ctsplit"] = @("tests\host\test_ehci_ctsplit.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
+    "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
+    "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
+    "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
+$Tests["test_ehci_ctsleep"] = @("tests\host\test_ehci_ctsleep.c", "src\common\usblogw.c", "tests\host\fakehost.c", "src\common\rdcuctl.c",
     "src\common\usbxfer.c", "src\common\usbenum.c", "tests\host\irq_release_hub.c", "src\common\usbclass.c",
     "src\common\usbutil.c", "src\common\dmapool.c", "src\common\usbsched.c", "src\common\rdcudev.c",
     "src\common\rdcukept.c", "src\common\usbiso.c", "src\common\rdcuiso.c")
@@ -411,11 +496,27 @@ $Defines["test_x98_ohci"] = @("RDCU_ON_CONTRACT")
 $Defines["test_ctlcommon"] = @("RDCU_ON_CONTRACT")
 $Defines["test_logx_ct"] = @("RDCU_ON_CONTRACT")
 $Defines["test_ohci_ct"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ohci_ctirq"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ohci_ctdone"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ohci_ctsched"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ohci_ctparts"] = @("RDCU_ON_CONTRACT")
 $Defines["test_ctdev"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ct_drain"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=600")
+$Defines["test_ct_hub"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ct_sleep"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ct_irqthread"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ct_iso"] = @("RDCU_ON_CONTRACT")
 $Defines["test_uhci_ct"] = @("RDCU_ON_CONTRACT")
 $Defines["test_x98_uhci"] = @("RDCU_ON_CONTRACT")
+$Defines["test_uhci_ctirq"] = @("RDCU_ON_CONTRACT")
+$Defines["test_uhci_ctsched"] = @("RDCU_ON_CONTRACT")
 $Defines["test_ehci_ct"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
 $Defines["test_x98_ehci"] = @("RDCU_ON_CONTRACT")
+$Defines["test_ehci_ctchip"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
+$Defines["test_ehci_ctirq"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
+$Defines["test_ehci_ctsched"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
+$Defines["test_ehci_ctsplit"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
+$Defines["test_ehci_ctsleep"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
 # The include folders of the xHCI tests, before src\include and tests\host
 # (record 0048, step 0): src\xhci; src\common after src\include. The
 # connection manager's beside them (record 0051, step 0): src\usb4 after
@@ -718,12 +819,20 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
 $PythonTests = [ordered]@{
     "test_xhci_packetalign_mutations" = @("tests\test-xhci-packetalign-mutations.py")
+    "test_xhci_isoqueue_mutations" = @("tests\test-xhci-isoqueue-mutations.py")
     "test_xhci_doorbell_mutations" = @("tests\test-xhci-doorbell-mutations.py")
     "test_queue_shared_mutations" = @("tests\test-queue-shared-mutations.py")
     "test_queue_ohci_mutations" = @("tests\test-queue-ohci-mutations.py")
     "test_queue_uhci_mutations" = @("tests\test-queue-uhci-mutations.py")
     "test_queue_ehci_mutations" = @("tests\test-queue-ehci-mutations.py")
     "test_heap_mutations" = @("tests\test-heap-mutations.py")
+    # The interim seam's altered copies take over an hour to judge, so a run
+    # here only holds their anchors to the tree; the scripts judge them.
+    "test_common_seam_anchors" = @("tests\test-common-seam-mutations.py", "--anchors")
+    "test_uhci_seam_anchors" = @("tests\test-uhci-seam-mutations.py", "--anchors")
+    "test_ohci_seam_anchors" = @("tests\test-ohci-seam-mutations.py", "--anchors")
+    "test_ehcia_seam_anchors" = @("tests\test-ehcia-seam-mutations.py", "--anchors")
+    "test_ehcib_seam_anchors" = @("tests\test-ehcib-seam-mutations.py", "--anchors")
     "test_dos_units" = @("tests\test-dos-units.py", "--out", (Resolve-Path -LiteralPath $Out).Path) +
         @($DosKit | ForEach-Object { "--kit"; $_ })
     "test_vxd_pin" = @("tests\test-vxd-pin.py")

@@ -1085,47 +1085,47 @@ static ULONG hcdCfgIsoPage(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
     return 1;
 }
 
-/* Queue target for a nonempty isoch endpoint. Work context. */
+/* Queue target for a nonempty isoch endpoint. An interval of one microframe
+ * may ask for more packets than a longer one: 1,024 of them are 128 ms
+ * (record 0063, section 15.7). Work context. */
 static ULONG hcdCfgIsoTarget(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)
 {
     ULONG interval;
     ULONG uframes;
     ULONG packets;
+    ULONG most;
 
     if (hc->IsoQueueMs == 0 || ep->TransferType != XHCI_PIPE_XFER_ISOCH ||
         XhciPipeZeroBandwidth(ep)) {
         return 0;
     }
     interval = 1UL << ep->Interval;
+    most = interval == 1UL ? XHCI_XFER_MAX_ISO_QUEUE_PACKETS
+                           : HCD_ISO_DEEP_PACKETS;
     /* Decoded isoch intervals are at most 15. Clamp before multiplying
      * the host setting so even the largest setting cannot wrap. */
-    if (hc->IsoQueueMs >= interval * (XHCI_XFER_MAX_ISO_QUEUE_PACKETS / 8UL)) {
-        packets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;
+    if (hc->IsoQueueMs >= interval * (most / 8UL)) {
+        packets = most;
     } else {
         uframes = hc->IsoQueueMs * 8UL;
         packets = (uframes + interval - 1UL) / interval + 8UL;
-        if (packets > XHCI_XFER_MAX_ISO_QUEUE_PACKETS) {
-            packets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;
+        if (packets > most) {
+            packets = most;
         }
     }
     return packets;
 }
 
-/* CPU-only builder scratch is detached under the publication lock before
- * it can be freed. Work context. */
-static VOID hcdCfgIsoScratchDrop(PXHCI_CORE hc)
+/* A private ring's storage is gone. Work context. */
+static VOID hcdCfgIsoDeepDrop(PXHCI_CORE hc)
 {
     XHCI_LOCK_WORD oldIrql;
-    PHCD_ISO_SCRATCH scratch;
 
-    scratch = NULL;
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-    if (hc->IsoDeepPipes != 0 && --hc->IsoDeepPipes == 0) {
-        scratch = hc->IsoDeepScratch;
-        hc->IsoDeepScratch = NULL;
+    if (hc->IsoDeepPipes != 0) {
+        hc->IsoDeepPipes--;
     }
     XhciControllerLockRelease(&hc->Hc, oldIrql);
-    XhciMemFree(scratch);
 }
 
 /* After the producer has stopped, wait for a new loss-free ERDP publication
@@ -1197,7 +1197,7 @@ VOID HcdCfgIsoReap(PXHCI_CORE hc, ULONG stopped)
         next = pipe->RetainNext;
         HcdDmaStreamFree(hc->Host, pipe->IsoPageBytes, pipe->IsoPagePa,
                          pipe->IsoPageVa);
-        hcdCfgIsoScratchDrop(hc);
+        hcdCfgIsoDeepDrop(hc);
         XhciMemFree(pipe->Iso);
         XhciMemFree(pipe);
         pipe = next;
@@ -1213,6 +1213,7 @@ VOID HcdCfgIsoReap(PXHCI_CORE hc, ULONG stopped)
 typedef struct _HCD_CFG_ISO_DEEP {
     ULONG Packets;
     ULONG Trbs;
+    ULONG Records;
     ULONG Count;
     ULONG Optional;
 } HCD_CFG_ISO_DEEP, *PHCD_CFG_ISO_DEEP;
@@ -1231,18 +1232,23 @@ static VOID hcdCfgIsoDeepCharge(PXHCI_CORE hc, const HCD_CFG_ISO_DEEP *deep)
  * grant (record 0063, section 15.1.1). The setting-zero charge goes in the
  * setting-zero ledger as the same open's would. Only the credits above it are
  * optional, and they come from what the opt-in segment adds to the event
- * ring, so no later setting-zero open can miss them. Returns 0 with nothing
- * reserved to open as setting zero does. Work context.
+ * ring, so no later setting-zero open can miss them. `most` bounds the
+ * packets. Returns 0 with nothing reserved to open as setting zero does.
+ * Work context.
  */
 static ULONG hcdCfgIsoDeepGrant(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
-                                ULONG borrow, PHCD_CFG_ISO_DEEP deep)
+                                ULONG borrow, ULONG most,
+                                PHCD_CFG_ISO_DEEP deep)
 {
     HCD_CFG_ISO_SIZE size;
     XHCI_LOCK_WORD oldIrql;
     ULONG target, legacy, perPacket, overhead, used, usable, limit;
-    ULONG eventOverhead = HCD_ISO_DEEP_XFERS + 1UL - 2UL;
+    ULONG eventOverhead;
 
     target = hcdCfgIsoTarget(hc, ep);
+    if (target > most) {
+        target = most;
+    }
     if (target == 0 || hc->Staging || !hc->Hc.IsoFenceEnabled ||
         ep->MaxEsitPayload > RDCU_PAGE_SIZE ||
         XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {
@@ -1271,13 +1277,33 @@ static ULONG hcdCfgIsoDeepGrant(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
     }
     used += hc->IsoOptionalOut;
     usable = hc->Hc.EventRing.Trbs - XHCI_ISO_EVENT_RESERVE;
-    limit = deep->Count + (usable > used ? usable - used : 0UL) - eventOverhead;
-    if (limit > HCD_ISO_DEEP_TRBS) {
-        limit = HCD_ISO_DEEP_TRBS;
-    }
-    deep->Packets = (limit - overhead) / perPacket;
-    if (deep->Packets > target) {
-        deep->Packets = target;
+    deep->Records = target > HCD_ISO_DEEP_PACKETS ? HCD_ISO_DEEP_MOST_XFERS
+                                                  : HCD_ISO_DEEP_XFERS;
+    for (;;) {
+        /* One dry event a record and one stop event, and a ring's capacity
+         * is two TRBs less than its size. */
+        eventOverhead = deep->Records + 1UL - 2UL;
+        limit = deep->Count + (usable > used ? usable - used : 0UL) -
+                eventOverhead;
+        deep->Trbs = deep->Records == HCD_ISO_DEEP_XFERS
+                         ? HCD_ISO_DEEP_TRBS : HCD_ISO_DEEP_MOST_TRBS;
+        if (limit > deep->Trbs) {
+            limit = deep->Trbs;
+        }
+        deep->Packets = (limit - overhead) / perPacket;
+        if (deep->Packets > target) {
+            deep->Packets = target;
+        }
+        deep->Trbs = deep->Packets * perPacket + overhead;
+        if (deep->Records == HCD_ISO_DEEP_XFERS ||
+            deep->Trbs > HCD_ISO_DEEP_TRBS ||
+            deep->Packets > HCD_ISO_DEEP_PACKETS) {
+            break;
+        }
+        /* The credits left give no more than the smaller target can, so the
+         * pipe is the one that target gives, with its fewer records. */
+        deep->Records = HCD_ISO_DEEP_XFERS;
+        target = HCD_ISO_DEEP_PACKETS;
     }
     if (deep->Packets <= legacy) {
         hc->IsoPagesRefusedBudget++;
@@ -1285,7 +1311,6 @@ static ULONG hcdCfgIsoDeepGrant(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,
         return 0;
     }
     /* More packets than the setting-zero ring always need more credits. */
-    deep->Trbs = deep->Packets * perPacket + overhead;
     deep->Optional = deep->Trbs + eventOverhead - deep->Count;
     hcdCfgIsoDeepCharge(hc, deep);
     XhciControllerLockRelease(&hc->Hc, oldIrql);
@@ -1298,17 +1323,12 @@ static ULONG hcdCfgIsoDeepOpen(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG packets,
                                ULONG trbs)
 {
     PHCD_ISO_ARENA arena;
-    PHCD_ISO_SCRATCH scratch;
     XHCI_LOCK_WORD oldIrql;
     RDCU_DEVADDR pa;
     PVOID va;
     ULONG bytes, i;
 
-    bytes = trbs * XHCI_TRB_BYTES;
-    if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD)) {
-        bytes *= 2UL;
-    }
-    bytes = (bytes + XHCI_HOST_PAGE_BYTES - 1UL) & ~(XHCI_HOST_PAGE_BYTES - 1UL);
+    bytes = HcdIsoDeepBytes(trbs, XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD));
     pa = 0;
     va = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes, XHCI_HOST_PAGE_BYTES,
                          0x10000UL, &pa);
@@ -1339,25 +1359,9 @@ static ULONG hcdCfgIsoDeepOpen(PXHCI_CORE hc, PHCD_PIPE pipe, ULONG packets,
     HcdIsoSlotsInit(arena, packets);
 
     XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-    if (hc->IsoDeepScratch == NULL) {
-        XhciControllerLockRelease(&hc->Hc, oldIrql);
-        scratch = (PHCD_ISO_SCRATCH)RdcuSvcMemAlloc(sizeof(*scratch));
-        XhciControllerLockAcquire(&hc->Hc, &oldIrql);
-        if (hc->IsoDeepScratch == NULL) {
-            hc->IsoDeepScratch = scratch;
-            scratch = NULL;
-        }
-    } else {
-        scratch = NULL;
-    }
-    if (hc->IsoDeepScratch == NULL) {
-        XhciControllerLockRelease(&hc->Hc, oldIrql);
-        return 0;
-    }
     hc->IsoDeepPipes++;
     hc->IsoPagesBuilt++;
     XhciControllerLockRelease(&hc->Hc, oldIrql);
-    XhciMemFree(scratch);
     pipe->IsoMaxPackets = packets;
     return 1;
 }
@@ -1441,7 +1445,7 @@ static PHCD_PIPE hcdCfgPipeAttempt(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
 
     ext = &hc->Hc;
     legacyIso = deep == NULL && ep->TransferType == XHCI_PIPE_XFER_ISOCH;
-    records = deep != NULL ? HCD_ISO_DEEP_XFERS
+    records = deep != NULL ? deep->Records
                         : legacyIso ? HCD_ISO_PIPE_XFERS : HCD_PIPE_XFERS;
     bytes = XhciPipeRecordBytes(records) + HcdPipeHostBytes(records, legacyIso);
     pipe = (PHCD_PIPE)RdcuSvcMemAlloc(bytes);
@@ -1613,20 +1617,35 @@ refused:
 
 /* Work context. A legacy page or a private ring also
  * reserves a pool entry. During a switch, reserved and isoBorrow describe
- * rings and credits the switch will drop. A private ring that cannot be built
- * leaves the setting-zero open. */
+ * rings and credits the switch will drop. A private ring above
+ * the smaller target that cannot be built is tried once more within it, and
+ * one that cannot be built leaves the setting-zero open. `iso.retry` notes
+ * the packets given up, 31:16, and their ring's pages, 15:0. */
 static PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                                const XHCI_PIPE_EP *ep, ULONG reserved,
                                ULONG isoBorrow, LONG *usbd)
 {
     HCD_CFG_ISO_DEEP deep;
     PHCD_PIPE pipe;
+    ULONG most;
 
-    if (hcdCfgIsoDeepGrant(hc, ep, isoBorrow, &deep)) {
+    most = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;
+    while (hcdCfgIsoDeepGrant(hc, ep, isoBorrow, most, &deep)) {
         pipe = hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, &deep, usbd);
         if (pipe != NULL) {
             return pipe;
         }
+        if (deep.Records == HCD_ISO_DEEP_XFERS) {
+            break;
+        }
+        hc->IsoDeepRetried++;
+        XhciLogNote(&hc->Hc, "iso.retry",
+                    (deep.Packets << 16) |
+                        (HcdIsoDeepBytes(deep.Trbs,
+                                         XhciQuirkOn(&hc->Hc.Quirk,
+                                                     XHCI_QK_RING_PAD)) /
+                         RDCU_PAGE_SIZE));
+        most = HCD_ISO_DEEP_PACKETS;
     }
     return hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, NULL, usbd);
 }
@@ -1825,7 +1844,7 @@ static VOID hcdCfgPipeFreeEx(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
             RdcuSvcKick((RDCU_HOST *)hc->Host);
             return;
         }
-        hcdCfgIsoScratchDrop(hc);
+        hcdCfgIsoDeepDrop(hc);
     }
     XhciMemFree(pipe->Iso);
     XhciMemFree(pipe);
@@ -5671,7 +5690,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                              PHCD_PIPE pipe)
 {
     /* A deep isochronous record contributes one group. */
-    PXHCI_TRANSFER cancelled[HCD_ISO_DEEP_XFERS];
+    PXHCI_TRANSFER cancelled[HCD_ISO_DEEP_MOST_XFERS];
     PXHCI_TRANSFER t;
     PXHCI_TRANSFER head;
     PLIST_ENTRY entry;
@@ -5737,7 +5756,7 @@ static VOID hcdCfgCancelPipe(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
          * truncated with its outcome kept. */
         if (t != &dev->Ep0Xfer && t != &dev->HubXfer && t != &dev->BotXfer &&
             (HcdIoXferOf(t)->CancelRequested || HcdIoTruncating(t))) {
-            if (count < HCD_ISO_DEEP_XFERS) {
+            if (count < HCD_ISO_DEEP_MOST_XFERS) {
                 cancelled[count++] = t;
             }
         }

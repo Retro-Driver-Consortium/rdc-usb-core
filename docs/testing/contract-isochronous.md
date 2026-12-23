@@ -1230,3 +1230,65 @@ No guest jobs ran. The 3 MiB camera plan is a host-test admission
 reading, and the DOS pool fit at simultaneous camera and sound load
 remains unmeasured. The DOS camera planner and the hosts' pins are
 unchanged.
+
+## xHCI pipes of 1,024 packets
+
+These are x86 host readings for record 0063, section 15.7.
+
+| Fixture | What was read |
+|---|---|
+| Setting zero, opens | `test_xhci_isobudget` opens and closes pairs of pipes at five intervals and eight payloads on 1.0 and 0.96 event rings, with staging on and off, with and without wide rings, and with credits already taken. The size and order of every allocation, the DMA limits, each pipe's grant, ring, records and charges, and the sizes of `XHCI_CORE`, `HCD_PIPE` and `HCD_XFER` give one trace value. The same fixture built in the tree before the change gave the same value, which the test now holds. |
+| Setting zero, transfers | `test_xhci_fencestop` runs 384 requests at two intervals, in both directions, with whole and page-crossing packets, over many laps of the pool ring, from the fill through the events to the callback. The bytes of the whole ring with its cycle bits, the transfer's place, the request blocks and the client's results give one value, again the one of the tree before the change. |
+| Target and grant | Exact targets, grants, rings and credits at 62, 63, 64, 126 and 127 ms and at the largest setting, for 125 us and 250 us. Only 125 us passes 512. |
+| Memory | 36,864 DMA bytes for 1,024 packets, 40,960 with the ring-pad quirk's page, one arena of 24 bytes a packet, 32 records, no workspace. 328 packets take 12,288 and 16,384. |
+| Retry | A pipe with 32 records retries once. With no run of nine pages the pipe gets 510 packets in four pages, with none of four either the setting-zero page. The retry keeps both old limits, also at one TRB a packet, and is noted once with the packets and pages given up, the quirk's page included, and credits and the pool entry are held once. |
+| Several pipes | The first 125 us pipe takes 1,961 of the 3,072 optional credits and leaves 1,111. With fewer credits left, the pipe keeps 32 records while its grant passes 512 packets or its ring 1,024 TRBs (512 packets of two TRBs still do, 512 of one do not), and below that it is the smaller target's with 24. |
+| Records | 32 requests are on the ring of a 32-record pipe at once and one cancel takes them all. Through the contract, a camera's 29 requests of 32 packets of 2,048 bytes are all on the ring, 116 ms, three more fill the grant, and the next one waits. |
+| Direct writer | For a 15-slot ring, every enqueue position, both cycles, 1 to 15 packets and three packet shapes, the ring, the record and the answers equal those of the copying path. A walk by cycle bits runs the group and stops at its end. |
+| Full-speed sound | 20 requests of sixteen 1 ms packets stay queued on the 659-TRB ring over several laps, in both directions, whole and split: in the engine against the copying path, and through the fill, the events and the callback with each packet's bytes and status. |
+| Given up | A group abandoned after any number of TRBs at any position leaves the producer and the Link as they were, and a shorter group after it is all a controller would run. A slot changed under the build refuses the request the same way, before and after the Link, and shorter requests then follow on the same ring. |
+| Full grant | 1,024 packets of two TRBs fit at all 2,050 enqueue positions, are answered packet by packet, and are cancelled over the wrap beside a request that stays. With Contiguous Frame ID every TD names its frame up to a start 768 frames ahead; without it the first TD does, also at 769. |
+| Contract | One request of 1,024 packets and 2 MiB is accepted, one byte more is refused, and sixteen requests of 64 packets of 3,072 bytes fill the grant while a further one waits. |
+
+`tests/test-xhci-isoqueue-mutations.py` holds 33 altered copies: of the
+target, the ring, the records, the credits, the memory, the retry and its note,
+the need query, the ring writer and its abandoned group, the padding, the
+packet slots, the cancel, and setting zero. MSVC 6.0 and Open Watcom 2 each
+built every copy without a warning, and each copy failed its named check. The
+full run of `scripts/test-usb.ps1` passed 174 suites with each compiler.
+The page after a ring under the ring-pad quirk was not read on such a
+controller.
+
+### Guest readings of the 1,024-packet pipe
+
+Emulator readings, one run each; nothing was read on a real controller.
+Sound at 125 us: rdc-usb-dos at `a0cd9f82`, which asks for 320 ms, with the
+pool model and the core pin of the 1,024-packet queue put in for the reading
+only; QEMU's `qemu-xhci` with the high-speed model `usb-uac` (48 kHz, one
+packet a microframe).
+
+| Core | MS-DOS 6.22 | FreeDOS 1.4 |
+|---|---|---|
+| `1703a411`, 512 packets at most | Both starts refused, "queue growth": the 128 ms the stream asks are 1,024 packets | Not read in this run |
+| `5d7f3efe`, 1,024 packets | A 440 Hz tone and a 697 Hz file played, 2 s each, both whole in the capture | The same |
+
+The rig ends both later runs as failed on one check, a line in the log with
+xHCI's interrupt rate. No earlier xHCI sound run of the rig met it either: it
+is the rig's, and every other check passed.
+
+It does not show playing in real time. The two sounds took about 14 s each,
+and the driver's service lateness rose to 26 s on MS-DOS and 25 s on
+FreeDOS; on QEMU's EHCI the same device, read earlier, kept time with a
+lateness of at most 105 ms. The same model at one packet a microframe was as
+slow on QEMU's xHCI under Windows 98 SE before this change
+(rdc-usb-function-drivers, `docs/testing/uac-qemu-models-readings.md`: 6 s of
+sound in 30.8 s), so the slowness is taken for the emulator's, which was not
+proved. That the queue rides out a late service in real time is therefore
+still to be read, as is a camera.
+
+Windows, where the setting stays 0 and no pipe has this queue: XP SP3 with
+the test build of rdc-usb-windows' xHCI driver at `a7a94ebe` on `qemu-xhci`,
+its own `usbaudio.sys` and QEMU's full-speed `usb-audio`, a 5 s tone at
+48 kHz. With the core at `0d9d07bc` and at `fd02c116` the
+captures, analysed after the runs, hold the same 4.95 s of the tone. No rig of the repositories plays 96 kHz on the
+xHCI driver.

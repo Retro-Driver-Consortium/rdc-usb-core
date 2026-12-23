@@ -1554,16 +1554,6 @@ fail:
     return r;
 }
 
-int UsbOpenStreams(USB_PIPE *Pipe, USB_PIPE *Child, int Count)
-{
-    const HCD_OPS *ops = Pipe->Dev->Hc->Ops;
-
-    if (ops->StreamsOpen == NULL || Pipe->Dev->Hc->MaxStreams == 0) {
-        return USB_ERR_PARAM;
-    }
-    return ops->StreamsOpen(Pipe, Child, Count);
-}
-
 /*
  * Service interval of an isochronous endpoint in microframes: 2^(bInterval-1)
  * microframes at high/super speed, 2^(bInterval-1) frames at full speed.

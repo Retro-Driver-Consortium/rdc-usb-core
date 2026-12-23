@@ -22,9 +22,10 @@
  *   - The commands tbot, tbig, tcancel, tover, tctlout, tintout, tctl,
  *     tsched and tacct of tclass.c, each from the harness's loop (a work
  *     context of the host's own), a synchronous transfer being a submit and
- *     the deferred runs of its controller until its callback has run.
- *     thuge, tuas and tctllong are the interim xHCI core's and the test
- *     device's of record 0055, neither on these images.
+ *     the deferred runs of its controller until its callback has run;
+ *     tctllong, the control data stages of up to 8,192 bytes on the test
+ *     device usb-ctlsplit of record 0055 (configuration uhci-chain). thuge
+ *     and tuas are the interim xHCI core's, not on these images.
  *
  * A device is named in the lines and the commands by its record's index
  * here, the host's own; the core's slot is in its arrival line. "tsched",
@@ -50,6 +51,8 @@
 #define TC_REPORT       1024            /* TC_HID_MAX reports of TC_REPORT_MAX */
 #define TC_BLOCK        512
 #define TC_BIG_MAX      0x10000
+#define TC_CS_MAX       8192            /* the longest control stage of tctlout and tctllong: above
+                                           UHCI's 4,096, so that the core's own refusal is reached */
 
 typedef struct _TC_HID {
     RDCU_PIPE      *Pipe;
@@ -990,7 +993,9 @@ static void TcOverRun(ULONG Index, ULONG Lba)
 /* "tctlout <dev> <len>": one control OUT of len bytes, a client's control
    transfer on the default pipe (RdcuDevPipe0, RdcuXferSubmit with Setup),
    an RNDIS KEEPALIVE message padded to len (RNDIS 1.0, 2.2.12; CDC 1.2,
-   6.2.1), then GET_ENCAPSULATED_RESPONSE through RdcuDevControl. */
+   6.2.1), then GET_ENCAPSULATED_RESPONSE through RdcuDevControl. Up to
+   TC_CS_MAX bytes, so that a length above a core's own limit reaches the
+   core and is refused there. */
 static void TcCtlOutRun(ULONG Index, ULONG Len)
 {
     TC_DEV *t;
@@ -999,8 +1004,9 @@ static void TcCtlOutRun(ULONG Index, ULONG Len)
     ULONG got2 = 0;
     ULONG i;
     int r, r2;
+    int submit;
 
-    if (Index >= TC_MAX || !TcDevs[Index].Used || Len < 12 || Len > 4096 || !TcBigAlloc()) {
+    if (Index >= TC_MAX || !TcDevs[Index].Used || Len < 12 || Len > TC_CS_MAX || !TcBigAlloc()) {
         HarnessPrintf("TCLASS ctlout dev %u no device or length %u\n", Index, Len);
         return;
     }
@@ -1010,7 +1016,7 @@ static void TcCtlOutRun(ULONG Index, ULONG Len)
     }
     PUT32(TcBigBuf, 0x00000008UL);      /* REMOTE_NDIS_KEEPALIVE_MSG */
     PUT32(TcBigBuf + 4, Len);
-    PUT32(TcBigBuf + 8, 0x1234ABCDUL);  /* RequestID */
+    PUT32(TcBigBuf + 8, 0x12340000UL | Len);  /* RequestID, of this length */
     UsbMemSet(&t->Sync, 0, sizeof(t->Sync));
     t->Sync.Setup[0] = USB_RT_OUT | USB_RT_CLASS | USB_RT_INTERFACE;
     t->Sync.Setup[1] = 0x00;
@@ -1030,6 +1036,7 @@ static void TcCtlOutRun(ULONG Index, ULONG Len)
         x->Context = t;
         t->SyncDone = 0;
         r = RdcuXferSubmit(p0, x);
+        submit = r;
         if (r == RDCU_OK) {
             start = CtTimeMs();
             while (!t->SyncDone && CtTimeMs() - start <= 2000) {
@@ -1050,9 +1057,262 @@ static void TcCtlOutRun(ULONG Index, ULONG Len)
     if (r2 == RDCU_CTL_DONE) {
         got2 = RdcuDevControlData(t->Dev, resp, sizeof(resp));
     }
-    HarnessPrintf("TCLASS ctlout dev %u config %u maxpacket %u send %d len %u response %d len %u type %08x id %08x\n",
+    HarnessPrintf("TCLASS ctlout dev %u config %u maxpacket %u send %d len %u response %d len %u type %08x id %08x "
+                  "rstatus %08x submit %d first %02x\n",
                   Index, t->Info.Config != RDCU_NULL ? t->Info.Config[5] : 0, t->Info.Device[7], r, got, r2, got2,
-                  got2 >= 12 ? GET32(resp) : 0, got2 >= 12 ? GET32(resp + 8) : 0);
+                  got2 >= 12 ? GET32(resp) : 0, got2 >= 12 ? GET32(resp + 8) : 0, got2 >= 16 ? GET32(resp + 12) : 0,
+                  submit, resp[0]);
+}
+
+/* ---- "tctllong": long control data stages on usb-ctlsplit ------------ */
+
+/* The test device usb-ctlsplit of the uhci-chain configuration
+   (docs/testing/control-data-split.md, "UHCI's control chain in a guest"):
+   its vendor requests C1h (IN of a pattern, wIndex bytes of it), C2h (OUT,
+   compared), C6h and C7h (the same, the packet carrying byte wIndex
+   stalled), C3h (its counts) and C4h (the counts cleared). Byte i of the
+   pattern of seed s is (i * 7 + (i >> 8) * 13 + s) & 255. */
+static int Word(const char *s, const char *w, const char **Rest);
+
+#define TC_CS_IN        0xC1
+#define TC_CS_OUT       0xC2
+#define TC_CS_COUNTS    0xC3
+#define TC_CS_CLEAR     0xC4
+#define TC_CS_INSTALL   0xC6
+#define TC_CS_OUTSTALL  0xC7
+#define TC_CS_NCOUNTS   12
+#define TC_CS_GUARD     64              /* bytes past the stage checked untouched */
+
+static UCHAR TcCsByte(ULONG i, ULONG Seed)
+{
+    return (UCHAR)(i * 7 + (i >> 8) * 13 + Seed);
+}
+
+/* What an IN's buffer holds before it: at each byte not the pattern's, so
+   that a byte the request leaves untouched is not taken for data */
+static UCHAR TcCsFill(ULONG i, ULONG Seed)
+{
+    return (UCHAR)~TcCsByte(i, Seed);
+}
+
+/* FNV-1a, 32 bits, over Len bytes */
+static ULONG TcHash(const UCHAR *b, ULONG Len)
+{
+    ULONG h = 0x811C9DC5UL;
+    ULONG i;
+
+    for (i = 0; i < Len; i++) {
+        h = (h ^ b[i]) * 0x01000193UL;
+    }
+    return h;
+}
+
+/* One client control transfer on the default pipe (RdcuDevPipe0,
+   RdcuXferSubmit with Setup), Len bytes of TcBigBuf. *Submit is
+   RdcuXferSubmit's answer; the transfer's status is returned (the submit's
+   refusal where it refused). */
+static int TcPipe0(TC_DEV *t, UCHAR Rt, UCHAR Req, USHORT Value, USHORT Index, ULONG Len, ULONG Ms,
+                   int *Submit, ULONG *Got)
+{
+    RDCU_XFER *x = &t->Sync;
+    RDCU_PIPE *p0 = RdcuDevPipe0(t->Dev);
+    ULONG start;
+    int r;
+
+    *Got = 0;
+    UsbMemSet(x, 0, sizeof(*x));
+    x->Setup[0] = Rt;
+    x->Setup[1] = Req;
+    x->Setup[2] = (RDCU_U8)(Value & 0xFF);
+    x->Setup[3] = (RDCU_U8)(Value >> 8);
+    x->Setup[4] = (RDCU_U8)(Index & 0xFF);
+    x->Setup[5] = (RDCU_U8)(Index >> 8);
+    x->Setup[6] = (RDCU_U8)(Len & 0xFF);
+    x->Setup[7] = (RDCU_U8)((Len >> 8) & 0xFF);
+    x->Pipe = p0;
+    x->Buffer = TcBigBuf;
+    x->DevAddr = TcBigPhys;
+    x->Length = Len;
+    x->Direction = (Rt & USB_RT_IN) ? RDCU_DIR_IN : RDCU_DIR_OUT;
+    x->Flags = (Rt & USB_RT_IN) ? RDCU_XFER_SHORT_OK : 0;
+    x->Complete = TcSyncDone;
+    x->Context = t;
+    t->SyncDone = 0;
+    r = RdcuXferSubmit(p0, x);
+    *Submit = r;
+    if (r != RDCU_OK) {
+        return r;
+    }
+    start = CtTimeMs();
+    while (!t->SyncDone && CtTimeMs() - start <= Ms) {
+        CtServe(t->Host);
+        RdcuSvcStall(100);
+    }
+    if (!t->SyncDone) {
+        (void)RdcuXferCancel(p0);
+        *Got = x->Actual;
+        return RDCU_E_TIMEOUT;
+    }
+    *Got = x->Actual;
+    return x->Status;
+}
+
+/* The device's counts (C3h, through RdcuDevControl) */
+static void TcCsCounts(TC_DEV *t, ULONG Index)
+{
+    UCHAR c[TC_CS_NCOUNTS * 4];
+    ULONG got = 0;
+    ULONG i;
+    int r;
+    char line[TC_CS_NCOUNTS * 11 + 1];
+    int n = 0;
+
+    UsbMemSet(c, 0, sizeof(c));
+    r = Ctl(t, USB_RT_IN | USB_RT_VENDOR | USB_RT_DEVICE, TC_CS_COUNTS, 0, 0, sizeof(c), &got);
+    if (r == RDCU_CTL_DONE) {
+        got = RdcuDevControlData(t->Dev, c, sizeof(c));
+    }
+    line[0] = 0;
+    for (i = 0; i < TC_CS_NCOUNTS; i++) {
+        n += UsbFormat(line + n, (int)sizeof(line) - n, " %u", i * 4 + 4 <= got ? GET32(c + i * 4) : 0);
+    }
+    HarnessPrintf("TCLASS ctlcounts dev %u r %d len %u counts%s\n", Index, r, got, line);
+}
+
+/* "tctllong <dev> <op> <len> <arg> <seed>", op:
+     in        C1h IN of len bytes, the device answering arg of them
+     out       C2h OUT of len bytes of the pattern
+     install   C6h IN of len bytes, the packet carrying byte arg stalled
+     outstall  C7h OUT of len bytes, the same
+     cfg       GET_DESCRIPTOR of the configuration, len bytes
+     dcin      C1h IN of len bytes through RdcuDevControl (arg as for in)
+     enumcfg   the configuration enumeration read (RdcuDevInfo)
+     counts    the device's counts; clear: set to zero
+   The line: the submit's answer, the status, the bytes moved, the bytes of
+   an IN that differ from the pattern (or, for cfg, the FNV-1a hash of what
+   was read), the bytes past them that changed. */
+static void TcCtlLongRun(ULONG Index, const char *Op, ULONG Len, ULONG Arg, ULONG Seed)
+{
+    TC_DEV *t;
+    ULONG got = 0;
+    ULONG bad = 0;
+    ULONG past = 0;
+    ULONG hash = 0;
+    ULONG i;
+    int submit = RDCU_OK;
+    int r;
+    UCHAR rt;
+    UCHAR req;
+    int in;
+    int ctl = 0;
+
+    if (Index >= TC_MAX || !TcDevs[Index].Used || Len > TC_CS_MAX || !TcBigAlloc()) {
+        HarnessPrintf("TCLASS ctllong dev %u no device or length %u\n", Index, Len);
+        return;
+    }
+    t = &TcDevs[Index];
+    if (Word(Op, "counts", &Op)) {
+        TcCsCounts(t, Index);
+        return;
+    }
+    if (Word(Op, "clear", &Op)) {
+        r = Ctl(t, USB_RT_OUT | USB_RT_VENDOR | USB_RT_DEVICE, TC_CS_CLEAR, 0, 0, 0, &got);
+        HarnessPrintf("TCLASS ctlclear dev %u r %d\n", Index, r);
+        return;
+    }
+    if (Word(Op, "enumcfg", &Op)) {
+        ULONG n = t->Info.Config != RDCU_NULL ? (ULONG)t->Info.ConfigLength : 0;
+        HarnessPrintf("TCLASS ctlenumcfg dev %u len %u total %u hash %08x\n", Index, n,
+                      n >= 4 ? (ULONG)GET16(t->Info.Config + 2) : 0, n ? TcHash(t->Info.Config, n) : 0);
+        return;
+    }
+    if (Word(Op, "dcin", &Op)) {
+        ctl = 1;
+        rt = USB_RT_IN | USB_RT_VENDOR | USB_RT_DEVICE;
+        req = TC_CS_IN;
+    } else if (Word(Op, "in", &Op)) {
+        rt = USB_RT_IN | USB_RT_VENDOR | USB_RT_DEVICE;
+        req = TC_CS_IN;
+    } else if (Word(Op, "out", &Op)) {
+        rt = USB_RT_OUT | USB_RT_VENDOR | USB_RT_DEVICE;
+        req = TC_CS_OUT;
+    } else if (Word(Op, "install", &Op)) {
+        rt = USB_RT_IN | USB_RT_VENDOR | USB_RT_DEVICE;
+        req = TC_CS_INSTALL;
+    } else if (Word(Op, "outstall", &Op)) {
+        rt = USB_RT_OUT | USB_RT_VENDOR | USB_RT_DEVICE;
+        req = TC_CS_OUTSTALL;
+    } else if (Word(Op, "cfg", &Op)) {
+        rt = USB_RT_IN | USB_RT_STD | USB_RT_DEVICE;
+        req = USB_REQ_GET_DESCRIPTOR;
+        Seed = USB_DT_CONFIG << 8;
+        Arg = 0;
+    } else {
+        HarnessPrintf("TCLASS ctllong dev %u unknown op\n", Index);
+        return;
+    }
+    in = (rt & USB_RT_IN) != 0;
+    if (in) {
+        for (i = 0; i < Len + TC_CS_GUARD; i++) {
+            TcBigBuf[i] = TcCsFill(i, Seed);
+        }
+    } else {
+        for (i = 0; i < Len; i++) {
+            TcBigBuf[i] = TcCsByte(i, Seed);
+        }
+        UsbMemSet(TcBigBuf + Len, 0xEE, TC_CS_GUARD);
+    }
+    if (ctl) {
+        /* RdcuDevControl: its own data area; TcBigBuf receives a copy */
+        RDCU_U8 setup[8];
+        RDCU_U32 g = 0;
+        setup[0] = rt;
+        setup[1] = req;
+        setup[2] = (RDCU_U8)(Seed & 0xFF);
+        setup[3] = (RDCU_U8)((Seed >> 8) & 0xFF);
+        setup[4] = (RDCU_U8)(Arg & 0xFF);
+        setup[5] = (RDCU_U8)((Arg >> 8) & 0xFF);
+        setup[6] = (RDCU_U8)(Len & 0xFF);
+        setup[7] = (RDCU_U8)((Len >> 8) & 0xFF);
+        submit = (int)RdcuDevControl(t->Dev, setup, Len, RDCU_CTL_POLICY_WITHDRAW, &g);
+        got = g;
+        r = submit;
+        if (submit == RDCU_CTL_DONE) {
+            got = RdcuDevControlData(t->Dev, TcBigBuf, Len);
+        }
+    } else {
+        r = TcPipe0(t, rt, req, (USHORT)Seed, (USHORT)Arg, Len, 5000, &submit, &got);
+    }
+    if (in) {
+        if (req == USB_REQ_GET_DESCRIPTOR) {
+            hash = TcHash(TcBigBuf, got <= Len ? got : Len);
+        } else {
+            for (i = 0; i < got && i < Len; i++) {
+                if (TcBigBuf[i] != TcCsByte(i, Seed)) {
+                    bad++;
+                }
+            }
+        }
+        for (i = got; i < Len + TC_CS_GUARD; i++) {
+            if (TcBigBuf[i] != TcCsFill(i, Seed)) {
+                past++;
+            }
+        }
+    } else {
+        for (i = 0; i < Len; i++) {
+            if (TcBigBuf[i] != TcCsByte(i, Seed)) {
+                bad++;
+            }
+        }
+        for (i = Len; i < Len + TC_CS_GUARD; i++) {
+            if (TcBigBuf[i] != 0xEE) {
+                past++;
+            }
+        }
+    }
+    HarnessPrintf("TCLASS ctllong dev %u op %02x%s len %u arg %u seed %u maxpacket %u submit %d status %d "
+                  "actual %u bad %u past %u hash %08x\n", Index, req, ctl ? "c" : "", Len, Arg, Seed,
+                  t->Info.Device[7], submit, r, got, bad, past, hash);
 }
 
 /* "tintout <dev> <len>": the device's first interrupt OUT endpoint opened,
@@ -1312,8 +1572,27 @@ int TcCommand(const char *Line)
         }
         return 1;
     }
-    if (Word(Line, "thuge", &p) || Word(Line, "tuas", &p) || Word(Line, "tctllong", &p)) {
-        HarnessPrintf("TCLASS not in the contract images: the interim xHCI core's and record 0055's test device's\n");
+    if (Word(Line, "tctllong", &p)) {
+        ULONG index = Num(&p);
+        const char *op;
+        ULONG len;
+        ULONG arg;
+        ULONG seed;
+        while (*p == ' ') {
+            p++;
+        }
+        op = p;
+        while (*p != ' ' && *p != 0) {
+            p++;
+        }
+        len = Num(&p);
+        arg = Num(&p);
+        seed = Num(&p);
+        TcCtlLongRun(index, op, len, arg, seed);
+        return 1;
+    }
+    if (Word(Line, "thuge", &p) || Word(Line, "tuas", &p)) {
+        HarnessPrintf("TCLASS not in the contract images: the interim xHCI core's\n");
         return 1;
     }
     if (Word(Line, "tsched", &p)) {

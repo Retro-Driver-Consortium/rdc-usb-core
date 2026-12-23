@@ -14,9 +14,8 @@ EHCI):
       lines the host tests print (scripts/test-usb.ps1, out/usb-test/msvc6):
       the controller's structure, what the start and each kind of pipe take
       with OsAlloc and from the DMA pool, each request at its pool class,
-      reported not read since the suites that printed them went with the
-      interim seam (design record 0056, step 11) and no host test prints
-      them until release 2, task 2.3-2
+      printed by each core's contract suite of task 2.3-2 (design record
+      0056; test_uhci_ctsched, test_ohci_ctsched, test_ehci_ctsched)
   the deepest stack, from the assembly listings of the MSVC kits (-FAs,
       written by build-usb.ps1 beside each object): each function's frame
       followed through its control flow (push, pop, sub/add of the stack
@@ -58,10 +57,9 @@ CORES = [
     ('ehci', ['hcehci']),
 ]
 # The suites that printed the memory lines were the interim seam's and went
-# with it (design record 0056, step 11): until each core's contract suite
-# prints them (release 2, task 2.3-2) a run reads the objects and the stack
-# and reports the memory lines as not read.
-TESTS = {}
+# with it (design record 0056, step 11); each core's contract suite of task
+# 2.3-2 prints them again.
+TESTS = {'uhci': 'test_uhci_ctsched', 'ohci': 'test_ohci_ctsched', 'ehci': 'test_ehci_ctsched'}
 PIPES = ['mem-pipe-%s' % k for k in ('control', 'bulk', 'interrupt', 'isoch')] + \
         ['dma-pipe-%s' % k for k in ('control', 'bulk', 'interrupt', 'isoch')]
 KEYS = {'uhci': ['state', 'mem-start', 'dma-start'] + PIPES,
@@ -631,7 +629,12 @@ def test_figures(testdir):
             print('sizes: %s not found (run scripts/test-usb.ps1 first)' % exe)
             ok = False
             continue
-        r = subprocess.run([exe], capture_output=True, text=True)
+        try:
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            print('sizes: %s did not end in 120 s' % exe)
+            ok = False
+            continue
         figs, errors = test_lines(core, r.returncode, r.stdout)
         out[core] = figs
         for e in errors:

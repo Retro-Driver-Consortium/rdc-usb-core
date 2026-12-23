@@ -228,6 +228,9 @@ void *FhXchgHookContext;
 FH_UNLOCK_HOOK FhCtlUnlockHook;
 void *FhCtlUnlockHookContext;
 int FhMemLive;
+int FhMemHold;
+static void *HeldBack[4];
+static int HeldBackN;
 int FhMemFailAt;
 FH_MEM_HOOK FhMemHook;
 void *FhMemHookContext;
@@ -450,6 +453,7 @@ void FhReset(void)
     FhXchgHook = (FH_XCHG_HOOK)0;
     FhCtlUnlockHook = (FH_UNLOCK_HOOK)0;
     GiveCpu = NULL;
+    FhMemDrop();
     FhMemLive = 0;
     FhMemFailAt = 0;
     FhMemHook = (FH_MEM_HOOK)0;
@@ -612,8 +616,20 @@ void RdcuSvcMemFree(void *p)
     Check(FH_SVC_MEM_FREE);
     if (p == NULL)
         return;
-    free(p);
+    if (FhMemHold && HeldBackN < (int)(sizeof(HeldBack) / sizeof(HeldBack[0]))) {
+        HeldBack[HeldBackN++] = p;
+    } else {
+        free(p);
+    }
     FhMemLive--;
+}
+
+void FhMemDrop(void)
+{
+    FhMemHold = 0;
+    while (HeldBackN > 0) {
+        free(HeldBack[--HeldBackN]);
+    }
 }
 
 static int IsPowerOfTwo(RDCU_SIZE v)

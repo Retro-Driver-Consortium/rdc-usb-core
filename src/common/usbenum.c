@@ -171,38 +171,6 @@ static void ReadStrings(USB_DEV *Dev)
     ReadString(Dev, Dev->DevDesc[16], lang, Dev->Serial, sizeof(Dev->Serial));
 }
 
-/* Compare the same normalized strings used to create the existing PDO IDs.
- * Cached strings are never changed. Transport errors remain retryable. Devices without unique serials remain indistinguishable when all
- * descriptors match, as with ordinary USB port identity. */
-int UsbCheckDeviceStrings(USB_DEV *Dev)
-{
-    UCHAR langs[32];
-    char text[48];
-    const char *old;
-    ULONG got = 0, i, n;
-    USHORT lang = 0x0409;
-    int r;
-    if (Dev->DevDesc[14] || Dev->DevDesc[15] || Dev->DevDesc[16]) {
-        r = UsbGetDescriptor(Dev, USB_DT_STRING, 0, 0, langs, sizeof(langs), &got);
-        if (r != USB_OK) return r;
-        if (got < 4 || langs[0] < 4 || langs[1] != USB_DT_STRING) return USB_ERR_IO;
-        lang = GET16(langs + 2);
-        for (i = 2; i + 1 < got && i + 1 < langs[0]; i += 2)
-            if (GET16(langs + i) == 0x0409) lang = 0x0409;
-    }
-    for (n = 0; n < 3; n++) {
-        old = n == 0 ? Dev->Mfg : (n == 1 ? Dev->Product : Dev->Serial);
-        r = ReadString(Dev, Dev->DevDesc[14 + n], lang, text, n == 1 ? 48 : 32);
-        if (r != USB_OK) return r;
-        for (i = 0; ; i++) {
-            if (old[i] != text[i]) return USB_ERR_NODEV;
-            if (!text[i]) break;
-        }
-    }
-    return USB_OK;
-}
-
-
 /* Work sequence, no lock held. Returns a CPU-owned copy on success. */
 static int ReadConfig(USB_DEV *Dev, UCHAR Index, UCHAR **Config, USHORT *Len)
 {

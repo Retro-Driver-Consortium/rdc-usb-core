@@ -352,6 +352,17 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
     Stray++;
     return 0;
 }
+/* No case here has a private ring. */
+ULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
+                              const XHCI_ISO_REQUEST *request, ULONG transferFlagsIn,
+                              PXHCI_TRANSFER transfer, PVOID transferParameters,
+                              PXHCI_ISO_LAYOUT layout)
+{
+    (VOID)queue; (VOID)ring; (VOID)request; (VOID)transferFlagsIn; (VOID)transfer;
+    (VOID)transferParameters; (VOID)layout;
+    Stray++;
+    return 0;
+}
 ULONG hcdSysUnitsNow(VOID) { Stray++; return 0; }
 
 /* ---- The cases ----------------------------------------------------- */

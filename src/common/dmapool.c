@@ -27,19 +27,10 @@ typedef struct _DMA_PAGE {
  * context only; the free lists are changed under the lock.
  */
 typedef struct _DMA_POOL {
-    struct _DMA_POOL *Next;         /* on DmaSpare */
     DMA_FREE *Free[DMA_CLASSES];
     DMA_PAGE  Pages[DMA_MAX_PAGES];
     ULONG     PageCount;
 } DMA_POOL;
-
-/* Kept from the interim seam, where they were its alone (a contract's
-   pages are one host handle's), and reached by no host of the contract: the
-   pools of the controllers removed, whose every block is free, taken by the
-   next controllers (question 514). The seam's pool of no controller, the
-   class cores', went with it (design record 0056, step 11, question 1480).
-   Under the lock. */
-static DMA_POOL *DmaSpare;
 
 static int DmaClass(ULONG Size)
 {
@@ -66,25 +57,17 @@ static ULONG DmaPhys(DMA_POOL *Pool, void *Ptr)
     return 0;
 }
 
-/* The controller's pool, made at its first block or taken from the spare
-   ones; NULL when there is no memory for it. Work context, no lock held,
-   serialized for one controller. */
+/* The controller's pool, the create's (UsbDmaCreate, below), or made at
+   its first block for a controller that has none; NULL when there is no
+   memory for it. The interim seam's spare pools, those of the controllers
+   removed, went with their one user, UsbDmaRemoved (design record 0056,
+   task 2.3-2). Work context, no lock held, serialized for one controller. */
 static DMA_POOL *DmaPoolOf(USB_HC *Hc)
 {
     DMA_POOL *pool = (DMA_POOL *)Hc->Pool;
-    OS_IRQL irql;
 
     if (pool == NULL) {
-        irql = HsLock(Hc);
-        pool = DmaSpare;
-        if (pool != NULL) {
-            DmaSpare = pool->Next;
-            pool->Next = NULL;
-        }
-        HsUnlock(Hc, irql);
-        if (pool == NULL) {
-            pool = (DMA_POOL *)OsAlloc(sizeof(DMA_POOL));
-        }
+        pool = (DMA_POOL *)OsAlloc(sizeof(DMA_POOL));
         Hc->Pool = pool;
     }
     return pool;
@@ -175,21 +158,6 @@ void HsDmaFree(USB_HC *Hc, void *Ptr, ULONG Size)
     /* with no pool there is no block of it to give back */
     if (Hc->Pool != NULL) {
         PoolFree(Hc, (DMA_POOL *)Hc->Pool, Ptr, Size);
-    }
-}
-
-/* usbnt.h */
-void UsbDmaRemoved(USB_HC *Hc)
-{
-    DMA_POOL *pool = (DMA_POOL *)Hc->Pool;
-    OS_IRQL irql;
-
-    if (pool != NULL) {
-        irql = HsLock(Hc);
-        Hc->Pool = NULL;
-        pool->Next = DmaSpare;
-        DmaSpare = pool;
-        HsUnlock(Hc, irql);
     }
 }
 

@@ -29,11 +29,11 @@ New cases, with MSVC 6.0 and Open Watcom 2:
 - `test_uhci_ct`: an interrupt and a bulk request whose TD ends in the cancel's wait, the deferred run of its interrupt passing the unlinked queue.
 - `test_ehci_ct`: the same on an interrupt queue head; and a queue refresh whose unlink is not proven, which ends the pipe's request.
 
-Five altered copies, in `tests/test-queue-shared-mutations.py`, `tests/test-queue-uhci-mutations.py` and `tests/test-queue-ehci-mutations.py`, each leave out one of the places that ask and fail the suite named for them with both compilers: the line in `HwPart` fails `test_ctdev` and, separately, `test_uhci_ct`; the ask after a close and the one after a reset fail `test_ctdev`; the kick after EHCI's refresh fails `test_ehci_ct`. No altered copy runs `test_ehci_ct`'s interrupt queue head case without the line in `HwPart`, so that case is not shown to fail without it.
+Five altered copies of the correction on its own, in `tests/test-queue-shared-mutations.py`, `tests/test-queue-uhci-mutations.py` and `tests/test-queue-ehci-mutations.py`, each leave out one of the places that ask and fail the suite named for them with both compilers: the line in `HwPart` fails `test_ctdev` and, separately, `test_uhci_ct`; the ask after a close and the one after a reset fail `test_ctdev`; the kick after EHCI's refresh fails `test_ehci_ct`. No altered copy runs `test_ehci_ct`'s interrupt queue head case without the line in `HwPart`, so that case is not shown to fail without it.
 
 ## The build
 
-`scripts/test-usb.ps1 -Rebuild`, once with MSVC 6.0 and once with Open Watcom 2, at `2c64a549`: each exit 0, with 174 test programs each exit 0 (the same 174 names counted in each log) and every script of altered copies exit 0. The commits after `2c64a549` change this record, its line in the index, record 0117, two rows of the arrival manifests and comments of `src/common/usbxfer.c` only.
+`scripts/test-usb.ps1 -Rebuild`, once with MSVC 6.0 and once with Open Watcom 2, at `2c64a549`: each exit 0, with 174 test programs each exit 0 (the same 174 names counted in each log) and every script of altered copies exit 0. The commits after `2c64a549` on the correction's own branch change this record, its line in the index, record 0117, two rows of the arrival manifests and comments of `src/common/usbxfer.c` only. These counts are that branch's; a tree that also holds other work has more programs and copies, among them a second case and altered copy for the line in `HwPart`.
 
 ## Not shown
 

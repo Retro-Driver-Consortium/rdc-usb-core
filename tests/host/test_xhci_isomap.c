@@ -196,16 +196,16 @@ static void narrow_direct_grant(PHCD_PIPE iso)
 }
 
 #define FULL_GRANT 512UL
+#define MOST_GRANT XHCI_XFER_MAX_ISO_QUEUE_PACKETS
 #define DEEP_GRANT 328UL
 #define DEEP_RING_TRBS (2UL * DEEP_GRANT + 3UL)
 
 static struct {
     HCD_ISO_ARENA Arena;
-    XHCI_ISO_SLOT More[FULL_GRANT - 1];
+    XHCI_ISO_SLOT More[MOST_GRANT - 1];
 } DeepArena;
-static HCD_ISO_SCRATCH DeepScratch;
-static XHCI_TRB DeepRing[2 * FULL_GRANT + 3];
-static RDCU_ISO_PACKET FullPackets[FULL_GRANT + 1];
+static XHCI_TRB DeepRing[2 * MOST_GRANT + 3];
+static RDCU_ISO_PACKET FullPackets[MOST_GRANT + 1];
 static OWN DeepRequest[HCD_ISO_DEEP_XFERS];
 static RDCU_ISO_PACKET DeepPacket[HCD_ISO_DEEP_XFERS][14];
 
@@ -235,7 +235,6 @@ static void deep_groups(void)
     pipe->Ring = &pipe->OwnRing;
     pipe->Queue = &pipe->OwnQueue;
     Dev->Pipes[5] = pipe;
-    Core->IsoDeepScratch = &DeepScratch;
     Core->IsoQueueMs = 320;
     HcdIsoSlotsInit(&DeepArena.Arena, DEEP_GRANT);
     XhciXferQueueInit(pipe->Queue);
@@ -353,6 +352,60 @@ static void deep_groups(void)
         FhSetContext(FH_CTX_DEFERRED);
     }
     {
+        /* 1,024 packets at 125 us: one request of all of them within the
+         * adapter's 2 MiB, one past it, and the same depth in requests of 64
+         * packets of 3,072 bytes. */
+        OWN most;
+        ULONG k;
+
+        pipe->IsoMaxPackets = MOST_GRANT;
+        pipe->Ep.MaxPacketSize = 1024;
+        pipe->Ep.MaxEsitPayload = 3072;
+        for (k = 0; k < 3; k++) {
+            HcdIsoSlotsInit(&DeepArena.Arena, MOST_GRANT);
+            ISO_CHECK(XhciRingInit(pipe->Ring, DeepRing, 0x10000UL,
+                                  2 * MOST_GRANT + 3, XHCI_RING_KIND_ISOCH) ==
+                          XHCI_RING_OK, "1,024-packet ring");
+            for (i = 0; i < MOST_GRANT + 1; i++) {
+                FullPackets[i].Offset = i * (k == 2 ? 3072UL : 2048UL);
+                FullPackets[i].Length = k == 2 ? 3072UL : 2048UL;
+            }
+            isoOwn(&most, pipe, MOST_GRANT, RDCU_ISO_ASAP, 0);
+            most.X.Packets = FullPackets;
+            most.X.Length = 2048UL * 1024UL + (k == 1 ? 1UL : 0UL);
+            if (k == 2) {
+                for (i = 0; i < 16; i++) {
+                    isoOwn(&DeepRequest[i], pipe, 64, RDCU_ISO_ASAP, 0);
+                    DeepRequest[i].X.Packets = FullPackets;
+                    DeepRequest[i].X.Length = 64UL * 3072UL;
+                    ISO_CHECK(submit(&DeepRequest[i]) == RDCU_OK,
+                              "a camera's request of 64 packets");
+                }
+                ISO_CHECK(pipe->Queue->Count == 16 && DeepArena.Arena.Free == 0,
+                          "sixteen of them fill the grant");
+                most.X.PacketCount = 1;
+                most.X.Length = 3072;
+                ISO_CHECK(submit(&most) == RDCU_OK && pipe->Queue->Count == 16,
+                          "the next waits for packet slots");
+            } else {
+                ISO_CHECK(submit(&most) == (k ? RDCU_E_PARAM : RDCU_OK) &&
+                          pipe->Queue->Count == (k ? 0UL : 1UL),
+                          "one request of the whole grant, up to 2 MiB");
+            }
+            if (k != 1) {
+                FhSetContext(FH_CTX_WORK);
+                ISO_CHECK(RdcuXferCancel((RDCU_PIPE *)(PVOID)pipe->Host) == RDCU_OK,
+                          "cancel the full queue");
+                deferred();
+                ISO_CHECK(most.Calls == 1 && most.Status == RDCU_E_CANCELLED &&
+                          DeepArena.Arena.Free == MOST_GRANT &&
+                          pipe->Queue->Count == 0,
+                          "every request and packet slot comes back");
+                FhSetContext(FH_CTX_DEFERRED);
+            }
+        }
+    }
+    {
         OWN held;
         PHCD_XFER active;
         PXHCI_ISO_INDEXED record;
@@ -376,7 +429,81 @@ static void deep_groups(void)
         FhSetContext(FH_CTX_DEFERRED);
     }
     Dev->Pipes[5] = NULL;
-    Core->IsoDeepScratch = NULL;
+    Core->IsoQueueMs = 0;
+    XhciMemFree(pipe);
+}
+
+/* A camera's plan for a 2,048-byte alternate at 125 us: 29 requests of 32
+ * packets in 64 KiB each. The pipe's 32 records and 1,024 packet slots take
+ * them all, and what comes after waits in the adapter. */
+static void camera_plan(void)
+{
+    static OWN request[HCD_ISO_DEEP_MOST_XFERS + 1];
+    static RDCU_ISO_PACKET packets[HCD_ISO_DEEP_MOST_XFERS + 1][32];
+    PHCD_PIPE pipe;
+    ULONG i, k, bad;
+
+    pipe = (PHCD_PIPE)RdcuSvcMemAlloc(
+        XhciPipeRecordBytes(HCD_ISO_DEEP_MOST_XFERS) +
+        HcdPipeHostBytes(HCD_ISO_DEEP_MOST_XFERS, 0));
+    ISO_CHECK(pipe != NULL, "allocate 32 records");
+    if (pipe == NULL) {
+        return;
+    }
+    HcdPipeHostInit(pipe, Dev, HCD_ISO_DEEP_MOST_XFERS, 0);
+    pipe->TransferType = XHCI_PIPE_XFER_ISOCH;
+    pipe->Dci = 5;
+    pipe->EndpointAddress = 0x03;
+    pipe->IsoMaxPackets = MOST_GRANT;
+    pipe->Iso = (PHCD_ISO_BLOCK)(PVOID)&DeepArena.Arena;
+    pipe->Ep.Interval = 0;
+    pipe->Ep.MaxPacketSize = 1024;
+    pipe->Ep.MaxEsitPayload = 2048;
+    pipe->Ring = &pipe->OwnRing;
+    pipe->Queue = &pipe->OwnQueue;
+    Dev->Pipes[5] = pipe;
+    Core->IsoQueueMs = 320;
+    HcdIsoSlotsInit(&DeepArena.Arena, MOST_GRANT);
+    XhciXferQueueInit(pipe->Queue);
+    ISO_CHECK(XhciRingInit(pipe->Ring, DeepRing, 0x10000UL, 2 * MOST_GRANT + 3,
+                          XHCI_RING_KIND_ISOCH) == XHCI_RING_OK, "camera ring");
+    for (i = 0; i <= HCD_ISO_DEEP_MOST_XFERS; i++) {
+        isoOwn(&request[i], pipe, 32, RDCU_ISO_ASAP, 0);
+        for (k = 0; k < 32; k++) {
+            packets[i][k].Offset = k * 2048UL;
+            packets[i][k].Length = 2048UL;
+            packets[i][k].Actual = 0xEEEEUL;
+            packets[i][k].Status = RDCU_E_PARAM;
+        }
+        request[i].X.Packets = packets[i];
+        request[i].X.Length = 65536UL;
+        ISO_CHECK(submit(&request[i]) == RDCU_OK, "a camera's request of 64 KiB");
+        if (i == 28) {
+            ISO_CHECK(pipe->Queue->Count == 29 && IsListEmpty(&pipe->Held) &&
+                      DeepArena.Arena.Free == 96,
+                      "the whole plan of 116 ms is on the ring");
+        }
+    }
+    ISO_CHECK(pipe->Queue->Count == HCD_ISO_DEEP_MOST_XFERS &&
+              DeepArena.Arena.Free == 0, "32 requests fill the grant");
+    WorkCallbackOk = 1;
+    FhSetContext(FH_CTX_WORK);
+    ISO_CHECK(RdcuXferCancel((RDCU_PIPE *)(PVOID)pipe->Host) == RDCU_OK,
+              "the contract abort takes them all");
+    deferred();
+    for (i = 0; i <= HCD_ISO_DEEP_MOST_XFERS; i++) {
+        ISO_CHECK(request[i].Calls == 1 && request[i].Status == RDCU_E_CANCELLED,
+                  "each request comes back once, the waiting one too");
+        for (k = bad = 0; k < 32; k++) {
+            bad += packets[i][k].Status != RDCU_E_CANCELLED ||
+                   packets[i][k].Actual != 0 ||
+                   packets[i][k].Offset != k * 2048UL ||
+                   packets[i][k].Length != 2048UL;
+        }
+        ISO_CHECK(bad == 0, "each request's own packets are answered");
+    }
+    FhSetContext(FH_CTX_DEFERRED);
+    Dev->Pipes[5] = NULL;
     Core->IsoQueueMs = 0;
     XhciMemFree(pipe);
 }
@@ -503,6 +630,7 @@ int main(void)
     narrow_direct_grant(iso);
     XhciMemFree(iso);
     deep_groups();
+    camera_plan();
     unrig();
     caseEnd();
     printf("test_xhci_isomap: %lu checks, %d failures\n", IsoChecks, Fails);

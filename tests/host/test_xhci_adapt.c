@@ -5904,8 +5904,8 @@ static void testIsoQueueSetting(void)
     CHECK(xhciAdaptCtlDmaNeed(ctl, &deep) == RDCU_OK, "deep DMA estimate");
     core->IsoQueueMs = 0;
     CHECK(xhciAdaptCtlDmaNeed(ctl, &standard) == RDCU_OK, "default DMA estimate");
-    CHECK(deep.Base == standard.Base + 31 && deep.PerIntPipe == standard.PerIntPipe + 15 &&
-          deep.Margin == standard.Margin + 24, "event and padded transfer backing");
+    CHECK(deep.Base == standard.Base + 31 && deep.PerIntPipe == standard.PerIntPipe + 19 &&
+          deep.Margin == standard.Margin + 26, "event and padded transfer backing");
     powerEnd(ctl);
     caseEnd();
 }
@@ -5921,7 +5921,7 @@ static void testIso(void)
     int live;
     ULONG reads;
     ULONG k;
-    static const ULONG maxes[] = { 62, 128, 328, 467, 510, 512 };
+    static const ULONG maxes[] = { 62, 128, 328, 467, 510, 512, 1024 };
 
     caseStart("iso: the table's frame and pipe limits (record 0063, step 2x)");
     rig();

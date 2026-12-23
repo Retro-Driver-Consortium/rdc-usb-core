@@ -1,16 +1,20 @@
 /*
  * usbclass.c - the class table: which class driver an interface goes to,
- * the clients offered every device, and the lists of detach, service and
- * tick calls, in place of the names usbcore.c called (design record 0008,
+ * the clients offered every device, and the list of detach calls, in
+ * place of the names usbcore.c called (design record 0008,
  * section 5). The walk over the interfaces (MarkClass, BindInterfaces) is
  * WINUSB 1.4's src/usbcore.c in the NT-line 1.3 snapshot, lines 843-926,
  * changed as docs/provenance/ranges.json lists; the table around it
  * is new.
  *
- * The hub class is the table's first entry, always. Every other entry is
- * registered by the embedder (UsbClassRegister). A build that registers
- * none binds hubs alone and logs every other device as having no driver
- * in this build: nothing here answers for a class that is not there.
+ * The hub class is the table's only entry. The interim seam's embedder
+ * registered its class drivers here, with their service and tick calls;
+ * a host of the contract binds a function the core presents through its
+ * own class binding (rdcuhost.h's presentation upcalls), so the
+ * registration and those calls went with the seam (design record 0056,
+ * task 2.3-2). The table binds hubs alone and logs every other device as
+ * having no driver in this build: nothing here answers for a class that is
+ * not there.
  *
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
@@ -25,34 +29,6 @@ static const USB_CLASS_DRIVER UsbHubClass = {
 
 static const USB_CLASS_DRIVER *UsbClasses[USB_MAX_CLASSES] = { &UsbHubClass };
 static int UsbClassCount = 1;
-
-/* Worker context, before the first controller starts. A table already
-   registered is answered USB_OK and not added again (design record 0054):
-   a second entry would have each of its calls made twice. */
-int UsbClassRegister(const USB_CLASS_DRIVER *Driver)
-{
-    int i;
-
-    if (Driver == NULL) {
-        return USB_ERR_PARAM;
-    }
-    for (i = 0; i < UsbClassCount; i++) {
-        if (UsbClasses[i] == Driver) {
-            return USB_OK;
-        }
-    }
-    if (UsbClassCount >= USB_MAX_CLASSES) {
-        return USB_ERR_PARAM;
-    }
-    UsbClasses[UsbClassCount++] = Driver;
-    return USB_OK;
-}
-
-/* The entries the embedder registered, the hub not counted. */
-int UsbClassRegistered(void)
-{
-    return UsbClassCount - 1;
-}
 
 /* Worker context: a device is enumerated and bound. */
 void UsbClassArrival(USB_DEV *Dev)
@@ -82,30 +58,6 @@ void UsbClassDetach(USB_DEV *Dev)
     for (i = 0; i < UsbClassCount; i++) {
         if (UsbClasses[i]->Detach != NULL) {
             UsbClasses[i]->Detach(Dev);
-        }
-    }
-}
-
-/* Worker context, after the hubs' service. */
-void UsbClassService(void)
-{
-    int i;
-
-    for (i = 0; i < UsbClassCount; i++) {
-        if (UsbClasses[i]->Service != NULL) {
-            UsbClasses[i]->Service();
-        }
-    }
-}
-
-/* Deferred context, after the poll (UsbTick). */
-void UsbClassTick(void)
-{
-    int i;
-
-    for (i = 0; i < UsbClassCount; i++) {
-        if (UsbClasses[i]->Tick != NULL) {
-            UsbClasses[i]->Tick();
         }
     }
 }

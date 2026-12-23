@@ -71,8 +71,19 @@
 #define HCD_ISO_WIDE(x) ((x)->Isoch && (x)->Pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)
 #define HCD_ISO_PIPE_XFERS  8UL
 #define HCD_ISO_DEEP_XFERS  24UL
-#define HCD_ISO_DEEP_TRBS   1024UL
-#define HCD_ISO_DEEP(pipe) ((pipe)->XferCount == HCD_ISO_DEEP_XFERS)
+/* The packet targets of a private ring (record 0063, sections 15.1.1 and
+ * 15.7): up to XHCI_XFER_MAX_ISO_QUEUE_PACKETS at an interval of one
+ * microframe, HCD_ISO_DEEP_PACKETS at a longer one. A ring for no more than
+ * the smaller target has at most HCD_ISO_DEEP_TRBS TRBs and its pipe
+ * HCD_ISO_DEEP_XFERS records. The larger one holds two TRBs a packet, the
+ * wrap padding, the spare and the Link, and its pipe HCD_ISO_DEEP_MOST_XFERS
+ * records, so that 1,024 packets fit in requests of 32. */
+#define HCD_ISO_DEEP_MOST_XFERS 32UL
+#define HCD_ISO_DEEP_PACKETS    512UL
+#define HCD_ISO_DEEP_TRBS       1024UL
+#define HCD_ISO_DEEP_MOST_TRBS  (2UL * XHCI_XFER_MAX_ISO_QUEUE_PACKETS + 3UL)
+/* No other pipe has as many records. */
+#define HCD_ISO_DEEP(pipe) ((pipe)->XferCount >= HCD_ISO_DEEP_XFERS)
 /* An opted-in, unstaged narrow pipe reads only the DMA pages its packets
  * touch, including when gaps make the request span exceed the SG table. */
 #define HCD_ISO_NARROW_DIRECT(hc, x) \
@@ -80,15 +91,10 @@
      (x)->Pipe->Ep.MaxEsitPayload <= RDCU_PAGE_SIZE && \
      ((x)->Client->Pages != RDCU_NULL || (x)->Client->DevAddr != 0))
 
-typedef struct _HCD_ISO_SCRATCH {
-    XHCI_TRB Trbs[HCD_ISO_DEEP_TRBS - 2UL];
-    ULONG TdLengths[XHCI_XFER_MAX_ISO_QUEUE_PACKETS];
-} HCD_ISO_SCRATCH, *PHCD_ISO_SCRATCH;
-
 typedef struct _HCD_ISO_ARENA {
     ULONG Free;
     USHORT Head;
-    XHCI_ISO_INDEXED Records[HCD_ISO_DEEP_XFERS];
+    XHCI_ISO_INDEXED Records[HCD_ISO_DEEP_MOST_XFERS];
     XHCI_ISO_SLOT Slots[1];
 } HCD_ISO_ARENA, *PHCD_ISO_ARENA;
 
@@ -472,7 +478,7 @@ typedef struct _HCD_PIPE {
     ULONG XferCount;                /* records in Xfers: a stream's pipe is
                                      * allocated short (HCD_STREAM_XFERS),
                                      * an isochronous one long
-                                     * (eight or 24 records)              */
+                                     * (eight, 24 or 32 records)          */
     HCD_XFER Xfers[HCD_PIPE_XFERS]; /* last: see XferCount                */
 } HCD_PIPE, *PHCD_PIPE;
 
@@ -849,6 +855,15 @@ typedef struct _HCD_STAGE_SLAB {
 #define HCD_STAGE_HOLD_HELD      1UL
 #define HCD_STAGE_HOLD_SPENT     2UL
 
+/* The DMA bytes of a private ring. A controller that prefetches past a
+ * segment's end reads the driver's own memory for one page more
+ * (XHCI_QK_RING_PAD). Pure. */
+static __inline ULONG HcdIsoDeepBytes(ULONG trbs, ULONG pad)
+{
+    return ((trbs * XHCI_TRB_BYTES + RDCU_PAGE_SIZE - 1UL) &
+            ~(RDCU_PAGE_SIZE - 1UL)) + (pad ? RDCU_PAGE_SIZE : 0UL);
+}
+
 /* Set up the arena before exposing its pipe. Work context. */
 static __inline VOID HcdIsoSlotsInit(PHCD_ISO_ARENA arena, ULONG packets)
 {
@@ -860,7 +875,7 @@ static __inline VOID HcdIsoSlotsInit(PHCD_ISO_ARENA arena, ULONG packets)
         arena->Slots[i].Next = (USHORT)(i + 1UL);
     }
     arena->Slots[packets - 1UL].Next = XHCI_ISO_SLOT_END;
-    for (i = 0; i < HCD_ISO_DEEP_XFERS; i++) {
+    for (i = 0; i < HCD_ISO_DEEP_MOST_XFERS; i++) {
         arena->Records[i].Block.Signature = XHCI_ISO_INDEXED_SIGNATURE;
         arena->Records[i].Slots = arena->Slots;
         arena->Records[i].Head = XHCI_ISO_SLOT_END;

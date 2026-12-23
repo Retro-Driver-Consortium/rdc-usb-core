@@ -516,7 +516,9 @@ typedef struct _XHCI_CORE {
     ULONG IsoQueueMs;               /* effective queue setting for the start */
     ULONG IsoQueueFallback;         /* opt-in segment refused: setting-zero start */
     ULONG IsoDeepPipes;
-    PHCD_ISO_SCRATCH IsoDeepScratch;
+    ULONG_PTR IsoDeepRetried;       /* private rings with
+                                     * HCD_ISO_DEEP_MOST_XFERS records not
+                                     * built, tried once more with fewer */
     ULONG IsoDrainRetry;            /* a mapped group awaits a clean drain */
     ULONG IsoFenceEpoch;
     PHCD_PIPE IsoDeepRetiring;

@@ -312,6 +312,11 @@ xHCI98's core files arrive first, as they stand, in `candidate/xhci98/` (task 0.
   - Built, host tests only (`docs/testing/contract-isochronous.md`, "xHCI queue-grant clamp"): the 64 KiB segment, the fall back through 2,048 entries to the setting-zero segment, its release at the size taken, and the DMA estimate.
   - Open: the DOS pool check at its next core pin (the query's terms grow by 24 pages per controller), and guest readings on the DOS bench and on the systems xHCI98 covers.
 
+- [x] 4.19 Grant an opted-in xHCI isochronous pipe with a service interval of 125 us up to 1,024 packets, 128 ms (record 0063, section 15.7), so that a host that needs more than 64 ms of queue can stream from high-speed cameras and sound devices.
+  - Built, host tests only (`docs/testing/contract-isochronous.md`, "xHCI pipes of 1,024 packets"): the ring of 2,051 TRBs and its retry within the old size, 24-byte packet slots, and each request built straight on the ring without the builder workspace.
+  - Read in a guest since: high-speed sound on DOS over a pipe of 1,024 packets on QEMU's xHCI, whole but not in real time (the same record, "Guest readings of the 1,024-packet pipe"). Full-speed sound on XP, which leaves the setting at 0 and has no such pipe, is unchanged there. A trial build of rdc-usb-dos with this core passed its pool check once the pool model and its expected rows were changed to follow.
+- [ ] 4.19-R Read a pipe of 1,024 packets playing or capturing in real time: a high-speed camera, and high-speed sound, on xHCI. QEMU's xHCI ran a sound stream of one packet a microframe about seven times too slowly, so it takes a real controller or an emulator that keeps time. rdc-usb-dos's pin record follows at its next core pin.
+
 **Depends on:** 1, 2, the adapter being built on WINUSB 1.4's foundation; task 0.10, the files' arrival as the unadapted candidate. No code of WINUSB's or WINUSB 1.4's arrives in this phase itself.
 
 **Exit:** the xHCI core builds with every check passing; xHCI98's suites for its files and the adapter's tests pass and are recorded, with their counts.

@@ -92,5 +92,11 @@ needed to force refills with these fixtures.
 For each fixture, record that it returns the entire advertised
 configuration; since design record 0055, section 11, the batch boundary is
 512 packets, so the 8 KiB fixture crosses it and the 2,453-byte fixture is
-one chain. A guest
-reading at the 65,535-byte limit remains owed under the same task.
+one chain.
+
+The harness has since read configurations of 2,600, 4,104 and 65,535 bytes
+through enumeration on QEMU's piix3-usb-uhci, each with its whole length
+and the expected hash of its bytes, the last two
+across refills at an eight-byte EP0 ([test record](control-data-split.md#the-guest-reading)).
+That guest is a bare-metal test kernel; the Windows 98 SE leg remains owed
+under the same task.

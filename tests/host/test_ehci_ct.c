@@ -4420,6 +4420,7 @@ static int PciUncounted;
 static int PciDrop;
 static int PciApplyOnError;
 static RDCU_U32 PciFailReadback;
+static ULONG PciReadsHigh;      /* the core's reads at 40h or above */
 static int PciFailAfterWrite;
 static RDCU_STATUS PciWriteError = RDCU_E_IO;
 static int PciRelatchStatus;
@@ -4430,6 +4431,9 @@ static int PciWritePending;
 static RDCU_STATUS TPciRead(RDCU_HOST *HostArg, RDCU_U32 Offset, void *Buffer,
                             RDCU_U32 Length, RDCU_U32 *Moved)
 {
+    if (Offset + Length > 0x40) {
+        PciReadsHigh++;
+    }
     if (PciFailReadback && Offset == PciFailReadback) {
         PciFailReadback = 0;
         *Moved = 0;
@@ -6748,6 +6752,8 @@ static void CaseQueueRetained(void)
     NoViolation();
 }
 
+/* cancelDepth: the requests given when the oldest is cancelled; 0, the
+   oldest ends with an error; below 0, with a stall */
 static void CaseQueueSplit(int cancelDepth, int full, int drain)
 {
     USB_PIPE p;
@@ -6780,7 +6786,7 @@ static void CaseQueueSplit(int cancelDepth, int full, int drain)
     CoOrderN = 0;
     seq = Hc->TtSeq;
 
-    if (cancelDepth) {
+    if (cancelDepth > 0) {
         Hc->QueueOk = (UCHAR)(cancelDepth > 1);
         CHECK(CoSubmit(0, &p) == USB_OK && QfakeEhciFetch(&model), "split oldest fetched");
         QfakeEhciProgress(&model, 13);
@@ -6858,6 +6864,21 @@ static void CaseQueueSplit(int cancelDepth, int full, int drain)
 
     CHECK(CoSubmit(0, &p) == USB_OK && CoSubmit(1, &p) == USB_OK &&
           CoSubmit(2, &p) == USB_OK && QfakeEhciFetch(&model), "split queue fetched");
+    if (cancelDepth < 0) {
+        /* a stall is the device's answer: the translator holds nothing
+           (record 0023, section 2) */
+        QfakeEhciRetire(&model, 0, TOK_HALTED);
+        CoDeferred();
+        CHECK(CoDone[0] == 1 && CoStatus[0] == USB_ERR_STALL && q->Stopped, "split stall ends the oldest");
+        CHECK(Hc->TtSeq == seq && !p.TtHold, "split stall reports no TT clear");
+        CHECK(UsbDlXferCancelOne((RDCU_PIPE *)(void *)&p, &CoReq[1]) &&
+              UsbDlXferCancelOne((RDCU_PIPE *)(void *)&p, &CoReq[2]), "drain stalled split pipe");
+        UsbDlWork(Hc);
+        CoDeferred();
+        CHECK(!q->Stopped && CoDone[1] == 1 && CoDone[2] == 1, "drain clears stalled split pipe");
+        QueueEnd(&p);
+        return;
+    }
     model.Qh[6] &= ~TOK_CERR3;
     QfakeEhciRetire(&model, 0, TOK_HALTED | TOK_XACT);
     CoDeferred();
@@ -7288,6 +7309,7 @@ int main(void)
     CaseQueueCancelReusedStall();
     CaseQueueStall(0);
     CaseQueueStall(1);
+    CaseQueueSplit(-1, 0, 0);
     CaseQueueSplit(0, 0, 0);
     CaseQueueSplit(1, 0, 0);
     CaseQueueSplit(2, 0, 0);

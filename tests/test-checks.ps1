@@ -245,6 +245,11 @@ try {
         WATCOM = $env:WATCOM
         RDCU_NASM = $env:RDCU_NASM
     }
+    # Back at once: the child is given them inside its own try, and nothing
+    # that can fail between here and there may leave them set.
+    foreach ($name in @($cacheTools.Keys)) {
+        [Environment]::SetEnvironmentVariable($name, $savedCacheEnv[$name])
+    }
     if (-not $cacheTools.WATCOM) { $cacheTools.WATCOM = Join-Path $repo "tools\watcom" }
     if (-not $cacheTools.RDCU_NASM) { $cacheTools.RDCU_NASM = Join-Path $repo "tools\nasm\nasm.exe" }
 

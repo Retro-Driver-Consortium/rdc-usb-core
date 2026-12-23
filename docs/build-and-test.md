@@ -65,6 +65,8 @@ The scripts give each compiler its own `PATH`, `INCLUDE` and `LIB` for the call 
 
 The four queue mutation scripts (`tests/test-queue-shared-mutations.py`, `-ohci-`, `-uhci-` and `-ehci-`) give each nested suite build 600 seconds. `RDCU_QUEUE_TEST_TIMEOUT` (seconds) changes the limit on a slower host.
 
+The five scripts of the interim seam's altered copies (`tests/test-common-seam-mutations.py`, `-uhci-`, `-ohci-`, `-ehcia-` and `-ehcib-`; [seam-altered-copies.md](testing/seam-altered-copies.md)) take over an hour together, so `scripts/test-usb.ps1` runs each with `--anchors` alone, which fails when a line a copy alters is no longer found once in the tree. Run the scripts themselves, with `RDCU_MSVC6` and `WATCOM` set, after a change to `src/common`, `src/uhci`, `src/ohci` or `src/ehci` or to the suites they name.
+
 ### Arrival manifests
 
 The arrival check reads the manifests and working files in this tree.

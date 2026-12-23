@@ -9,6 +9,7 @@
 #define XhciXferIsoSiaNote UnusedXhciXferIsoSiaNote
 #define XhciXferIsoStartPlan UnusedXhciXferIsoStartPlan
 #define XhciXferSubmitIso UnusedXhciXferSubmitIso
+#define XhciXferSubmitIsoDirect UnusedXhciXferSubmitIsoDirect
 #define XhciFrameSample UnusedXhciFrameSample
 #define XhciFrameIdNow UnusedXhciFrameIdNow
 #define XhciTdSizeFormOf UnusedXhciTdSizeFormOf
@@ -23,6 +24,7 @@
 #undef XhciXferIsoSiaNote
 #undef XhciXferIsoStartPlan
 #undef XhciXferSubmitIso
+#undef XhciXferSubmitIsoDirect
 #undef XhciFrameSample
 #undef XhciFrameIdNow
 #define RdcuXhciCfgLinkReadyLocked UnusedPrototypeCfgLinkReadyLocked

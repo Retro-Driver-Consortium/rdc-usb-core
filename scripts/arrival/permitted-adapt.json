@@ -10766,6 +10766,446 @@
       "count": 1,
       "reason": "Use a Stopped position within the head TD padding as evidence that the TD was untouched.",
       "record": "record 0121"
+    },
+    {
+      "file": "src/xhci/xhci.h",
+      "source": "    ULONG PadCount;\n    ULONG FirstCycle;\n} XHCI_TD_GROUP_PLACEMENT, *PXHCI_TD_GROUP_PLACEMENT;\n\n/*\n * Enqueue several consecutive TDs as one publication. `tdLengths[0..tdCount-1]`\n",
+      "arrived": "    ULONG PadCount;\n    ULONG FirstCycle;\n} XHCI_TD_GROUP_PLACEMENT, *PXHCI_TD_GROUP_PLACEMENT;\n\n/*\n * A group written to the ring one TRB at a time. Begin, then one Put for\n * each TRB with its Chain bit right, then End, all under the lock that\n * serializes the ring's producer. The first TRB keeps the wrong cycle bit\n * until End stores it. A group given up goes through Abort instead, which\n * makes every slot written, and the Link TRB if it was crossed, one not\n * produced yet: left valid, they would run behind a later group's end. The\n * caller has checked XhciRingHasRoom for every TRB it puts, and puts at\n * least one.\n */\ntypedef struct _XHCI_RING_WRITER {\n    PXHCI_RING Ring;\n    ULONG FirstControl;\n    ULONG FirstCycle;\n    ULONG Index;                    /* the slot the next TRB takes */\n    ULONG Cycle;\n    ULONG LastIndex;\n    ULONG Count;\n} XHCI_RING_WRITER, *PXHCI_RING_WRITER;\n\nVOID XhciRingWriteBegin(PXHCI_RING ring, PXHCI_RING_WRITER writer);\nVOID XhciRingWritePut(PXHCI_RING_WRITER writer, const XHCI_TRB *source);\n/* `placement` may be NULL. The pad words go into it as given. */\nVOID XhciRingWriteEnd(PXHCI_RING_WRITER writer, ULONG padIndex,\n                      ULONG padCount, PXHCI_TD_GROUP_PLACEMENT placement);\nVOID XhciRingWriteAbort(PXHCI_RING_WRITER writer);\n\n/*\n * Enqueue several consecutive TDs as one publication. `tdLengths[0..tdCount-1]`\n",
+      "count": 1,
+      "reason": "Write a group one TRB at a time through one writer, which can also give it up.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    return 1;\n}\n\n/* Queue target for a nonempty isoch endpoint. Work context. */\nstatic ULONG hcdCfgIsoTarget(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)\n{\n    ULONG interval;\n    ULONG uframes;\n    ULONG packets;\n\n    if (hc->IsoQueueMs == 0 || ep->TransferType != XHCI_PIPE_XFER_ISOCH ||\n        XhciPipeZeroBandwidth(ep)) {\n        return 0;\n    }\n    interval = 1UL << ep->Interval;\n    /* Decoded isoch intervals are at most 15. Clamp before multiplying\n     * the host setting so even the largest setting cannot wrap. */\n    if (hc->IsoQueueMs >= interval * (XHCI_XFER_MAX_ISO_QUEUE_PACKETS / 8UL)) {\n        packets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;\n    } else {\n        uframes = hc->IsoQueueMs * 8UL;\n        packets = (uframes + interval - 1UL) / interval + 8UL;\n        if (packets > XHCI_XFER_MAX_ISO_QUEUE_PACKETS) {\n            packets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;\n        }\n    }\n    return packets;\n}\n\n/* CPU-only builder scratch is detached under the publication lock before\n * it can be freed. Work context. */\nstatic VOID hcdCfgIsoScratchDrop(PXHCI_CORE hc)\n{\n    XHCI_LOCK_WORD oldIrql;\n    PHCD_ISO_SCRATCH scratch;\n\n    scratch = NULL;\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    if (hc->IsoDeepPipes != 0 && --hc->IsoDeepPipes == 0) {\n        scratch = hc->IsoDeepScratch;\n        hc->IsoDeepScratch = NULL;\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    XhciMemFree(scratch);\n}\n\n/* After the producer has stopped, wait for a new loss-free ERDP publication\n",
+      "arrived": "    return 1;\n}\n\n/* Queue target for a nonempty isoch endpoint. An interval of one microframe\n * may ask for more packets than a longer one: 1,024 of them are 128 ms\n * (record 0063, section 15.7). Work context. */\nstatic ULONG hcdCfgIsoTarget(PXHCI_CORE hc, const XHCI_PIPE_EP *ep)\n{\n    ULONG interval;\n    ULONG uframes;\n    ULONG packets;\n    ULONG most;\n\n    if (hc->IsoQueueMs == 0 || ep->TransferType != XHCI_PIPE_XFER_ISOCH ||\n        XhciPipeZeroBandwidth(ep)) {\n        return 0;\n    }\n    interval = 1UL << ep->Interval;\n    most = interval == 1UL ? XHCI_XFER_MAX_ISO_QUEUE_PACKETS\n                           : HCD_ISO_DEEP_PACKETS;\n    /* Decoded isoch intervals are at most 15. Clamp before multiplying\n     * the host setting so even the largest setting cannot wrap. */\n    if (hc->IsoQueueMs >= interval * (most / 8UL)) {\n        packets = most;\n    } else {\n        uframes = hc->IsoQueueMs * 8UL;\n        packets = (uframes + interval - 1UL) / interval + 8UL;\n        if (packets > most) {\n            packets = most;\n        }\n    }\n    return packets;\n}\n\n/* A private ring's storage is gone. Work context. */\nstatic VOID hcdCfgIsoDeepDrop(PXHCI_CORE hc)\n{\n    XHCI_LOCK_WORD oldIrql;\n\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    if (hc->IsoDeepPipes != 0) {\n        hc->IsoDeepPipes--;\n    }\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n}\n\n/* After the producer has stopped, wait for a new loss-free ERDP publication\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "        next = pipe->RetainNext;\n        HcdDmaStreamFree(hc->Host, pipe->IsoPageBytes, pipe->IsoPagePa,\n                         pipe->IsoPageVa);\n        hcdCfgIsoScratchDrop(hc);\n        XhciMemFree(pipe->Iso);\n        XhciMemFree(pipe);\n        pipe = next;\n",
+      "arrived": "        next = pipe->RetainNext;\n        HcdDmaStreamFree(hc->Host, pipe->IsoPageBytes, pipe->IsoPagePa,\n                         pipe->IsoPageVa);\n        hcdCfgIsoDeepDrop(hc);\n        XhciMemFree(pipe->Iso);\n        XhciMemFree(pipe);\n        pipe = next;\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "typedef struct _HCD_CFG_ISO_DEEP {\n    ULONG Packets;\n    ULONG Trbs;\n    ULONG Count;\n    ULONG Optional;\n} HCD_CFG_ISO_DEEP, *PHCD_CFG_ISO_DEEP;\n",
+      "arrived": "typedef struct _HCD_CFG_ISO_DEEP {\n    ULONG Packets;\n    ULONG Trbs;\n    ULONG Records;\n    ULONG Count;\n    ULONG Optional;\n} HCD_CFG_ISO_DEEP, *PHCD_CFG_ISO_DEEP;\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": " * grant (record 0063, section 15.1.1). The setting-zero charge goes in the\n * setting-zero ledger as the same open's would. Only the credits above it are\n * optional, and they come from what the opt-in segment adds to the event\n * ring, so no later setting-zero open can miss them. Returns 0 with nothing\n * reserved to open as setting zero does. Work context.\n */\nstatic ULONG hcdCfgIsoDeepGrant(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,\n                                ULONG borrow, PHCD_CFG_ISO_DEEP deep)\n{\n    HCD_CFG_ISO_SIZE size;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG target, legacy, perPacket, overhead, used, usable, limit;\n    ULONG eventOverhead = HCD_ISO_DEEP_XFERS + 1UL - 2UL;\n\n    target = hcdCfgIsoTarget(hc, ep);\n    if (target == 0 || hc->Staging || !hc->Hc.IsoFenceEnabled ||\n        ep->MaxEsitPayload > RDCU_PAGE_SIZE ||\n        XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n",
+      "arrived": " * grant (record 0063, section 15.1.1). The setting-zero charge goes in the\n * setting-zero ledger as the same open's would. Only the credits above it are\n * optional, and they come from what the opt-in segment adds to the event\n * ring, so no later setting-zero open can miss them. `most` bounds the\n * packets. Returns 0 with nothing reserved to open as setting zero does.\n * Work context.\n */\nstatic ULONG hcdCfgIsoDeepGrant(PXHCI_CORE hc, const XHCI_PIPE_EP *ep,\n                                ULONG borrow, ULONG most,\n                                PHCD_CFG_ISO_DEEP deep)\n{\n    HCD_CFG_ISO_SIZE size;\n    XHCI_LOCK_WORD oldIrql;\n    ULONG target, legacy, perPacket, overhead, used, usable, limit;\n    ULONG eventOverhead;\n\n    target = hcdCfgIsoTarget(hc, ep);\n    if (target > most) {\n        target = most;\n    }\n    if (target == 0 || hc->Staging || !hc->Hc.IsoFenceEnabled ||\n        ep->MaxEsitPayload > RDCU_PAGE_SIZE ||\n        XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_ISOCH_SUCCESS)) {\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    }\n    used += hc->IsoOptionalOut;\n    usable = hc->Hc.EventRing.Trbs - XHCI_ISO_EVENT_RESERVE;\n    limit = deep->Count + (usable > used ? usable - used : 0UL) - eventOverhead;\n    if (limit > HCD_ISO_DEEP_TRBS) {\n        limit = HCD_ISO_DEEP_TRBS;\n    }\n    deep->Packets = (limit - overhead) / perPacket;\n    if (deep->Packets > target) {\n        deep->Packets = target;\n    }\n    if (deep->Packets <= legacy) {\n        hc->IsoPagesRefusedBudget++;\n",
+      "arrived": "    }\n    used += hc->IsoOptionalOut;\n    usable = hc->Hc.EventRing.Trbs - XHCI_ISO_EVENT_RESERVE;\n    deep->Records = target > HCD_ISO_DEEP_PACKETS ? HCD_ISO_DEEP_MOST_XFERS\n                                                  : HCD_ISO_DEEP_XFERS;\n    for (;;) {\n        /* One dry event a record and one stop event, and a ring's capacity\n         * is two TRBs less than its size. */\n        eventOverhead = deep->Records + 1UL - 2UL;\n        limit = deep->Count + (usable > used ? usable - used : 0UL) -\n                eventOverhead;\n        deep->Trbs = deep->Records == HCD_ISO_DEEP_XFERS\n                         ? HCD_ISO_DEEP_TRBS : HCD_ISO_DEEP_MOST_TRBS;\n        if (limit > deep->Trbs) {\n            limit = deep->Trbs;\n        }\n        deep->Packets = (limit - overhead) / perPacket;\n        if (deep->Packets > target) {\n            deep->Packets = target;\n        }\n        deep->Trbs = deep->Packets * perPacket + overhead;\n        if (deep->Records == HCD_ISO_DEEP_XFERS ||\n            deep->Trbs > HCD_ISO_DEEP_TRBS ||\n            deep->Packets > HCD_ISO_DEEP_PACKETS) {\n            break;\n        }\n        /* The credits left give no more than the smaller target can, so the\n         * pipe is the one that target gives, with its fewer records. */\n        deep->Records = HCD_ISO_DEEP_XFERS;\n        target = HCD_ISO_DEEP_PACKETS;\n    }\n    if (deep->Packets <= legacy) {\n        hc->IsoPagesRefusedBudget++;\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "        return 0;\n    }\n    /* More packets than the setting-zero ring always need more credits. */\n    deep->Trbs = deep->Packets * perPacket + overhead;\n    deep->Optional = deep->Trbs + eventOverhead - deep->Count;\n    hcdCfgIsoDeepCharge(hc, deep);\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n",
+      "arrived": "        return 0;\n    }\n    /* More packets than the setting-zero ring always need more credits. */\n    deep->Optional = deep->Trbs + eventOverhead - deep->Count;\n    hcdCfgIsoDeepCharge(hc, deep);\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                               ULONG trbs)\n{\n    PHCD_ISO_ARENA arena;\n    PHCD_ISO_SCRATCH scratch;\n    XHCI_LOCK_WORD oldIrql;\n    RDCU_DEVADDR pa;\n    PVOID va;\n    ULONG bytes, i;\n\n    bytes = trbs * XHCI_TRB_BYTES;\n    if (XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD)) {\n        bytes *= 2UL;\n    }\n    bytes = (bytes + XHCI_HOST_PAGE_BYTES - 1UL) & ~(XHCI_HOST_PAGE_BYTES - 1UL);\n    pa = 0;\n    va = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes, XHCI_HOST_PAGE_BYTES,\n                         0x10000UL, &pa);\n",
+      "arrived": "                               ULONG trbs)\n{\n    PHCD_ISO_ARENA arena;\n    XHCI_LOCK_WORD oldIrql;\n    RDCU_DEVADDR pa;\n    PVOID va;\n    ULONG bytes, i;\n\n    bytes = HcdIsoDeepBytes(trbs, XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_RING_PAD));\n    pa = 0;\n    va = RdcuSvcDmaAlloc((RDCU_HOST *)hc->Host, bytes, XHCI_HOST_PAGE_BYTES,\n                         0x10000UL, &pa);\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    HcdIsoSlotsInit(arena, packets);\n\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    if (hc->IsoDeepScratch == NULL) {\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        scratch = (PHCD_ISO_SCRATCH)RdcuSvcMemAlloc(sizeof(*scratch));\n        XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n        if (hc->IsoDeepScratch == NULL) {\n            hc->IsoDeepScratch = scratch;\n            scratch = NULL;\n        }\n    } else {\n        scratch = NULL;\n    }\n    if (hc->IsoDeepScratch == NULL) {\n        XhciControllerLockRelease(&hc->Hc, oldIrql);\n        return 0;\n    }\n    hc->IsoDeepPipes++;\n    hc->IsoPagesBuilt++;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    XhciMemFree(scratch);\n    pipe->IsoMaxPackets = packets;\n    return 1;\n}\n",
+      "arrived": "    HcdIsoSlotsInit(arena, packets);\n\n    XhciControllerLockAcquire(&hc->Hc, &oldIrql);\n    hc->IsoDeepPipes++;\n    hc->IsoPagesBuilt++;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    pipe->IsoMaxPackets = packets;\n    return 1;\n}\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "\n    ext = &hc->Hc;\n    legacyIso = deep == NULL && ep->TransferType == XHCI_PIPE_XFER_ISOCH;\n    records = deep != NULL ? HCD_ISO_DEEP_XFERS\n                        : legacyIso ? HCD_ISO_PIPE_XFERS : HCD_PIPE_XFERS;\n    bytes = XhciPipeRecordBytes(records) + HcdPipeHostBytes(records, legacyIso);\n    pipe = (PHCD_PIPE)RdcuSvcMemAlloc(bytes);\n",
+      "arrived": "\n    ext = &hc->Hc;\n    legacyIso = deep == NULL && ep->TransferType == XHCI_PIPE_XFER_ISOCH;\n    records = deep != NULL ? deep->Records\n                        : legacyIso ? HCD_ISO_PIPE_XFERS : HCD_PIPE_XFERS;\n    bytes = XhciPipeRecordBytes(records) + HcdPipeHostBytes(records, legacyIso);\n    pipe = (PHCD_PIPE)RdcuSvcMemAlloc(bytes);\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "\n/* Work context. A legacy page or a private ring also\n * reserves a pool entry. During a switch, reserved and isoBorrow describe\n * rings and credits the switch will drop. A private ring that cannot be built\n * leaves the setting-zero open. */\nstatic PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                               const XHCI_PIPE_EP *ep, ULONG reserved,\n                               ULONG isoBorrow, LONG *usbd)\n{\n    HCD_CFG_ISO_DEEP deep;\n    PHCD_PIPE pipe;\n\n    if (hcdCfgIsoDeepGrant(hc, ep, isoBorrow, &deep)) {\n        pipe = hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, &deep, usbd);\n        if (pipe != NULL) {\n            return pipe;\n        }\n    }\n    return hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, NULL, usbd);\n}\n",
+      "arrived": "\n/* Work context. A legacy page or a private ring also\n * reserves a pool entry. During a switch, reserved and isoBorrow describe\n * rings and credits the switch will drop. A private ring above\n * the smaller target that cannot be built is tried once more within it, and\n * one that cannot be built leaves the setting-zero open. `iso.retry` notes\n * the packets given up, 31:16, and their ring's pages, 15:0. */\nstatic PHCD_PIPE hcdCfgPipeNew(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                               const XHCI_PIPE_EP *ep, ULONG reserved,\n                               ULONG isoBorrow, LONG *usbd)\n{\n    HCD_CFG_ISO_DEEP deep;\n    PHCD_PIPE pipe;\n    ULONG most;\n\n    most = XHCI_XFER_MAX_ISO_QUEUE_PACKETS;\n    while (hcdCfgIsoDeepGrant(hc, ep, isoBorrow, most, &deep)) {\n        pipe = hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, &deep, usbd);\n        if (pipe != NULL) {\n            return pipe;\n        }\n        if (deep.Records == HCD_ISO_DEEP_XFERS) {\n            break;\n        }\n        hc->IsoDeepRetried++;\n        XhciLogNote(&hc->Hc, \"iso.retry\",\n                    (deep.Packets << 16) |\n                        (HcdIsoDeepBytes(deep.Trbs,\n                                         XhciQuirkOn(&hc->Hc.Quirk,\n                                                     XHCI_QK_RING_PAD)) /\n                         RDCU_PAGE_SIZE));\n        most = HCD_ISO_DEEP_PACKETS;\n    }\n    return hcdCfgPipeAttempt(hc, dev, ep, reserved, isoBorrow, NULL, usbd);\n}\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "            RdcuSvcKick((RDCU_HOST *)hc->Host);\n            return;\n        }\n        hcdCfgIsoScratchDrop(hc);\n    }\n    XhciMemFree(pipe->Iso);\n    XhciMemFree(pipe);\n",
+      "arrived": "            RdcuSvcKick((RDCU_HOST *)hc->Host);\n            return;\n        }\n        hcdCfgIsoDeepDrop(hc);\n    }\n    XhciMemFree(pipe->Iso);\n    XhciMemFree(pipe);\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "                             PHCD_PIPE pipe)\n{\n    /* A deep isochronous record contributes one group. */\n    PXHCI_TRANSFER cancelled[HCD_ISO_DEEP_XFERS];\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER head;\n    PLIST_ENTRY entry;\n",
+      "arrived": "                             PHCD_PIPE pipe)\n{\n    /* A deep isochronous record contributes one group. */\n    PXHCI_TRANSFER cancelled[HCD_ISO_DEEP_MOST_XFERS];\n    PXHCI_TRANSFER t;\n    PXHCI_TRANSFER head;\n    PLIST_ENTRY entry;\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "         * truncated with its outcome kept. */\n        if (t != &dev->Ep0Xfer && t != &dev->HubXfer && t != &dev->BotXfer &&\n            (HcdIoXferOf(t)->CancelRequested || HcdIoTruncating(t))) {\n            if (count < HCD_ISO_DEEP_XFERS) {\n                cancelled[count++] = t;\n            }\n        }\n",
+      "arrived": "         * truncated with its outcome kept. */\n        if (t != &dev->Ep0Xfer && t != &dev->HubXfer && t != &dev->BotXfer &&\n            (HcdIoXferOf(t)->CancelRequested || HcdIoTruncating(t))) {\n            if (count < HCD_ISO_DEEP_MOST_XFERS) {\n                cancelled[count++] = t;\n            }\n        }\n",
+      "count": 1,
+      "reason": "Grant up to 1,024 packets at 125 us, retry within the old size, and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "    ULONG IsoQueueMs;               /* effective queue setting for the start */\n    ULONG IsoQueueFallback;         /* opt-in segment refused: setting-zero start */\n    ULONG IsoDeepPipes;\n    PHCD_ISO_SCRATCH IsoDeepScratch;\n    ULONG IsoDrainRetry;            /* a mapped group awaits a clean drain */\n    ULONG IsoFenceEpoch;\n    PHCD_PIPE IsoDeepRetiring;\n",
+      "arrived": "    ULONG IsoQueueMs;               /* effective queue setting for the start */\n    ULONG IsoQueueFallback;         /* opt-in segment refused: setting-zero start */\n    ULONG IsoDeepPipes;\n    ULONG_PTR IsoDeepRetried;       /* private rings with\n                                     * HCD_ISO_DEEP_MOST_XFERS records not\n                                     * built, tried once more with fewer */\n    ULONG IsoDrainRetry;            /* a mapped group awaits a clean drain */\n    ULONG IsoFenceEpoch;\n    PHCD_PIPE IsoDeepRetiring;\n",
+      "count": 1,
+      "reason": "Drop the builder workspace and count the memory retries.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "#define HCD_ISO_WIDE(x) ((x)->Isoch && (x)->Pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)\n#define HCD_ISO_PIPE_XFERS  8UL\n#define HCD_ISO_DEEP_XFERS  24UL\n#define HCD_ISO_DEEP_TRBS   1024UL\n#define HCD_ISO_DEEP(pipe) ((pipe)->XferCount == HCD_ISO_DEEP_XFERS)\n/* An opted-in, unstaged narrow pipe reads only the DMA pages its packets\n * touch, including when gaps make the request span exceed the SG table. */\n#define HCD_ISO_NARROW_DIRECT(hc, x) \\\n",
+      "arrived": "#define HCD_ISO_WIDE(x) ((x)->Isoch && (x)->Pipe->Ep.MaxEsitPayload > RDCU_PAGE_SIZE)\n#define HCD_ISO_PIPE_XFERS  8UL\n#define HCD_ISO_DEEP_XFERS  24UL\n/* The packet targets of a private ring (record 0063, sections 15.1.1 and\n * 15.7): up to XHCI_XFER_MAX_ISO_QUEUE_PACKETS at an interval of one\n * microframe, HCD_ISO_DEEP_PACKETS at a longer one. A ring for no more than\n * the smaller target has at most HCD_ISO_DEEP_TRBS TRBs and its pipe\n * HCD_ISO_DEEP_XFERS records. The larger one holds two TRBs a packet, the\n * wrap padding, the spare and the Link, and its pipe HCD_ISO_DEEP_MOST_XFERS\n * records, so that 1,024 packets fit in requests of 32. */\n#define HCD_ISO_DEEP_MOST_XFERS 32UL\n#define HCD_ISO_DEEP_PACKETS    512UL\n#define HCD_ISO_DEEP_TRBS       1024UL\n#define HCD_ISO_DEEP_MOST_TRBS  (2UL * XHCI_XFER_MAX_ISO_QUEUE_PACKETS + 3UL)\n/* No other pipe has as many records. */\n#define HCD_ISO_DEEP(pipe) ((pipe)->XferCount >= HCD_ISO_DEEP_XFERS)\n/* An opted-in, unstaged narrow pipe reads only the DMA pages its packets\n * touch, including when gaps make the request span exceed the SG table. */\n#define HCD_ISO_NARROW_DIRECT(hc, x) \\\n",
+      "count": 1,
+      "reason": "Size private rings of up to 1,024 packets and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "     (x)->Pipe->Ep.MaxEsitPayload <= RDCU_PAGE_SIZE && \\\n     ((x)->Client->Pages != RDCU_NULL || (x)->Client->DevAddr != 0))\n\ntypedef struct _HCD_ISO_SCRATCH {\n    XHCI_TRB Trbs[HCD_ISO_DEEP_TRBS - 2UL];\n    ULONG TdLengths[XHCI_XFER_MAX_ISO_QUEUE_PACKETS];\n} HCD_ISO_SCRATCH, *PHCD_ISO_SCRATCH;\n\ntypedef struct _HCD_ISO_ARENA {\n    ULONG Free;\n    USHORT Head;\n    XHCI_ISO_INDEXED Records[HCD_ISO_DEEP_XFERS];\n    XHCI_ISO_SLOT Slots[1];\n} HCD_ISO_ARENA, *PHCD_ISO_ARENA;\n\n",
+      "arrived": "     (x)->Pipe->Ep.MaxEsitPayload <= RDCU_PAGE_SIZE && \\\n     ((x)->Client->Pages != RDCU_NULL || (x)->Client->DevAddr != 0))\n\ntypedef struct _HCD_ISO_ARENA {\n    ULONG Free;\n    USHORT Head;\n    XHCI_ISO_INDEXED Records[HCD_ISO_DEEP_MOST_XFERS];\n    XHCI_ISO_SLOT Slots[1];\n} HCD_ISO_ARENA, *PHCD_ISO_ARENA;\n\n",
+      "count": 1,
+      "reason": "Size private rings of up to 1,024 packets and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "    ULONG XferCount;                /* records in Xfers: a stream's pipe is\n                                     * allocated short (HCD_STREAM_XFERS),\n                                     * an isochronous one long\n                                     * (eight or 24 records)              */\n    HCD_XFER Xfers[HCD_PIPE_XFERS]; /* last: see XferCount                */\n} HCD_PIPE, *PHCD_PIPE;\n\n",
+      "arrived": "    ULONG XferCount;                /* records in Xfers: a stream's pipe is\n                                     * allocated short (HCD_STREAM_XFERS),\n                                     * an isochronous one long\n                                     * (eight, 24 or 32 records)          */\n    HCD_XFER Xfers[HCD_PIPE_XFERS]; /* last: see XferCount                */\n} HCD_PIPE, *PHCD_PIPE;\n\n",
+      "count": 1,
+      "reason": "Size private rings of up to 1,024 packets and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "#define HCD_STAGE_HOLD_HELD      1UL\n#define HCD_STAGE_HOLD_SPENT     2UL\n\n/* Set up the arena before exposing its pipe. Work context. */\nstatic __inline VOID HcdIsoSlotsInit(PHCD_ISO_ARENA arena, ULONG packets)\n{\n",
+      "arrived": "#define HCD_STAGE_HOLD_HELD      1UL\n#define HCD_STAGE_HOLD_SPENT     2UL\n\n/* The DMA bytes of a private ring. A controller that prefetches past a\n * segment's end reads the driver's own memory for one page more\n * (XHCI_QK_RING_PAD). Pure. */\nstatic __inline ULONG HcdIsoDeepBytes(ULONG trbs, ULONG pad)\n{\n    return ((trbs * XHCI_TRB_BYTES + RDCU_PAGE_SIZE - 1UL) &\n            ~(RDCU_PAGE_SIZE - 1UL)) + (pad ? RDCU_PAGE_SIZE : 0UL);\n}\n\n/* Set up the arena before exposing its pipe. Work context. */\nstatic __inline VOID HcdIsoSlotsInit(PHCD_ISO_ARENA arena, ULONG packets)\n{\n",
+      "count": 1,
+      "reason": "Size private rings of up to 1,024 packets and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_rec.h",
+      "source": "        arena->Slots[i].Next = (USHORT)(i + 1UL);\n    }\n    arena->Slots[packets - 1UL].Next = XHCI_ISO_SLOT_END;\n    for (i = 0; i < HCD_ISO_DEEP_XFERS; i++) {\n        arena->Records[i].Block.Signature = XHCI_ISO_INDEXED_SIGNATURE;\n        arena->Records[i].Slots = arena->Slots;\n        arena->Records[i].Head = XHCI_ISO_SLOT_END;\n",
+      "arrived": "        arena->Slots[i].Next = (USHORT)(i + 1UL);\n    }\n    arena->Slots[packets - 1UL].Next = XHCI_ISO_SLOT_END;\n    for (i = 0; i < HCD_ISO_DEEP_MOST_XFERS; i++) {\n        arena->Records[i].Block.Signature = XHCI_ISO_INDEXED_SIGNATURE;\n        arena->Records[i].Slots = arena->Slots;\n        arena->Records[i].Head = XHCI_ISO_SLOT_END;\n",
+      "count": 1,
+      "reason": "Size private rings of up to 1,024 packets and drop the builder workspace.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "    return XHCI_RING_NOT_ON_RING;\n}\n\n/*\n * Enqueue a group of consecutive Transfer Descriptors that the hardware must\n * either see complete or not see at all - `count` TRBs partitioned into\n",
+      "arrived": "    return XHCI_RING_NOT_ON_RING;\n}\n\nVOID XhciRingWriteBegin(PXHCI_RING ring, PXHCI_RING_WRITER writer)\n{\n    writer->Ring = ring;\n    writer->FirstControl = 0;\n    writer->FirstCycle = ring->Cycle;\n    writer->Index = ring->Enqueue;\n    writer->Cycle = ring->Cycle;\n    writer->LastIndex = ring->Enqueue;\n    writer->Count = 0;\n}\n\nVOID XhciRingWritePut(PXHCI_RING_WRITER writer, const XHCI_TRB *source)\n{\n    PXHCI_RING ring;\n    volatile XHCI_TRB *slot;\n    volatile XHCI_TRB *link;\n    ULONG control;\n\n    ring = writer->Ring;\n    slot = &ring->Base[writer->Index];\n    slot->Param0 = source->Param0;\n    slot->Param1 = source->Param1;\n    slot->Status = source->Status;\n\n    control = source->Control & ~XHCI_TRB_CYCLE;\n    if (writer->Cycle) {\n        control |= XHCI_TRB_CYCLE;\n    }\n    if (writer->Count == 0) {\n        /* Hold the head of the group invalid until the tail exists. */\n        writer->FirstControl = control;\n        control = control ^ XHCI_TRB_CYCLE;\n    }\n    slot->Control = control;\n    writer->LastIndex = writer->Index;\n    writer->Count++;\n\n    if (writer->Index + 1 == ring->Trbs - 1) {\n        /*\n         * Crossing the Link TRB. Handing it the cycle the hardware is\n         * consuming is safe even mid-TD, because the hardware cannot\n         * reach it: the head of this group is still invalid and sits in\n         * front of it.\n         */\n        link = &ring->Base[ring->Trbs - 1];\n        control = link->Control & ~(XHCI_TRB_CYCLE | XHCI_TRB_CH);\n        if (writer->Cycle) {\n            control |= XHCI_TRB_CYCLE;\n        }\n        if (source->Control & XHCI_TRB_CH) {\n            control |= XHCI_TRB_CH;\n        }\n        link->Control = control;\n        writer->Cycle = writer->Cycle ^ 1;\n        writer->Index = 0;\n    } else {\n        writer->Index = writer->Index + 1;\n    }\n}\n\nVOID XhciRingWriteEnd(PXHCI_RING_WRITER writer, ULONG padIndex,\n                      ULONG padCount, PXHCI_TD_GROUP_PLACEMENT placement)\n{\n    PXHCI_RING ring;\n    ULONG firstIndex;\n\n    ring = writer->Ring;\n    firstIndex = ring->Enqueue;\n    ring->Enqueue = writer->Index;\n    ring->Cycle = writer->Cycle;\n\n    if (placement != NULL) {\n        placement->FirstIndex = firstIndex;\n        placement->FirstTrbPA = ring->BasePA + firstIndex * XHCI_TRB_BYTES;\n        placement->LastIndex = writer->LastIndex;\n        placement->TrbCount = writer->Count;\n        placement->FirstCycle = writer->FirstCycle;\n        placement->PadIndex = padIndex;\n        placement->PadCount = padCount;\n    }\n\n    /* The publishing store. Nothing above this line is visible to the\n     * hardware as work; nothing below it may be added to this group. */\n    ring->Base[firstIndex].Control = writer->FirstControl;\n}\n\nVOID XhciRingWriteAbort(PXHCI_RING_WRITER writer)\n{\n    PXHCI_RING ring;\n    ULONG index;\n    ULONG n;\n\n    ring = writer->Ring;\n    index = ring->Enqueue;\n    for (n = 0; n < writer->Count; n++) {\n        if (n != 0) {               /* the head never became valid */\n            ring->Base[index].Control ^= XHCI_TRB_CYCLE;\n        }\n        index++;\n        if (index == ring->Trbs - 1) {\n            ring->Base[index].Control ^= XHCI_TRB_CYCLE;\n            index = 0;\n        }\n    }\n    writer->Count = 0;\n}\n\n/*\n * Enqueue a group of consecutive Transfer Descriptors that the hardware must\n * either see complete or not see at all - `count` TRBs partitioned into\n",
+      "count": 1,
+      "reason": "Write a group one TRB at a time through one writer, which can also give it up.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "                             PXHCI_TD_GROUP_PLACEMENT placement,\n                             ULONG padWrap, ULONG leadingPads)\n{\n    volatile XHCI_TRB *slot;\n    volatile XHCI_TRB *link;\n    ULONG firstIndex;\n    ULONG lastIndex;\n    ULONG firstControl;\n    ULONG index;\n    ULONG cycle;\n    ULONG control;\n    ULONG td;\n    ULONG i;\n    ULONG n;\n",
+      "arrived": "                             PXHCI_TD_GROUP_PLACEMENT placement,\n                             ULONG padWrap, ULONG leadingPads)\n{\n    XHCI_RING_WRITER writer;\n    ULONG td;\n    ULONG i;\n    ULONG n;\n",
+      "count": 1,
+      "reason": "Write a group one TRB at a time through one writer, which can also give it up.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "    ULONG padCount;\n    ULONG padIndex;\n    ULONG distance;\n    ULONG firstCycle;\n    ULONG written;\n    XHCI_TRB noop;\n    const XHCI_TRB *source;\n\n    if (ring == NULL || ring->Base == NULL || trbs == NULL || count == 0) {\n        return XHCI_RING_BAD_PARAM;\n",
+      "arrived": "    ULONG padCount;\n    ULONG padIndex;\n    ULONG distance;\n    ULONG written;\n    XHCI_TRB noop;\n\n    if (ring == NULL || ring->Base == NULL || trbs == NULL || count == 0) {\n        return XHCI_RING_BAD_PARAM;\n",
+      "count": 1,
+      "reason": "Write a group one TRB at a time through one writer, which can also give it up.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_ring.c",
+      "source": "        return XHCI_RING_FULL;\n    }\n\n    firstIndex = ring->Enqueue;\n    lastIndex = firstIndex;\n    index = firstIndex;\n    firstCycle = cycle = ring->Cycle;\n    noop.Param0 = 0;\n    noop.Param1 = 0;\n    noop.Status = 0;\n    noop.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_NOOP);\n\n    source = (padBefore == 0) ? &noop : trbs;\n    firstControl = source->Control & ~XHCI_TRB_CYCLE;\n    if (cycle) {\n        firstControl |= XHCI_TRB_CYCLE;\n    }\n\n    i = 0;\n    for (written = 0; written < count + padCount; written++) {\n        if (written >= padBefore && written - padBefore < padCount) {\n            source = &noop;\n        } else {\n            source = &trbs[i++];\n        }\n        slot = &ring->Base[index];\n\n        slot->Param0 = source->Param0;\n        slot->Param1 = source->Param1;\n        slot->Status = source->Status;\n\n        control = (source->Control & ~XHCI_TRB_CYCLE);\n        if (cycle) {\n            control |= XHCI_TRB_CYCLE;\n        }\n        if (written == 0) {\n            /* Hold the head of the group invalid until the tail exists. */\n            control = control ^ XHCI_TRB_CYCLE;\n        }\n        slot->Control = control;\n        lastIndex = index;\n\n        if (index + 1 == ring->Trbs - 1) {\n            /*\n             * Crossing the Link TRB. Handing it the cycle the hardware is\n             * consuming is safe even mid-TD, because the hardware cannot\n             * reach it: the head of this group is still invalid and sits in\n             * front of it.\n             */\n            link = &ring->Base[ring->Trbs - 1];\n            control = link->Control & ~(XHCI_TRB_CYCLE | XHCI_TRB_CH);\n            if (cycle) {\n                control |= XHCI_TRB_CYCLE;\n            }\n            if (source->Control & XHCI_TRB_CH) {\n                control |= XHCI_TRB_CH;\n            }\n            link->Control = control;\n            cycle = cycle ^ 1;\n            index = 0;\n        } else {\n            index = index + 1;\n        }\n    }\n\n    ring->Enqueue = index;\n    ring->Cycle = cycle;\n\n    if (placement != NULL) {\n        placement->FirstIndex = firstIndex;\n        placement->FirstTrbPA = ring->BasePA + firstIndex * XHCI_TRB_BYTES;\n        placement->LastIndex = lastIndex;\n        placement->TrbCount = count + padCount;\n        placement->FirstCycle = firstCycle;\n        placement->PadIndex = padIndex;\n        placement->PadCount = padCount;\n    }\n\n    /* The publishing store. Nothing above this line is visible to the\n     * hardware as work; nothing below it may be added to this group. */\n    ring->Base[firstIndex].Control = firstControl;\n    return XHCI_RING_OK;\n}\n\n",
+      "arrived": "        return XHCI_RING_FULL;\n    }\n\n    noop.Param0 = 0;\n    noop.Param1 = 0;\n    noop.Status = 0;\n    noop.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_NOOP);\n\n    XhciRingWriteBegin(ring, &writer);\n    i = 0;\n    for (written = 0; written < count + padCount; written++) {\n        XhciRingWritePut(&writer,\n                         (written >= padBefore &&\n                          written - padBefore < padCount) ? &noop : &trbs[i++]);\n    }\n    XhciRingWriteEnd(&writer, padIndex, padCount, placement);\n    return XHCI_RING_OK;\n}\n\n",
+      "count": 1,
+      "reason": "Write a group one TRB at a time through one writer, which can also give it up.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    if (bound > XHCI_XFER_MAX_ISO_QUEUE_PACKETS) {\n        return 0;\n    }\n    if (request->TdLengths != NULL) {\n        if (lengths != NULL) {\n            *lengths = request->TdLengths;\n        }\n",
+      "arrived": "    if (bound > XHCI_XFER_MAX_ISO_QUEUE_PACKETS) {\n        return 0;\n    }\n    if (request->TdLengths != NULL || request->Direct) {\n        if (lengths != NULL) {\n            *lengths = request->TdLengths;\n        }\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        }\n    }\n    return remaining == 0 ? XHCI_XFER_OK : XHCI_XFER_ISO_MALFORMED;\n}\n\n/* One packet as one Isoch TD. `tdLength` receives the TRB count. */\n",
+      "arrived": "        }\n    }\n    return remaining == 0 ? XHCI_XFER_OK : XHCI_XFER_ISO_MALFORMED;\n}\n\nconst USBPORT_ISO_PACKET *XhciIsoPacketRead(const USBPORT_ISO_TRANSFER *iso,\n                                            ULONG index,\n                                            PUSBPORT_ISO_PACKET copy)\n{\n    const XHCI_ISO_SLOT *slot;\n\n    if (!XHCI_ISO_IS_INDEXED(iso)) {\n        return &iso->Packet[index];\n    }\n    slot = XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index);\n    copy->Length = slot->Length;\n    copy->LengthTransferred = slot->LengthTransferred;\n    copy->FrameNumber = slot->FrameNumber;\n    copy->MicroFrame = 0;\n    copy->Status = slot->Status;\n    copy->FragmentCount = slot->FirstLength < slot->Length ? 2UL : 1UL;\n    copy->Fragment0Length = slot->FirstLength;\n    copy->Reserved0 = 0;\n    copy->Fragment0AddressLo = slot->FirstPA;\n    copy->Fragment0AddressHi = 0;\n    copy->Fragment1Length = (ULONG)slot->Length - slot->FirstLength;\n    copy->Reserved1 = 0;\n    copy->Fragment1AddressLo = slot->SecondPA;\n    copy->Fragment1AddressHi = 0;\n    return copy;\n}\n\n/* One packet as one Isoch TD. `tdLength` receives the TRB count. */\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    if (packetsPerFrame == 0) {\n        return 0;\n    }\n    first = XhciIsoPacketAt(iso, 0)->FrameNumber;\n    for (i = 1; i < packets; i++) {\n        if (XhciIsoPacketAt(iso, i)->FrameNumber - first != i / packetsPerFrame) {\n            return 0;\n        }\n    }\n",
+      "arrived": "    if (packetsPerFrame == 0) {\n        return 0;\n    }\n    first = XhciIsoPacketFrame(iso, 0);\n    for (i = 1; i < packets; i++) {\n        if (XhciIsoPacketFrame(iso, i) - first != i / packetsPerFrame) {\n            return 0;\n        }\n    }\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "            return 0;\n        }\n        return XhciXferFrameIdUsable(&request->Frames,\n                                     XhciIsoPacketAt(iso, 0)->FrameNumber, &frameId);\n    }\n    if (!xhciXferIsoCadenceAgrees(iso, iso->NumberOfPackets,\n                                  request->PacketsPerFrame)) {\n",
+      "arrived": "            return 0;\n        }\n        return XhciXferFrameIdUsable(&request->Frames,\n                                     XhciIsoPacketFrame(iso, 0), &frameId);\n    }\n    if (!xhciXferIsoCadenceAgrees(iso, iso->NumberOfPackets,\n                                  request->PacketsPerFrame)) {\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    }\n    for (i = 0; i < iso->NumberOfPackets; i++) {\n        if (!XhciXferFrameIdUsable(&request->Frames,\n                                   XhciIsoPacketAt(iso, i)->FrameNumber, &frameId)) {\n            return 0;\n        }\n    }\n",
+      "arrived": "    }\n    for (i = 0; i < iso->NumberOfPackets; i++) {\n        if (!XhciXferFrameIdUsable(&request->Frames,\n                                   XhciIsoPacketFrame(iso, i), &frameId)) {\n            return 0;\n        }\n    }\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "           ((plan & 0xFUL) << 12) | ((startFrame - now) & 0xFFFUL);\n}\n\nULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,\n                       ULONG transferFlagsIn,\n                       XHCI_TRB *out,\n                       ULONG capacity,\n                       PXHCI_ISO_LAYOUT layout)\n{\n    XHCI_ISO_BUILD_STATE state;\n    const USBPORT_ISO_TRANSFER *iso;\n    PULONG lengths;\n    ULONG packets;\n    ULONG bound;\n    ULONG useFrameId;\n    ULONG status;\n    ULONG i;\n\n    if (request == NULL || out == NULL || layout == NULL || capacity == 0) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n    lengths = NULL;\n    bound = xhciXferIsoBound(request, layout, &lengths);\n    if (bound == 0 || lengths == NULL) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n    layout->TrbCount = 0;\n",
+      "arrived": "           ((plan & 0xFUL) << 12) | ((startFrame - now) & 0xFFFUL);\n}\n\n/* Where a group written straight to a ring pads its wrap: in, the slots\n * before the Link TRB, 0 for a request that does not pad; out, the TRBs\n * before the padding and its length. */\ntypedef struct _XHCI_ISO_WRAP {\n    ULONG Distance;\n    ULONG Before;\n    ULONG Count;\n} XHCI_ISO_WRAP, *PXHCI_ISO_WRAP;\n\n/* Everything about a request that is decided before a TRB is written: its\n * checks, the Frame ID decision, and a sizing pass that leaves the TRB count\n * in `state`, ready for the pass that emits. */\nstatic ULONG xhciXferIsoPrepare(const XHCI_ISO_REQUEST *request,\n                                ULONG transferFlagsIn,\n                                ULONG capacity,\n                                PXHCI_ISO_LAYOUT layout,\n                                XHCI_ISO_BUILD_STATE *state,\n                                PXHCI_ISO_WRAP wrap)\n{\n    USBPORT_ISO_PACKET copy;\n    const USBPORT_ISO_TRANSFER *iso;\n    ULONG packets;\n    ULONG bound;\n    ULONG status;\n    ULONG before;\n    ULONG count;\n    ULONG i;\n\n    bound = xhciXferIsoBound(request, layout, NULL);\n    if (bound == 0) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n    layout->TrbCount = 0;\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        xhciXferIsoCadenceAgrees(iso, packets, request->PacketsPerFrame)\n            ? 0UL : 1UL;\n\n    useFrameId = XhciXferIsoUsesFrameIds(request);\n\n    state.Out = NULL;\n    state.Capacity = capacity;\n    state.Count = 0;\n    state.TdTrbs = 0;\n    state.LengthSum = 0;\n    state.PacketLength = 0;\n    state.MaxPacketSize = request->MaxPacketSize;\n    state.DirectionIn = request->DirectionIn ? 1UL : 0UL;\n    state.ExtendedTbc = request->ExtendedTbc &&\n                        request->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS;\n    state.IsochControl = 0;\n    state.TdSizeForm = request->TdSizeForm;\n\n    /* Prove every packet and the total split count before emitting. */\n    for (i = 0; i < packets; i++) {\n        ULONG count;\n\n        status = xhciXferBuildIsoPacket(&state, XhciIsoPacketAt(iso, i), request,\n                                       0, 0, &count);\n        if (status != XHCI_XFER_OK) {\n            return status == XHCI_XFER_TOO_MANY_TRBS\n                       ? XHCI_XFER_ISO_TOO_LARGE : status;\n        }\n    }\n\n    state.Out = out;\n    state.Count = 0;\n    for (i = 0; i < packets; i++) {\n        status = xhciXferBuildIsoPacket(\n            &state, XhciIsoPacketAt(iso, i), request,\n            (useFrameId && (!request->Frames.FirstOnly || i == 0)) ? 1UL\n                                                                    : 0UL,\n            XhciXferIsoBei(i, packets, request->BeiInterval),\n            &lengths[i]);\n        if (status != XHCI_XFER_OK) {\n            /*\n             * **Running out of scratch is a size refusal, not a malformed\n",
+      "arrived": "        xhciXferIsoCadenceAgrees(iso, packets, request->PacketsPerFrame)\n            ? 0UL : 1UL;\n\n    layout->FrameIdsUsed = XhciXferIsoUsesFrameIds(request);\n    layout->TdCount = packets;\n\n    state->Out = NULL;\n    state->Capacity = capacity;\n    state->Count = 0;\n    state->TdTrbs = 0;\n    state->LengthSum = 0;\n    state->PacketLength = 0;\n    state->MaxPacketSize = request->MaxPacketSize;\n    state->DirectionIn = request->DirectionIn ? 1UL : 0UL;\n    state->ExtendedTbc = request->ExtendedTbc &&\n                         request->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS;\n    state->IsochControl = 0;\n    state->TdSizeForm = request->TdSizeForm;\n\n    /* Prove every packet and the total split count before emitting. */\n    for (i = 0; i < packets; i++) {\n        before = state->Count;\n        status = xhciXferBuildIsoPacket(state,\n                                        XhciIsoPacketRead(iso, i, &copy),\n                                        request, 0, 0, &count);\n        if (status == XHCI_XFER_OK && request->Direct &&\n            count > XHCI_ISO_DIRECT_TRBS) {\n            status = XHCI_XFER_ISO_MALFORMED;\n        }\n        if (status != XHCI_XFER_OK) {\n            layout->TdCount = 0;\n            layout->FrameIdsUsed = 0;\n            return status == XHCI_XFER_TOO_MANY_TRBS\n                       ? XHCI_XFER_ISO_TOO_LARGE : status;\n        }\n        if (wrap != NULL && before < wrap->Distance &&\n            count > wrap->Distance - before) {\n            wrap->Before = before;\n            wrap->Count = wrap->Distance - before;\n        }\n    }\n    return XHCI_XFER_OK;\n}\n\n/* Packet `i` of a prepared request, written at state->Out. */\nstatic ULONG xhciXferIsoEmitPacket(XHCI_ISO_BUILD_STATE *state,\n                                   const XHCI_ISO_REQUEST *request,\n                                   const XHCI_ISO_LAYOUT *layout,\n                                   ULONG i, PULONG tdLength)\n{\n    USBPORT_ISO_PACKET copy;\n\n    return xhciXferBuildIsoPacket(\n        state, XhciIsoPacketRead(request->Iso, i, &copy), request,\n        (layout->FrameIdsUsed && (!request->Frames.FirstOnly || i == 0))\n            ? 1UL : 0UL,\n        XhciXferIsoBei(i, layout->TdCount, request->BeiInterval), tdLength);\n}\n\nULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,\n                       ULONG transferFlagsIn,\n                       XHCI_TRB *out,\n                       ULONG capacity,\n                       PXHCI_ISO_LAYOUT layout)\n{\n    XHCI_ISO_BUILD_STATE state;\n    PULONG lengths;\n    ULONG packets;\n    ULONG useFrameId;\n    ULONG status;\n    ULONG i;\n\n    if (request == NULL || out == NULL || layout == NULL || capacity == 0) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n    lengths = NULL;\n    if (xhciXferIsoBound(request, layout, &lengths) == 0 || lengths == NULL) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n    status = xhciXferIsoPrepare(request, transferFlagsIn, capacity, layout,\n                                &state, NULL);\n    if (status != XHCI_XFER_OK) {\n        return status;\n    }\n    packets = layout->TdCount;\n    useFrameId = layout->FrameIdsUsed;\n    layout->TrbCount = 0;\n\n    state.Out = out;\n    state.Count = 0;\n    for (i = 0; i < packets; i++) {\n        status = xhciXferIsoEmitPacket(&state, request, layout, i, &lengths[i]);\n        if (status != XHCI_XFER_OK) {\n            /*\n             * **Running out of scratch is a size refusal, not a malformed\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "             * first - and the scratch is exactly the ring's capacity, so it is\n             * the same \"can never be placed\" refusal arriving by the other door.\n             */\n            return (status == XHCI_XFER_TOO_MANY_TRBS) ? XHCI_XFER_ISO_TOO_LARGE\n                                                       : status;\n        }\n",
+      "arrived": "             * first - and the scratch is exactly the ring's capacity, so it is\n             * the same \"can never be placed\" refusal arriving by the other door.\n             */\n            layout->TdCount = 0;\n            layout->FrameIdsUsed = 0;\n            return (status == XHCI_XFER_TOO_MANY_TRBS) ? XHCI_XFER_ISO_TOO_LARGE\n                                                       : status;\n        }\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "    layout->TdCount = packets;\n    layout->FrameIdsUsed = useFrameId;\n    return XHCI_XFER_OK;\n}\n\nULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,\n",
+      "arrived": "    layout->TdCount = packets;\n    layout->FrameIdsUsed = useFrameId;\n    return XHCI_XFER_OK;\n}\n\n/* Records a published group and puts it at the queue's tail. */\nstatic VOID xhciXferIsoQueue(PXHCI_TRANSFER_QUEUE queue,\n                             PXHCI_RING ring,\n                             const XHCI_ISO_REQUEST *request,\n                             PXHCI_TRANSFER transfer,\n                             PVOID transferParameters,\n                             const XHCI_TD_GROUP_PLACEMENT *placement,\n                             const XHCI_ISO_LAYOUT *layout)\n{\n    USBPORT_ISO_PACKET copy;\n    ULONG requested;\n    ULONG i;\n\n    requested = 0;\n    for (i = 0; i < layout->TdCount; i++) {\n        requested += XhciIsoPacketRead(request->Iso, i, &copy)->Length;\n    }\n\n    transfer->Signature = XHCI_TRANSFER_SIGNATURE;\n    transfer->Next = NULL;\n    transfer->TransferParameters = transferParameters;\n    transfer->Token = queue->NextToken;\n    queue->NextToken++;\n    if (queue->NextToken == 0) {\n        queue->NextToken = 1;\n    }\n\n    transfer->PadCount = 0;\n    transfer->PadIndex = 0;\n    transfer->FirstIndex = placement->FirstIndex;\n    transfer->LastIndex = placement->LastIndex;\n    transfer->TrbCount = placement->TrbCount;\n    transfer->IsoWideGroup = request->WrapPadding;\n    transfer->IsoPadIndex = placement->PadIndex;\n    transfer->IsoPadCount = placement->PadCount;\n    xhciXferForgetMidTdTails(queue, ring, placement->FirstIndex,\n                             placement->TrbCount);\n    /*\n     * Residuals use packet bounds. The group's physical range also covers\n     * padding and is the range used by stop, cancellation and retirement.\n     */\n    transfer->DataFirstIndex = (placement->PadCount != 0 &&\n                                placement->PadIndex == placement->FirstIndex)\n                                   ? 0 : placement->FirstIndex;\n    transfer->DataTrbCount = layout->TrbCount;\n\n    transfer->RequestedLength = requested;\n    transfer->BytesTransferred = 0;\n    transfer->Flags = XHCI_XFER_FLAG_ISOCH;\n    transfer->UsbdStatus = XHCI_USBD_STATUS_SUCCESS;\n    transfer->TopoReply = XHCI_TOPO_REPLY_NONE;\n    transfer->DescAction = XHCI_DESC_ACT_NONE;\n    transfer->ShortTrbPA = 0;\n    /* The soft retry's bound is the TD's, so a new TD starts it afresh. */\n    transfer->RetryCount = 0;\n    transfer->RetryEventPA = 0;\n    transfer->RetryEventDw2 = 0;\n    transfer->RetryEventDw3 = 0;\n    /*\n     * Cast away const: the block is usbport's, the two output fields in each\n     * entry are the miniport's to write, and this is the pointer they are\n     * written through. The request carries it const because *building* may not\n     * touch it.\n     */\n    transfer->IsoParams = (PVOID)request->Iso;\n    transfer->IsoPacketCount = layout->TdCount;\n    transfer->IsoPacketsAnswered = 0;\n\n    if (queue->Tail != NULL) {\n        queue->Tail->Next = transfer;\n    } else {\n        queue->Head = transfer;\n    }\n    queue->Tail = transfer;\n    queue->Count++;\n    queue->Submitted++;\n    queue->IsoPackets += layout->TdCount;\n}\n\nULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "{\n    XHCI_TD_GROUP_PLACEMENT placement;\n    PULONG lengths;\n    ULONG requested;\n    ULONG status;\n    ULONG i;\n\n    if (queue == NULL || ring == NULL || request == NULL ||\n        transfer == NULL || scratch == NULL || layout == NULL) {\n",
+      "arrived": "{\n    XHCI_TD_GROUP_PLACEMENT placement;\n    PULONG lengths;\n    ULONG status;\n\n    if (queue == NULL || ring == NULL || request == NULL ||\n        transfer == NULL || scratch == NULL || layout == NULL) {\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        return XHCI_XFER_BAD_PARAM;\n    }\n\n    requested = 0;\n    for (i = 0; i < layout->TdCount; i++) {\n        requested += XhciIsoPacketAt(request->Iso, i)->Length;\n    }\n\n    transfer->Signature = XHCI_TRANSFER_SIGNATURE;\n    transfer->Next = NULL;\n    transfer->TransferParameters = transferParameters;\n    transfer->Token = queue->NextToken;\n    queue->NextToken++;\n    if (queue->NextToken == 0) {\n        queue->NextToken = 1;\n    }\n\n    transfer->PadCount = 0;\n    transfer->PadIndex = 0;\n    transfer->FirstIndex = placement.FirstIndex;\n    transfer->LastIndex = placement.LastIndex;\n    transfer->TrbCount = placement.TrbCount;\n    transfer->IsoWideGroup = request->WrapPadding;\n    transfer->IsoPadIndex = placement.PadIndex;\n    transfer->IsoPadCount = placement.PadCount;\n    xhciXferForgetMidTdTails(queue, ring, placement.FirstIndex,\n                             placement.TrbCount);\n    /*\n     * Residuals use packet bounds. The group's physical range also covers\n     * padding and is the range used by stop, cancellation and retirement.\n     */\n    transfer->DataFirstIndex = (placement.PadCount != 0 &&\n                                placement.PadIndex == placement.FirstIndex)\n                                   ? 0 : placement.FirstIndex;\n    transfer->DataTrbCount = layout->TrbCount;\n\n    transfer->RequestedLength = requested;\n    transfer->BytesTransferred = 0;\n    transfer->Flags = XHCI_XFER_FLAG_ISOCH;\n    transfer->UsbdStatus = XHCI_USBD_STATUS_SUCCESS;\n    transfer->TopoReply = XHCI_TOPO_REPLY_NONE;\n    transfer->DescAction = XHCI_DESC_ACT_NONE;\n    transfer->ShortTrbPA = 0;\n    /* The soft retry's bound is the TD's, so a new TD starts it afresh. */\n    transfer->RetryCount = 0;\n    transfer->RetryEventPA = 0;\n    transfer->RetryEventDw2 = 0;\n    transfer->RetryEventDw3 = 0;\n    /*\n     * Cast away const: the block is usbport's, the two output fields in each\n     * entry are the miniport's to write, and this is the pointer they are\n     * written through. The request carries it const because *building* may not\n     * touch it.\n     */\n    transfer->IsoParams = (PVOID)request->Iso;\n    transfer->IsoPacketCount = layout->TdCount;\n    transfer->IsoPacketsAnswered = 0;\n\n    if (queue->Tail != NULL) {\n        queue->Tail->Next = transfer;\n    } else {\n        queue->Head = transfer;\n    }\n    queue->Tail = transfer;\n    queue->Count++;\n    queue->Submitted++;\n    queue->IsoPackets += layout->TdCount;\n    return XHCI_XFER_OK;\n}\n\n",
+      "arrived": "        return XHCI_XFER_BAD_PARAM;\n    }\n\n    xhciXferIsoQueue(queue, ring, request, transfer, transferParameters,\n                     &placement, layout);\n    return XHCI_XFER_OK;\n}\n\nULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue,\n                              PXHCI_RING ring,\n                              const XHCI_ISO_REQUEST *request,\n                              ULONG transferFlagsIn,\n                              PXHCI_TRANSFER transfer,\n                              PVOID transferParameters,\n                              PXHCI_ISO_LAYOUT layout)\n{\n    XHCI_TD_GROUP_PLACEMENT placement;\n    XHCI_RING_WRITER writer;\n    XHCI_ISO_BUILD_STATE state;\n    XHCI_ISO_WRAP wrap;\n    XHCI_TRB td[XHCI_ISO_DIRECT_TRBS];\n    XHCI_TRB noop;\n    ULONG padIndex;\n    ULONG status;\n    ULONG count;\n    ULONG total;\n    ULONG i;\n    ULONG n;\n\n    if (queue == NULL || ring == NULL || ring->Base == NULL ||\n        request == NULL || transfer == NULL || layout == NULL ||\n        !request->Direct) {\n        return XHCI_XFER_BAD_PARAM;\n    }\n    wrap.Distance = request->WrapPadding ? ring->Trbs - 1UL - ring->Enqueue\n                                         : 0UL;\n    wrap.Before = 0;\n    wrap.Count = 0;\n    /* The capacity refuses a request an empty ring could never hold. */\n    status = xhciXferIsoPrepare(request, transferFlagsIn,\n                                XhciRingCapacity(ring), layout, &state, &wrap);\n    if (status != XHCI_XFER_OK) {\n        return status;\n    }\n    total = state.Count;\n    if (!XhciRingHasRoom(ring, total + wrap.Count)) {\n        return XHCI_XFER_BUSY;\n    }\n\n    padIndex = wrap.Count != 0 ? ring->Enqueue + wrap.Before : 0UL;\n    noop.Param0 = 0;\n    noop.Param1 = 0;\n    noop.Status = 0;\n    noop.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_NOOP);\n    state.Out = td;\n    state.Capacity = XHCI_ISO_DIRECT_TRBS;\n    count = 0;\n    XhciRingWriteBegin(ring, &writer);\n    for (i = 0; i < layout->TdCount; i++) {\n        if (wrap.Count != 0 && count == wrap.Before) {\n            for (n = 0; n < wrap.Count; n++) {\n                XhciRingWritePut(&writer, &noop);\n            }\n        }\n        state.Count = 0;\n        status = xhciXferIsoEmitPacket(&state, request, layout, i, &n);\n        if (status != XHCI_XFER_OK || n > total - count) {\n            /* The sizing pass passed this packet, so its slot changed under\n             * the lock. Nothing has been published. */\n            XhciRingWriteAbort(&writer);\n            layout->TdCount = 0;\n            layout->FrameIdsUsed = 0;\n            return XHCI_XFER_ISO_MALFORMED;\n        }\n        count += n;\n        for (n = 0; n < state.Count; n++) {\n            XhciRingWritePut(&writer, &td[n]);\n        }\n    }\n    XhciRingWriteEnd(&writer, padIndex, wrap.Count, &placement);\n    layout->TrbCount = total;\n    xhciXferIsoQueue(queue, ring, request, transfer, transferParameters,\n                     &placement, layout);\n    return XHCI_XFER_OK;\n}\n\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "        i = 0;\n    }\n    for (; i < transfer->IsoPacketCount; i++) {\n        XhciIsoPacketAt(iso, i)->LengthTransferred = 0;\n        XhciIsoPacketAt(iso, i)->Status = transfer->UsbdStatus;\n    }\n    transfer->IsoPacketsAnswered = transfer->IsoPacketCount;\n}\n",
+      "arrived": "        i = 0;\n    }\n    for (; i < transfer->IsoPacketCount; i++) {\n        XhciIsoPacketAnswer(iso, i, 0, transfer->UsbdStatus);\n    }\n    transfer->IsoPacketsAnswered = transfer->IsoPacketCount;\n}\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "            }\n        }\n        for (i = owner->IsoPacketsAnswered; i < packetIndex; i++) {\n            XhciIsoPacketAt(iso, i)->LengthTransferred = 0;\n            XhciIsoPacketAt(iso, i)->Status = XHCI_USBD_STATUS_NOT_ACCESSED;\n            queue->IsoPacketsAnswered++;\n            queue->IsoPacketErrors++;\n            /*\n",
+      "arrived": "            }\n        }\n        for (i = owner->IsoPacketsAnswered; i < packetIndex; i++) {\n            XhciIsoPacketAnswer(iso, i, 0, XHCI_USBD_STATUS_NOT_ACCESSED);\n            queue->IsoPacketsAnswered++;\n            queue->IsoPacketErrors++;\n            /*\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.c",
+      "source": "            owner->Flags |= XHCI_XFER_FLAG_FAILED;\n        }\n\n        XhciIsoPacketAt(iso, packetIndex)->LengthTransferred = bytes;\n        XhciIsoPacketAt(iso, packetIndex)->Status = code.UsbdStatus;\n        owner->IsoPacketsAnswered = packetIndex + 1;\n        owner->BytesTransferred += bytes;\n        queue->IsoPacketsAnswered++;\n",
+      "arrived": "            owner->Flags |= XHCI_XFER_FLAG_FAILED;\n        }\n\n        XhciIsoPacketAnswer(iso, packetIndex, bytes, code.UsbdStatus);\n        owner->IsoPacketsAnswered = packetIndex + 1;\n        owner->BytesTransferred += bytes;\n        queue->IsoPacketsAnswered++;\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": " * Endpoint Context this driver programmed; nothing is read back out of usbport's\n * record later.\n */\n#define XHCI_XFER_MAX_ISO_QUEUE_PACKETS 512UL\n\ntypedef struct _XHCI_ISO_REQUEST {\n    /* A core-owned packet uses Reserved0 to index runs after the two\n",
+      "arrived": " * Endpoint Context this driver programmed; nothing is read back out of usbport's\n * record later.\n */\n#define XHCI_XFER_MAX_ISO_QUEUE_PACKETS 1024UL\n\ntypedef struct _XHCI_ISO_REQUEST {\n    /* A core-owned packet uses Reserved0 to index runs after the two\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots, up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "    PULONG TdLengths;\n    ULONG BeiInterval;\n    ULONG WrapPadding;              /* wide TDs stay in one segment */\n} XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;\n\nULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);\n",
+      "arrived": "    PULONG TdLengths;\n    ULONG BeiInterval;\n    ULONG WrapPadding;              /* wide TDs stay in one segment */\n    /* For XhciXferSubmitIsoDirect: no TD length is kept, so MaxPackets may\n     * pass XHCI_XFER_MAX_ISO_PACKETS with TdLengths NULL, and no packet may\n     * need more than XHCI_ISO_DIRECT_TRBS TRBs. */\n    ULONG Direct;\n} XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;\n\nULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots, up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "#define XHCI_ISO_INDEXED_SIGNATURE 0x584F7349UL\n#define XHCI_ISO_SLOT_END 0xFFFFU\n\ntypedef struct _XHCI_ISO_SLOT {\n    USBPORT_ISO_PACKET Packet;\n    ULONG Usbd;\n    USHORT Next;\n} XHCI_ISO_SLOT, *PXHCI_ISO_SLOT;\n\ntypedef struct _XHCI_ISO_INDEXED {\n    USBPORT_ISO_TRANSFER Block;\n",
+      "arrived": "#define XHCI_ISO_INDEXED_SIGNATURE 0x584F7349UL\n#define XHCI_ISO_SLOT_END 0xFFFFU\n\n/* One packet of a private ring: at most a page in at most two runs below\n * 4 GiB, so its lengths fit 16 bits and the second run's length is what\n * the first leaves. */\ntypedef struct _XHCI_ISO_SLOT {\n    ULONG FrameNumber;\n    ULONG FirstPA;\n    ULONG SecondPA;\n    XHCI_USBD_STATUS Status;        /* the engine's, then the one reported */\n    USHORT Length;\n    USHORT LengthTransferred;\n    USHORT FirstLength;\n    USHORT Next;\n} XHCI_ISO_SLOT, *PXHCI_ISO_SLOT;\n\nXHCI_C_ASSERT(iso_slot_bytes, sizeof(XHCI_ISO_SLOT) == 24);\n\ntypedef struct _XHCI_ISO_INDEXED {\n    USBPORT_ISO_TRANSFER Block;\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots, up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "    return &record->Slots[slot];\n}\n\n#define XhciIsoPacketAt(iso, index) \\\n    ((iso)->Signature == XHCI_ISO_INDEXED_SIGNATURE \\\n        ? &XhciIsoSlotAt((PXHCI_ISO_INDEXED)(iso), (index))->Packet \\\n        : &(iso)->Packet[(index)])\n\n/* A pipe's request blocks (hcd.h HCD_ISO_BLOCK's shape): the bytes of one at\n * `packets` packets, rounded to 8 so every block of an array starts aligned, 0\n",
+      "arrived": "    return &record->Slots[slot];\n}\n\n/* The accessors below serve both forms of a request's packets, with the\n * chain and cursor serialized as XhciIsoSlotAt asks. */\n#define XHCI_ISO_IS_INDEXED(iso) \\\n    ((iso)->Signature == XHCI_ISO_INDEXED_SIGNATURE)\n\n/* A packet to read. An indexed one is expanded into `copy`. */\nconst USBPORT_ISO_PACKET *XhciIsoPacketRead(const USBPORT_ISO_TRANSFER *iso,\n                                            ULONG index,\n                                            PUSBPORT_ISO_PACKET copy);\n\nstatic __inline ULONG XhciIsoPacketFrame(const USBPORT_ISO_TRANSFER *iso,\n                                         ULONG index)\n{\n    return XHCI_ISO_IS_INDEXED(iso)\n               ? XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index)->FrameNumber\n               : iso->Packet[index].FrameNumber;\n}\n\nstatic __inline VOID XhciIsoPacketStamp(PUSBPORT_ISO_TRANSFER iso,\n                                        ULONG index, ULONG frame)\n{\n    if (XHCI_ISO_IS_INDEXED(iso)) {\n        XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index)->FrameNumber = frame;\n    } else {\n        iso->Packet[index].FrameNumber = frame;\n    }\n}\n\nstatic __inline VOID XhciIsoPacketAnswer(PUSBPORT_ISO_TRANSFER iso,\n                                         ULONG index, ULONG bytes,\n                                         XHCI_USBD_STATUS status)\n{\n    PXHCI_ISO_SLOT slot;\n\n    if (XHCI_ISO_IS_INDEXED(iso)) {\n        slot = XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index);\n        slot->LengthTransferred = (USHORT)bytes;\n        slot->Status = status;\n    } else {\n        iso->Packet[index].LengthTransferred = bytes;\n        iso->Packet[index].Status = status;\n    }\n}\n\n/* A pipe's request blocks (hcd.h HCD_ISO_BLOCK's shape): the bytes of one at\n * `packets` packets, rounded to 8 so every block of an array starts aligned, 0\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots, up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xfer.h",
+      "source": "                        PXHCI_ISO_LAYOUT layout);\n\n/*\n * Match one Transfer Event on an **isochronous** ring to its transfer and its\n * packet, write that packet's two output fields into usbport's block, and decide\n * whether the request is finished.\n",
+      "arrived": "                        PXHCI_ISO_LAYOUT layout);\n\n/*\n * The same for a request with Direct set, with no scratch: the sizing pass\n * proves the request and its room, then each TD goes to the ring as it is\n * built, the group's head held invalid until its last TRB is there. The\n * TRBs, the padding, the answers and the record are XhciXferSubmitIso's.\n * layout->TdLengths is not written.\n */\n#define XHCI_ISO_DIRECT_TRBS 2UL\nULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue,\n                              PXHCI_RING ring,\n                              const XHCI_ISO_REQUEST *request,\n                              ULONG transferFlagsIn,\n                              PXHCI_TRANSFER transfer,\n                              PVOID transferParameters,\n                              PXHCI_ISO_LAYOUT layout);\n\n/*\n * Match one Transfer Event on an **isochronous** ring to its transfer and its\n * packet, write that packet's two output fields into usbport's block, and decide\n * whether the request is finished.\n",
+      "count": 1,
+      "reason": "Build a private ring request straight on the ring, from 24-byte packet slots, up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "{\n    const RDCU_XFER *t;\n    PXHCI_ISO_INDEXED record;\n    PUSBPORT_ISO_TRANSFER block;\n    PUSBPORT_ISO_PACKET packet;\n    USHORT slot;\n",
+      "arrived": "{\n    const RDCU_XFER *t;\n    PXHCI_ISO_INDEXED record;\n    PXHCI_ISO_SLOT entry;\n    PUSBPORT_ISO_TRANSFER block;\n    PUSBPORT_ISO_PACKET packet;\n    USHORT slot;\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        block->Reserved = 0;\n    }\n    for (i = 0; i < t->PacketCount; i++) {\n        if (record != NULL) {\n            packet = &record->Slots[slot].Packet;\n            slot = record->Slots[slot].Next;\n        } else {\n            packet = &block->Packet[i];\n        }\n        for (b = 0; b < sizeof(*packet); b++) {\n            ((PUCHAR)packet)[b] = 0;\n        }\n        len = t->Packets[i].Length;\n        packet->Length = len;\n        packet->FragmentCount = 1;\n        if (len == 0) {\n            continue;\n        }\n        off = t->Packets[i].Offset;\n        if (t->Pages != NULL) {\n            off += t->PageOffset;\n            page = off / RDCU_PAGE_SIZE;\n            if (page >= t->PageCount ||\n                (t->Pages[page] & (RDCU_PAGE_SIZE - 1UL)) != 0) {\n                return 0;\n            }\n            pa = t->Pages[page] + (off & (RDCU_PAGE_SIZE - 1UL));\n            first = RDCU_PAGE_SIZE - (off & (RDCU_PAGE_SIZE - 1UL));\n            if (len > first) {\n                if (page + 1UL >= t->PageCount ||\n                    (t->Pages[page + 1UL] & (RDCU_PAGE_SIZE - 1UL)) != 0) {\n                    return 0;\n                }\n                second = t->Pages[page + 1UL];\n            } else {\n                second = 0;\n            }\n        } else {\n            if (t->DevAddr == 0 || off > 0xFFFFFFFFUL - t->DevAddr ||\n                len - 1UL > 0xFFFFFFFFUL - t->DevAddr - off) {\n                return 0;\n            }\n            pa = t->DevAddr + off;\n            first = 0x10000UL - (pa & 0xFFFFUL);\n            second = len > first ? pa + first : 0UL;\n        }\n        packet->Fragment0AddressLo = pa;\n        packet->Fragment0Length = len;\n        if (len > first) {\n            packet->Fragment0Length = first;\n            packet->Fragment1AddressLo = second;\n            packet->Fragment1Length = len - first;\n            packet->FragmentCount = 2;\n",
+      "arrived": "        block->Reserved = 0;\n    }\n    for (i = 0; i < t->PacketCount; i++) {\n        len = t->Packets[i].Length;\n        pa = second = 0;\n        first = len;\n        if (len != 0) {\n            off = t->Packets[i].Offset;\n            if (t->Pages != NULL) {\n                off += t->PageOffset;\n                page = off / RDCU_PAGE_SIZE;\n                if (page >= t->PageCount ||\n                    (t->Pages[page] & (RDCU_PAGE_SIZE - 1UL)) != 0) {\n                    return 0;\n                }\n                pa = t->Pages[page] + (off & (RDCU_PAGE_SIZE - 1UL));\n                first = RDCU_PAGE_SIZE - (off & (RDCU_PAGE_SIZE - 1UL));\n                if (len > first) {\n                    if (page + 1UL >= t->PageCount ||\n                        (t->Pages[page + 1UL] & (RDCU_PAGE_SIZE - 1UL)) != 0) {\n                        return 0;\n                    }\n                    second = t->Pages[page + 1UL];\n                }\n            } else {\n                if (t->DevAddr == 0 || off > 0xFFFFFFFFUL - t->DevAddr ||\n                    len - 1UL > 0xFFFFFFFFUL - t->DevAddr - off) {\n                    return 0;\n                }\n                pa = t->DevAddr + off;\n                first = 0x10000UL - (pa & 0xFFFFUL);\n                second = len > first ? pa + first : 0UL;\n            }\n            if (first > len) {\n                first = len;\n            }\n        }\n        if (record != NULL) {\n            entry = &record->Slots[slot];\n            slot = entry->Next;\n            entry->FrameNumber = 0;\n            entry->FirstPA = pa;\n            entry->SecondPA = second;\n            entry->Status = 0;\n            entry->Length = (USHORT)len;\n            entry->LengthTransferred = 0;\n            entry->FirstLength = (USHORT)first;\n            continue;\n        }\n        packet = &block->Packet[i];\n        for (b = 0; b < sizeof(*packet); b++) {\n            ((PUCHAR)packet)[b] = 0;\n        }\n        packet->Length = len;\n        packet->FragmentCount = 1;\n        packet->Fragment0AddressLo = pa;\n        packet->Fragment0Length = first;\n        if (first < len) {\n            packet->Fragment1AddressLo = second;\n            packet->Fragment1Length = len - first;\n            packet->FragmentCount = 2;\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    if (HCD_ISO_WIDE(x)) {\n        hcdIsoUseRuns(x, request);\n    }\n    return XhciXferSubmitIso(queue, ring, request, direction, transfer,\n                             parameters, scratch, scratchCount, layout);\n}\n",
+      "arrived": "    if (HCD_ISO_WIDE(x)) {\n        hcdIsoUseRuns(x, request);\n    }\n    if (request->Direct) {\n        return XhciXferSubmitIsoDirect(queue, ring, request, direction,\n                                       transfer, parameters, layout);\n    }\n    return XhciXferSubmitIso(queue, ring, request, direction, transfer,\n                             parameters, scratch, scratchCount, layout);\n}\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": " * gives every URB of an asynchronous stream an explicit StartFrame, and\n * paces its feedback read by that read's completion. The controller's\n * IsoTrbs and IsoTdLengths and the extension's IsoLayout are shared by\n * every isochronous pipe, which the controller lock makes sound. The\n * transfer's StartFrame is written with packet 0's frame as scheduled, for\n * both policies, an explicit start moved to SIA taking the estimate an\n * ASAP start takes (design record 0063, question 1313), which the host\n",
+      "arrived": " * gives every URB of an asynchronous stream an explicit StartFrame, and\n * paces its feedback read by that read's completion. The controller's\n * IsoTrbs and IsoTdLengths and the extension's IsoLayout are shared by\n * the isochronous pipes, which the controller lock makes sound. A private\n * ring uses the layout alone, its TDs built straight on the ring. The\n * transfer's StartFrame is written with packet 0's frame as scheduled, for\n * both policies, an explicit start moved to SIA taking the estimate an\n * ASAP start takes (design record 0063, question 1313), which the host\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    scratchCount = pipe->IsoWideRing ? XHCI_XFER_MAX_ISO_PAGE_TRBS\n                                    : XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL;\n    if (HCD_ISO_DEEP(pipe)) {\n        scratch = hc->IsoDeepScratch->Trbs;\n        scratchCount = XhciRingCapacity(pipe->Ring);\n        req.TdLengths = hc->IsoDeepScratch->TdLengths;\n        req.WrapPadding = pipe->Ep.MaxEsitPayload > 1;\n    }\n    req.BeiInterval = (ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)\n",
+      "arrived": "    scratchCount = pipe->IsoWideRing ? XHCI_XFER_MAX_ISO_PAGE_TRBS\n                                    : XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL;\n    if (HCD_ISO_DEEP(pipe)) {\n        req.TdLengths = NULL;\n        req.Direct = 1;\n        req.WrapPadding = pipe->Ep.MaxEsitPayload > 1;\n    }\n    req.BeiInterval = (ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "        start = now + ext->HcInfo.IstFrames + 1UL;\n    }\n    for (i = 0; i < blk->NumberOfPackets; i++) {\n        XhciIsoPacketAt(blk, i)->FrameNumber =\n            start + XhciPipeIsoFrameOf(i, interval);\n    }\n    /* The engine falls back to SIA for a group whose Frame IDs it cannot\n     * use, which moves an explicit StartFrame to the controller's next\n",
+      "arrived": "        start = now + ext->HcInfo.IstFrames + 1UL;\n    }\n    for (i = 0; i < blk->NumberOfPackets; i++) {\n        XhciIsoPacketStamp(blk, i, start + XhciPipeIsoFrameOf(i, interval));\n    }\n    /* The engine falls back to SIA for a group whose Frame IDs it cannot\n     * use, which moves an explicit StartFrame to the controller's next\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    RDCU_XFER *t;\n    PULONG usbd;\n    PUSBPORT_ISO_TRANSFER blk;\n    PUSBPORT_ISO_PACKET packet;\n    PXHCI_ISO_INDEXED record;\n    USHORT slot;\n    ULONG bytes;\n",
+      "arrived": "    RDCU_XFER *t;\n    PULONG usbd;\n    PUSBPORT_ISO_TRANSFER blk;\n    PXHCI_ISO_SLOT entry;\n    PXHCI_ISO_INDEXED record;\n    USHORT slot;\n    ULONG bytes;\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "src/xhci/xhci_xferio.c",
+      "source": "    record = HCD_ISO_DEEP(x->Pipe) ? HCD_ISO_RECORD(x) : NULL;\n    slot = record != NULL ? record->Head : XHCI_ISO_SLOT_END;\n    for (i = 0; i < n; i++) {\n        packet = record != NULL ? &record->Slots[slot].Packet : &blk->Packet[i];\n        s = engine ? packet->Status : status;\n        len = engine ? packet->LengthTransferred : 0;\n        if (s == XHCI_USBD_STATUS_DATA_UNDERRUN) {\n            s = XHCI_USBD_STATUS_SUCCESS;\n        }\n        if (s != XHCI_USBD_STATUS_SUCCESS) {\n            errors++;\n        }\n        if (record != NULL) {\n            record->Slots[slot].Usbd = (ULONG)s;\n            slot = record->Slots[slot].Next;\n        } else {\n            usbd[i] = (ULONG)s;\n        }\n",
+      "arrived": "    record = HCD_ISO_DEEP(x->Pipe) ? HCD_ISO_RECORD(x) : NULL;\n    slot = record != NULL ? record->Head : XHCI_ISO_SLOT_END;\n    for (i = 0; i < n; i++) {\n        entry = NULL;\n        if (record != NULL) {\n            entry = &record->Slots[slot];\n            slot = entry->Next;\n        }\n        s = status;\n        len = 0;\n        if (engine) {\n            s = entry != NULL ? entry->Status : blk->Packet[i].Status;\n            len = entry != NULL ? entry->LengthTransferred\n                                : blk->Packet[i].LengthTransferred;\n        }\n        if (s == XHCI_USBD_STATUS_DATA_UNDERRUN) {\n            s = XHCI_USBD_STATUS_SUCCESS;\n        }\n        if (s != XHCI_USBD_STATUS_SUCCESS) {\n            errors++;\n        }\n        if (entry != NULL) {\n            entry->Status = s;\n        } else {\n            usbd[i] = (ULONG)s;\n        }\n",
+      "count": 1,
+      "reason": "Fill and complete 24-byte packet slots and publish them without a scratch copy.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "tests/host/test_xhci_plan.c",
+      "source": "    layout->TdCount = 0;\n    Submits++;\n    return SubmitAnswer;\n}\nULONG hcdSysUnitsNow(VOID) { SysReads++; return 0x12345UL; }\n\n",
+      "arrived": "    layout->TdCount = 0;\n    Submits++;\n    return SubmitAnswer;\n}\n/* No case here has a private ring. */\nULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,\n                              const XHCI_ISO_REQUEST *request, ULONG transferFlagsIn,\n                              PXHCI_TRANSFER transfer, PVOID transferParameters,\n                              PXHCI_ISO_LAYOUT layout)\n{\n    (VOID)queue; (VOID)ring; (VOID)request; (VOID)transferFlagsIn; (VOID)transfer;\n    (VOID)transferParameters; (VOID)layout;\n    Stray++;\n    return 0;\n}\nULONG hcdSysUnitsNow(VOID) { SysReads++; return 0x12345UL; }\n\n",
+      "count": 1,
+      "reason": "Fixtures for private rings of up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "tests/host/test_xhci_promote.c",
+      "source": "    layout->TdCount = 0;\n    Submits++;\n    return SubmitAnswer;\n}\nULONG hcdSysUnitsNow(VOID) { SysReads++; return 0x12345UL; }\n\n",
+      "arrived": "    layout->TdCount = 0;\n    Submits++;\n    return SubmitAnswer;\n}\n/* No case here has a private ring. */\nULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,\n                              const XHCI_ISO_REQUEST *request, ULONG transferFlagsIn,\n                              PXHCI_TRANSFER transfer, PVOID transferParameters,\n                              PXHCI_ISO_LAYOUT layout)\n{\n    (VOID)queue; (VOID)ring; (VOID)request; (VOID)transferFlagsIn; (VOID)transfer;\n    (VOID)transferParameters; (VOID)layout;\n    Stray++;\n    return 0;\n}\nULONG hcdSysUnitsNow(VOID) { SysReads++; return 0x12345UL; }\n\n",
+      "count": 1,
+      "reason": "Fixtures for private rings of up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "tests/host/test_xhci_wideopen.c",
+      "source": "    layout->TdCount = 0;\n    Submits++;\n    return SubmitAnswer;\n}\nULONG hcdSysUnitsNow(VOID) { SysReads++; return 0x12345UL; }\n\n",
+      "arrived": "    layout->TdCount = 0;\n    Submits++;\n    return SubmitAnswer;\n}\n/* No case here has a private ring. */\nULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,\n                              const XHCI_ISO_REQUEST *request, ULONG transferFlagsIn,\n                              PXHCI_TRANSFER transfer, PVOID transferParameters,\n                              PXHCI_ISO_LAYOUT layout)\n{\n    (VOID)queue; (VOID)ring; (VOID)request; (VOID)transferFlagsIn; (VOID)transfer;\n    (VOID)transferParameters; (VOID)layout;\n    Stray++;\n    return 0;\n}\nULONG hcdSysUnitsNow(VOID) { SysReads++; return 0x12345UL; }\n\n",
+      "count": 1,
+      "reason": "Fixtures for private rings of up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
+    },
+    {
+      "file": "tests/xhci98/test_iso.c",
+      "source": "    iso_queue.Request.WrapPadding = split;\n    iso->NumberOfPackets = packets + 1;\n    iso->Signature = USBPORT_ISO_SIGNATURE;\n    iso_queue.Request.MaxPackets = QUEUE_PACKETS + 1;\n    CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_BAD_PARAM,\n             \"builder refuses a bound above the external limit\");\n    iso_queue.Request.MaxPackets = packets;\n",
+      "arrived": "    iso_queue.Request.WrapPadding = split;\n    iso->NumberOfPackets = packets + 1;\n    iso->Signature = USBPORT_ISO_SIGNATURE;\n    iso_queue.Request.MaxPackets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS + 1;\n    CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_BAD_PARAM,\n             \"builder refuses a bound above the external limit\");\n    iso_queue.Request.MaxPackets = packets;\n",
+      "count": 1,
+      "reason": "Fixtures for private rings of up to 1,024 packets.",
+      "record": "record 0063, section 15.7"
     }
   ]
 }

@@ -268,6 +268,7 @@ VOID HcdIoPipeRelease(PXHCI_CORE hc, PHCD_PIPE pipe)
 
 #if defined(XHCI_ISOBUDGET_TEST)
 static ULONG IsoClampNotes, IsoClampValue;
+static ULONG IsoRetryNotes, IsoRetryValue;
 #endif
 
 VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
@@ -277,6 +278,10 @@ VOID XhciLogNote(PXHCI_EXTENSION ext, const char *label, ULONG value)
     if (strcmp(label, "iso.clamp") == 0) {
         IsoClampNotes++;
         IsoClampValue = value;
+    }
+    if (strcmp(label, "iso.retry") == 0) {
+        IsoRetryNotes++;
+        IsoRetryValue = value;
     }
 #endif
     (void)label;
@@ -292,11 +297,16 @@ VOID XhciLogNoteLocked(PXHCI_EXTENSION ext, const char *label, ULONG value)
 
 #if defined(XHCI_ISOBUDGET_TEST)
 static ULONG MemAttempts, MemFailAt;
+static ULONG MemBytes;              /* the last request */
+static ULONG OpenTrace;             /* every allocation, in order */
+#define OPEN_TRACE(value) (OpenTrace = (OpenTrace ^ (ULONG)(value)) * 16777619UL)
 #endif
 
 void *RdcuSvcMemAlloc(RDCU_SIZE bytes)
 {
 #if defined(XHCI_ISOBUDGET_TEST)
+    OPEN_TRACE(bytes);
+    MemBytes = (ULONG)bytes;
     if (++MemAttempts == MemFailAt) {
         return NULL;
     }

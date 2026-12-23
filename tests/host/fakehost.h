@@ -422,6 +422,11 @@ extern int FhMemFailAt;                 /* the Nth allocation from now fails; 0 
 typedef void (*FH_MEM_HOOK)(void *context);
 extern FH_MEM_HOOK FhMemHook;
 extern void *FhMemHookContext;
+/* Set, a block given back is counted as given back but its storage kept, up
+   to four, until FhMemDrop, which clears it: a caller that reads a block
+   freed too early then fails its check in place of the program. */
+extern int FhMemHold;
+void FhMemDrop(void);
 extern int FhDmaLive;
 extern int FhDmaFailAt;
 extern RDCU_SIZE FhDmaSizeLimit;

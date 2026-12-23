@@ -2870,7 +2870,7 @@ static void test_reserved_queue_single(ULONG packets, ULONG split)
     iso_queue.Request.WrapPadding = split;
     iso->NumberOfPackets = packets + 1;
     iso->Signature = USBPORT_ISO_SIGNATURE;
-    iso_queue.Request.MaxPackets = QUEUE_PACKETS + 1;
+    iso_queue.Request.MaxPackets = XHCI_XFER_MAX_ISO_QUEUE_PACKETS + 1;
     CHECK_EQ(queue_submit(iso, 0), XHCI_XFER_BAD_PARAM,
              "builder refuses a bound above the external limit");
     iso_queue.Request.MaxPackets = packets;

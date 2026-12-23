@@ -2300,9 +2300,9 @@ static RDCU_STATUS xhciAdaptCtlDmaNeed(RDCU_CTL *ctl, RDCU_DMA_NEED *need)
 
         /* The full 64 KiB segment, also when this start had to take less.
          * Provision one aligned, 64 KiB-bounded run for each candidate
-         * periodic endpoint. The ring-pad quirk can double the extent.
-         * The builder workspace and packet arena use MemAlloc. */
-        isoPages = xhciDmaPages(2UL * HCD_ISO_DEEP_TRBS * XHCI_TRB_BYTES);
+         * periodic endpoint, with the ring-pad quirk's page. The packet
+         * arena uses MemAlloc. */
+        isoPages = xhciDmaPages(HcdIsoDeepBytes(HCD_ISO_DEEP_MOST_TRBS, 1));
         eventPages = xhciDmaPages(XHCI_EVENT_RING_ISO_BYTES);
         need->Base += 2UL * eventPages - 1UL;
         /* The contract exposes periodic pipe provisioning as PerIntPipe. */
@@ -2856,7 +2856,7 @@ VOID HcdIoXferEnding(struct _HCD_CONTROLLER *hc, PHCD_XFER x,
         record = HCD_ISO_RECORD(x);
         for (slot = record->Head, i = 0; slot != XHCI_ISO_SLOT_END;
              slot = record->Slots[slot].Next, i++) {
-            usbd[i] = record->Slots[slot].Usbd;
+            usbd[i] = (RDCU_U32)record->Slots[slot].Status;
         }
     } else if (usbd != RDCU_NULL && x->Host != NULL && x->Host->IsoUsbd != NULL) {
         for (i = 0; i < (ULONG)x->Client->PacketCount; i++) {

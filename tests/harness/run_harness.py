@@ -67,6 +67,7 @@ Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -275,9 +276,23 @@ def configs():
               "args": ["-device", "pci-ohci,id=hc",
                        "-drive", "if=none,id=d1,format=raw,file={disk1}",
                        "-device", "usb-storage,bus=hc.0,port=1,drive=d1,id=disk"]})
+    # UHCI's control chain (design record 0055, section 11): three of the
+    # test device usb-ctlsplit, which only the QEMU of --ctl-qemu has, and
+    # usb-net's RNDIS, on piix3-usb-uhci: control packets of 8 bytes with a
+    # configuration of 4,104 bytes (the enumeration's read more than the
+    # 512 data packets of a chain) on port 1; behind the hub, 64 bytes with
+    # 2,600 (above 2,048), 8 bytes with 65,535, and usb-net.
+    c.append({"name": "uhci-chain", "image": "uhci", "drive": "uhcichain", "append": "", "ctl": True, "timeout": 900,
+              "hcs": [("UHCI", 2)],
+              "args": ["-device", "piix3-usb-uhci,id=hc",
+                       "-device", "%s,bus=hc.0,port=1,small=on,cfglen=%u,id=csa" % (CTL_DEVICE, CTL_CFG[0][1]),
+                       "-device", "usb-hub,bus=hc.0,port=2,id=hub",
+                       "-device", "%s,bus=hc.0,port=2.1,cfglen=%u,id=csb" % (CTL_DEVICE, CTL_CFG[1][1]),
+                       "-device", "%s,bus=hc.0,port=2.2,small=on,cfglen=%u,id=csc" % (CTL_DEVICE, CTL_CFG[2][1]),
+                       "-device", "usb-net,bus=hc.0,port=2.3,id=net"]})
     for e in c:
         e.setdefault("append", "%s=%u" % (OUT_SETTING, OUT_BUDGET))
-    polled = list(c)
+    polled = [e for e in c if not e.get("ctl")]
     c.extend(irq_configs(polled))
     c.extend(sleep_configs(polled))
     return ct_configs(c)
@@ -288,7 +303,7 @@ def configs():
 # on an image built on the host contract. Each name ends in "-ct", as the
 # configurations were named when the seam's images stood beside these.
 CT_OF = ["uhci", "uhci-only-image", "ohci", "ohci-only-image", "ehci-uhci", "ehci-uhci-uhci-only-image",
-         "ehci-ohci", "ehci", "ehci-only-image", "ohci-parts", "ohci-out-unlimited",
+         "ehci-ohci", "ehci", "ehci-only-image", "ohci-parts", "ohci-out-unlimited", "uhci-chain",
          "uhci-irq", "ohci-irq", "ehci-irq", "ehci-uhci-irq", "ehci-ohci-irq",
          "ehci-sleep", "ehci-uhci-sleep", "ehci-ohci-sleep"]
 
@@ -368,6 +383,13 @@ def variant(cfg):
 
 def image_key(image, var):
     return image + ("-" + var if var else "")
+
+
+def prebuilt(args, image, var=""):
+    """--prebuilt: the kernel an earlier --build-only left in --work."""
+    key = image_key(image, var)
+    k = os.path.join(args.work, "kernel-%s.elf" % key)
+    return {"image": key, "ok": os.path.isfile(k), "kernel": k, "units": 0, "warnings": []}
 
 
 def build(args, image, log, var=""):
@@ -764,17 +786,17 @@ def run_config(args, cfg, kernel):
     glog = os.path.join(logs, cfg["name"] + ".guest-errors.log")
     t0 = time.time()
     try:
-        g = Guest(args.qemu, kernel, extra, serial, qlog, glog, cfg["append"],
-                  args.accel, cfg.get("machine", "pc"))
+        g = Guest(args.ctl_qemu if cfg.get("ctl") else args.qemu, kernel, extra, serial, qlog, glog,
+                  cfg["append"], args.accel, cfg.get("machine", "pc"))
     except RuntimeError as e:
         j.add("qemu starts", "-", False, str(e))
         return j, None
     g.plant = bool(args.plant_guest_error)
     g.ct = bool(cfg.get("ct"))
     pid = g.pid
-    deadline = t0 + args.timeout
+    deadline = t0 + (args.timeout if args.timeout is not None else cfg.get("timeout", 240.0))
     try:
-        {"parts": drive_parts, "unlimited": drive_unlimited,
+        {"parts": drive_parts, "unlimited": drive_unlimited, "uhcichain": drive_uhcichain,
          "sleep": drive_sleep}.get(cfg.get("drive"), drive)(j, g, cfg, deadline)
     except Exception as e:          # a failure is a finding: record it and go on
         j.add("the run completes", "-", False, "%s: %s" % (type(e).__name__, e))
@@ -1296,7 +1318,7 @@ def drive_parts(j, g, cfg, deadline):
     if net:
         out = g.cmd("tctlout %u 2048" % net[0]["index"], 60) or []
         line = [l for l in out if l.startswith("TCLASS ctlout")]
-        ok = bool(line) and " send 0 len 2048 " in line[0] and " type 80000008 id 1234abcd" in line[0]
+        ok = bool(line) and " send 0 len 2048 " in line[0] and " type 80000008 id %08x " % rndis_id(2048) in line[0]
         j.add("control OUT of 2,048 bytes (32 data packets) as one request, answered by its RequestID",
               "net", ok, line[0] if line else "no result")
     if u2f:
@@ -1343,6 +1365,298 @@ def drive_unlimited(j, g, cfg, deadline):
         j.add("bulk: 64 KB written with no budget", "disk", False, ev + " | " + " | ".join(gerr[:4]))
     if cfg.get("ct"):
         check_ct_stop(j, g, cfg, 1 if limit else 0)
+
+
+# UHCI's control chain in a guest (design record 0055, section 11; roadmap
+# task 3.35-2): the test device usb-ctlsplit, a device of an altered QEMU
+# (docs/testing/control-data-split.md), named by --ctl-qemu.
+CTL_DEVICE = "usb-ctlsplit"
+CTL_PRODUCT = "ctlsplit test"
+# (name, wTotalLength, control packet bytes, root port, hub port)
+CTL_CFG = [("csa", 4104, 8, 1, None), ("csb", 2600, 64, 2, 1), ("csc", 65535, 8, 2, 2)]
+UHCI_MAX_CONTROL = 4096
+RDCU_OK, RDCU_E_STALL, RDCU_E_PARAM = 0, -1, -7
+RDCU_CTL_NOT_SENT = 3
+CTLLONG = re.compile(r"^TCLASS ctllong dev (\d+) op (\w+) len (\d+) arg (\d+) seed (\d+) maxpacket (\d+) "
+                     r"submit (-?\d+) status (-?\d+) actual (\d+) bad (\d+) past (\d+) hash (\w+)$")
+CTLCOUNTS = re.compile(r"^TCLASS ctlcounts dev (\d+) r (-?\d+) len (\d+) counts((?: \d+){12})$")
+REFUSED = re.compile(r"UHCI client control length 4097 exceeds 4096$")
+CTLENUM = re.compile(r"^TCLASS ctlenumcfg dev (\d+) len (\d+) total (\d+) hash (\w+)$")
+# the device's counts (dev-ctlsplit.c, request C3h)
+CN = dict((k, i) for i, k in enumerate(["setups", "ins", "out_good", "out_bad", "out_len", "out_wrong",
+                                        "stalls", "cfg_reads", "cfg_len", "max_wlength", "last_extra_in",
+                                        "last_status"]))
+
+
+def rndis_id(length):
+    """tctlout's RequestID for a message of length bytes (cttclass.c)"""
+    return 0x12340000 | length
+
+
+def ctl_config_bytes(total):
+    """usb-ctlsplit's configuration descriptor of total bytes, as
+    dev-ctlsplit.c builds it."""
+    if total < 18 or total == 19:
+        raise ValueError("no configuration of %u bytes: 18, or 20 and more" % total)
+    c = bytearray(total)
+    c[0:9] = bytes([9, 2, total & 0xFF, total >> 8, 1, 1, 0, 0xC0, 50])
+    c[9:18] = bytes([9, 4, 0, 0, 0, 0xFF, 0xC5, 0, 0])
+    o = 18
+    while o < total:
+        left_ = total - o
+        n = 255 if left_ > 255 else left_
+        if left_ > 255 and left_ - 255 < 2:
+            n = 253
+        c[o] = n
+        c[o + 1] = 0xC5
+        for k in range(2, n):
+            c[o + k] = ((o + k) * 7 + ((o + k) >> 8) * 13) & 0xFF
+        o += n
+    return bytes(c)
+
+
+def fnv1a(b):
+    h = 0x811C9DC5
+    for x in b:
+        h = ((h ^ x) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def drive_uhcichain(j, g, cfg, deadline):
+    def end_of(most):
+        """the end of `most` seconds from now, none past the configuration's time"""
+        return min(time.time() + most, deadline)
+
+    def left(end):
+        return max(0.0, end - time.time())
+
+    # Guest.wait polls every 50 ms: a line found after its time is not taken
+    end = end_of(120.0)
+    if g.wait(r"^harness: ready$", 0, left(end)) is None or time.time() > end:
+        j.add("harness ready", "-", False, "no 'harness: ready' line within the configuration's time")
+        return
+    end = end_of(5.0)
+    if g.wait(r"^READY$", 0, left(end)) is None or time.time() > end:
+        j.add("harness ready", "-", False, "no READY after 'harness: ready' within the configuration's time")
+        return
+
+    def cmd(line, timeout=60.0, until=None):
+        end = min(deadline, until) if until is not None else deadline
+        if end - time.time() < 1.0:
+            raise RuntimeError("the time ran out before '%s'" % line)
+        end = min(end, time.time() + timeout)
+        most = left(end)
+        out = g.cmd(line, most)
+        if out is None or time.time() > end:
+            # a late answer would be read as the next command's: stop here
+            raise RuntimeError("no READY after '%s' within %.0f s" % (line, most))
+        return out
+
+    def at(root, pos):
+        for a in arr:
+            c = a["core"]
+            if c and c["root"] == root and (c["behind"] if pos else not c["behind"]) and \
+                    (pos is None or c["pos"] == pos):
+                return a
+        return None
+    want = [(root, pos) for _, _, _, root, pos in CTL_CFG] + [(2, 3)]
+    t_end = end_of(120.0)
+    arr = []
+    while True:
+        if t_end - time.time() < 1.0:
+            break
+        cmd("work", until=t_end)
+        arr = [a for a in Tracker(g).arrivals() if a.get("index") is not None]
+        if all(at(r, p) for r, p in want):
+            break
+        time.sleep(max(0.0, min(1.0, t_end - time.time())))
+    lines = g.since(0)
+    st = [l for l in lines if re.search(r"uhci: 2 ports", l)]
+    j.add("controller started", "UHCI", bool(st), st[0] if st else "no start line")
+    devs = {}
+    for name, total, mp, root, pos in CTL_CFG:
+        a = at(root, pos)
+        ok = a is not None and a["product"] == CTL_PRODUCT
+        j.add("enumerated: %s, packets of %u, configuration of %u bytes" % (CTL_DEVICE, mp, total), name, ok,
+              a["line"] if a else "no arrival")
+        if ok:
+            devs[name] = a["index"]
+    net = at(2, 3)
+    j.add("enumerated: usb-net", "net", net is not None and ("RNDIS" in net["product"] or
+                                                             "Network" in net["product"]),
+          net["line"] if net else "no arrival")
+    seed = [1]
+    logged = []         # of each request of 4,097 bytes, the core's lines in its own reply
+    # the op each command's line names (cttclass.c): the request, "c" through RdcuDevControl
+    ops = {"in": "c1", "dcin": "c1c", "out": "c2", "install": "c6", "outstall": "c7", "cfg": "06"}
+
+    def run(name, op, length, arg=0):
+        seed[0] = (seed[0] * 37 + 11) % 251
+        # what the line must name: "cfg" sends its own wValue, the configuration's type, as the seed
+        sent = (devs[name], ops[op], length, arg, 0x200 if op == "cfg" else seed[0])
+        out = cmd("tctllong %u %s %u %u %u" % (devs[name], op, length, arg, seed[0]))
+        if length == UHCI_MAX_CONTROL + 1:
+            logged.append(sum(1 for l in out if REFUSED.search(l)))
+        for l in out:
+            m = CTLLONG.match(l)
+            if m and (int(m.group(1)), m.group(2), int(m.group(3)), int(m.group(4)), int(m.group(5))) == sent:
+                return {"submit": int(m.group(7)), "status": int(m.group(8)), "actual": int(m.group(9)),
+                        "bad": int(m.group(10)), "past": int(m.group(11)), "hash": int(m.group(12), 16),
+                        "maxpacket": int(m.group(6)), "line": l}
+        return {"line": " | ".join(out[-2:]) or "no result"}
+
+    def counts(name):
+        out = cmd("tctllong %u counts 0 0 0" % devs[name], 30)
+        for l in out:
+            m = CTLCOUNTS.match(l)
+            if m and int(m.group(1)) == devs[name] and int(m.group(2)) == 0 and int(m.group(3)) == 48:
+                return [int(x) for x in m.group(4).split()], l
+        return None, " | ".join(out[-2:]) or "no result"
+
+    def whole(name, what):
+        r = run(name, "in", UHCI_MAX_CONTROL, UHCI_MAX_CONTROL)
+        j.add("after %s: a whole IN of 4,096 bytes" % what, name,
+              r.get("status") == RDCU_OK and r.get("actual") == UHCI_MAX_CONTROL and r.get("bad") == 0 and
+              r.get("past") == 0, r["line"])
+
+    for name, total, mp, root, pos in CTL_CFG:
+        if name not in devs:
+            continue
+        exp = ctl_config_bytes(total)
+        # the enumeration's read: in batches where more than 512 packets
+        out = cmd("tctllong %u enumcfg 0 0 0" % devs[name], 30)
+        m = [CTLENUM.match(l) for l in out]
+        m = [x for x in m if x and int(x.group(1)) == devs[name]]
+        packets = (total + mp - 1) // mp
+        j.add("enumeration read the configuration of %u bytes (%u packets of %u, %s): length and hash" %
+              (total, packets, mp, "within the 512 data packets of a chain" if packets <= 512 else
+               "more than the 512 data packets of a chain: the refill"), name,
+              bool(m) and int(m[0].group(2)) == total and int(m[0].group(3)) == total and
+              int(m[0].group(4), 16) == fnv1a(exp), m[0].group(0) if m else " | ".join(out[-2:]) or "no result")
+        # a client's configuration read: 4,096 bytes or the whole
+        want = min(total, UHCI_MAX_CONTROL)
+        r = run(name, "cfg", UHCI_MAX_CONTROL)
+        j.add("client GET_DESCRIPTOR(configuration) of 4,096: %u bytes in %u packets, length and hash" %
+              (want, (want + mp - 1) // mp), name,
+              r.get("status") == RDCU_OK and r.get("actual") == want and r.get("past") == 0 and
+              r.get("hash") == fnv1a(exp[:want]), r["line"])
+        if r.get("maxpacket") is not None:
+            j.add("control packets of %u bytes" % mp, name, r["maxpacket"] == mp, r["line"])
+        c0, ev = counts(name)
+        outs = []
+        for length in (2049, 4095, UHCI_MAX_CONTROL):
+            r = run(name, "in", length, length)
+            j.add("control IN of %u bytes (%u packets)" % (length, (length + mp - 1) // mp), name,
+                  r.get("status") == RDCU_OK and r.get("actual") == length and r.get("bad") == 0 and
+                  r.get("past") == 0, r["line"])
+            r = run(name, "out", length)
+            j.add("control OUT of %u bytes (%u packets), the device's compare good" %
+                  (length, (length + mp - 1) // mp), name,
+                  r.get("status") == RDCU_OK and r.get("actual") == length and r.get("bad") == 0 and
+                  r.get("past") == 0, r["line"])
+        c1, ev1 = counts(name)
+        j.add("the device's counts: three OUTs taken good, none wrong, the last of 4,096 bytes", name,
+              c0 is not None and c1 is not None and c1[CN["out_good"]] - c0[CN["out_good"]] == 3 and
+              c1[CN["out_bad"]] == c0[CN["out_bad"]] and c1[CN["out_len"]] == UHCI_MAX_CONTROL and
+              c1[CN["out_wrong"]] == 0, ev1)
+        # 4,097: refused by the core, nothing at the device (its counts
+        # cleared first, so that the largest wLength is of what follows)
+        clr = cmd("tctllong %u clear 0 0 0" % devs[name], 30)
+        j.add("the device's counts cleared", name, any(l == "TCLASS ctlclear dev %u r 0" % devs[name] for l in clr),
+              " | ".join(clr) or "no result")
+        r1 = run(name, "in", UHCI_MAX_CONTROL + 1, UHCI_MAX_CONTROL + 1)
+        r2 = run(name, "out", UHCI_MAX_CONTROL + 1)
+        r3 = run(name, "dcin", UHCI_MAX_CONTROL + 1, UHCI_MAX_CONTROL + 1)
+        r4 = run(name, "cfg", UHCI_MAX_CONTROL + 1)
+        c2, ev2 = counts(name)
+        j.add("4,097 bytes IN, OUT and GET_DESCRIPTOR through RdcuXferSubmit: RDCU_E_PARAM, nothing moved", name,
+              all(r.get("submit") == RDCU_E_PARAM and r.get("actual") == 0 and r.get("bad") == 0 and r.get("past") == 0
+                  for r in (r1, r2, r4)), " | ".join(r["line"] for r in (r1, r2, r4)))
+        j.add("4,097 bytes IN through RdcuDevControl: RDCU_CTL_NOT_SENT, 0 bytes", name,
+              r3.get("submit") == RDCU_CTL_NOT_SENT and r3.get("actual") == 0, r3["line"])
+        # the four refusals sent no SETUP: only the counts request, of 48
+        # bytes, since the clear
+        j.add("no SETUP of a refused request reached the device", name,
+              c2 is not None and c2[CN["setups"]] == 1 and c2[CN["max_wlength"]] == 48, ev2)
+        # short data stages in the middle of the chain, and at its end
+        shorts = (1, 1001, 2048, 4095) if mp == 8 else (100, 2048, 4095)
+        for n in shorts:
+            r = run(name, "in", UHCI_MAX_CONTROL, n)
+            j.add("control IN of 4,096 answered with %u bytes (short at packet %u of %u)" %
+                  (n, n // mp + 1, UHCI_MAX_CONTROL // mp),
+                  name, r.get("status") == RDCU_OK and r.get("actual") == n and r.get("bad") == 0 and
+                  r.get("past") == 0, r["line"])
+            # the device's count of IN tokens after the stage it cut short:
+            # the zero-length packet where it ended at a whole packet, else none
+            extra = 1 if n % mp == 0 else 0
+            cs, evs = counts(name)
+            j.add("the data ended at %u, %s, then its STATUS completed" %
+                  (n, "at a whole packet: one IN token more, for the zero-length packet" if extra else
+                   "in a short packet: no IN token more"),
+                  name, cs is not None and cs[CN["last_extra_in"]] == extra and cs[CN["last_status"]] == 1, evs)
+        whole(name, "the short INs (and the counts read after each)")
+        # stalls in the middle of the chain
+        stalls = ((2001, "install"), (3000, "outstall"), (0, "install"), (4095, "outstall")) if mp == 8 else \
+            ((100, "install"), (0, "outstall"), (4000, "install"))
+        for i, (at_, op) in enumerate(stalls):
+            r = run(name, op, UHCI_MAX_CONTROL, at_)
+            moved = (at_ // mp) * mp
+            j.add("control %s of 4,096 stalled at byte %u: RDCU_E_STALL, the %u bytes before the stalled packet" %
+                  ("IN" if op == "install" else "OUT", at_, moved), name,
+                  r.get("status") == RDCU_E_STALL and r.get("actual") == moved and r.get("bad") == 0 and
+                  r.get("past") == 0, r["line"])
+            whole(name, "the stall at %u" % at_)
+            # none before since the counts were cleared; a stall of the SETUP is not counted
+            cs, evs = counts(name)
+            j.add("the stall at %u was the device's, in the data stage" % at_, name,
+                  cs is not None and cs[CN["stalls"]] == i + 1, evs)
+    if net is not None:
+        idx = net["index"]
+        for ln in (2048, 4096):
+            out = cmd("tctlout %u %u" % (idx, ln))
+            line = [l for l in out if l.startswith("TCLASS ctlout dev %u " % idx)]
+            ok = bool(line) and (" send 0 len %u " % ln) in line[0] and \
+                (" len 16 type 80000008 id %08x rstatus 00000000 submit 0" % rndis_id(ln)) in line[0]
+            j.add("RNDIS control OUT of %u bytes as one request, answered by its RequestID" % ln, "net", ok,
+                  line[0] if line else "no result")
+        out = cmd("tctlout %u %u" % (idx, UHCI_MAX_CONTROL + 1))
+        logged.append(sum(1 for l in out if REFUSED.search(l)))
+        line = [l for l in out if l.startswith("TCLASS ctlout dev %u " % idx)]
+        # its read of a response gets the one zero byte of an empty queue: no
+        # answer left over from a request before it that ran twice
+        j.add("RNDIS control OUT of 4,097 bytes refused by the core: RDCU_E_PARAM at the submit, no response waiting",
+              "net", bool(line) and " send -7 len 0 response 0 len 1 type 00000000 id 00000000 " in line[0] and
+              line[0].endswith(" submit -7 first 00"),
+              line[0] if line else " | ".join(out[-2:]))
+    lines = g.since(0)
+    refused = [l for l in lines if REFUSED.search(l)]
+    j.add("the core's one line for each refusal of 4,097 (UHCI's MaxControl)", "-",
+          len(logged) == 4 * len(devs) + (1 if net is not None else 0) and all(n == 1 for n in logged) and
+          len(refused) == len(logged),
+          "%u lines, by request %s: %s" % (len(refused), " ".join(str(n) for n in logged),
+                                           refused[0] if refused else "none"))
+    errs = [l for l in lines if re.search(r"usbnt: .*(failed|error|timeout|did not|too short)", l)]
+    j.add("no error line from the core", "-", not errs, " | ".join(errs[:4]) or "none")
+    check_ct_stop(j, g, cfg)
+    gerr = guest_errors(g)
+    j.add("no guest error logged by QEMU", "-", None if gerr is None else not gerr,
+          "log not read" if gerr is None else guest_evidence(g, gerr))
+
+
+def has_ctl_device(qemu):
+    """(True, ...) where QEMU lists the device; (False, why) otherwise,
+    the probe's own failure told apart from a list without it."""
+    if not qemu:
+        return False, "no --ctl-qemu"
+    try:
+        p = subprocess.run([qemu, "-device", "help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, "%s -device help failed: %s" % (qemu, e)
+    if p.returncode != 0:
+        return False, "%s -device help exited %d" % (qemu, p.returncode)
+    if ('"%s"' % CTL_DEVICE) not in p.stdout.decode("ascii", "replace"):
+        return False, "%s lists no device %s" % (qemu, CTL_DEVICE)
+    return True, qemu
 
 
 SLEEP_HC = re.compile(r"^TSLEEP hc (\d+) (\S+) (\S+) running (\d) sleeping (\d) priv (\d) kept (\d) devices (\d+) "
@@ -1714,13 +2028,19 @@ def main():
                     "qemu-system-i386")
     ap.add_argument("--work", default=os.environ.get("RDCU_HARNESS_WORK"))
     ap.add_argument("--vm", default=os.environ.get("RDCU_HARNESS_VM"))
-    ap.add_argument("--timeout", type=float, default=240.0, help="seconds per configuration")
+    ap.add_argument("--timeout", type=float, default=None,
+                    help="seconds per configuration (default 240, uhci-chain-ct 900)")
     ap.add_argument("--accel", help="QEMU's -accel (default: QEMU's own)")
     ap.add_argument("--only", nargs="*", help="configurations to run (default: all)")
     ap.add_argument("--build-only", action="store_true")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--plant-irq", choices=sorted(IRQ_PLANT),
                     help="plant a fault in the interrupt configurations (record 0049): they must fail")
+    ap.add_argument("--ctl-qemu", default=os.environ.get("RDCU_CTL_QEMU"),
+                    help="the QEMU with the test device %s, for uhci-chain-ct (record 0055, section 11): "
+                         "without it that configuration is left out" % CTL_DEVICE)
+    ap.add_argument("--prebuilt", action="store_true",
+                    help="build nothing: run the kernels an earlier --build-only left in --work")
     ap.add_argument("--plant-guest-error", action="store_true",
                     help="plant a DMA failure line outside every accepted window: the guest error check must fail")
     args = ap.parse_args()
@@ -1739,6 +2059,11 @@ def main():
         if unknown:
             sys.exit("unknown configuration: %s" % ", ".join(sorted(unknown)))
         cfgs = [c for c in cfgs if c["name"] in args.only]
+        if any(c.get("ctl") for c in cfgs) and not args.ctl_qemu and not args.build_only:
+            sys.exit("%s needs --ctl-qemu, a QEMU with the device %s" %
+                     (", ".join(c["name"] for c in cfgs if c.get("ctl")), CTL_DEVICE))
+    elif not args.ctl_qemu:
+        cfgs = [c for c in cfgs if not c.get("ctl")]
     if not args.work:
         args.work = tempfile.mkdtemp(prefix="rdcu-harness-")
     args.work = os.path.abspath(args.work)
@@ -1747,11 +2072,13 @@ def main():
     print("work folder: %s" % args.work)
 
     builds = {}
-    with open(os.path.join(args.work, "build.log"), "w", encoding="ascii", errors="replace") as log:
+    # --prebuilt builds nothing: the log of the build that left the kernels is not opened
+    with contextlib.nullcontext() if args.prebuilt else \
+            open(os.path.join(args.work, "build.log"), "w", encoding="ascii", errors="replace") as log:
         wanted = (sorted(set((c["image"], variant(c)) for c in cfgs)) if not args.build_only
                   else [(i, "ct") for i in sorted(IMAGES)] + [("all", "ct-irq")])
         for image, var in wanted:
-            b = build(args, image, log, var)
+            b = prebuilt(args, image, var) if args.prebuilt else build(args, image, log, var)
             builds[b["image"]] = b
             print("build %-9s %s, %u units, %u with output%s" % (
                 b["image"], "ok" if b["ok"] else "FAILED", b["units"], len(b["warnings"]),
@@ -1761,11 +2088,17 @@ def main():
 
     rows = []
     pids = []
+    ctl_ok, ctl_why = has_ctl_device(args.ctl_qemu) if any(c.get("ctl") for c in cfgs) else (False, "")
     for c in cfgs:
         b = builds[image_key(c["image"], variant(c))]
         if not b["ok"]:
             rows.append({"config": c["name"], "check": "build", "device": "-", "result": "FAIL",
                          "evidence": "image %s did not build" % b["image"]})
+            continue
+        if c.get("ctl") and not ctl_ok:
+            # asked for by --ctl-qemu and not to be had: a failure, not a gap
+            rows.append({"config": c["name"], "check": "the QEMU of --ctl-qemu has %s" % CTL_DEVICE, "device": "-",
+                         "result": "FAIL", "evidence": ctl_why})
             continue
         t = time.time()
         j, pid = run_config(args, c, b["kernel"])
@@ -1778,7 +2111,7 @@ def main():
         for r in j.rows:
             print("  %-8s %-52s %-40s %s" % (r["result"], r["check"], r["device"], r["evidence"][:160]))
     with open(os.path.join(args.work, "results.json"), "w") as f:
-        json.dump({"qemu": args.qemu, "accel": args.accel, "plant_irq": args.plant_irq, "builds": builds, "rows": rows, "pids": pids},
+        json.dump({"qemu": args.qemu, "ctl_qemu": args.ctl_qemu, "accel": args.accel, "plant_irq": args.plant_irq, "builds": builds, "rows": rows, "pids": pids},
                   f, indent=1)
     fails = sum(1 for r in rows if r["result"] == "FAIL")
     print("\n%u checks, %u failed; QEMU pids %s, each ended" % (len(rows), fails, pids))

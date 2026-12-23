@@ -60,6 +60,7 @@ REST_STUB(XhciXferIsoFramePolicy)
 REST_STUB(XhciXferIsoSiaNote)
 REST_STUB(XhciXferIsoStartPlan)
 REST_STUB(XhciXferSubmitIso)
+REST_STUB(XhciXferSubmitIsoDirect)
 
 REST_QUIET(HcdQuirkLinkNoOp)
 REST_QUIET(HcdQuirkLinkPadded)

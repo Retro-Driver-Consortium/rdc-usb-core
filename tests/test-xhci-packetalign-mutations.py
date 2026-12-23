@@ -36,7 +36,8 @@ MUTATIONS = (
      "request->MaxPacketSize * (request->MaxBurstSize + 1UL),",
      "request->MaxPacketSize,", "SuperSpeed split on sixteen programmed packets"),
     ("pad chains Link", ALIGN, "xhci_ring.c", "if (source->Control & XHCI_TRB_CH) {",
-     "if ((source->Control & XHCI_TRB_CH) || source == &noop) {",
+     "if ((source->Control & XHCI_TRB_CH) ||\n"
+     "            XHCI_TRB_GET_TYPE(source->Control) == XHCI_TRB_TYPE_NOOP) {",
      "pad leaves Link Chain clear"),
     ("cancel leaves Link chained", ALIGN, "xhci_ring.c",
      "ring->Base[ring->Trbs - 1].Control &= ~XHCI_TRB_CH;",
@@ -227,7 +228,7 @@ def run(tree, env, suite):
     )
 
 
-def main():
+def main(mutations=MUTATIONS):
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     env = os.environ.copy()
@@ -240,7 +241,7 @@ def main():
         env["TEMP"] = env["TMP"] = str(scratch)
         for subdir in ("scripts", "src", "tests", "hostlib"):
             shutil.copytree(ROOT / subdir, tree / subdir)
-        for suite in dict.fromkeys(case[1] for case in MUTATIONS):
+        for suite in dict.fromkeys(case[1] for case in mutations):
             result = run(tree, env, suite)
             if result.returncode != 0 or not all(
                 f"{kit} {suite}: exit 0, 0 build warnings" in result.stdout
@@ -248,7 +249,7 @@ def main():
             ):
                 print(result.stdout, result.stderr)
                 raise RuntimeError("Baseline failed: " + suite)
-        for name, suite, file, old, new, assertion in MUTATIONS:
+        for name, suite, file, old, new, assertion in mutations:
             path = tree / "src/xhci" / file
             clean = path.read_bytes()
             old, new = (s.replace("\n", "\r\n").encode("ascii") for s in (old, new))

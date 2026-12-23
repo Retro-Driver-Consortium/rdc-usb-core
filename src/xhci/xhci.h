@@ -3151,6 +3151,33 @@ typedef struct _XHCI_TD_GROUP_PLACEMENT {
 } XHCI_TD_GROUP_PLACEMENT, *PXHCI_TD_GROUP_PLACEMENT;
 
 /*
+ * A group written to the ring one TRB at a time. Begin, then one Put for
+ * each TRB with its Chain bit right, then End, all under the lock that
+ * serializes the ring's producer. The first TRB keeps the wrong cycle bit
+ * until End stores it. A group given up goes through Abort instead, which
+ * makes every slot written, and the Link TRB if it was crossed, one not
+ * produced yet: left valid, they would run behind a later group's end. The
+ * caller has checked XhciRingHasRoom for every TRB it puts, and puts at
+ * least one.
+ */
+typedef struct _XHCI_RING_WRITER {
+    PXHCI_RING Ring;
+    ULONG FirstControl;
+    ULONG FirstCycle;
+    ULONG Index;                    /* the slot the next TRB takes */
+    ULONG Cycle;
+    ULONG LastIndex;
+    ULONG Count;
+} XHCI_RING_WRITER, *PXHCI_RING_WRITER;
+
+VOID XhciRingWriteBegin(PXHCI_RING ring, PXHCI_RING_WRITER writer);
+VOID XhciRingWritePut(PXHCI_RING_WRITER writer, const XHCI_TRB *source);
+/* `placement` may be NULL. The pad words go into it as given. */
+VOID XhciRingWriteEnd(PXHCI_RING_WRITER writer, ULONG padIndex,
+                      ULONG padCount, PXHCI_TD_GROUP_PLACEMENT placement);
+VOID XhciRingWriteAbort(PXHCI_RING_WRITER writer);
+
+/*
  * Enqueue several consecutive TDs as one publication. `tdLengths[0..tdCount-1]`
  * partitions the `count` TRBs into TDs, and the Chain flags supplied must agree
  * with that partition - set in every TRB of a TD except its last.

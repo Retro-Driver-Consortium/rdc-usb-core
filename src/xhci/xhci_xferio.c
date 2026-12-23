@@ -1279,6 +1279,7 @@ static ULONG hcdIsoFillDirect(PHCD_XFER x)
 {
     const RDCU_XFER *t;
     PXHCI_ISO_INDEXED record;
+    PXHCI_ISO_SLOT entry;
     PUSBPORT_ISO_TRANSFER block;
     PUSBPORT_ISO_PACKET packet;
     USHORT slot;
@@ -1299,53 +1300,61 @@ static ULONG hcdIsoFillDirect(PHCD_XFER x)
         block->Reserved = 0;
     }
     for (i = 0; i < t->PacketCount; i++) {
-        if (record != NULL) {
-            packet = &record->Slots[slot].Packet;
-            slot = record->Slots[slot].Next;
-        } else {
-            packet = &block->Packet[i];
+        len = t->Packets[i].Length;
+        pa = second = 0;
+        first = len;
+        if (len != 0) {
+            off = t->Packets[i].Offset;
+            if (t->Pages != NULL) {
+                off += t->PageOffset;
+                page = off / RDCU_PAGE_SIZE;
+                if (page >= t->PageCount ||
+                    (t->Pages[page] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
+                    return 0;
+                }
+                pa = t->Pages[page] + (off & (RDCU_PAGE_SIZE - 1UL));
+                first = RDCU_PAGE_SIZE - (off & (RDCU_PAGE_SIZE - 1UL));
+                if (len > first) {
+                    if (page + 1UL >= t->PageCount ||
+                        (t->Pages[page + 1UL] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
+                        return 0;
+                    }
+                    second = t->Pages[page + 1UL];
+                }
+            } else {
+                if (t->DevAddr == 0 || off > 0xFFFFFFFFUL - t->DevAddr ||
+                    len - 1UL > 0xFFFFFFFFUL - t->DevAddr - off) {
+                    return 0;
+                }
+                pa = t->DevAddr + off;
+                first = 0x10000UL - (pa & 0xFFFFUL);
+                second = len > first ? pa + first : 0UL;
+            }
+            if (first > len) {
+                first = len;
+            }
         }
+        if (record != NULL) {
+            entry = &record->Slots[slot];
+            slot = entry->Next;
+            entry->FrameNumber = 0;
+            entry->FirstPA = pa;
+            entry->SecondPA = second;
+            entry->Status = 0;
+            entry->Length = (USHORT)len;
+            entry->LengthTransferred = 0;
+            entry->FirstLength = (USHORT)first;
+            continue;
+        }
+        packet = &block->Packet[i];
         for (b = 0; b < sizeof(*packet); b++) {
             ((PUCHAR)packet)[b] = 0;
         }
-        len = t->Packets[i].Length;
         packet->Length = len;
         packet->FragmentCount = 1;
-        if (len == 0) {
-            continue;
-        }
-        off = t->Packets[i].Offset;
-        if (t->Pages != NULL) {
-            off += t->PageOffset;
-            page = off / RDCU_PAGE_SIZE;
-            if (page >= t->PageCount ||
-                (t->Pages[page] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
-                return 0;
-            }
-            pa = t->Pages[page] + (off & (RDCU_PAGE_SIZE - 1UL));
-            first = RDCU_PAGE_SIZE - (off & (RDCU_PAGE_SIZE - 1UL));
-            if (len > first) {
-                if (page + 1UL >= t->PageCount ||
-                    (t->Pages[page + 1UL] & (RDCU_PAGE_SIZE - 1UL)) != 0) {
-                    return 0;
-                }
-                second = t->Pages[page + 1UL];
-            } else {
-                second = 0;
-            }
-        } else {
-            if (t->DevAddr == 0 || off > 0xFFFFFFFFUL - t->DevAddr ||
-                len - 1UL > 0xFFFFFFFFUL - t->DevAddr - off) {
-                return 0;
-            }
-            pa = t->DevAddr + off;
-            first = 0x10000UL - (pa & 0xFFFFUL);
-            second = len > first ? pa + first : 0UL;
-        }
         packet->Fragment0AddressLo = pa;
-        packet->Fragment0Length = len;
-        if (len > first) {
-            packet->Fragment0Length = first;
+        packet->Fragment0Length = first;
+        if (first < len) {
             packet->Fragment1AddressLo = second;
             packet->Fragment1Length = len - first;
             packet->FragmentCount = 2;
@@ -1439,6 +1448,10 @@ static ULONG hcdIsoSubmit(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
     if (HCD_ISO_WIDE(x)) {
         hcdIsoUseRuns(x, request);
     }
+    if (request->Direct) {
+        return XhciXferSubmitIsoDirect(queue, ring, request, direction,
+                                       transfer, parameters, layout);
+    }
     return XhciXferSubmitIso(queue, ring, request, direction, transfer,
                              parameters, scratch, scratchCount, layout);
 }
@@ -1458,7 +1471,8 @@ static ULONG hcdIsoSubmit(PXHCI_TRANSFER_QUEUE queue, PXHCI_RING ring,
  * gives every URB of an asynchronous stream an explicit StartFrame, and
  * paces its feedback read by that read's completion. The controller's
  * IsoTrbs and IsoTdLengths and the extension's IsoLayout are shared by
- * every isochronous pipe, which the controller lock makes sound. The
+ * the isochronous pipes, which the controller lock makes sound. A private
+ * ring uses the layout alone, its TDs built straight on the ring. The
  * transfer's StartFrame is written with packet 0's frame as scheduled, for
  * both policies, an explicit start moved to SIA taking the estimate an
  * ASAP start takes (design record 0063, question 1313), which the host
@@ -1524,9 +1538,8 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
     scratchCount = pipe->IsoWideRing ? XHCI_XFER_MAX_ISO_PAGE_TRBS
                                     : XHCI_ISO_LEGACY_PAGE_RING_TRBS - 2UL;
     if (HCD_ISO_DEEP(pipe)) {
-        scratch = hc->IsoDeepScratch->Trbs;
-        scratchCount = XhciRingCapacity(pipe->Ring);
-        req.TdLengths = hc->IsoDeepScratch->TdLengths;
+        req.TdLengths = NULL;
+        req.Direct = 1;
         req.WrapPadding = pipe->Ep.MaxEsitPayload > 1;
     }
     req.BeiInterval = (ext->HcInfo.HciVersion >= XHCI_HCIVERSION_1_0)
@@ -1553,8 +1566,7 @@ static ULONG hcdIsoPublish(PXHCI_CORE hc, PHCD_PIPE pipe, PHCD_XFER x)
         start = now + ext->HcInfo.IstFrames + 1UL;
     }
     for (i = 0; i < blk->NumberOfPackets; i++) {
-        XhciIsoPacketAt(blk, i)->FrameNumber =
-            start + XhciPipeIsoFrameOf(i, interval);
+        XhciIsoPacketStamp(blk, i, start + XhciPipeIsoFrameOf(i, interval));
     }
     /* The engine falls back to SIA for a group whose Frame IDs it cannot
      * use, which moves an explicit StartFrame to the controller's next
@@ -1678,7 +1690,7 @@ LONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,
     RDCU_XFER *t;
     PULONG usbd;
     PUSBPORT_ISO_TRANSFER blk;
-    PUSBPORT_ISO_PACKET packet;
+    PXHCI_ISO_SLOT entry;
     PXHCI_ISO_INDEXED record;
     USHORT slot;
     ULONG bytes;
@@ -1700,18 +1712,26 @@ LONG hcdIsoComplete(PHCD_XFER x, ULONG engine, LONG status,
     record = HCD_ISO_DEEP(x->Pipe) ? HCD_ISO_RECORD(x) : NULL;
     slot = record != NULL ? record->Head : XHCI_ISO_SLOT_END;
     for (i = 0; i < n; i++) {
-        packet = record != NULL ? &record->Slots[slot].Packet : &blk->Packet[i];
-        s = engine ? packet->Status : status;
-        len = engine ? packet->LengthTransferred : 0;
+        entry = NULL;
+        if (record != NULL) {
+            entry = &record->Slots[slot];
+            slot = entry->Next;
+        }
+        s = status;
+        len = 0;
+        if (engine) {
+            s = entry != NULL ? entry->Status : blk->Packet[i].Status;
+            len = entry != NULL ? entry->LengthTransferred
+                                : blk->Packet[i].LengthTransferred;
+        }
         if (s == XHCI_USBD_STATUS_DATA_UNDERRUN) {
             s = XHCI_USBD_STATUS_SUCCESS;
         }
         if (s != XHCI_USBD_STATUS_SUCCESS) {
             errors++;
         }
-        if (record != NULL) {
-            record->Slots[slot].Usbd = (ULONG)s;
-            slot = record->Slots[slot].Next;
+        if (entry != NULL) {
+            entry->Status = s;
         } else {
             usbd[i] = (ULONG)s;
         }

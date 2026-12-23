@@ -1056,18 +1056,17 @@ static void cancel_case(void)
 
 static struct {
     HCD_PIPE Pipe;
-    HCD_XFER More[HCD_ISO_DEEP_XFERS - HCD_PIPE_XFERS];
+    HCD_XFER More[HCD_ISO_DEEP_MOST_XFERS - HCD_PIPE_XFERS];
 } DeepPipe;
 static struct {
     HCD_ISO_ARENA Arena;
     XHCI_ISO_SLOT More[DEEP_PACKETS - 1];
 } DeepArena;
-static HCD_ISO_SCRATCH DeepScratch;
 static XHCI_TRB DeepRing[DEEP_TRBS];
 static RDCU_DEVADDR DeepPages[DEEP_PACKETS + 1];
 static ULONG LegacyUsbd[HCD_ISO_PIPE_XFERS][DEEP_PACKETS];
-static RDCU_XFER DeepClients[HCD_ISO_DEEP_XFERS];
-static RDCU_ISO_PACKET DeepPackets[HCD_ISO_DEEP_XFERS][DEEP_PACKETS];
+static RDCU_XFER DeepClients[HCD_ISO_DEEP_MOST_XFERS];
+static RDCU_ISO_PACKET DeepPackets[HCD_ISO_DEEP_MOST_XFERS][DEEP_PACKETS];
 
 static PHCD_PIPE deep_arm(void)
 {
@@ -1090,7 +1089,6 @@ static PHCD_PIPE deep_arm(void)
     p->Ep.MaxPacketSize = 1023;
     p->Ep.MaxEsitPayload = 1023;
     p->Ep.DirectionIn = 1;
-    Core.IsoDeepScratch = &DeepScratch;
     Core.IsoQueueMs = 320;
     Core.Hc.HcInfo.HciVersion = XHCI_HCIVERSION_1_0;
     p->Ring = &p->OwnRing;
@@ -1129,7 +1127,10 @@ static void deep_submit(PHCD_PIPE p, ULONG index, ULONG count, ULONG split)
     t->Length = x->Length = (count - 1UL) * stride +
                              (p->Ep.MaxEsitPayload == 1 ? 1UL : 4UL);
     t->DevAddr = 0x300000UL;
-    if (split) {
+    if (split == 2) {
+        /* One contiguous run instead of a page list. */
+        t->DevAddr += RDCU_PAGE_SIZE - 2UL;
+    } else if (split) {
         t->Pages = DeepPages;
         t->PageCount = count + 1UL;
         t->PageOffset = RDCU_PAGE_SIZE - 2UL;
@@ -1152,6 +1153,7 @@ static void deep_submit(PHCD_PIPE p, ULONG index, ULONG count, ULONG split)
         XhciControllerLockRelease(&Core.Hc, old);
     } else if (Core.IsoQueueMs == 0) {
         /* The legacy adapter plans its single direct-map chunk first. */
+        x->Offset = 0;
         x->StagePage = (ULONG)t->DevAddr & (RDCU_PAGE_SIZE - 1UL);
         CHECK(hcdPlanChunk(&Core, x) && x->Chunk == x->Length,
               "legacy mapping covers the full request");
@@ -1175,6 +1177,9 @@ static void deep_complete(PHCD_XFER x, ULONG split, ULONG shortAt)
         return;
     }
     for (i = 0; i < x->Client->PacketCount; i++) {
+        if (x->Xfer.IsoPadCount != 0 && index == x->Xfer.IsoPadIndex) {
+            index = 0;                  /* the wrap's padding */
+        }
         if (split) {
             index = XhciRingNextIndex(p->Ring, index);
         }
@@ -1369,7 +1374,76 @@ static void deep_split_tail(void)
         pipe_event(p, tail, XHCI_CC_SUCCESS, 0);
         CHECK(AbortEnds == 1 && DeepArena.Arena.Free == DEEP_PACKETS &&
               DeepPackets[0][0].Actual == 1, "tail returns the measured short once");
+        CHECK_EQ((ULONG)DeepArena.Arena.Slots[DeepArena.Arena.Head].Status,
+                 XHCI_USBD_STATUS_SUCCESS,
+                 "the slot has the reported status, a short being a success");
     }
+    DeepWork = 0;
+}
+
+/* A pipe of 32 records, all on the ring, all cancelled in one pass. */
+static void deep_records(void)
+{
+    PHCD_PIPE p = deep_arm();
+    XHCI_LOCK_WORD old;
+    ULONG i;
+
+    if (p == NULL) {
+        return;
+    }
+    p->XferCount = HCD_ISO_DEEP_MOST_XFERS;
+    deep_configure_model(p);
+    for (i = 0; i < HCD_ISO_DEEP_MOST_XFERS; i++) {
+        deep_submit(p, i, 10, 0);
+        DeepClients[i].Complete = deep_client_done;
+    }
+    CHECK(p->Queue->Count == HCD_ISO_DEEP_MOST_XFERS && DeepArena.Arena.Free == 8,
+          "32 requests are on the ring");
+    XhciControllerLockAcquire(&Core.Hc, &old);
+    for (i = 0; i < HCD_ISO_DEEP_MOST_XFERS; i++) {
+        XhciXferMarkLocked(&Core, &p->Xfers[i]);
+    }
+    Core.CancelWork = 1;
+    XhciControllerLockRelease(&Core.Hc, old);
+    HcdCfgCancelService(&Core);
+    CHECK(p->Queue->Count == 0 && ClientEnds == HCD_ISO_DEEP_MOST_XFERS &&
+          FenceStops == 1 && DeepArena.Arena.Free == DEEP_PACKETS,
+          "one cancel takes every marked record");
+    DeepWork = 0;
+}
+
+/* Full-speed sound as a host keeps it: 20 requests of sixteen 1 ms packets
+ * on the 328-packet ring, the oldest completed and submitted again for
+ * several laps, from the fill to the client's callback. */
+static void deep_sound(ULONG split)
+{
+    PHCD_PIPE p = deep_arm();
+    ULONG step, i, bad;
+
+    if (p == NULL) {
+        return;
+    }
+    deep_configure_model(p);
+    DeepEndStatus = XHCI_USBD_STATUS_SUCCESS;
+    bad = 0;
+    for (step = 0; step < 20; step++) {
+        deep_submit(p, step, 16, split);
+    }
+    CHECK(p->Queue->Count == 20 && DeepArena.Arena.Free == 8,
+          "320 packets of sound are queued");
+    for (step = 0; step < 100 && p->Queue->Count == 20; step++) {
+        i = step % 20;
+        deep_complete(&p->Xfers[i], split, step % 16);
+        if (AbortEnds != step + 1 ||
+            DeepPackets[i][step % 16].Actual != 3 ||
+            DeepPackets[i][(step + 1) % 16].Actual != 4 ||
+            DeepPackets[i][15].Status != RDCU_OK) {
+            bad++;
+        }
+        deep_submit(p, i, 16, split);
+    }
+    CHECK(step == 100 && p->Queue->Count == 20, "sound runs five times round its requests");
+    CHECK_EQ(bad, 0, "every packet has its own bytes and status");
     DeepWork = 0;
 }
 
@@ -1599,14 +1673,6 @@ static void deep_stop_and_close(ULONG reset)
         DeepWork = 0;
         return;
     }
-    Core.IsoDeepScratch = (PHCD_ISO_SCRATCH)malloc(sizeof(DeepScratch));
-    CHECK(Core.IsoDeepScratch != NULL, "allocate the retiring producer's workspace");
-    if (Core.IsoDeepScratch == NULL) {
-        free(retired->Iso);
-        free(retired);
-        DeepWork = 0;
-        return;
-    }
     Core.IsoDeepPipes = 1;
     retired->Queue = &retired->OwnQueue;
     retired->Ring = &retired->OwnRing;
@@ -1624,9 +1690,9 @@ static void deep_stop_and_close(ULONG reset)
     CHECK(FenceKick && Device.Pipes[2] == NULL && Core.IsoDeepRetiring == retired,
           "closing the last pipe requests its own follow-up drain");
     run_close_work();
-    CHECK(!DeepDmaFrees && Core.IsoDeepScratch != NULL &&
+    CHECK(!DeepDmaFrees && Core.IsoDeepPipes == 1 &&
           Core.IsoOptionalOut == 611 && Core.IsoOptionalPending == 611,
-          "work retains the pipe and its workspace before a fence");
+          "work retains the pipe before a fence");
     wakes = Wakes;
 
     if (reset) {
@@ -1640,8 +1706,8 @@ static void deep_stop_and_close(ULONG reset)
     CHECK(DeepDmaFrees == 1 && !Core.IsoCapOut && !Core.IsoCreditsPending &&
           !Core.IsoOptionalOut && !Core.IsoOptionalPending &&
           Core.IsoDeepRetiring == NULL && Core.IsoDeepReap == NULL &&
-          Core.IsoDeepScratch == NULL && !Core.IsoDeepPipes,
-          "work frees the retired backing, workspace and credits after the fence");
+          !Core.IsoDeepPipes,
+          "work frees the retired backing and credits after the fence");
     DeepWork = 0;
 }
 
@@ -1868,8 +1934,89 @@ static void deep_single(void)
     DeepWork = 0;
 }
 
+/* Setting zero through the fill, the publication, the events and the
+ * completion, against the trace of the tree before private rings of 1,024
+ * packets (record 0063, section 15.7): every TRB of the ring with its cycle,
+ * the transfer record's place, the request blocks and the client's results. */
+#define ZERO_RING_TRACE 0xD4834113UL
+static ULONG RingTrace;
+
+static void ring_trace(const void *data, ULONG bytes)
+{
+    const UCHAR *at = (const UCHAR *)data;
+
+    while (bytes-- != 0) {
+        RingTrace = (RingTrace ^ *at++) * 16777619UL;
+    }
+}
+
+static void setting_zero_trace(void)
+{
+    PHCD_PIPE p;
+    RDCU_XFER *t;
+    ULONG variant, step, oldest, count, split;
+
+    RingTrace = 2166136261UL;
+    for (variant = 0; variant < 8; variant++) {
+        p = deep_arm();
+        if (p == NULL) {
+            return;
+        }
+        deep_configure_model(p);
+        Core.IsoQueueMs = 0;
+        Core.MapGrant = HCD_SG_ELEMENTS;
+        DeepEndStatus = XHCI_USBD_STATUS_SUCCESS;
+        p->IsoPageVa = NULL;
+        p->XferCount = HCD_ISO_PIPE_XFERS;
+        p->IsoMaxPackets = 62;
+        p->Ep.Interval = variant & 1 ? 0 : 3;
+        p->Ep.DirectionIn = (variant >> 1) & 1;
+        p->IsoBlockBytes = XhciXferIsoBlockBytes(p->IsoMaxPackets);
+        p->Iso = (PHCD_ISO_BLOCK)calloc(p->XferCount, p->IsoBlockBytes);
+        CHECK(p->Iso != NULL, "allocate the setting-zero blocks");
+        if (p->Iso == NULL) {
+            DeepWork = 0;
+            return;
+        }
+        CHECK_EQ(XhciRingInit(p->Ring, DeepRing, PIPE_PA, 64,
+                              XHCI_RING_KIND_ISOCH), XHCI_RING_OK,
+                 "the pool ring");
+        oldest = 0;
+        for (step = 0; step < 48; step++) {
+            count = 2 + (step * 5 + variant) % 7;
+            split = (variant & 4) >> 1;
+            deep_submit(p, step % 4, count, split);
+            t = &DeepClients[step % 4];
+            CHECK(p->Xfers[step % 4].State == HCD_XFER_ON_RING, "published");
+            ring_trace(DeepRing, 64 * sizeof(XHCI_TRB));
+            ring_trace(&p->Xfers[step % 4].Xfer.FirstIndex, sizeof(ULONG));
+            ring_trace(&p->Xfers[step % 4].Xfer.LastIndex, sizeof(ULONG));
+            ring_trace(&p->Xfers[step % 4].Xfer.TrbCount, sizeof(ULONG));
+            ring_trace(&t->StartFrame, sizeof(t->StartFrame));
+            if (step - oldest == 2) {
+                t = &DeepClients[oldest % 4];
+                deep_complete(&p->Xfers[oldest % 4], split, step % 11);
+                ring_trace(p->Iso, p->XferCount * p->IsoBlockBytes);
+                ring_trace(DeepPackets[oldest % 4],
+                           (ULONG)t->PacketCount * sizeof(RDCU_ISO_PACKET));
+                ring_trace(LegacyUsbd[oldest % 4],
+                           (ULONG)t->PacketCount * sizeof(ULONG));
+                ring_trace(&t->Actual, sizeof(t->Actual));
+                oldest++;
+            }
+        }
+        free(p->Iso);
+        DeepWork = 0;
+    }
+    if (RingTrace != ZERO_RING_TRACE) {
+        printf("setting-zero ring trace 0x%08lX\n", RingTrace);
+    }
+    CHECK(RingTrace == ZERO_RING_TRACE, "the trace of the tree before");
+}
+
 int main(void)
 {
+    setting_zero_trace();
     loss_case(XHCI_TRB_TYPE_HOST_CONTROLLER, XHCI_CC_EVENT_RING_FULL);
     loss_case(XHCI_TRB_TYPE_HOST_CONTROLLER, XHCI_CC_EVENT_LOST);
     loss_case(XHCI_TRB_TYPE_TRANSFER_EVENT, XHCI_CC_EVENT_LOST);
@@ -1887,6 +2034,9 @@ int main(void)
     fallback_replay(1);
     fallback_replay(0);
     deep_split_tail();
+    deep_records();
+    deep_sound(0);
+    deep_sound(1);
     trailing_cancel(0);
     trailing_cancel(1);
     legacy_close(0, 320);

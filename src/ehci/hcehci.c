@@ -3290,7 +3290,8 @@ static void EndUnlinkedPipe(USB_PIPE *p)
         UsbXferDone(p->Cur, USB_ERR_ABORTED, 0);
     }
     HsUnlock(hc, irql);
-    /* the callbacks are a deferred run's, which nothing else asks for */
+    /* the callbacks are a deferred run's, which a refresh has no other way
+       to ask for; a cancel's HwPart may ask as well, to no harm */
     HsKick(hc);
 }
 

@@ -555,12 +555,16 @@ contract version when they move to this step.
 
 For xHCI, the per-pipe grant is the bound for one request and for the
 aggregate of up to 24 live requests. Use the decoded endpoint interval
-in microframes, round up, add eight and cap at 512. The pool and legacy
+in microframes, round up, add eight and cap at 512 (1,024 at an interval of
+one microframe, section 15.7). The pool and legacy
 pages retain their own grants at setting 0: eight records, a 62-packet
 pool and up to 128 packets per page request. The narrow page on the
 contract event-ring path grants 112 packets before other charges. A
 native 1,024-entry event ring can grant a 254-slot narrow page, with the
 128-packet request limit.
+
+Section 15.7 replaces what this section says of the builder workspace, the
+64-byte packet slot, the ring-pad extent and their sizes.
 
 The request engine accepts up to 512 packets with caller-supplied TD
 length storage. The inline 62-entry layout and the controller's existing
@@ -821,7 +825,9 @@ supports it before the common 256-entry one. There are then no optional
 credits and one ledger, so the degraded segment admits and charges exactly
 as setting zero does.
 
-**Sizing.** Let P be the interval-derived target, capped at 512.
+**Sizing.** Let P be the interval-derived target, capped at 512, or 1,024 at
+an interval of one microframe (section 15.7, which also replaces the
+1,024-TRB limit and the figures below for such pipes).
 Keep the setting-zero page or pool ring when it already covers P.
 Otherwise choose the largest private grant at or below P within the
 limit of rule 3, and use it only if it improves on the setting-zero ring.
@@ -1001,6 +1007,195 @@ the enabled slot before replay. Drop releases any partial claim by
 owner. Exercise the invalidation walk and production endpoint replay
 with a mixed device. Check the surviving presentation, pool counts,
 temporary reference, private segment and grant.
+
+### 15.7 More than 512 packets at 125 us
+
+**Need.** The cap of 512 packets (510 where a packet can need two TRBs) is
+at most 64 ms at a service interval of 125 us. A host that needs a queue near
+100 ms then refuses every high-speed isochronous stream on xHCI, where EHCI
+grants up to 2,048 packets (section 16.1). At 1 ms the same cap is 512 ms.
+The cap is therefore too small only for the shortest interval.
+
+**Decision.** The target of a pipe whose interval is one microframe is
+capped at 1,024 packets, 128 ms. Every longer interval keeps the cap of
+512, which is at least as long. The target formula of section 15.1.1, the
+settings entry and its table version, and the contract's structures and
+version do not change: `MaxPackets` already reports the grant, "which can
+be smaller or larger" than the request. No host has to change. A host that
+sizes a fixed pool takes the memory figures below.
+
+**Setting zero.** Nothing in this section applies to a controller whose
+effective `RdcUsbIsoQueueMs` is 0, the Windows value. The target is 0, no
+private ring is tried, and the legacy ring, block, scratch and event ring
+stay as they are, with the same allocations and the same TRBs. The sizes of
+`XHCI_CORE`, the pipe and the transfer record do not change either.
+
+**Ring.** One segment of 2P + 3 TRBs, as today: for P = 1,024 that is 2,051
+TRBs, 32,816 bytes, nine host pages. The allocation keeps its page alignment
+and its 64 KiB boundary, so the segment never crosses a 64 KiB line (xHCI
+section 6, Table 6-1). A second segment through a Link TRB was not taken:
+the ring's index arithmetic, the containment and cancel walks and the
+sizing proof all rest on one segment, a second Link and its wrap padding
+cost entries, and the total is the same number of pages. Its only gain
+would be two smaller runs, which the fallback below makes unnecessary.
+2,048 TRBs would save one page and hold only 1,022 two-TRB packets.
+
+A controller with the ring-pad quirk (the VIA VL805 is one) prefetches past
+the end of a segment. The private ring doubled its extent for it, which at
+2,051 TRBs would pass 64 KiB. Every private ring now takes its pages and one
+page more under the quirk. That is ten pages for the 2,051-TRB ring, and five
+instead of eight for 1,023 TRBs. Legacy pages keep the doubling. The basis is
+Linux's own allocation for these parts (`xhci-mem.c`, `xhci_mem_init`, with
+`XHCI_TRB_OVERFETCH`: the segment pool's blocks are twice `TRB_SEGMENT_SIZE`,
+which is 4 KiB), a 4 KiB segment followed by 4 KiB. That it is enough behind a
+larger segment is an inference: a
+controller learns where a segment ends only from its Link TRB, so how far it
+reads past one is a property of its fetch and not of the segment's length.
+It was not measured on a part.
+
+**Fallback.** Nine contiguous pages can be missing where four are not. An
+open with 32 records (below, "Records") that cannot be built returns the memory,
+the pool entry and both charges, and tries once more within the limits of
+before, 512 packets and 1,024 TRBs, with its credits worked out afresh. After
+that it opens as setting zero does. So, with the same memory left, no open
+gets less than before. A larger ring does leave less memory to the opens
+after it. The log gets a note `iso.retry` with the packets given up and the
+ring's pages when the retry is made, and `iso.clamp` with the first target and
+the actual grant once the pipe is open, so a host's refusal of the short
+queue can be traced to the memory.
+
+**Packets that need two TRBs.** The guarantee is unchanged: every packet
+within the grant may need two TRBs, wherever it lies, and the wrap can cost
+one more.
+
+**Event ring.** It stays one segment of 4,096 entries, with 4,032 usable.
+Each private ring reserves its capacity, for the events that name its TRBs,
+and one entry a record and one more for its dry and stop events (25 with 24
+records, 33 with 32), before it opens. Both charges stay
+until a clean drain has published ERDP after the producer's end, or the
+controller has stopped. The rules and the proof of section 15.1.1 do not
+depend on the size of the cap, and neither does the bound they give: with L
+the setting-zero ledger, X the optional credits, and U0 and U9 the usable
+entries, X never passes U9 - U0, however many deep pipes there are, so
+L + X <= U9 wherever L <= U0. The limits stated there stay: narrow
+setting-zero opens are not refused for credits, so L can pass U0, a close
+without proof can make the two ledgers differ, and the 64 entries kept for
+other events are an allowance and not a bound on them. The pipes share the segment, first come first served:
+
+| 125 us pipes, xHCI 1.0, 4,096 entries | Credits | Optional | Packets |
+|---|---:|---:|---:|
+| First | 2,082 | 1,961 | 1,024 |
+| Second | 1,182 | 1,111 | 574 |
+| Third | setting zero's | 0 | setting zero's |
+
+(The first pipe's setting-zero page leaves none for the second, whose
+setting-zero charge is then 71 and not 121.) Before, three such pipes had 510
+packets each. After a 1,024-packet pipe
+one full-speed 1 ms pipe still gets its 328 packets and a second one 272.
+A host that must open several opens the one that needs the depth first, or
+asks for a shorter time. With the 2,048-entry segment the first pipe gets
+555 packets. A pipe that finds too few credits left is clamped, never
+refused, and says so.
+
+**Frame IDs and order.** 1,024 packets are 128 frames, inside the window of
+IST + 1 to 895 frames (xHCI section 4.11.2.5). On a controller with
+Contiguous Frame ID, where every TD names its frame, the start must be at
+least IST + 1 and at most 768 frames ahead for the last packet to stay in the
+window. Without it only the first TD names a frame and only that frame is
+checked. A request that does not fit goes out with SIA, as now. At
+an interval of 1 ms 1,024 packets would not fit the window, one more reason
+for the longer intervals to keep 512. TDs are published in submission order
+in one ring, and a group becomes visible with the cycle bit of its first
+TRB, so the order rules do not change.
+
+**Records.** A request beyond the pipe's records waits in the adapter and is
+not on the ring, so the records bound the queue as the packets do. A host
+whose transfers are at most 64 KiB gives 32 packets of 2,048 bytes in one, and
+24 of those are 96 ms. A pipe whose grant needs the larger ring, or passes 512
+packets, therefore has 32 records, which hold 1,024 packets in requests of 32.
+Every other private ring keeps 24. The event charge follows: the ring's
+capacity, one dry event a record and one stop event, 33 entries over the
+capacity with 32 records and 25 with 24. Where the credits left allow neither
+more than 512 packets nor a ring of more than 1,024 TRBs, the pipe gets 24
+records and exactly what the smaller target gives. (512 packets of two TRBs
+need 1,027 and keep 32 records.) A request of 32 packets of 3,072 bytes passes 64 KiB, so such a host
+gives 21 in one, and 32 requests are 84 ms. More records are not taken for
+that: a host reaches the grant with transfers of 96 KiB.
+
+The arena holds P packet slots, and its indices are 16 bits wide.
+
+**Memory.** Two changes keep one 1,024-packet pipe near the total that one
+510-packet pipe takes today, and its ordinary memory below it.
+
+1. *The packet slot shrinks from 64 to 24 bytes.* A private ring's packet is
+   at most 4,096 bytes in at most two runs below 4 GiB, so its lengths fit
+   16 bits and the high address words, the microframe and the reserved words
+   are not needed. The status word is the engine's until the request's
+   completion, which writes the reported status over it before the adapter
+   copies it out and returns the slot. The builder expands a slot into a
+   packet on its stack.
+2. *The builder workspace goes.* Private rings built each request in a
+   shared block of 1,022 TRBs and 512 lengths, 18,400 bytes, and copied it.
+   A request of 1,024 packets would need 36,864. The builder's first pass
+   already proves every packet and the TRB count and writes nothing. It now
+   also finds the place of the wrap padding, and the second pass writes each
+   TD to the ring as it is built. The first TRB is written with the wrong
+   cycle bit and set last, by the same ring writer the copying path uses,
+   so the store order, the Link TRB's cycle and chain bits and the cancel
+   record are the same. Room is checked before the first store, and the
+   packets belong to the record under the controller lock, so the second pass
+   cannot fail. If it ever did, the TRBs behind the head would be valid to a
+   controller that a later, shorter group leads past its own end. The writer
+   therefore gives every slot it wrote, and the Link, the cycle bit of a slot
+   not produced yet before it returns the error. The order in which the
+   controller sees the stores rests on what every ring of this core rests on:
+   the ring is `RdcuSvcDmaAlloc` memory, coherent with the processor on the
+   x86 and amd64 systems the hosts run on, which make one processor's stores
+   visible in program order, and the ring is written through volatile
+   pointers, so that the compiler keeps that order. The head's store comes
+   last on a running endpoint too. Legacy pipes keep their scratch, which is in the controller's record.
+
+| Bytes, x86, no quirk | 510 packets, before | 1,024 packets | Difference |
+|---|---:|---:|---:|
+| Transfer-ring DMA | 16,384 | 36,864 | +20,480 |
+| Arena header and records | 2,024 | 2,696 | +672 |
+| Packet slots | 32,640 | 24,576 | -8,064 |
+| Builder workspace, once per controller | 18,400 | 0 | -18,400 |
+| Pipe and host records | 35,928 | 47,640 | +11,712 |
+| Total | 105,376 | 111,776 | +6,400 |
+
+DMA pages rise by five and ordinary memory falls by 14,080 bytes. (The
+pipe's record has grown by 196 bytes since the table of section 15.1.) A further
+pipe on the same controller, which had no workspace of its own to give up,
+takes 24,800 bytes more at 1,024 packets than it took at 510. With the
+ring-pad quirk the ring goes from eight pages to ten. A 328-packet pipe takes
+three pages as before (four instead of six with the quirk) and 12,448 bytes
+less ordinary memory, besides the workspace. Every host that sets entry 9 has
+these savings, at any depth.
+
+`RdcuCtlDmaNeed` after a start with a nonzero setting counts ten pages for a
+private ring instead of eight: Base plus 31 pages as before, PerIntPipe plus
+19 instead of 15, Margin plus 26 instead of 24.
+
+**Cancel, stop and fence.** A cancel rewrites at most the ring's 2,049 usable
+TRBs, twice as many as before. The fence waits for one clean drain of the
+event ring, whose size and bound do not change. Finding the packet of an event
+walks the packets of its own request from the first, so the cost of an event
+grows with the packets in one request, not with the queue. Hosts keep the
+queue as several requests of moderate length. One request may still have as
+many packets as the grant, within the adapter's 2 MiB for one transfer.
+
+**Checks.** On both compilers: the target at each interval and at settings
+around the cap; the grant, ring, credits and allocation sizes of one, two and
+three pipes; a full ring of two-TRB packets, over the wrap at every enqueue
+position; a single request of 1,024 packets through completion, and one past
+2 MiB refused; the direct writer against the copying one for the same requests
+at every position and both cycle states; a busy and an abandoned write
+followed by a shorter group; Frame IDs at the window's edge; a cancel over the
+wrap beside a surviving request, and the fence; the memory fallback; the
+quirk's page; and the need query. A trace of setting zero, with every
+allocation and every TRB, is compared with the trace of the tree before this
+change. Altered copies cover each rule.
 
 ## 16. EHCI reserved queues (task 4.11)
 

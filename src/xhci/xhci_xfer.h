@@ -989,7 +989,7 @@ typedef struct _XHCI_ISO_RUN {
  * Endpoint Context this driver programmed; nothing is read back out of usbport's
  * record later.
  */
-#define XHCI_XFER_MAX_ISO_QUEUE_PACKETS 512UL
+#define XHCI_XFER_MAX_ISO_QUEUE_PACKETS 1024UL
 
 typedef struct _XHCI_ISO_REQUEST {
     /* A core-owned packet uses Reserved0 to index runs after the two
@@ -1062,6 +1062,10 @@ typedef struct _XHCI_ISO_REQUEST {
     PULONG TdLengths;
     ULONG BeiInterval;
     ULONG WrapPadding;              /* wide TDs stay in one segment */
+    /* For XhciXferSubmitIsoDirect: no TD length is kept, so MaxPackets may
+     * pass XHCI_XFER_MAX_ISO_PACKETS with TdLengths NULL, and no packet may
+     * need more than XHCI_ISO_DIRECT_TRBS TRBs. */
+    ULONG Direct;
 } XHCI_ISO_REQUEST, *PXHCI_ISO_REQUEST;
 
 ULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request);
@@ -1077,11 +1081,21 @@ ULONG XhciXferIsoBei(ULONG i, ULONG packets, ULONG interval);
 #define XHCI_ISO_INDEXED_SIGNATURE 0x584F7349UL
 #define XHCI_ISO_SLOT_END 0xFFFFU
 
+/* One packet of a private ring: at most a page in at most two runs below
+ * 4 GiB, so its lengths fit 16 bits and the second run's length is what
+ * the first leaves. */
 typedef struct _XHCI_ISO_SLOT {
-    USBPORT_ISO_PACKET Packet;
-    ULONG Usbd;
+    ULONG FrameNumber;
+    ULONG FirstPA;
+    ULONG SecondPA;
+    XHCI_USBD_STATUS Status;        /* the engine's, then the one reported */
+    USHORT Length;
+    USHORT LengthTransferred;
+    USHORT FirstLength;
     USHORT Next;
 } XHCI_ISO_SLOT, *PXHCI_ISO_SLOT;
+
+XHCI_C_ASSERT(iso_slot_bytes, sizeof(XHCI_ISO_SLOT) == 24);
 
 typedef struct _XHCI_ISO_INDEXED {
     USBPORT_ISO_TRANSFER Block;
@@ -1122,10 +1136,49 @@ static __inline PXHCI_ISO_SLOT XhciIsoSlotAt(PXHCI_ISO_INDEXED record,
     return &record->Slots[slot];
 }
 
-#define XhciIsoPacketAt(iso, index) \
-    ((iso)->Signature == XHCI_ISO_INDEXED_SIGNATURE \
-        ? &XhciIsoSlotAt((PXHCI_ISO_INDEXED)(iso), (index))->Packet \
-        : &(iso)->Packet[(index)])
+/* The accessors below serve both forms of a request's packets, with the
+ * chain and cursor serialized as XhciIsoSlotAt asks. */
+#define XHCI_ISO_IS_INDEXED(iso) \
+    ((iso)->Signature == XHCI_ISO_INDEXED_SIGNATURE)
+
+/* A packet to read. An indexed one is expanded into `copy`. */
+const USBPORT_ISO_PACKET *XhciIsoPacketRead(const USBPORT_ISO_TRANSFER *iso,
+                                            ULONG index,
+                                            PUSBPORT_ISO_PACKET copy);
+
+static __inline ULONG XhciIsoPacketFrame(const USBPORT_ISO_TRANSFER *iso,
+                                         ULONG index)
+{
+    return XHCI_ISO_IS_INDEXED(iso)
+               ? XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index)->FrameNumber
+               : iso->Packet[index].FrameNumber;
+}
+
+static __inline VOID XhciIsoPacketStamp(PUSBPORT_ISO_TRANSFER iso,
+                                        ULONG index, ULONG frame)
+{
+    if (XHCI_ISO_IS_INDEXED(iso)) {
+        XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index)->FrameNumber = frame;
+    } else {
+        iso->Packet[index].FrameNumber = frame;
+    }
+}
+
+static __inline VOID XhciIsoPacketAnswer(PUSBPORT_ISO_TRANSFER iso,
+                                         ULONG index, ULONG bytes,
+                                         XHCI_USBD_STATUS status)
+{
+    PXHCI_ISO_SLOT slot;
+
+    if (XHCI_ISO_IS_INDEXED(iso)) {
+        slot = XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index);
+        slot->LengthTransferred = (USHORT)bytes;
+        slot->Status = status;
+    } else {
+        iso->Packet[index].LengthTransferred = bytes;
+        iso->Packet[index].Status = status;
+    }
+}
 
 /* A pipe's request blocks (hcd.h HCD_ISO_BLOCK's shape): the bytes of one at
  * `packets` packets, rounded to 8 so every block of an array starts aligned, 0
@@ -1250,6 +1303,22 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
                         XHCI_TRB *scratch,
                         ULONG scratchCount,
                         PXHCI_ISO_LAYOUT layout);
+
+/*
+ * The same for a request with Direct set, with no scratch: the sizing pass
+ * proves the request and its room, then each TD goes to the ring as it is
+ * built, the group's head held invalid until its last TRB is there. The
+ * TRBs, the padding, the answers and the record are XhciXferSubmitIso's.
+ * layout->TdLengths is not written.
+ */
+#define XHCI_ISO_DIRECT_TRBS 2UL
+ULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue,
+                              PXHCI_RING ring,
+                              const XHCI_ISO_REQUEST *request,
+                              ULONG transferFlagsIn,
+                              PXHCI_TRANSFER transfer,
+                              PVOID transferParameters,
+                              PXHCI_ISO_LAYOUT layout);
 
 /*
  * Match one Transfer Event on an **isochronous** ring to its transfer and its

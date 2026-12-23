@@ -3611,7 +3611,7 @@ static ULONG xhciXferIsoBound(const XHCI_ISO_REQUEST *request,
     if (bound > XHCI_XFER_MAX_ISO_QUEUE_PACKETS) {
         return 0;
     }
-    if (request->TdLengths != NULL) {
+    if (request->TdLengths != NULL || request->Direct) {
         if (lengths != NULL) {
             *lengths = request->TdLengths;
         }
@@ -3722,6 +3722,33 @@ static ULONG xhciXferIsoRuns(XHCI_ISO_BUILD_STATE *state,
         }
     }
     return remaining == 0 ? XHCI_XFER_OK : XHCI_XFER_ISO_MALFORMED;
+}
+
+const USBPORT_ISO_PACKET *XhciIsoPacketRead(const USBPORT_ISO_TRANSFER *iso,
+                                            ULONG index,
+                                            PUSBPORT_ISO_PACKET copy)
+{
+    const XHCI_ISO_SLOT *slot;
+
+    if (!XHCI_ISO_IS_INDEXED(iso)) {
+        return &iso->Packet[index];
+    }
+    slot = XhciIsoSlotAt((PXHCI_ISO_INDEXED)iso, index);
+    copy->Length = slot->Length;
+    copy->LengthTransferred = slot->LengthTransferred;
+    copy->FrameNumber = slot->FrameNumber;
+    copy->MicroFrame = 0;
+    copy->Status = slot->Status;
+    copy->FragmentCount = slot->FirstLength < slot->Length ? 2UL : 1UL;
+    copy->Fragment0Length = slot->FirstLength;
+    copy->Reserved0 = 0;
+    copy->Fragment0AddressLo = slot->FirstPA;
+    copy->Fragment0AddressHi = 0;
+    copy->Fragment1Length = (ULONG)slot->Length - slot->FirstLength;
+    copy->Reserved1 = 0;
+    copy->Fragment1AddressLo = slot->SecondPA;
+    copy->Fragment1AddressHi = 0;
+    return copy;
 }
 
 /* One packet as one Isoch TD. `tdLength` receives the TRB count. */
@@ -3923,9 +3950,9 @@ static ULONG xhciXferIsoCadenceAgrees(const USBPORT_ISO_TRANSFER *iso,
     if (packetsPerFrame == 0) {
         return 0;
     }
-    first = XhciIsoPacketAt(iso, 0)->FrameNumber;
+    first = XhciIsoPacketFrame(iso, 0);
     for (i = 1; i < packets; i++) {
-        if (XhciIsoPacketAt(iso, i)->FrameNumber - first != i / packetsPerFrame) {
+        if (XhciIsoPacketFrame(iso, i) - first != i / packetsPerFrame) {
             return 0;
         }
     }
@@ -3969,7 +3996,7 @@ ULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request)
             return 0;
         }
         return XhciXferFrameIdUsable(&request->Frames,
-                                     XhciIsoPacketAt(iso, 0)->FrameNumber, &frameId);
+                                     XhciIsoPacketFrame(iso, 0), &frameId);
     }
     if (!xhciXferIsoCadenceAgrees(iso, iso->NumberOfPackets,
                                   request->PacketsPerFrame)) {
@@ -3977,7 +4004,7 @@ ULONG XhciXferIsoUsesFrameIds(const XHCI_ISO_REQUEST *request)
     }
     for (i = 0; i < iso->NumberOfPackets; i++) {
         if (!XhciXferFrameIdUsable(&request->Frames,
-                                   XhciIsoPacketAt(iso, i)->FrameNumber, &frameId)) {
+                                   XhciIsoPacketFrame(iso, i), &frameId)) {
             return 0;
         }
     }
@@ -4064,27 +4091,36 @@ ULONG XhciXferIsoSiaNote(ULONG slotId, ULONG dci, ULONG plan,
            ((plan & 0xFUL) << 12) | ((startFrame - now) & 0xFFFUL);
 }
 
-ULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,
-                       ULONG transferFlagsIn,
-                       XHCI_TRB *out,
-                       ULONG capacity,
-                       PXHCI_ISO_LAYOUT layout)
+/* Where a group written straight to a ring pads its wrap: in, the slots
+ * before the Link TRB, 0 for a request that does not pad; out, the TRBs
+ * before the padding and its length. */
+typedef struct _XHCI_ISO_WRAP {
+    ULONG Distance;
+    ULONG Before;
+    ULONG Count;
+} XHCI_ISO_WRAP, *PXHCI_ISO_WRAP;
+
+/* Everything about a request that is decided before a TRB is written: its
+ * checks, the Frame ID decision, and a sizing pass that leaves the TRB count
+ * in `state`, ready for the pass that emits. */
+static ULONG xhciXferIsoPrepare(const XHCI_ISO_REQUEST *request,
+                                ULONG transferFlagsIn,
+                                ULONG capacity,
+                                PXHCI_ISO_LAYOUT layout,
+                                XHCI_ISO_BUILD_STATE *state,
+                                PXHCI_ISO_WRAP wrap)
 {
-    XHCI_ISO_BUILD_STATE state;
+    USBPORT_ISO_PACKET copy;
     const USBPORT_ISO_TRANSFER *iso;
-    PULONG lengths;
     ULONG packets;
     ULONG bound;
-    ULONG useFrameId;
     ULONG status;
+    ULONG before;
+    ULONG count;
     ULONG i;
 
-    if (request == NULL || out == NULL || layout == NULL || capacity == 0) {
-        return XHCI_XFER_BAD_PARAM;
-    }
-    lengths = NULL;
-    bound = xhciXferIsoBound(request, layout, &lengths);
-    if (bound == 0 || lengths == NULL) {
+    bound = xhciXferIsoBound(request, layout, NULL);
+    if (bound == 0) {
         return XHCI_XFER_BAD_PARAM;
     }
     layout->TrbCount = 0;
@@ -4174,42 +4210,95 @@ ULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,
         xhciXferIsoCadenceAgrees(iso, packets, request->PacketsPerFrame)
             ? 0UL : 1UL;
 
-    useFrameId = XhciXferIsoUsesFrameIds(request);
+    layout->FrameIdsUsed = XhciXferIsoUsesFrameIds(request);
+    layout->TdCount = packets;
 
-    state.Out = NULL;
-    state.Capacity = capacity;
-    state.Count = 0;
-    state.TdTrbs = 0;
-    state.LengthSum = 0;
-    state.PacketLength = 0;
-    state.MaxPacketSize = request->MaxPacketSize;
-    state.DirectionIn = request->DirectionIn ? 1UL : 0UL;
-    state.ExtendedTbc = request->ExtendedTbc &&
-                        request->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS;
-    state.IsochControl = 0;
-    state.TdSizeForm = request->TdSizeForm;
+    state->Out = NULL;
+    state->Capacity = capacity;
+    state->Count = 0;
+    state->TdTrbs = 0;
+    state->LengthSum = 0;
+    state->PacketLength = 0;
+    state->MaxPacketSize = request->MaxPacketSize;
+    state->DirectionIn = request->DirectionIn ? 1UL : 0UL;
+    state->ExtendedTbc = request->ExtendedTbc &&
+                         request->TdSizeForm == XHCI_TD_SIZE_FORM_PACKETS;
+    state->IsochControl = 0;
+    state->TdSizeForm = request->TdSizeForm;
 
     /* Prove every packet and the total split count before emitting. */
     for (i = 0; i < packets; i++) {
-        ULONG count;
-
-        status = xhciXferBuildIsoPacket(&state, XhciIsoPacketAt(iso, i), request,
-                                       0, 0, &count);
+        before = state->Count;
+        status = xhciXferBuildIsoPacket(state,
+                                        XhciIsoPacketRead(iso, i, &copy),
+                                        request, 0, 0, &count);
+        if (status == XHCI_XFER_OK && request->Direct &&
+            count > XHCI_ISO_DIRECT_TRBS) {
+            status = XHCI_XFER_ISO_MALFORMED;
+        }
         if (status != XHCI_XFER_OK) {
+            layout->TdCount = 0;
+            layout->FrameIdsUsed = 0;
             return status == XHCI_XFER_TOO_MANY_TRBS
                        ? XHCI_XFER_ISO_TOO_LARGE : status;
         }
+        if (wrap != NULL && before < wrap->Distance &&
+            count > wrap->Distance - before) {
+            wrap->Before = before;
+            wrap->Count = wrap->Distance - before;
+        }
     }
+    return XHCI_XFER_OK;
+}
+
+/* Packet `i` of a prepared request, written at state->Out. */
+static ULONG xhciXferIsoEmitPacket(XHCI_ISO_BUILD_STATE *state,
+                                   const XHCI_ISO_REQUEST *request,
+                                   const XHCI_ISO_LAYOUT *layout,
+                                   ULONG i, PULONG tdLength)
+{
+    USBPORT_ISO_PACKET copy;
+
+    return xhciXferBuildIsoPacket(
+        state, XhciIsoPacketRead(request->Iso, i, &copy), request,
+        (layout->FrameIdsUsed && (!request->Frames.FirstOnly || i == 0))
+            ? 1UL : 0UL,
+        XhciXferIsoBei(i, layout->TdCount, request->BeiInterval), tdLength);
+}
+
+ULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,
+                       ULONG transferFlagsIn,
+                       XHCI_TRB *out,
+                       ULONG capacity,
+                       PXHCI_ISO_LAYOUT layout)
+{
+    XHCI_ISO_BUILD_STATE state;
+    PULONG lengths;
+    ULONG packets;
+    ULONG useFrameId;
+    ULONG status;
+    ULONG i;
+
+    if (request == NULL || out == NULL || layout == NULL || capacity == 0) {
+        return XHCI_XFER_BAD_PARAM;
+    }
+    lengths = NULL;
+    if (xhciXferIsoBound(request, layout, &lengths) == 0 || lengths == NULL) {
+        return XHCI_XFER_BAD_PARAM;
+    }
+    status = xhciXferIsoPrepare(request, transferFlagsIn, capacity, layout,
+                                &state, NULL);
+    if (status != XHCI_XFER_OK) {
+        return status;
+    }
+    packets = layout->TdCount;
+    useFrameId = layout->FrameIdsUsed;
+    layout->TrbCount = 0;
 
     state.Out = out;
     state.Count = 0;
     for (i = 0; i < packets; i++) {
-        status = xhciXferBuildIsoPacket(
-            &state, XhciIsoPacketAt(iso, i), request,
-            (useFrameId && (!request->Frames.FirstOnly || i == 0)) ? 1UL
-                                                                    : 0UL,
-            XhciXferIsoBei(i, packets, request->BeiInterval),
-            &lengths[i]);
+        status = xhciXferIsoEmitPacket(&state, request, layout, i, &lengths[i]);
         if (status != XHCI_XFER_OK) {
             /*
              * **Running out of scratch is a size refusal, not a malformed
@@ -4223,6 +4312,8 @@ ULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,
              * first - and the scratch is exactly the ring's capacity, so it is
              * the same "can never be placed" refusal arriving by the other door.
              */
+            layout->TdCount = 0;
+            layout->FrameIdsUsed = 0;
             return (status == XHCI_XFER_TOO_MANY_TRBS) ? XHCI_XFER_ISO_TOO_LARGE
                                                        : status;
         }
@@ -4232,6 +4323,85 @@ ULONG XhciXferBuildIso(const XHCI_ISO_REQUEST *request,
     layout->TdCount = packets;
     layout->FrameIdsUsed = useFrameId;
     return XHCI_XFER_OK;
+}
+
+/* Records a published group and puts it at the queue's tail. */
+static VOID xhciXferIsoQueue(PXHCI_TRANSFER_QUEUE queue,
+                             PXHCI_RING ring,
+                             const XHCI_ISO_REQUEST *request,
+                             PXHCI_TRANSFER transfer,
+                             PVOID transferParameters,
+                             const XHCI_TD_GROUP_PLACEMENT *placement,
+                             const XHCI_ISO_LAYOUT *layout)
+{
+    USBPORT_ISO_PACKET copy;
+    ULONG requested;
+    ULONG i;
+
+    requested = 0;
+    for (i = 0; i < layout->TdCount; i++) {
+        requested += XhciIsoPacketRead(request->Iso, i, &copy)->Length;
+    }
+
+    transfer->Signature = XHCI_TRANSFER_SIGNATURE;
+    transfer->Next = NULL;
+    transfer->TransferParameters = transferParameters;
+    transfer->Token = queue->NextToken;
+    queue->NextToken++;
+    if (queue->NextToken == 0) {
+        queue->NextToken = 1;
+    }
+
+    transfer->PadCount = 0;
+    transfer->PadIndex = 0;
+    transfer->FirstIndex = placement->FirstIndex;
+    transfer->LastIndex = placement->LastIndex;
+    transfer->TrbCount = placement->TrbCount;
+    transfer->IsoWideGroup = request->WrapPadding;
+    transfer->IsoPadIndex = placement->PadIndex;
+    transfer->IsoPadCount = placement->PadCount;
+    xhciXferForgetMidTdTails(queue, ring, placement->FirstIndex,
+                             placement->TrbCount);
+    /*
+     * Residuals use packet bounds. The group's physical range also covers
+     * padding and is the range used by stop, cancellation and retirement.
+     */
+    transfer->DataFirstIndex = (placement->PadCount != 0 &&
+                                placement->PadIndex == placement->FirstIndex)
+                                   ? 0 : placement->FirstIndex;
+    transfer->DataTrbCount = layout->TrbCount;
+
+    transfer->RequestedLength = requested;
+    transfer->BytesTransferred = 0;
+    transfer->Flags = XHCI_XFER_FLAG_ISOCH;
+    transfer->UsbdStatus = XHCI_USBD_STATUS_SUCCESS;
+    transfer->TopoReply = XHCI_TOPO_REPLY_NONE;
+    transfer->DescAction = XHCI_DESC_ACT_NONE;
+    transfer->ShortTrbPA = 0;
+    /* The soft retry's bound is the TD's, so a new TD starts it afresh. */
+    transfer->RetryCount = 0;
+    transfer->RetryEventPA = 0;
+    transfer->RetryEventDw2 = 0;
+    transfer->RetryEventDw3 = 0;
+    /*
+     * Cast away const: the block is usbport's, the two output fields in each
+     * entry are the miniport's to write, and this is the pointer they are
+     * written through. The request carries it const because *building* may not
+     * touch it.
+     */
+    transfer->IsoParams = (PVOID)request->Iso;
+    transfer->IsoPacketCount = layout->TdCount;
+    transfer->IsoPacketsAnswered = 0;
+
+    if (queue->Tail != NULL) {
+        queue->Tail->Next = transfer;
+    } else {
+        queue->Head = transfer;
+    }
+    queue->Tail = transfer;
+    queue->Count++;
+    queue->Submitted++;
+    queue->IsoPackets += layout->TdCount;
 }
 
 ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
@@ -4246,9 +4416,7 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
 {
     XHCI_TD_GROUP_PLACEMENT placement;
     PULONG lengths;
-    ULONG requested;
     ULONG status;
-    ULONG i;
 
     if (queue == NULL || ring == NULL || request == NULL ||
         transfer == NULL || scratch == NULL || layout == NULL) {
@@ -4288,70 +4456,86 @@ ULONG XhciXferSubmitIso(PXHCI_TRANSFER_QUEUE queue,
         return XHCI_XFER_BAD_PARAM;
     }
 
-    requested = 0;
+    xhciXferIsoQueue(queue, ring, request, transfer, transferParameters,
+                     &placement, layout);
+    return XHCI_XFER_OK;
+}
+
+ULONG XhciXferSubmitIsoDirect(PXHCI_TRANSFER_QUEUE queue,
+                              PXHCI_RING ring,
+                              const XHCI_ISO_REQUEST *request,
+                              ULONG transferFlagsIn,
+                              PXHCI_TRANSFER transfer,
+                              PVOID transferParameters,
+                              PXHCI_ISO_LAYOUT layout)
+{
+    XHCI_TD_GROUP_PLACEMENT placement;
+    XHCI_RING_WRITER writer;
+    XHCI_ISO_BUILD_STATE state;
+    XHCI_ISO_WRAP wrap;
+    XHCI_TRB td[XHCI_ISO_DIRECT_TRBS];
+    XHCI_TRB noop;
+    ULONG padIndex;
+    ULONG status;
+    ULONG count;
+    ULONG total;
+    ULONG i;
+    ULONG n;
+
+    if (queue == NULL || ring == NULL || ring->Base == NULL ||
+        request == NULL || transfer == NULL || layout == NULL ||
+        !request->Direct) {
+        return XHCI_XFER_BAD_PARAM;
+    }
+    wrap.Distance = request->WrapPadding ? ring->Trbs - 1UL - ring->Enqueue
+                                         : 0UL;
+    wrap.Before = 0;
+    wrap.Count = 0;
+    /* The capacity refuses a request an empty ring could never hold. */
+    status = xhciXferIsoPrepare(request, transferFlagsIn,
+                                XhciRingCapacity(ring), layout, &state, &wrap);
+    if (status != XHCI_XFER_OK) {
+        return status;
+    }
+    total = state.Count;
+    if (!XhciRingHasRoom(ring, total + wrap.Count)) {
+        return XHCI_XFER_BUSY;
+    }
+
+    padIndex = wrap.Count != 0 ? ring->Enqueue + wrap.Before : 0UL;
+    noop.Param0 = 0;
+    noop.Param1 = 0;
+    noop.Status = 0;
+    noop.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_NOOP);
+    state.Out = td;
+    state.Capacity = XHCI_ISO_DIRECT_TRBS;
+    count = 0;
+    XhciRingWriteBegin(ring, &writer);
     for (i = 0; i < layout->TdCount; i++) {
-        requested += XhciIsoPacketAt(request->Iso, i)->Length;
+        if (wrap.Count != 0 && count == wrap.Before) {
+            for (n = 0; n < wrap.Count; n++) {
+                XhciRingWritePut(&writer, &noop);
+            }
+        }
+        state.Count = 0;
+        status = xhciXferIsoEmitPacket(&state, request, layout, i, &n);
+        if (status != XHCI_XFER_OK || n > total - count) {
+            /* The sizing pass passed this packet, so its slot changed under
+             * the lock. Nothing has been published. */
+            XhciRingWriteAbort(&writer);
+            layout->TdCount = 0;
+            layout->FrameIdsUsed = 0;
+            return XHCI_XFER_ISO_MALFORMED;
+        }
+        count += n;
+        for (n = 0; n < state.Count; n++) {
+            XhciRingWritePut(&writer, &td[n]);
+        }
     }
-
-    transfer->Signature = XHCI_TRANSFER_SIGNATURE;
-    transfer->Next = NULL;
-    transfer->TransferParameters = transferParameters;
-    transfer->Token = queue->NextToken;
-    queue->NextToken++;
-    if (queue->NextToken == 0) {
-        queue->NextToken = 1;
-    }
-
-    transfer->PadCount = 0;
-    transfer->PadIndex = 0;
-    transfer->FirstIndex = placement.FirstIndex;
-    transfer->LastIndex = placement.LastIndex;
-    transfer->TrbCount = placement.TrbCount;
-    transfer->IsoWideGroup = request->WrapPadding;
-    transfer->IsoPadIndex = placement.PadIndex;
-    transfer->IsoPadCount = placement.PadCount;
-    xhciXferForgetMidTdTails(queue, ring, placement.FirstIndex,
-                             placement.TrbCount);
-    /*
-     * Residuals use packet bounds. The group's physical range also covers
-     * padding and is the range used by stop, cancellation and retirement.
-     */
-    transfer->DataFirstIndex = (placement.PadCount != 0 &&
-                                placement.PadIndex == placement.FirstIndex)
-                                   ? 0 : placement.FirstIndex;
-    transfer->DataTrbCount = layout->TrbCount;
-
-    transfer->RequestedLength = requested;
-    transfer->BytesTransferred = 0;
-    transfer->Flags = XHCI_XFER_FLAG_ISOCH;
-    transfer->UsbdStatus = XHCI_USBD_STATUS_SUCCESS;
-    transfer->TopoReply = XHCI_TOPO_REPLY_NONE;
-    transfer->DescAction = XHCI_DESC_ACT_NONE;
-    transfer->ShortTrbPA = 0;
-    /* The soft retry's bound is the TD's, so a new TD starts it afresh. */
-    transfer->RetryCount = 0;
-    transfer->RetryEventPA = 0;
-    transfer->RetryEventDw2 = 0;
-    transfer->RetryEventDw3 = 0;
-    /*
-     * Cast away const: the block is usbport's, the two output fields in each
-     * entry are the miniport's to write, and this is the pointer they are
-     * written through. The request carries it const because *building* may not
-     * touch it.
-     */
-    transfer->IsoParams = (PVOID)request->Iso;
-    transfer->IsoPacketCount = layout->TdCount;
-    transfer->IsoPacketsAnswered = 0;
-
-    if (queue->Tail != NULL) {
-        queue->Tail->Next = transfer;
-    } else {
-        queue->Head = transfer;
-    }
-    queue->Tail = transfer;
-    queue->Count++;
-    queue->Submitted++;
-    queue->IsoPackets += layout->TdCount;
+    XhciRingWriteEnd(&writer, padIndex, wrap.Count, &placement);
+    layout->TrbCount = total;
+    xhciXferIsoQueue(queue, ring, request, transfer, transferParameters,
+                     &placement, layout);
     return XHCI_XFER_OK;
 }
 
@@ -4438,8 +4622,7 @@ VOID XhciXferIsoFinalise(PXHCI_TRANSFER transfer)
         i = 0;
     }
     for (; i < transfer->IsoPacketCount; i++) {
-        XhciIsoPacketAt(iso, i)->LengthTransferred = 0;
-        XhciIsoPacketAt(iso, i)->Status = transfer->UsbdStatus;
+        XhciIsoPacketAnswer(iso, i, 0, transfer->UsbdStatus);
     }
     transfer->IsoPacketsAnswered = transfer->IsoPacketCount;
 }
@@ -4717,8 +4900,7 @@ ULONG XhciXferIsoEvent(PXHCI_TRANSFER_QUEUE queue,
             }
         }
         for (i = owner->IsoPacketsAnswered; i < packetIndex; i++) {
-            XhciIsoPacketAt(iso, i)->LengthTransferred = 0;
-            XhciIsoPacketAt(iso, i)->Status = XHCI_USBD_STATUS_NOT_ACCESSED;
+            XhciIsoPacketAnswer(iso, i, 0, XHCI_USBD_STATUS_NOT_ACCESSED);
             queue->IsoPacketsAnswered++;
             queue->IsoPacketErrors++;
             /*
@@ -4732,8 +4914,7 @@ ULONG XhciXferIsoEvent(PXHCI_TRANSFER_QUEUE queue,
             owner->Flags |= XHCI_XFER_FLAG_FAILED;
         }
 
-        XhciIsoPacketAt(iso, packetIndex)->LengthTransferred = bytes;
-        XhciIsoPacketAt(iso, packetIndex)->Status = code.UsbdStatus;
+        XhciIsoPacketAnswer(iso, packetIndex, bytes, code.UsbdStatus);
         owner->IsoPacketsAnswered = packetIndex + 1;
         owner->BytesTransferred += bytes;
         queue->IsoPacketsAnswered++;

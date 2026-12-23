@@ -42,13 +42,15 @@ static ULONG DmaOptional[2], DmaCredits[2], DmaPending[2];
 static ULONG DmaNested;
 static ULONG DmaSeenCredits;
 static ULONG DmaSeenWideCredits;
-static ULONG Backing[4096];
-static ULONG OtherBacking[4096];
+/* The largest private ring with the ring-pad quirk's page, 40 KiB. */
+#define BACKING_WORDS 10240
+static ULONG Backing[BACKING_WORDS];
+static ULONG OtherBacking[BACKING_WORDS];
 static ULONG OtherLive;
 static ULONG UseOther;
 #define REPLAY_DMA_SLOTS 48
 static ULONG ReplayDma;
-static ULONG ReplayBacking[REPLAY_DMA_SLOTS][4096];
+static ULONG ReplayBacking[REPLAY_DMA_SLOTS][BACKING_WORDS];
 static ULONG ReplayBytes[REPLAY_DMA_SLOTS];
 
 static ULONG fixtureIsoMaxRuns(ULONG payload, ULONG staged)
@@ -79,6 +81,9 @@ void *RdcuSvcDmaAlloc(RDCU_HOST *host, RDCU_SIZE bytes, RDCU_SIZE align,
     ULONG i;
 
     (void)host;
+    OPEN_TRACE(bytes);
+    OPEN_TRACE(align);
+    OPEN_TRACE(boundary);
     DmaBytes = bytes;
     DmaBoundary = boundary;
     DmaSeenCredits = ISO_OUT();
@@ -583,8 +588,7 @@ static void open_deep(ULONG interval, ULONG ms, ULONG payload, ULONG events, ULO
                      "submit validation refuses P + 1 before acceptance");
         if (ms != 0 && grant > 62) {
             trbs = payload == 1 ? grant + 2UL : 2UL * grant + 3UL;
-            BUDGET_CHECK(pipe->XferCount == 24 && Core.IsoDeepPipes == 1 &&
-                         Core.IsoDeepScratch != NULL, "24 records and scratch");
+            BUDGET_CHECK(pipe->XferCount == 24 && Core.IsoDeepPipes == 1, "24 records");
             BUDGET_CHECK(pipe->Ring->Trbs == trbs &&
                          DmaBoundary == 65536 &&
                          DmaLive == ((trbs * 16UL + 4095UL) & ~4095UL),
@@ -595,7 +599,7 @@ static void open_deep(ULONG interval, ULONG ms, ULONG payload, ULONG events, ULO
                          "event reservation precedes allocation and the arena has P slots");
         } else {
             BUDGET_CHECK(pipe->XferCount == 8 && pipe->Ring->Trbs == 64 &&
-                         Core.IsoDeepScratch == NULL,
+                         Core.IsoDeepPipes == 0,
                          "ordinary pool has eight records and no deep allocations");
         }
         hcdCfgPipeFreeEx(&Core, &Dev, pipe, 1);
@@ -604,8 +608,7 @@ static void open_deep(ULONG interval, ULONG ms, ULONG payload, ULONG events, ULO
     }
     BUDGET_CHECK(Allocs - Frees == live && DmaLive == 0 &&
                  ISO_OUT() == used && Core.IsoOptionalOut == optional &&
-                 Core.IsoOptionalPending == pending && Core.IsoDeepPipes == 0 &&
-                 Core.IsoDeepScratch == NULL && PoolHeld == 0 &&
+                 Core.IsoOptionalPending == pending && Core.IsoDeepPipes == 0 && PoolHeld == 0 &&
                  Dev.PoolRings == 0, "rollback or close returns every resource");
 }
 
@@ -654,7 +657,6 @@ static void concurrent_deep(void)
     XHCI_PIPE_EP ep;
     PHCD_PIPE first;
     PHCD_PIPE second;
-    PHCD_ISO_SCRATCH scratch;
     HCD_PIPE legacy[3];
     HCD_CFG_SWITCH sw;
     LONG status;
@@ -663,7 +665,7 @@ static void concurrent_deep(void)
 
     reset_fake();
     open_reset();
-    Case = "deep producers share ledger and scratch";
+    Case = "deep producers share the ledger";
     Core.IsoWideRings = 1;
     Core.Hc.HcInfo.HciVersion = XHCI_HCIVERSION_1_0;
     Core.IsoQueueMs = 320;
@@ -686,7 +688,6 @@ static void concurrent_deep(void)
         UseOther = 0;
         return;
     }
-    scratch = Core.IsoDeepScratch;
     ep.Dci = 3;
     second = hcdCfgPipeNew(&Core, &Dev, &ep, 1, first->IsoCount, &status);
     BUDGET_CHECK(second != NULL && second->IsoMaxPackets == 229 && second->Ring->Trbs == 461 &&
@@ -701,12 +702,10 @@ static void concurrent_deep(void)
     ep.MaxPacketSize = ep.MaxEsitPayload = 1;
     second = hcdCfgPipeNew(&Core, &Dev, &ep, 0, 0, &status);
     BUDGET_CHECK(second != NULL && Core.IsoDeepPipes == 2 &&
-                 Core.IsoDeepScratch == scratch && ISO_OUT() == 875,
-                 "smaller producer uses its full grant and shares scratch");
+                 ISO_OUT() == 875, "smaller producer uses its full grant");
     if (second != NULL) {
         hcdCfgPipeFreeEx(&Core, &Dev, second, 1);
-        BUDGET_CHECK(Core.IsoDeepPipes == 1 && Core.IsoDeepScratch == scratch,
-                     "closing one producer leaves the other's workspace");
+        BUDGET_CHECK(Core.IsoDeepPipes == 1, "closing one producer leaves the other");
     }
     Core.IsoCapOut += 1302;
     memset(legacy, 0, sizeof(legacy));
@@ -740,7 +739,7 @@ static void concurrent_deep(void)
     Dev.Gone = 1;
     HcdCfgDeviceGone(&Core, &Dev);
     BUDGET_CHECK(DmaLive == 0 && OtherLive == 0 && Allocs - Frees == live &&
-                 ISO_OUT() == 0 && Core.IsoDeepScratch == NULL &&
+                 ISO_OUT() == 0 &&
                  Core.IsoDeepPipes == 0 && Dev.PoolRings == 0 && PoolHeld == 0,
                  "closing an unpublished producer restores the baseline");
     Dev.Gone = 0;
@@ -1037,7 +1036,7 @@ static void clamp_open(ULONG interval, ULONG payload, ULONG runs, ULONG ms,
                        ULONG events, ULONG used, ULONG target, ULONG grant,
                        ULONG trbs, ULONG charge)
 {
-    static RDCU_ISO_PACKET packets[513];
+    static RDCU_ISO_PACKET packets[XHCI_XFER_MAX_ISO_QUEUE_PACKETS + 1];
     XHCI_PIPE_EP ep;
     RDCU_XFER xfer;
     PHCD_PIPE pipe;
@@ -1075,7 +1074,7 @@ static void clamp_open(ULONG interval, ULONG payload, ULONG runs, ULONG ms,
                  "queue setting does not refuse a usable endpoint");
     if (pipe != NULL) {
         BUDGET_CHECK(pipe->IsoMaxPackets == grant, "exact packet grant");
-        BUDGET_CHECK(pipe->Ring->Trbs == trbs && trbs <= 1024,
+        BUDGET_CHECK(pipe->Ring->Trbs == trbs && trbs <= 2051,
                      "exact physical ring count within one segment");
         BUDGET_CHECK(PIPE_OUT(pipe) == charge && ISO_OUT() == used + charge &&
                      ISO_OUT() + 64 <= events &&
@@ -1096,8 +1095,8 @@ static void clamp_open(ULONG interval, ULONG payload, ULONG runs, ULONG ms,
     }
     BUDGET_CHECK(Allocs - Frees == live && !DmaLive && !PoolHeld &&
                  !Dev.PoolRings && ISO_OUT() == used && !Core.IsoWideCapOut &&
-                 !Core.IsoDeepPipes && Core.IsoDeepScratch == NULL,
-                 "close returns the ring, pool, memory, scratch and credits");
+                 !Core.IsoDeepPipes,
+                 "close returns the ring, pool, memory and credits");
 }
 
 static void clamp_boundaries(void)
@@ -1108,18 +1107,29 @@ static void clamp_boundaries(void)
     static const ULONG narrowCharge20[] = {362, 121, 121, 71};
     ULONG interval, payload, target320, wideTrbs, wideCharge;
 
-    /* The largest segment gives an idle controller no deeper pipe. */
-    clamp_open(0, 2, 0, 320, 4096, 0, 512, 510, 1023, 1046);
+    /* Only an interval of one microframe asks for more than 512. */
+    clamp_open(0, 2, 0, 320, 4096, 0, 1024, 1024, 2051, 2082);
+    clamp_open(0, 1, 0, 320, 4096, 0, 1024, 1024, 1026, 1057);
+    clamp_open(1, 2, 0, 320, 4096, 0, 512, 510, 1023, 1046);
     clamp_open(3, 1023, 0, 320, 4096, 0, 328, 328, 659, 682);
     clamp_open(3, 1023, 0, 320, 4096, 3350, 328, 328, 659, 682);
     clamp_open(3, 1023, 0, 320, 4096, 3352, 328, 327, 657, 680);
-    clamp_open(0, 4097, 2, 320, 4096, 0, 512, 128, 512, 519);
+    clamp_open(0, 4097, 2, 320, 4096, 0, 1024, 128, 512, 519);
+    /* The target around the two caps, 8 packets above the asked time. */
+    clamp_open(0, 2, 0, 62, 4096, 0, 504, 504, 1011, 1034);
+    clamp_open(0, 2, 0, 63, 4096, 0, 512, 510, 1023, 1046);
+    clamp_open(0, 2, 0, 64, 4096, 0, 520, 520, 1043, 1074);
+    clamp_open(0, 2, 0, 126, 4096, 0, 1016, 1016, 2035, 2066);
+    clamp_open(0, 2, 0, 127, 4096, 0, 1024, 1024, 2051, 2082);
+    clamp_open(0, 2, 0, 0xFFFFFFFFUL, 4096, 0, 1024, 1024, 2051, 2082);
+    clamp_open(1, 2, 0, 0xFFFFFFFFUL, 4096, 0, 512, 510, 1023, 1046);
     for (interval = 0; interval < 4; interval++) {
-        target320 = interval < 3 ? 512 : 328;
+        target320 = interval == 0 ? 1024 : interval < 3 ? 512 : 328;
         for (payload = 2; payload <= 4096; payload += 4094) {
             clamp_open(interval, payload, 0, 320, 2048, 0, target320,
-                       interval < 3 ? 510 : 328,
-                       interval < 3 ? 1023 : 659, interval < 3 ? 1046 : 682);
+                       interval == 0 ? 555 : interval < 3 ? 510 : 328,
+                       interval == 0 ? 1113 : interval < 3 ? 1023 : 659,
+                       interval == 0 ? 1144 : interval < 3 ? 1046 : 682);
             clamp_open(interval, payload, 0, 20, 2048, 0, target20[interval],
                        narrow20[interval], narrowTrbs20[interval],
                        narrowCharge20[interval]);
@@ -1137,12 +1147,12 @@ static void clamp_boundaries(void)
     }
     clamp_open(3, 1023, 0, 320, 2048, 0, 328, 328, 659, 682);
     clamp_open(3, 1023, 0, 20, 2048, 0, 28, 62, 64, 71);
-    clamp_open(0, 2, 0, 320, 2048, 1592, 512, 183, 369, 392);
+    clamp_open(0, 2, 0, 320, 2048, 1592, 1024, 183, 369, 392);
     /* A private ring only from the first packet above setting zero's 62. */
     clamp_open(3, 2, 0, 320, 2048, 1896, 328, 62, 64, 71);
     clamp_open(3, 2, 0, 320, 2048, 1833, 328, 62, 64, 71);
     clamp_open(3, 2, 0, 320, 2048, 1832, 328, 63, 129, 152);
-    clamp_open(0, 2, 0, 320, 2048, 1913, 512, 62, 64, 71);
+    clamp_open(0, 2, 0, 320, 2048, 1913, 1024, 62, 64, 71);
     clamp_open(3, 1023, 0, 0, 1024, 0, 0, 62, 64, 71);
     clamp_open(0, 9216, 4, 0, 1024, 0, 0, 126, 512, 519);
 }
@@ -1179,7 +1189,7 @@ static void clamp_drop(ULONG live, ULONG used)
     BUDGET_CHECK(ISO_OUT() == used && Core.IsoWideCapOut == 0 &&
                  Core.IsoOptionalOut == 0 && Core.IsoOptionalPending == 0 &&
                  !DmaLive && !PoolHeld && !Dev.PoolRings &&
-                 !Core.IsoDeepPipes && Core.IsoDeepScratch == NULL &&
+                 !Core.IsoDeepPipes &&
                  Allocs - Frees == live, "drop returns the open's resources");
     HcdCfgIsoReap(&Core, 1);
     BUDGET_CHECK(ISO_OUT() == used && Allocs - Frees == live,
@@ -1196,7 +1206,7 @@ static void clamp_descriptor(ULONG payload, UCHAR burst, UCHAR mult,
 
     Case = "descriptor-driven queue grant";
     used = payload == 1023 ? 1742UL : 0UL;
-    target = payload == 1023 ? 328UL : 512UL;
+    target = payload == 1023 ? 328UL : 1024UL;
     live = clamp_config(payload == 1023 ? XHCI_PIPE_SPEED_FULL :
                         XHCI_PIPE_SPEED_SUPER, 2048,
                         used, 320);
@@ -1342,7 +1352,7 @@ static void clamp_siblings(ULONG reverse, ULONG wide, ULONG both1ms)
     if (reverse) {
         clamp_config_ep(0x02, 4, wide);
     }
-    clamp_config_ep(0x01, (UCHAR)(both1ms ? 4 : 1), 0);
+    clamp_config_ep(0x01, (UCHAR)(both1ms ? 4 : 2), 0);
     if (!reverse) {
         clamp_config_ep(0x02, 4, wide);
     }
@@ -1374,7 +1384,7 @@ static void clamp_later_device(ULONG wide, ULONG mandatory)
     later.SlotId = 2;
     cfg_begin(1);
     cfg_iface(0, 0, 1, 1);
-    clamp_config_ep(0x01, 1, 0);
+    clamp_config_ep(0x01, 2, 0);
     cfg_end();
     sel_begin(Cfg);
     sel_entry(0, 0, 1, 0);
@@ -1773,8 +1783,9 @@ static void headset_then_camera(ULONG entries)
 }
 
 /* The full segment's 3,072 optional credits hold `count` pipes at their
- * full depth and leave `left` over. */
-static void optional_room(ULONG speed, ULONG interval, ULONG count, ULONG left)
+ * full depth and leave `left` over. The next pipe gets `next` packets. */
+static void optional_room(ULONG speed, ULONG interval, ULONG count, ULONG left,
+                          ULONG next)
 {
     PHCD_PIPE pipes[8];
     ULONG live, i;
@@ -1786,9 +1797,14 @@ static void optional_room(ULONG speed, ULONG interval, ULONG count, ULONG left)
     for (i = 0; i <= count; i++) {
         pipes[i] = ledger_open(&Dev, i + 2, interval, 1023);
         BUDGET_CHECK(pipes[i] != NULL &&
-                     (pipes[i]->IsoMaxPackets == (interval == 3 ? 328UL : 510UL)) ==
+                     (pipes[i]->IsoMaxPackets == (interval == 3 ? 328UL :
+                                                interval ? 510UL : 1024UL)) ==
                          (i < count),
                      "full depth for the counted pipes and not for the next");
+        if (i == count) {
+            BUDGET_CHECK(pipes[i] != NULL && pipes[i]->IsoMaxPackets == next,
+                         "the next pipe's own grant");
+        }
         if (i + 1 == count) {
             BUDGET_CHECK(ISO_OPT_CAP() == 3072 &&
                          ISO_OPT_CAP() - Core.IsoOptionalOut == left,
@@ -1963,8 +1979,8 @@ static void ledger_fence_and_hs(void)
     Case = "fenced optional credit and the high-speed boundary";
     live = clamp_config(XHCI_PIPE_SPEED_HIGH, 2048, 0, 320);
     UseOther = 1;
-    first = ledger_open(&Dev, 2, 0, 1024);
-    next = ledger_open(&Dev, 3, 0, 1024);
+    first = ledger_open(&Dev, 2, 1, 1024);
+    next = ledger_open(&Dev, 3, 1, 1024);
     BUDGET_CHECK(first != NULL && first->IsoMaxPackets == 510 &&
                  PIPE_OUT(first) == 1046 && first->IsoOptional == 925 &&
                  next != NULL && next->IsoCount == 71 &&
@@ -2450,15 +2466,178 @@ static void ledger_fallback(ULONG entries, ULONG quirk, ULONG fallback, ULONG wi
     clamp_drop(live, 0);
 }
 
+/* The memory of record 0063, section 15.7, for a pipe of `packets` at
+ * `interval`, with and without the ring-pad quirk, and what is tried when
+ * the DMA allocator has no run longer than `limit` bytes. */
+static void most_memory(ULONG interval, ULONG payload, ULONG pad, ULONG limit, ULONG events,
+                        ULONG packets, ULONG trbs, ULONG dma, ULONG retries)
+{
+    PHCD_PIPE pipe;
+    ULONG live, retried;
+
+    Case = "the memory of a private ring, and the retry";
+    live = clamp_config(XHCI_PIPE_SPEED_HIGH, events, 0, 320);
+    Core.Hc.Quirk.On[XHCI_QK_RING_PAD] = pad;
+    IsoRetryNotes = IsoRetryValue = 0;
+    retried = (ULONG)Core.IsoDeepRetried;
+    DmaRequests = 0;
+    DmaLimit = limit;
+    pipe = ledger_open(&Dev, 2, interval, payload);
+    DmaLimit = 0;
+    BUDGET_CHECK(pipe != NULL && pipe->IsoMaxPackets == packets &&
+                 pipe->Ring->Trbs == trbs && DmaLive == dma &&
+                 pipe->IsoPageBytes == dma && dma <= 65536UL,
+                 "the grant, its ring and its whole pages");
+    if (trbs > 128) {
+        BUDGET_CHECK(DmaBoundary == 65536UL && MemBytes ==
+                         XHCI_OFFSET_OF(HCD_ISO_ARENA, Slots) + packets * 24UL &&
+                     HCD_ISO_ARENA_OF(pipe)->Free == packets,
+                     "one block of 24-byte packet slots and no workspace");
+        BUDGET_CHECK(pipe->XferCount == (packets > 512 ? 32UL : 24UL) &&
+                     PIPE_OUT(pipe) == trbs + pipe->XferCount - 1UL &&
+                     ISO_OUT() == PIPE_OUT(pipe),
+                     "a refused ring gives its credits back");
+    }
+    BUDGET_CHECK(IsoRetryNotes == retries &&
+                 (ULONG)Core.IsoDeepRetried == retried + retries &&
+                 PoolTakes == (trbs > 128 ? 1UL : 2UL) + retries &&
+                 Dev.PoolRings == 1,
+                 "one retry at most, noted, with one pool entry held");
+    if (retries) {
+        BUDGET_CHECK(IsoRetryValue == (events != 4096 ? (555UL << 16) | 5UL :
+                                       (1024UL << 16) |
+                                       (payload == 1 ? 5UL : pad ? 10UL : 9UL)),
+                     "the note has the packets and pages given up");
+    }
+    if (pipe != NULL) {
+        hcdCfgPipeFreeEx(&Core, &Dev, pipe, 1);
+    }
+    Core.Hc.Quirk.On[XHCI_QK_RING_PAD] = 0;
+    clamp_drop(live, 0);
+}
+
+/* One refused allocation for a pipe with 32 records on one side of the old
+ * size alone: 520 one-byte packets in 522 TRBs, or 512 packets of two TRBs in
+ * 1,027. The record count makes both try again. */
+static void boundary_retry(ULONG payload, ULONG ms, ULONG used, ULONG note,
+                           ULONG packets, ULONG trbs)
+{
+    PHCD_PIPE pipe;
+    ULONG live;
+
+    Case = "the retry of a pipe with 32 records at the old size's edge";
+    live = clamp_config(XHCI_PIPE_SPEED_HIGH, 4096, used, ms);
+    IsoRetryNotes = IsoRetryValue = 0;
+    DeepDmaBase = 0;
+    DeepDmaFailed = 0;
+    DeepDmaFail = 1;
+    pipe = ledger_open(&Dev, 2, 0, payload);
+    DeepDmaFail = 0;
+    BUDGET_CHECK(DeepDmaFailed == 1 && pipe != NULL &&
+                 pipe->IsoMaxPackets == packets && pipe->Ring->Trbs == trbs &&
+                 pipe->XferCount == 24 && ISO_OUT() == used + trbs + 23 &&
+                 IsoRetryNotes == 1 && IsoRetryValue == note,
+                 "one refusal leads to the pipe of the smaller target");
+    if (pipe != NULL) {
+        hcdCfgPipeFreeEx(&Core, &Dev, pipe, 1);
+    }
+    clamp_drop(live, used);
+}
+
+/* Setting zero is what it was before private rings of 1,024 packets (record
+ * 0063, section 15.7). The value is the trace of the tree before that change:
+ * the size and order of every allocation, the DMA limits, each pipe's grant,
+ * ring, records and charges, and the sizes of the records themselves. */
+#define ZERO_OPEN_TRACE 0x7A63417DUL
+static void setting_zero_opens(void)
+{
+    static const ULONG payloads[] = { 1, 192, 1023, 1024, 3072, 4096, 4097, 9216 };
+    PHCD_PIPE pipe[2];
+    ULONG live, variant, interval, i, k;
+
+    Case = "setting zero opens as before";
+    OpenTrace = 2166136261UL;
+    OPEN_TRACE(sizeof(XHCI_CORE));
+    OPEN_TRACE(sizeof(HCD_PIPE));
+    OPEN_TRACE(sizeof(HCD_XFER));
+    OPEN_TRACE(XhciPipeRecordBytes(HCD_ISO_PIPE_XFERS));
+    for (variant = 0; variant < 16; variant++) {
+        for (interval = 0; interval < 5; interval++) {
+            for (i = 0; i < sizeof(payloads) / sizeof(payloads[0]); i++) {
+                live = clamp_config(XHCI_PIPE_SPEED_SUPER, variant & 1 ? 256 : 1024,
+                                    variant & 4 ? 700 : 0, 0);
+                if (variant & 1) {
+                    Core.Hc.HcInfo.HciVersion = 0x96;
+                }
+                Core.Staging = (variant >> 1) & 1;
+                Core.IsoWideRings = !(variant & 8);
+                if (variant & 8) {
+                    Core.IsoEventVa = NULL;
+                }
+                UseOther = 1;
+                for (k = 0; k < 2; k++) {
+                    pipe[k] = ledger_open(&Dev, k + 2, interval, payloads[i]);
+                    OPEN_TRACE(pipe[k] != NULL);
+                    if (pipe[k] != NULL) {
+                        OPEN_TRACE(pipe[k]->IsoMaxPackets);
+                        OPEN_TRACE(pipe[k]->XferCount);
+                        OPEN_TRACE(pipe[k]->IsoBlockBytes);
+                        OPEN_TRACE(pipe[k]->IsoCount);
+                        OPEN_TRACE(pipe[k]->IsoOptional);
+                        OPEN_TRACE(pipe[k]->IsoPageBytes);
+                        OPEN_TRACE(pipe[k]->Ring->Trbs);
+                        OPEN_TRACE(Core.IsoCapOut);
+                    }
+                }
+                for (k = 0; k < 2; k++) {
+                    if (pipe[k] != NULL) {
+                        hcdCfgPipeFreeEx(&Core, &Dev, pipe[k], 1);
+                    }
+                }
+                clamp_drop(live, variant & 4 ? 700 : 0);
+                UseOther = 0;
+            }
+        }
+    }
+    BUDGET_CHECK(!Core.IsoDeepPipes, "no private ring at setting zero");
+    if (OpenTrace != ZERO_OPEN_TRACE) {
+        printf("setting-zero open trace 0x%08lX\n", OpenTrace);
+    }
+    BUDGET_CHECK(OpenTrace == ZERO_OPEN_TRACE, "the trace of the tree before");
+}
+
 int main(void)
 {
+    setting_zero_opens();
+    boundary_retry(1, 64, 0, (520UL << 16) | 3UL, 512, 514);
+    boundary_retry(2, 320, 2974, (512UL << 16) | 5UL, 510, 1023);
+    most_memory(0, 3072, 0, 0, 4096, 1024, 2051, 36864, 0);
+    most_memory(0, 3072, 1, 0, 4096, 1024, 2051, 40960, 0);
+    most_memory(0, 3072, 0, 36864, 4096, 1024, 2051, 36864, 0);
+    most_memory(0, 3072, 0, 32768, 4096, 510, 1023, 16384, 1);
+    most_memory(0, 3072, 1, 36864, 4096, 510, 1023, 20480, 1);
+    most_memory(0, 3072, 0, 12288, 4096, 112, 114, 4096, 1);
+    most_memory(0, 3072, 0, 16384, 2048, 510, 1023, 16384, 1);
+    /* One TRB a packet: only the packet limit keeps the retry at 512. */
+    most_memory(0, 1, 0, 0, 4096, 1024, 1026, 20480, 0);
+    most_memory(0, 1, 0, 16384, 4096, 512, 514, 12288, 1);
+    most_memory(1, 3072, 0, 0, 4096, 510, 1023, 16384, 0);
+    most_memory(1, 3072, 0, 12288, 4096, 112, 114, 4096, 0);
+    most_memory(3, 3072, 0, 0, 4096, 328, 659, 12288, 0);
+    most_memory(3, 3072, 1, 0, 4096, 328, 659, 16384, 0);
     paired_pool_pressure(0, 1024);
     paired_pool_pressure(320, 2048);
     paired_pool_pressure(320, 4096);
     headset_then_camera(2048);
     headset_then_camera(4096);
-    optional_room(XHCI_PIPE_SPEED_FULL, 3, 5, 17);
-    optional_room(XHCI_PIPE_SPEED_HIGH, 0, 3, 197);
+    optional_room(XHCI_PIPE_SPEED_FULL, 3, 5, 17, 62);
+    optional_room(XHCI_PIPE_SPEED_HIGH, 1, 3, 197, 121);
+    optional_room(XHCI_PIPE_SPEED_HIGH, 0, 1, 1111, 574);
+    /* At 125 us, the credits left choose between the two sizes. */
+    clamp_open(0, 2, 0, 320, 4096, 2974, 1024, 512, 1027, 1058);
+    clamp_open(0, 2, 0, 320, 4096, 2977, 1024, 510, 1023, 1046);
+    clamp_open(0, 1, 0, 320, 4096, 3487, 1024, 512, 514, 537);
+    clamp_open(0, 1, 0, 320, 4096, 3500, 1024, 507, 509, 532);
     alternate_private_at_cap();
     unproven_close();
     paired_admission(0, 0, 1);
@@ -2506,7 +2685,7 @@ int main(void)
     budget(1024, 1);
     clamp_boundaries();
     clamp_descriptor(1023, 0, 0, 108, 219, 242);
-    clamp_descriptor(4096, 3, 0, 510, 1023, 1046);
+    clamp_descriptor(4096, 3, 0, 555, 1113, 1144);
     clamp_descriptor(4097, 4, 0, 128, 512, 519);
     clamp_descriptor(9216, 2, 2, 126, 512, 519);
     clamp_pool_exhausted();
@@ -2536,7 +2715,6 @@ int main(void)
     open_deep(3, 0xFFFFFFFFUL, 1, 2048, 0, 0, 0, 0, 512);
     open_deep(3, 320, 1023, 2048, 0, 1, 0, 0, 62);
     open_deep(3, 320, 1023, 2048, 0, 2, 0, 0, 62);
-    open_deep(3, 320, 1023, 2048, 0, 3, 0, 0, 62);
     open_deep(3, 320, 1023, 2048, 0, 0, 1, 0, 62);
     open_deep(3, 320, 1023, 2048, 0, 2, 1, 0, 0);
     open_deep(3, 320, 1023, 256, 0, 0, 0, 0, 62);

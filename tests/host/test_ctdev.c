@@ -3667,6 +3667,53 @@ static void TestQueueCancel(void)
     NoViolation();
 }
 
+/* The core's cancel finds the transfer ended by the hardware already, as
+   CheckQueue does in UHCI's: on the done list, nothing left to abort. */
+static void MCancelEnded(USB_PIPE *p)
+{
+    OS_IRQL t;
+    int i, keep = 0;
+
+    MarkedStops++;
+    t = HsLock(Hc);
+    for (i = 0; i < M.FlightCount; ++i) {
+        USB_XFER *x = M.Flight[i];
+        if (x->Pipe == p && x->Marked) {
+            UsbXferDone(x, USB_ERR_IO, 0);
+        } else {
+            M.Flight[keep++] = x;
+        }
+    }
+    M.FlightCount = keep;
+    HsUnlock(Hc, t);
+}
+
+static void TestQueueCancelEnded(void)
+{
+    RDCU_PIPE *in;
+    int kicks;
+
+    if (!Fresh("cancel of a transfer the core finds ended")) {
+        return;
+    }
+    in = Open(EP_IN);
+    Hc->QueueOk = 1;
+    ModelOps.CancelMarked = MCancelEnded;
+    MarkedStops = 0;
+    M.Hold = 1;
+    CHECK(UsbDlXferSubmit(in, Make(0, in, RDCU_DIR_IN, 64)) == RDCU_OK, "one given");
+    CHECK(UsbDlXferCancelOne(in, &Own[0].X) == RDCU_TRUE, "it is marked");
+    kicks = Host.Kicks;
+    UsbDlWork(Hc);
+    CHECK(MarkedStops == 1 && Own[0].Calls == 0 && Host.Kicks > kicks,
+          "a deferred run is asked for the transfer the cancel found ended");
+    Tick();
+    CHECK(Own[0].Calls == 1 && Own[0].Status == RDCU_E_IO, "its own end, once");
+    ModelOps.CancelMarked = NULL;
+    Finish();
+    NoViolation();
+}
+
 /* Work context. The hardware has no outstanding ownership of the request. */
 static void TestQueueCancelWithoutCore(int stopped)
 {
@@ -3947,6 +3994,7 @@ int main(void)
     TestQueueRehold();
     TestSubmitHwOff();
     TestQueueCancel();
+    TestQueueCancelEnded();
     TestQueueCancelWithoutCore(1);
     TestQueueCancelWithoutCore(0);
     TestCancelEndsInCore(1);

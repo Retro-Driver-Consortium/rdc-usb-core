@@ -1071,7 +1071,6 @@ int     UsbClearHalt(USB_PIPE *Pipe);
    where it has one, and, when that succeeds, the toggle back to DATA0 and
    the halt cleared. Work context, no lock held; may wait. */
 int     UsbResetPipeToggle(USB_PIPE *Pipe);
-int     UsbOpenStreams(USB_PIPE *Pipe, USB_PIPE *Child, int Count);
 /*
  * A stream that ran dry restarts this many frames ahead. Real controllers
  * would manage with two, but emulated ones advance their frame counter in
@@ -1084,7 +1083,6 @@ int     UsbSetInterface(USB_DEV *Dev, UCHAR Interface, UCHAR Alt);
    for a hub: a reset returns a hub to its default setting, single TT,
    with HubMtt left as its attach set it (design record 0046, section 8). */
 int     UsbResetDevice(USB_DEV *Dev);
-int     UsbCheckDeviceStrings(USB_DEV *Dev);
 int     HubResetChild(USB_DEV *Dev, UCHAR *Speed);
 ULONG   UsbIsoSlotUframes(USB_PIPE *Pipe);
 
@@ -1200,10 +1198,6 @@ const UCHAR *UsbNextDesc(const UCHAR *Cur, const UCHAR *End);
    1480). */
 void   *HsDmaAlloc(USB_HC *Hc, ULONG Size, ULONG *Phys);
 void    HsDmaFree(USB_HC *Hc, void *Ptr, ULONG Size);
-/* The pool of a controller being removed, released and its memory not kept,
-   so that every block of it is free: left for the next controller. Work
-   context, no lock held. Hosts do not call it. */
-void    UsbDmaRemoved(USB_HC *Hc);
 
 /* Host controllers */
 extern const HCD_OPS UhciOps;
@@ -1216,9 +1210,9 @@ void    HubDetach(USB_DEV *Dev);
 void    HubServiceAll(USB_HC *Hc);
 void    HubRemoveChildren(USB_DEV *Dev);
 
-/* The class table (usbclass.c; design record 0008, section 5): the class
-   drivers and the clients of every device, registered by the embedder in
-   place of the names usbcore.c called; the hub class is built in */
+/* The class table (usbclass.c; design record 0008, section 5): the hub
+   class, built in, its only entry since the interim seam's registration
+   went (design record 0056, task 2.3-2) */
 #define USB_MAX_CLASSES         16
 #define USB_CLASS_ANY           0xFF    /* any bInterfaceSubClass */
 #define USB_CLASS_NONE          0x00    /* a client of every device: no interface class */
@@ -1237,13 +1231,9 @@ typedef struct _USB_CLASS_DRIVER {
     void    (*Tick)(void);              /* deferred context */
 } USB_CLASS_DRIVER;
 
-int     UsbClassRegister(const USB_CLASS_DRIVER *Driver);   /* worker, before the first start */
-int     UsbClassRegistered(void);
 void    BindInterfaces(USB_DEV *Dev);
 void    UsbClassArrival(USB_DEV *Dev);
 void    UsbClassDetach(USB_DEV *Dev);
-void    UsbClassService(void);
-void    UsbClassTick(void);
 
 /* Clear TT Buffer (usbhub.c; record 0023): the hub class's service for a
    full or low speed control or bulk endpoint behind a high speed hub's
