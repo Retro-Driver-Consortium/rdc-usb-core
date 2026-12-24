@@ -1448,6 +1448,7 @@ static VOID hpTell(PTBT_PCIHP hp, ULONG i)
         hp->Told[t].Multi = n->Multi;
         hp->Told[t].Generation = hp->Generation;
         hp->Told[t].Start = hpStarts(n->Class);
+        hp->Told[t].Claimed = 0;
         hp->Told[t].StopAsked = 0;
         hp->Told[t].Stopped = 0;
         for (j = 0; j < 6; j++) {
@@ -2080,7 +2081,7 @@ static VOID hpLook(PTBT_PCIHP hp, ULONG i, ULONG kick)
             p->State = TBT_PCIHP_S_STOPPING;
             for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
                 if (hp->Told[k].Used && hp->Told[k].Port == i &&
-                    hp->Told[k].Start) {
+                    (hp->Told[k].Start || hp->Told[k].Claimed)) {
                     hp->Told[k].StopAsked = 1;
                     hpTellTold(hp, TBT_PCIHP_EV_STOP, &hp->Told[k]);
                 }
@@ -2278,6 +2279,28 @@ ULONG TbtPciHpEvent(PTBT_PCIHP hp, PTBT_PCIHP_EVENT ev)
     hp->EventHead = (hp->EventHead + 1UL) % TBT_PCIHP_MAX_EVENTS;
     hp->EventCount--;
     return 1;
+}
+
+ULONG TbtPciHpClaim(PTBT_PCIHP hp, ULONG bdf, ULONG generation)
+{
+    TBT_PCIHP_TOLD *t;
+    ULONG k;
+
+    for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
+        t = &hp->Told[k];
+        if (t->Used && t->Bdf == bdf && t->Generation == generation &&
+            !t->Start) {
+            t->Claimed = 1;
+            /* The window already over: asked now, before the power off. */
+            if (hp->Port[t->Port].State == TBT_PCIHP_S_STOPPING &&
+                !t->StopAsked) {
+                t->StopAsked = 1;
+                hpTellTold(hp, TBT_PCIHP_EV_STOP, t);
+            }
+            return 1;
+        }
+    }
+    return 0;
 }
 
 ULONG TbtPciHpStopped(PTBT_PCIHP hp, ULONG bdf, ULONG generation)

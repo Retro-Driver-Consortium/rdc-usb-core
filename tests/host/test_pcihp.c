@@ -957,6 +957,82 @@ static VOID testButton(VOID)
     }
 }
 
+/* A function not started that the host claims is asked its stop by the
+   button and holds the slot's power; one not claimed is not asked. */
+static VOID testButtonClaim(VOID)
+{
+    ULONG port;
+    ULONG n;
+    ULONG x;
+    ULONG gn;
+    ULONG gx;
+    ULONG claim;
+    const TBT_PCIHP_EVENT *e;
+
+    for (claim = 0; claim < 2; claim++) {
+        mreset();
+        port = mport(1, 1);
+        n = madd(port, 0, 0, 0xA808144DUL, CLS_NVME, 0);
+        mbar(n, 0, 0x4000UL, 0x4UL);
+        m.N[port].CardIn = 1;
+        CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "claim: init");
+        run(4000);
+        e = find(TBT_PCIHP_EV_PLACED, bdfOf(n));
+        CHECK(e != NULL && e->Start == 0, "claim: told, not started");
+        gn = e != NULL ? e->Generation : 0;
+        CHECK_EQ(TbtPciHpClaim(&hp, bdfOf(n), gn + 7), 0,
+                 "claim: another generation");
+        if (claim) {
+            CHECK_EQ(TbtPciHpClaim(&hp, bdfOf(n), gn), 1, "claim: taken");
+        }
+        m.N[port].SlotSta |= 0x1UL;
+        run(m.Now + TBT_PCIHP_WINDOW_MS + 3000);
+        CHECK_EQ(count(TBT_PCIHP_EV_STOP), claim, "claim: the stop asked");
+        CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, claim ? 0UL : 0x0400UL,
+                 "claim: power kept only while a stop is owed");
+        if (claim) {
+            run(m.Now + 60000);
+            CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0,
+                     "claim: still powered with no answer");
+            CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(n), gn), 1,
+                     "claim: the answer");
+            run(m.Now + 3000);
+            CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL,
+                     "claim: powered off after it");
+        }
+        CHECK_EQ(TbtPciHpClaim(&hp, bdfOf(n), gn), 0, "claim: gone");
+    }
+
+    /* A claim while the port is stopping for another function. */
+    mreset();
+    port = mport(1, 1);
+    x = madd(port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+    m.N[x].Header |= 0x800000UL;
+    mbar(x, 0, 0x10000UL, 0);
+    n = madd(port, 0, 1, 0xA808144DUL, CLS_NVME, 0);
+    mbar(n, 0, 0x4000UL, 0x4UL);
+    m.N[port].CardIn = 1;
+    CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "claim late: init");
+    run(4000);
+    e = find(TBT_PCIHP_EV_PLACED, bdfOf(x));
+    gx = e != NULL ? e->Generation : 0;
+    e = find(TBT_PCIHP_EV_PLACED, bdfOf(n));
+    gn = e != NULL ? e->Generation : 0;
+    CHECK_EQ(TbtPciHpClaim(&hp, bdfOf(x), gx), 0,
+             "claim late: a started function is not claimed");
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + TBT_PCIHP_WINDOW_MS + 1000);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "claim late: the xHCI asked");
+    CHECK_EQ(TbtPciHpClaim(&hp, bdfOf(n), gn), 1, "claim late: taken");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gx), 1, "claim late: xHCI done");
+    run(m.Now + 3000);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 2, "claim late: the claimed one asked");
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "claim late: still powered");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(n), gn), 1, "claim late: its answer");
+    run(m.Now + 3000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL, "claim late: off");
+}
+
 /* The button's press whose Slot Status clear fails: the bit still latched
    at the next look is the same press, so the ejection it began is not
    cancelled; a press after a clear that held still cancels. */
@@ -2026,6 +2102,7 @@ int main(void)
     testNone();
     testPowerOn();
     testButton();
+    testButtonClaim();
     testButtonClearFails();
     testEjectReinsert();
     testCommandWait();

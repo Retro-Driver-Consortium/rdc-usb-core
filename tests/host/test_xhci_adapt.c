@@ -4307,7 +4307,7 @@ static void testLife(void)
     LStart.SettingsVersion = RDCU_SET_TABLE_VERSION;
     LStart.Version = 44;
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM &&
-              strstr(FhLogLast, "contract 0000002c/0000002f") != NULL,
+              strstr(FhLogLast, "contract 0000002c/00000030") != NULL,
           "contract 0.44 refused and logged");
     LStart.Version = RDCU_CONTRACT_VERSION;
     saved = LSettings[3];

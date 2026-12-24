@@ -164,6 +164,7 @@ typedef struct _TBT_PCIHP_TOLD {
                                its identity (record 0059, section 6.1)     */
     ULONG Generation;
     ULONG Start;
+    ULONG Claimed;          /* not started, but the host's to stop        */
     ULONG StopAsked;
     ULONG Stopped;
     ULONG Base[6];          /* each memory BAR as told, the intervals a look
@@ -278,6 +279,14 @@ ULONG TbtPciHpPortIndex(const TBT_PCIHP *hp, ULONG bdf);
 
 /* The next event, oldest first: 1 when one was given. */
 ULONG TbtPciHpEvent(PTBT_PCIHP hp, PTBT_PCIHP_EVENT ev);
+
+/*
+ * The host claims a function told with Start 0 that it drives all the same:
+ * the button then asks its stop and the slot's power off waits for the
+ * answer, as for a function started. 1 when taken; 0 when `bdf` and
+ * `generation` name no such function told (one gone among them).
+ */
+ULONG TbtPciHpClaim(PTBT_PCIHP hp, ULONG bdf, ULONG generation);
 
 /*
  * The host's answer to a stop asked for the function at `bdf` told with

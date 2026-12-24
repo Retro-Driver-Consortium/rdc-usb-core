@@ -280,6 +280,16 @@ RDCU_BOOL RdcuPciHpEvent(RDCU_PCIHP *hp, RDCU_PCIHP_EVENT *event)
     return RDCU_TRUE;
 }
 
+RDCU_STATUS RdcuPciHpClaim(RDCU_PCIHP *hp, RDCU_U32 location,
+                           RDCU_U32 generation)
+{
+    if (!TbtPciHpClaim(&hp->State, location, generation)) {
+        return RDCU_E_PARAM;
+    }
+    RdcuSvcWakeWork(hp->Host);
+    return RDCU_OK;
+}
+
 RDCU_STATUS RdcuPciHpStopped(RDCU_PCIHP *hp, RDCU_U32 location,
                              RDCU_U32 generation)
 {

@@ -581,6 +581,17 @@ RDCU_STATUS RdcuPciHpKick(RDCU_PCIHP *hp, RDCU_U32 location);
    never while it is parked. Context: work. Never waits. */
 RDCU_BOOL RdcuPciHpEvent(RDCU_PCIHP *hp, RDCU_PCIHP_EVENT *event);
 
+/* The host claims a function told with Start RDCU_FALSE that it drives all
+   the same (an NVMe controller): the attention button then asks its stop by
+   a STOP event and the slot keeps its power until RdcuPciHpStopped answers
+   it. Without a claim such a function is asked nothing and the slot is
+   powered off with it. Claimed in the work pass that read its PLACED event,
+   so that the claim is there before a button's window ends. RDCU_OK;
+   RDCU_E_PARAM where location and generation name no unstarted function
+   told. Context: work. Never waits. */
+RDCU_STATUS RdcuPciHpClaim(RDCU_PCIHP *hp, RDCU_U32 location,
+                           RDCU_U32 generation);
+
 /* The host's answer to a STOP event: the function at location, told with
    generation, is stopped. RDCU_OK; RDCU_E_PARAM for an answer naming no
    stop asked (another generation among them), ignored and counted. The

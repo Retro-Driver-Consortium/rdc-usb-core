@@ -72,7 +72,7 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 47UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 48UL);
 RDCU_C_ASSERT(CapDmaZeroed, RDCU_CAP_DMA_ZEROED == 0x00000040UL);
 RDCU_C_ASSERT(StartSegStall, RDCU_START_SEG_STALL_US == 100UL);
 RDCU_C_ASSERT(ZeroPiece, RDCU_ZERO_PIECE_PAGES == 4UL);
@@ -1148,6 +1148,7 @@ RDCU_U32 ContractHostPciHp(RDCU_HOST *host, const RDCU_PCIHP_GRANT *grant)
     while (RdcuPciHpEvent(hp, &event))
         sum += event.Kind + event.Location + event.Generation + (RDCU_U32)event.Start;
     sum += (RDCU_U32)RdcuPciHpKick(hp, RDCU_PCIHP_LOC(0, 1, 0));
+    sum += (RDCU_U32)RdcuPciHpClaim(hp, RDCU_PCIHP_LOC(1, 0, 0), 1);
     sum += (RDCU_U32)RdcuPciHpStopped(hp, RDCU_PCIHP_LOC(1, 0, 0), 1);
     if (RdcuPciHpDestroy(hp) != RDCU_OK)
         sum++;

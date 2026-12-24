@@ -28,8 +28,9 @@
    refused with interrupts off; the step until the count changes, bounded, and a
    stall of 50 us with interrupts off; whether the clock stands; the budget two counts against 2,386 on VTD; whether the count
    advances, on its bound of reads; the 3.0 check passing at 95 values of 100
-   counts with no step above 2, failing at 94, on a step of 3 and on its bound of
-   reads, logged each way. Exit 0 when every check holds. */
+   counts with no step above 2 whatever a read of port 80h takes, failing at 94,
+   on a step of 3 and on its bound of reads with the count unchanged, logged
+   each way. Exit 0 when every check holds. */
 #include "vxdfake/all.h"
 #include "vxdfake/service.h"
 #undef service_admit
@@ -684,6 +685,13 @@ static int check_with(u32 ones, u32 twos, u32 big, u32 every)
     return (int)i;
 }
 
+static u32 fl_calls;
+static u32 fl_fn(void)
+{
+    fl_calls++;
+    return 1000 + (fl_calls & 1);
+}
+
 static void test_check(void)
 {
     CHECK(check_with(100, 0, 0, 3) == 1, "100 counts in 100 values: passed");
@@ -703,11 +711,15 @@ static void test_check(void)
           "logged as passed at the second");
     CHECK(check_with(88, 6, 11, 3) == 1, "94 values and a step of 11 once: passed at the second try");
     sc_once = 0;
-    CHECK(check_with(100, 0, 0, 1990) == 1, "a count each 1,990 reads: within the bound, passed");
-    /* each try begins at another phase of the count: 2,010 reads a count reaches
-       100 counts within the bound from some phases, 2,100 from none */
-    CHECK(check_with(100, 0, 0, 2100) == 0, "a count each 2,100 reads: past the bound of 200,000 reads, failed");
-    CHECK(strstr(c_chk, "200000 reads: failed") != NULL, "logged with its reads");
+    /* the bound is on the reads made while the count does not change, not on the
+       reads of the whole check: how long a read of port 80h takes decides only
+       how many reads a count lasts */
+    CHECK(check_with(100, 0, 0, 1990) == 1, "a count each 1,990 reads: passed");
+    CHECK(check_with(100, 0, 0, 2100) == 1, "a count each 2,100 reads, over 200,000 in all: passed");
+    CHECK(check_with(100, 0, 0, 39000) == 1, "a count each 39,000 reads: passed");
+    CHECK(check_with(100, 0, 0, 90000) == 0, "a count unchanged for 40,000 reads: failed");
+    CHECK(strstr(c_all, "0 counts, 0 values seen, longest step 0, 40000 reads: failed") != NULL &&
+          strstr(c_chk, "(3 of 3)") != NULL, "the first try logged with its reads, all three failed");
     fake_sys_frozen = 1;
     fake_sys_hold = 3;
     start(RDCV_CLK_SYSTIME);
@@ -715,6 +727,13 @@ static void test_check(void)
     CHECK(rdcv_clock_check() == 0, "a count standing still: failed on the bound");
     CHECK(strstr(c_chk, "0 counts, 0 values seen") != NULL, "logged");
     fake_sys_frozen = 0;
+    /* a count that changes and never advances: ended at its first step back */
+    start(RDCV_CLK_SYSTIME);
+    fl_calls = 0;
+    fake_sys_fn = fl_fn;
+    CHECK(rdcv_clock_check() == 0, "a count going to and fro: failed");
+    fake_sys_fn = NULL;
+    CHECK(fl_calls < 16 && strstr(c_chk, "longest step 4294967295") != NULL, "ended at once, each try");
 }
 
 /* Get_System_Time chosen after VTD (Windows 3.1, rdcv_prepare having chosen VTD):

@@ -105,8 +105,13 @@ static void vtd_udelay(u32 us)
 #define CHECK_COUNTS        100         /* the check: 100 counts ... */
 #define CHECK_SEEN          95          /* ... at least 95 values seen ... */
 #define CHECK_STEP          2           /* ... no step above 2 */
-#define CHECK_READS         (CHECK_COUNTS * PORT80_PER_COUNT)
 #define ADVANCE_READS       (20 * PORT80_PER_COUNT)
+#define CHECK_STILL         ADVANCE_READS   /* reads of port 80h with the count unchanged: it
+                                           stands still. Counted from each change, not over the
+                                           whole check, so that a fast read (down to 25 ns) does
+                                           not end a moving count's check early. A step above
+                                           CHECK_STEP ends the check at once (a count gone back
+                                           is one), so it reads at most CHECK_COUNTS x this */
 
 /* the stalls' rate (question 1302): port 80h reads a millisecond, 1,000 (the
    microsecond a read the record took) until sys_rate takes it, then twice the
@@ -297,19 +302,20 @@ int rdcv_clock_advances(void)
 #define CHECK_TRIES         3
 static int check_once(u32 t)
 {
-    u32 t0 = vmm_system_time(), last = t0, now, seen = 0, step = 0, n;
+    u32 t0 = vmm_system_time(), last = t0, now, seen = 0, step = 0, n, still = 0;
     int ok;
-    for (n = 0; n < CHECK_READS; n++) {
+    for (n = 0; still < CHECK_STILL; n++, still++) {
         now = vmm_system_time();
         if (now != last) {
             seen++;
             if (now - last > step) step = now - last;
             last = now;
-            if (now - t0 >= CHECK_COUNTS) break;
+            still = 0;
+            if (step > CHECK_STEP || now - t0 >= CHECK_COUNTS) break;
         }
         inb(0x80);
     }
-    ok = n < CHECK_READS && seen >= CHECK_SEEN && step <= CHECK_STEP;
+    ok = still < CHECK_STILL && seen >= CHECK_SEEN && step <= CHECK_STEP;
     rdcv_host->logf(ok || t + 1 < CHECK_TRIES ? RDCV_LOG_INFO : RDCV_LOG_ERR, "vxd: clock: Get_System_Time checked "
                     "(%u of %u): %u counts, %u values seen, longest step %u, %u reads: %s\n", t + 1, CHECK_TRIES, last - t0,
                     seen, step, n, ok ? "passed" : "failed");

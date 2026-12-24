@@ -86,3 +86,7 @@ bus 6. A separate case fails the four-byte ID read of a present bridge
 and verifies that the same access failure is still reported and no
 bus number is written. MSVC 6.0 and Open Watcom 2 each ran 175 checks
 with zero failures after the fix. Guest confirmation remains pending.
+
+## The host's claim (contract 0.48)
+
+`RdcuPciHpClaim`: `test_pcihp`'s `testButtonClaim`, a function not started and claimed or not, and a claim made while the port is stopping for another. Host tests only, with the `gcc` line above; no hardware, emulator or system. Three altered copies of `tbt_pcihp.c`, each failing: the window's end asking only the started functions; a claim taken and not kept; a claim made while stopping not asked at once. Not run: `tests/compile/build-contract.ps1` and `scripts/build-usb.ps1`, the batch build's.
