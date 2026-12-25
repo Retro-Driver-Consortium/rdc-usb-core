@@ -1431,6 +1431,8 @@ RDCU_STATUS UsbCtlStatus(int R);
    section 5.6) */
 int     UsbDmaCreate(USB_HC *Hc);
 void    UsbDmaRelease(USB_HC *Hc);
+ULONG   UsbDmaMark(USB_HC *Hc);
+void    UsbDmaTrim(USB_HC *Hc, ULONG Mark);
 void    UsbDmaDestroy(USB_HC *Hc);
 /* The hubs detached, freed once their status transfer has been called
    back, or All at the release (usbhub.c). Work or deferred context, never

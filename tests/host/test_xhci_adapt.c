@@ -1189,7 +1189,9 @@ static void unrigKept(ULONG kept)
     CHECK(listed(Bulk) == kept, "the held transfers' nodes still listed");
     while (!IsListEmpty(&Bulk->Host->Outstanding)) {
         e = RemoveHeadList(&Bulk->Host->Outstanding);
-        RdcuSvcMemFree(CONTAINING_RECORD(e, XHCI_ADAPT_NODE, Link));
+        if (CONTAINING_RECORD(e, XHCI_ADAPT_NODE, Link) != &Bulk->Host->Spare) {
+            RdcuSvcMemFree(CONTAINING_RECORD(e, XHCI_ADAPT_NODE, Link));
+        }
     }
     XhciMemFree(Bulk);
     XhciMemFree(Dev);
@@ -1383,7 +1385,7 @@ static void testTransfers(void)
     ownInit(&a, BulkH, 0x2000);
     a.X.PageOffset = 0x100;
     CHECK(submit(&a) == RDCU_OK, "accepted");
-    CHECK(FhMemLive == mem + 1, "its node allocated");
+    CHECK(FhMemLive == mem, "the pipe's own node: nothing allocated");
     CHECK(Published == 1 && Doorbells == 1, "published and rung");
     CHECK(LastLength == 0x2000 && LastSgCount == 3, "one chunk, three pages");
     CHECK(LastSg[0].SgPhysicalAddressLo == 0x100100UL &&
@@ -1576,7 +1578,9 @@ static void testTransfers(void)
           "step 4: a control data stage past 65535");
     ownInit(&a, BulkH, 512);
     FhMemFailAt = 1;
+    Bulk->Host->SpareBusy = 1;
     CHECK(submit(&a) == RDCU_E_NOMEM, "no node: refused");
+    Bulk->Host->SpareBusy = 0;
     Core->CtlAdmitted = 0;
     CHECK(submit(&a) == RDCU_E_REFUSED, "admission closed: refused");
     Core->CtlAdmitted = 1;
@@ -3765,8 +3769,12 @@ static void testHalt(void)
     }
     /* The held transfers' nodes stay listed, EP0's with the bulk pipe's. */
     while (!IsListEmpty(&Dev->Ep0Pipe.Host->Outstanding)) {
-        RdcuSvcMemFree(CONTAINING_RECORD(
-            RemoveHeadList(&Dev->Ep0Pipe.Host->Outstanding), XHCI_ADAPT_NODE, Link));
+        PXHCI_ADAPT_NODE n = CONTAINING_RECORD(
+            RemoveHeadList(&Dev->Ep0Pipe.Host->Outstanding), XHCI_ADAPT_NODE, Link);
+
+        if (n != &Dev->Ep0Pipe.Host->Spare) {
+            RdcuSvcMemFree(n);
+        }
     }
     unrigKept(HCD_PIPE_XFERS);
     caseEnd();
@@ -6873,6 +6881,16 @@ static void testScratchpadDma(void)
         if (i == 2) {
             FhDmaFailAt = 2;
         }
+        if (i == 2) {
+            /* design record 0122: with no scratch page no port would ever
+             * be enumerated, so the start is refused */
+            CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_NOMEM &&
+                      LifeInits == 0 && FhDmaLive == 0 && obj->CommonBytes == 0,
+                  "a refused scratch page refuses the start");
+            RdcuCtlDestroy(ctl);
+            caseEnd();
+            continue;
+        }
         CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_OK, "started");
         CHECK(LifeInits == 1 && LifeInitRes.StartPA == base,
               "init receives the aligned controller block");
@@ -6886,10 +6904,9 @@ static void testScratchpadDma(void)
         CHECK(obj->Core->Hc.Layout.TotalBytes == pages[i] * XHCI_PAGE_SIZE,
               "the allocation bounds the first carve");
         CHECK(FhDmaNext == base + pages[i] * XHCI_PAGE_SIZE +
-                           (i == 2 ? 0 : HCD_SCRATCH_BYTES),
+                           HCD_SCRATCH_BYTES,
               "only the demanded pages were allocated");
-        CHECK(FhDmaLive == (i == 2 ? 1 : 2),
-              "later scratch allocation failure leaves only the common block");
+        CHECK(FhDmaLive == 2, "the common block and the scratch page");
         CHECK(RdcuCtlStop(ctl, RDCU_FALSE), "stop proven");
         RdcuCtlClose(ctl);
         RdcuCtlRelease(ctl);
@@ -7835,6 +7852,71 @@ static void testDmaNeed(void)
 }
 
 /* Host-test control, serialized and unlocked. */
+/* Design record 0122: every allocation of the start failed in turn: refused
+   with nothing kept, or started with its scratch page; and a submit on an idle
+   pipe takes no memory. */
+static void testAllocSweep(void)
+{
+    RDCU_CTL *ctl;
+    RDCU_STATUS status;
+    OWN a, b;
+    int kind, n, left;
+
+    for (kind = 0; kind < 2; kind++) {
+        for (n = 1; n <= 64; n++) {
+            caseStart("each allocation of the start failing");
+            adaptLogSetup();
+            ctl = create(&HostA);
+            lifeStartInit(RDCU_IRQ_LINE);
+            if (kind) {
+                FhDmaFailAt = n;
+            } else {
+                FhMemFailAt = n;
+            }
+            status = RdcuCtlStart(ctl, &LStart, &LStarted);
+            left = kind ? FhDmaFailAt : FhMemFailAt;
+            FhDmaFailAt = FhMemFailAt = 0;
+            if (status == RDCU_OK) {
+                CHECK(((PXHCI_ADAPT_CTL)(PVOID)ctl)->Core->ScratchVa != NULL,
+                      "a started controller can enumerate");
+                CHECK(RdcuCtlStop(ctl, RDCU_FALSE), "stop proven");
+                RdcuCtlClose(ctl);
+                RdcuCtlRelease(ctl);
+            } else {
+                CHECK(left == 0, "refused only for the failed allocation");
+                CHECK(FhDmaLive == 0, "no page kept");
+            }
+            RdcuCtlDestroy(ctl);
+            RdcuLogxForget();
+            CHECK(FhMemLive == 0 && FhDmaLive == 0, "all given back");
+            caseEnd();
+            if (left != 0) {
+                break;
+            }
+        }
+        CHECK(n <= 64 && (!kind || n > 1), "the start's allocations were reached");
+    }
+
+    caseStart("a submit on an idle pipe takes no memory");
+    rig();
+    ownInit(&a, BulkH, 512);
+    ownInit(&b, BulkH, 512);
+    FhMemFailAt = 1;
+    CHECK(submit(&a) == RDCU_OK, "the pipe's own node");
+    CHECK(submit(&b) == RDCU_E_NOMEM, "a second at once needs one of the heap");
+    CHECK(submit(&b) == RDCU_OK, "and takes it once there is memory");
+    ringDone(Bulk, 512, XHCI_USBD_STATUS_SUCCESS);
+    ringDone(Bulk, 512, XHCI_USBD_STATUS_SUCCESS);
+    CHECK(a.Calls == 1 && b.Calls == 1, "both completed");
+    ownInit(&a, BulkH, 512);
+    FhMemFailAt = 1;
+    CHECK(submit(&a) == RDCU_OK, "the pipe's own node again");
+    FhMemFailAt = 0;
+    ringDone(Bulk, 512, XHCI_USBD_STATUS_SUCCESS);
+    unrig();
+    caseEnd();
+}
+
 int main(void)
 {
     testDmaNeed();
@@ -7902,6 +7984,7 @@ int main(void)
     testIso();
     testIsoQueueSetting();
     testIsoFillRefusal();
+    testAllocSweep();
     if (Fails != 0) {
         printf("test_xhci_adapt: %d failures\n", Fails);
         return 1;

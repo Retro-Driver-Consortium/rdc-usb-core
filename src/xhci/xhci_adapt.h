@@ -294,6 +294,11 @@ struct _HCD_PIPE_HOST {
      * kept, so that a close tells RDCU_E_KEPT. */
     ULONG               Opened;
     ULONG               KeptSeen;
+    /* Design record 0122: the pipe's own transfer node, taken at its open
+     * with the pipe, so that a pipe with one transfer out at a time takes
+     * no memory to submit; SpareBusy claimed by an exchange. */
+    XHCI_ADAPT_NODE     Spare;
+    volatile RDCU_U32   SpareBusy;
 };
 typedef struct _HCD_PIPE_HOST HCD_PIPE_HOST, *PHCD_PIPE_HOST;
 

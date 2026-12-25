@@ -135,3 +135,4 @@ A record is changed in place while it is proposed. Once agreed, a change of desi
 | [0119](0119-test-program-lock-ownership.md) | Resolve test program lock paths and report their holders | Agreed for the lock fix |
 | [0120](0120-cancelled-transfer-read-as-finished.md) | A poll during a cancel no longer reports the cancelled transfer as finished: EHCI isochronous and control, UHCI and OHCI isochronous | Built, with host tests |
 | [0121](0121-xhci-packet-aligned-link-crossing-and-doorbell-readback.md) | xHCI bulk and interrupt TDs end on a whole burst before a Link TRB, and the endpoint doorbell is read back, each with a setting | Proposed, release 2 task 4.18 |
+| [0122](0122-failed-allocation-refuses-and-gives-back.md) | A failed allocation refuses one thing and leaves the rest working: the xHCI pipe's own transfer node, its scratch page at the start, the pages of a failed pipe open and a reset with no memory | Proposed |

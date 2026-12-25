@@ -380,6 +380,35 @@ static RDCU_STATUS xhciAdaptStatusOf(LONG usbd)
 /* The record of the pipe that carries `node`'s transfer; NULL when none
  * does (its callback has started, or the node waits or is gated).
  * Controller lock held. */
+/* A transfer's node: the pipe's own where it is free, else one of the
+ * heap; NULL for no memory. The pipe's own is claimed with no lock taken.
+ * Context: deferred or work. */
+static PXHCI_ADAPT_NODE xhciAdaptNodeTake(PHCD_PIPE_HOST ph)
+{
+    ULONG i;
+
+    if (RdcuSvcAtomicXchg(&ph->SpareBusy, 1) != 0) {
+        return (PXHCI_ADAPT_NODE)RdcuSvcMemAlloc(sizeof(XHCI_ADAPT_NODE));
+    }
+    for (i = 0; i < sizeof(ph->Spare); i++) {
+        ((PUCHAR)&ph->Spare)[i] = 0;
+    }
+    return &ph->Spare;
+}
+
+/* A node given back, in the hold that takes it off its pipe: after that hold
+ * a close may free the pipe, its own node with it. 1 where the node is of the
+ * heap, which the caller frees once the lock is let go; the pipe's own is free
+ * for the next submit, and not touched again. Controller lock held. */
+static ULONG xhciAdaptNodeGiveLocked(PXHCI_ADAPT_NODE node)
+{
+    if (node == &node->Ph->Spare) {
+        (VOID)RdcuSvcAtomicXchg(&node->Ph->SpareBusy, 0);
+        return 0;
+    }
+    return 1;
+}
+
 static PHCD_XFER xhciAdaptRecordOf(PXHCI_ADAPT_NODE node)
 {
     PHCD_PIPE pipe;
@@ -603,6 +632,7 @@ static ULONG xhciAdaptCancelPasses(PHCD_PIPE p)
  */
 static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
 {
+    ULONG heap;
     PHCD_PIPE_HOST ph;
     PXHCI_ADAPT_CTL obj;
     PXHCI_ADAPT_NODE node;
@@ -638,7 +668,7 @@ static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
                            XHCI_FRAME_ID_WINDOW_END) != XHCI_PIPE_OK) {
         return RDCU_E_FRAME;
     }
-    node = (PXHCI_ADAPT_NODE)RdcuSvcMemAlloc(sizeof(XHCI_ADAPT_NODE));
+    node = xhciAdaptNodeTake(ph);
     if (node == NULL) {
         return RDCU_E_NOMEM;
     }
@@ -674,9 +704,15 @@ static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
             xhciAdaptPlaceLocked(ph, node, &go);
         }
     }
+    heap = 0;
+    if (refused != RDCU_OK) {
+        heap = xhciAdaptNodeGiveLocked(node);
+    }
     xhciAdaptUnlock(obj, w);
     if (refused != RDCU_OK) {
-        RdcuSvcMemFree(node);
+        if (heap) {
+            RdcuSvcMemFree(node);
+        }
         return refused;
     }
     xhciAdaptGoAll(obj, &go);
@@ -980,7 +1016,9 @@ static RDCU_STATUS xhciAdaptWaitSet(PXHCI_ADAPT_CTL obj, PHCD_PIPE_HOST ph,
                 if (x != NULL && XhciCtlKeptLocked(x)) {
                     xhciAdaptLeaveLocked(obj, node);
                     ph->KeptSeen++;     /* record 0071: the close's KEPT */
-                    InsertTailList(&held, &node->Link);
+                    if (xhciAdaptNodeGiveLocked(node)) {
+                        InsertTailList(&held, &node->Link);
+                    }
                     continue;
                 }
             }
@@ -1107,6 +1145,7 @@ static RDCU_U32 *xhciAdaptUsbdOf(PHCD_PIPE pipe, RDCU_XFER *t)
  */
 static VOID xhciAdaptEndOwn(PXHCI_ADAPT_CTL obj)
 {
+    ULONG heap;
     PXHCI_ADAPT_NODE node;
     PLIST_ENTRY entry;
     RDCU_XFER *t;
@@ -1142,8 +1181,11 @@ static VOID xhciAdaptEndOwn(PXHCI_ADAPT_CTL obj)
         t->Complete(t);
         xhciAdaptLock(obj, &w);
         xhciAdaptLeaveLocked(obj, node);
+        heap = xhciAdaptNodeGiveLocked(node);
         xhciAdaptUnlock(obj, w);
-        RdcuSvcMemFree(node);
+        if (heap) {
+            RdcuSvcMemFree(node);
+        }
     }
 }
 
@@ -1895,6 +1937,19 @@ static RDCU_STATUS xhciAdaptCtlStart(RDCU_CTL *ctl, const RDCU_START *start,
                                       XHCI_PAGE_SIZE, XHCI_ADAPT_DMA_BOUNDARY,
                                       &pa);
     core->ScratchPa = (core->ScratchVa != RDCU_NULL) ? (ULONG)pa : 0UL;
+    /* without it no port is ever enumerated: the start says so (design
+       record 0122) */
+    if (core->ScratchVa == RDCU_NULL) {
+        RdcuLogPut("xhci: start refused: no memory for the scratch page\n");
+        RdcuSvcDmaFree(obj->Host, obj->Common, commonBytes);
+        obj->Common = NULL;
+        obj->CommonPa = 0;
+        obj->CommonBytes = 0;
+        obj->Mapped = 0;
+        core->QuirkMapped = core->QuirkPowerAllowed = 0;
+        XhciStageDrain(core);
+        return RDCU_E_NOMEM;
+    }
     XhciTimersOpen(&core->Timers, (PVOID)obj->Host, ext,
                    start->TickMs != 0 ? (ULONG)start->TickMs
                                       : XHCI_ADAPT_TICK_MS);
@@ -2616,6 +2671,7 @@ static VOID xhciAdaptPipeInit(PHCD_PIPE pipe, PHCD_USB_DEVICE dev,
     ph->HwCount = 0;
     ph->OwedLinked = 0;
     ph->Users = 0;
+    ph->SpareBusy = 0;
     RdcuSvcEventInit((RDCU_HOST *)(PVOID)dev->Controller, &ph->Left,
                      RDCU_EVENT_SYNCHRONIZATION);
     InitializeListHead(&pipe->Held);
@@ -2884,6 +2940,7 @@ VOID HcdIoXferEnding(struct _HCD_CONTROLLER *hc, PHCD_XFER x,
  */
 static void xhciAdaptDone(RDCU_XFER *copy)
 {
+    ULONG heap;
     PXHCI_ADAPT_NODE node;
     PXHCI_ADAPT_CTL obj;
     RDCU_XFER_DONE done;
@@ -2897,8 +2954,11 @@ static void xhciAdaptDone(RDCU_XFER *copy)
     done(copy);
     xhciAdaptLock(obj, &w);
     xhciAdaptLeaveLocked(obj, node);
+    heap = xhciAdaptNodeGiveLocked(node);
     xhciAdaptUnlock(obj, w);
-    RdcuSvcMemFree(node);
+    if (heap) {
+        RdcuSvcMemFree(node);
+    }
 }
 
 /*

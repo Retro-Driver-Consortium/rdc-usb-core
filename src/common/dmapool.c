@@ -102,7 +102,9 @@ static void *PoolAlloc(USB_HC *Hc, DMA_POOL *Pool, ULONG Size, ULONG *Phys)
         UCHAR *page;
         ULONG off;
 
-        if (Pool->PageCount >= DMA_MAX_PAGES) {
+        for (off = 0; off < Pool->PageCount && Pool->Pages[off].Virt != NULL; off++) {
+        }
+        if (off >= DMA_MAX_PAGES) {
             return NULL;
         }
         page = (UCHAR *)HsPageAlloc(Hc, USB_PAGE_SIZE, &pphys);
@@ -110,9 +112,15 @@ static void *PoolAlloc(USB_HC *Hc, DMA_POOL *Pool, ULONG Size, ULONG *Phys)
             return NULL;
         }
         irql = HsLock(Hc);
-        Pool->Pages[Pool->PageCount].Virt = page;
-        Pool->Pages[Pool->PageCount].Phys = pphys;
-        Pool->PageCount++;
+        /* a place a trim left empty first (UsbDmaTrim); the address before
+           the pointer, which DmaPhys tests without the lock */
+        for (off = 0; off < Pool->PageCount && Pool->Pages[off].Virt != NULL; off++) {
+        }
+        Pool->Pages[off].Phys = pphys;
+        Pool->Pages[off].Virt = page;
+        if (off == Pool->PageCount) {
+            Pool->PageCount++;
+        }
         for (off = csize; off < USB_PAGE_SIZE; off += csize) {
             DMA_FREE *f = (DMA_FREE *)(page + off);
             f->Next = Pool->Free[c];
@@ -161,6 +169,75 @@ void HsDmaFree(USB_HC *Hc, void *Ptr, ULONG Size)
     }
 }
 
+/* The pages the pool holds now, as a count UsbDmaTrim takes. Work context. */
+ULONG UsbDmaMark(USB_HC *Hc)
+{
+    DMA_POOL *pool = (DMA_POOL *)Hc->Pool;
+
+    return (pool != NULL) ? pool->PageCount : 0;
+}
+
+/* The pages added past Mark that hold no block in use, given back to the
+   host: after a pipe's open that failed, whose blocks the controller was
+   never told of, and which would else stay with this controller until its
+   release (design record 0122). Nothing is given back where the controller's
+   memory is kept. Work context, no lock held, serialized with the
+   controller's other work entries. */
+void UsbDmaTrim(USB_HC *Hc, ULONG Mark)
+{
+    DMA_POOL *pool = (DMA_POOL *)Hc->Pool;
+    ULONG i;
+
+    if (pool == NULL || Hc->DmaKept) {
+        return;
+    }
+    for (i = pool->PageCount; i > Mark; i--) {
+        UCHAR *page = pool->Pages[i - 1].Virt;
+        DMA_FREE **link;
+        OS_IRQL irql;
+        ULONG n;
+        int c;
+
+        if (page == NULL) {
+            continue;
+        }
+        irql = HsLock(Hc);
+        /* a page is cut into one class, so it is wholly free where that
+           class's list holds every block of it */
+        for (c = 0; c < DMA_CLASSES; c++) {
+            n = 0;
+            for (link = &pool->Free[c]; *link != NULL; link = &(*link)->Next) {
+                if ((UCHAR *)*link >= page && (UCHAR *)*link < page + USB_PAGE_SIZE) {
+                    n++;
+                }
+            }
+            if (n == (ULONG)(USB_PAGE_SIZE >> (5 + c))) {
+                break;
+            }
+        }
+        if (c < DMA_CLASSES) {
+            for (link = &pool->Free[c]; *link != NULL;) {
+                if ((UCHAR *)*link >= page && (UCHAR *)*link < page + USB_PAGE_SIZE) {
+                    *link = (*link)->Next;
+                } else {
+                    link = &(*link)->Next;
+                }
+            }
+            pool->Pages[i - 1].Virt = NULL;
+            pool->Pages[i - 1].Phys = 0;
+            while (pool->PageCount != 0 && pool->Pages[pool->PageCount - 1].Virt == NULL) {
+                pool->PageCount--;
+            }
+        } else {
+            page = NULL;
+        }
+        HsUnlock(Hc, irql);
+        if (page != NULL) {
+            HsPageFree(Hc, page, USB_PAGE_SIZE);
+        }
+    }
+}
+
 /* Since design record 0056, section 5.6, step 5b:
    the pool's tables are made at the controller's create and freed at its
    destroy, plain memory; its pages are each start's, given back at a
@@ -191,6 +268,9 @@ void UsbDmaRelease(USB_HC *Hc)
         return;
     }
     for (i = 0; i < pool->PageCount; i++) {
+        if (pool->Pages[i].Virt == NULL) {
+            continue;
+        }
         HsPageFree(Hc, pool->Pages[i].Virt, USB_PAGE_SIZE);
         pool->Pages[i].Virt = NULL;
         pool->Pages[i].Phys = 0;

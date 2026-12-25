@@ -3956,8 +3956,26 @@ static void TestSubmitHwOff(void)
     NoViolation();
 }
 
+/* Design record 0122: a Restore that had no memory drops the device, which is
+   enumerated again, in place of one presented with no pipe open. */
+static void TestRestoreNoMemory(void)
+{
+    if (!Fresh("a restore with no memory")) {
+        return;
+    }
+    Host.RestoreAnswer = RDCU_E_NOMEM;
+    CHECK(UsbDlDevReset(RDev, RDCU_RESET_PORT) == RDCU_E_NOMEM, "its status answered");
+    CHECK(Host.ResetEnds == 1 && Host.ResetEndStatus == RDCU_E_NOMEM, "End with it");
+    CHECK(Host.Absents == 1 && Hc->RootDev[1] != Dev, "the device dropped, told absent");
+    Host.RestoreAnswer = RDCU_OK;
+    Finish();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "every block given back");
+    NoViolation();
+}
+
 int main(void)
 {
+    TestRestoreNoMemory();
     TestAlternateConfig(0, USB_OK, 8192);
     TestAlternateConfig(1, USB_OK, 8192);
     TestAlternateConfig(2, USB_OK, 8192);

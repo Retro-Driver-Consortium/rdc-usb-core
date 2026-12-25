@@ -7177,8 +7177,85 @@ static void TestCancelStorms(void)
     }
 }
 
+/* Design record 0122: every allocation of a pipe's open failed in turn (kind 0
+   the plain memory, 1 the DMA pages): the open refused, nothing kept, the pages
+   it took given back to the host; then the open succeeds. */
+static int OpenArmed(USB_DEV *dev, const UCHAR *ep, int kind, int n)
+{
+    static USB_PIPE pipe;
+    int mem = FhMemLive, dma = FhDmaLive, left, r;
+
+    memset(&pipe, 0, sizeof(pipe));
+    if (kind) {
+        FhDmaFailAt = n;
+    } else {
+        FhMemFailAt = n;
+    }
+    r = UsbOpenPipe(dev, &pipe, ep);
+    left = kind ? FhDmaFailAt : FhMemFailAt;
+    FhDmaFailAt = FhMemFailAt = 0;
+    if (r != USB_OK) {
+        CHECK(left == 0, "refused only for the failed allocation");
+        CHECK(FhMemLive == mem && FhDmaLive == dma, "nothing kept, its pages given back");
+        return 1;
+    }
+    UsbClosePipe(&pipe);
+    return left == 0;           /* 0: the open has fewer allocations than n */
+}
+
+static void TestAllocSweep(void)
+{
+    static const UCHAR *const eps[3] = { EpBulk, EpInt, EpIso };
+    int e, kind, n;
+
+    for (n = 1; n <= 64; n++) {
+        int failed, dmaStart;
+        dmaStart = 0;
+        for (kind = 0; kind < 2; kind++) {
+            Fresh("each allocation of the start failing");
+            if (kind) {
+                FhDmaFailAt = n;
+            } else {
+                FhMemFailAt = n;
+            }
+            failed = DoStart() != RDCU_OK;
+            dmaStart += (kind ? FhDmaFailAt : FhMemFailAt) == 0;
+            FhDmaFailAt = FhMemFailAt = 0;
+            if (!failed) {
+                (void)DoStop(RDCU_FALSE);
+            }
+            Finish();
+            CHECK(FhMemLive == 0 && FhDmaLive == 0, "a start that failed left nothing");
+        }
+        if (dmaStart == 0) {
+            break;
+        }
+    }
+    CHECK(n > 1 && n <= 64, "the start's allocations were reached");
+    for (e = 0; e < 3; e++) {
+        for (kind = 0; kind < 2; kind++) {
+            USB_DEV *dev;
+
+            Fresh("each allocation of a pipe's open failing");
+            CHECK(DoStart() == RDCU_OK, "started");
+            dev = Attach();
+            CHECK(dev != NULL, "attached");
+            if (dev != NULL) {
+                for (n = 1; n <= 1200 && OpenArmed(dev, eps[e], kind, n); n++) {
+                }
+                CHECK(n <= 1200, "the sweep ended");
+            }
+            (void)DoStop(RDCU_FALSE);
+            Finish();
+            CHECK(FhMemLive == 0 && FhDmaLive == 0, "destroyed, every page back");
+        }
+    }
+    NoViolation();
+}
+
 int main(void)
 {
+    TestAllocSweep();
     TestContractWatch();
     TestWatchPciCancel();
     TestReleaseHubLifecycle();

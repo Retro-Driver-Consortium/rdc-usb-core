@@ -1347,6 +1347,7 @@ int UsbGetDescriptor(USB_DEV *Dev, UCHAR Type, UCHAR Index, USHORT LangId, void 
 
 int UsbOpenPipe(USB_DEV *Dev, USB_PIPE *Pipe, const UCHAR *Ep)
 {
+    ULONG mark;
     USHORT mps = GET16(Ep + 4);
     int r;
     OS_IRQL irql;
@@ -1382,7 +1383,11 @@ int UsbOpenPipe(USB_DEV *Dev, USB_PIPE *Pipe, const UCHAR *Ep)
         return USB_ERR_PARAM;
     }
     Pipe->Head.Ctl = (RDCU_CTL *)(void *)&Dev->Hc->Head;
+    mark = UsbDmaMark(Dev->Hc);
     r = Dev->Hc->Ops->PipeOpen(Pipe);
+    if (r != USB_OK) {
+        UsbDmaTrim(Dev->Hc, mark);
+    }
     if (r == USB_OK) {
         Pipe->Opened = 1;
         /* on the device's list, for retirement (design record 0056,
@@ -1469,6 +1474,7 @@ int UsbResetPipeToggle(USB_PIPE *Pipe)
  */
 int UsbResetDevice(USB_DEV *Dev)
 {
+    ULONG mark;
     const HCD_OPS *ops = Dev->Hc->Ops;
     UCHAR address = Dev->Address, speed = Dev->Speed, descriptor[18];
     ULONG got = 0;
@@ -1511,9 +1517,11 @@ int UsbResetDevice(USB_DEV *Dev)
     Dev->Ep0.HcPriv = NULL;
     r = ops->DevInit(Dev);
     if (r != USB_OK) goto fail;
+    mark = UsbDmaMark(Dev->Hc);
     r = ops->PipeOpen(&Dev->Ep0);
     if (r != USB_OK) {
         ops->PipeClose(&Dev->Ep0);
+        UsbDmaTrim(Dev->Hc, mark);
         goto fail;
     }
     Dev->Ep0.Opened = 1;

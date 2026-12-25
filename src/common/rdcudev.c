@@ -2268,6 +2268,13 @@ RDCU_STATUS UsbDlDevReset(RDCU_DEV *Dev, RDCU_U32 Kind)
             d->Unsettled = unsettled;
         }
     }
+    /* no memory to set the configuration again or for Restore to open its
+       pipes: the device is not left presented with none of them, but
+       dropped, to be enumerated again (design record 0122) */
+    if (s == RDCU_E_NOMEM && !Cancelled(hc) && !d->SyncLeft) {
+        UsbLog(LOG_ERR, "device %u: no memory to set it up again after its reset; dropped\n", d->Address);
+        drop = TRUE;
+    }
     /* step 3: the gate lifted, End with the answer */
     SetStep(d, 0);
     RdcuSvcDevResetEnd(hc->Host, Dev, s);

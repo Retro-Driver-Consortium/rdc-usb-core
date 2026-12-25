@@ -7244,8 +7244,90 @@ static void CaseBoundedStartWaits(void)
     UsbDebugLevel = logLevel;
 }
 
+/* Design record 0122: every allocation of a pipe's open failed in turn (kind 0
+   the plain memory, 1 the DMA pages): the open refused, nothing kept, the pages
+   it took given back to the host; then the open succeeds. */
+static int OpenArmed(USB_DEV *dev, const UCHAR *ep, int kind, int n)
+{
+    static USB_PIPE pipe;
+    int mem = FhMemLive, dma = FhDmaLive, left, r;
+
+    memset(&pipe, 0, sizeof(pipe));
+    if (kind) {
+        FhDmaFailAt = n;
+    } else {
+        FhMemFailAt = n;
+    }
+    r = UsbOpenPipe(dev, &pipe, ep);
+    left = kind ? FhDmaFailAt : FhMemFailAt;
+    FhDmaFailAt = FhMemFailAt = 0;
+    if (r != USB_OK) {
+        CHECK(left == 0, "refused only for the failed allocation");
+        CHECK(FhMemLive == mem && FhDmaLive == dma, "nothing kept, its pages given back");
+        return 1;
+    }
+    UsbClosePipe(&pipe);
+    return left == 0;           /* 0: the open has fewer allocations than n */
+}
+
+static void TestAllocSweep(void)
+{
+    static const UCHAR EpBulk[7] = { 7, 5, 0x82, 2, 0, 2, 0 };
+    static const UCHAR EpInt[7] = { 7, 5, 0x83, 3, 8, 0, 4 };
+    static const UCHAR EpIso[7] = { 7, 5, 0x84, 1, 64, 0, 4 };
+    const UCHAR *eps[3];
+    int e, kind, n;
+
+    eps[0] = EpBulk;
+    eps[1] = EpInt;
+    eps[2] = EpIso;
+    for (n = 1; n <= 64; n++) {
+        int reached = 0;
+        for (kind = 0; kind < 2; kind++) {
+            RDCU_STATUS s;
+
+            Fresh("each allocation of the start failing", 0x8086, 0x24DD);
+            if (kind) {
+                FhDmaFailAt = n;
+            } else {
+                FhMemFailAt = n;
+            }
+            s = StartIt();
+            reached += (kind ? FhDmaFailAt : FhMemFailAt) == 0;
+            FhDmaFailAt = FhMemFailAt = 0;
+            if (s == RDCU_OK) {
+                (void)StopIt(RDCU_FALSE);
+            }
+            EndIt();
+            CHECK(FhMemLive == 0 && FhDmaLive == 0, "a start that failed left nothing");
+        }
+        if (reached == 0) {
+            break;
+        }
+    }
+    CHECK(n > 1 && n <= 64, "the start's allocations were reached");
+    for (e = 0; e < 3; e++) {
+        for (kind = 0; kind < 2; kind++) {
+            USB_DEV *d;
+
+            Fresh("each allocation of a pipe's open failing", 0x8086, 0x24DD);
+            CHECK(StartIt() == RDCU_OK, "started");
+            d = MkDev(1, USB_SPEED_HIGH, 2, NULL, 0);
+            for (n = 1; n <= 1200 && OpenArmed(d, eps[e], kind, n); n++) {
+            }
+            CHECK(n <= 1200, "the sweep ended");
+            d->InUse = 0;
+            (void)StopIt(RDCU_FALSE);
+            EndIt();
+            CHECK(FhMemLive == 0 && FhDmaLive == 0, "destroyed, every page back");
+        }
+    }
+    NoViolation();
+}
+
 int main(void)
 {
+    TestAllocSweep();
     CaseIntxCommand();
     TestLegacyCommandTrace();
     TestIntxBiosRelinquish();

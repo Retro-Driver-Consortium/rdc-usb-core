@@ -5376,8 +5376,89 @@ static void TestCancelStorms(void)
     }
 }
 
+/* Design record 0122: every allocation of a pipe's open failed in turn (kind 0
+   the plain memory, 1 the DMA pages): the open refused, nothing kept, the pages
+   it took given back to the host; then the open succeeds. */
+static int OpenArmed(USB_DEV *dev, const UCHAR *ep, int kind, int n)
+{
+    static USB_PIPE pipe;
+    int mem = FhMemLive, dma = FhDmaLive, left, r;
+
+    memset(&pipe, 0, sizeof(pipe));
+    if (kind) {
+        FhDmaFailAt = n;
+    } else {
+        FhMemFailAt = n;
+    }
+    r = UsbOpenPipe(dev, &pipe, ep);
+    left = kind ? FhDmaFailAt : FhMemFailAt;
+    FhDmaFailAt = FhMemFailAt = 0;
+    if (r != USB_OK) {
+        CHECK(left == 0, "refused only for the failed allocation");
+        CHECK(FhMemLive == mem && FhDmaLive == dma, "nothing kept, its pages given back");
+        return 1;
+    }
+    UsbClosePipe(&pipe);
+    return left == 0;           /* 0: the open has fewer allocations than n */
+}
+
+static void TestAllocSweep(void)
+{
+    static const UCHAR EpInt[7] = { 7, 5, 0x83, 3, 8, 0, 8 };
+    static const UCHAR EpIso[7] = { 7, 5, 0x84, 1, 64, 0, 1 };
+    const UCHAR *eps[3];
+    int e, kind, n;
+
+    eps[0] = EpBulkIn;
+    eps[1] = EpInt;
+    eps[2] = EpIso;
+    for (n = 1; n <= 64; n++) {
+        int reached = 0;
+        for (kind = 0; kind < 2; kind++) {
+            RDCU_STATUS s;
+
+            Fresh("each allocation of the start failing");
+            if (kind) {
+                FhDmaFailAt = n;
+            } else {
+                FhMemFailAt = n;
+            }
+            s = DoStart();
+            reached += (kind ? FhDmaFailAt : FhMemFailAt) == 0;
+            FhDmaFailAt = FhMemFailAt = 0;
+            if (s == RDCU_OK) {
+                (void)Stop();
+            }
+            Finish();
+            Destroy();
+            CHECK(FhMemLive == 0 && FhDmaLive == 0, "a start that failed left nothing");
+        }
+        if (reached == 0) {
+            break;
+        }
+    }
+    CHECK(n > 1 && n <= 64, "the start's allocations were reached");
+    for (e = 0; e < 3; e++) {
+        for (kind = 0; kind < 2; kind++) {
+            Fresh("each allocation of a pipe's open failing");
+            CHECK(DoStart() == RDCU_OK, "started");
+            OpenEp0();
+            for (n = 1; n <= 1200 && OpenArmed(&Dev, eps[e], kind, n); n++) {
+            }
+            CHECK(n <= 1200, "the sweep ended");
+            Hc->Ops->PipeClose(&Dev.Ep0);
+            (void)Stop();
+            Finish();
+            Destroy();
+            CHECK(FhMemLive == 0 && FhDmaLive == 0, "destroyed, every page back");
+        }
+    }
+    NoViolation();
+}
+
 int main(void)
 {
+    TestAllocSweep();
     TestQueue(2, 0);
     TestQueue(1, 0);
     TestQueue(0, 0);

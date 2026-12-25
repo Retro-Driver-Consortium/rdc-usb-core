@@ -278,6 +278,7 @@ static int ChooseConfig(USB_DEV *Dev)
 
 static int Enumerate(USB_DEV *Dev)
 {
+    ULONG mark;
     const HCD_OPS *ops = Dev->Hc->Ops;
     UCHAR buf[18];
     ULONG got = 0;
@@ -297,8 +298,10 @@ static int Enumerate(USB_DEV *Dev)
     if (r != USB_OK) {
         return r;
     }
+    mark = UsbDmaMark(Dev->Hc);
     r = ops->PipeOpen(&Dev->Ep0);
     if (r != USB_OK) {
+        UsbDmaTrim(Dev->Hc, mark);
         return r;
     }
     Dev->Ep0.Opened = 1;
