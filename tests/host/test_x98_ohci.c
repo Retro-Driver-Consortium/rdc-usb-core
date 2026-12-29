@@ -214,6 +214,8 @@ static void InheritedCancel(RDCU_U32 reason)
     NoViolation();
 }
 
+static ULONG GoneAt;
+
 static void FrameUnit(void)
 {
     USB_FRAME_WATCH w;
@@ -221,13 +223,17 @@ static void FrameUnit(void)
     memset(&w, 0, sizeof(w));
     CHECK(!UsbFrameWatch(&w, FALSE, 1, 0) && !w.Synced, "Counts FALSE");
     CHECK(!UsbFrameWatch(&w, TRUE, 1, 0) && w.Synced, "first reading");
+    CHECK(!UsbFrameWatch(&w, TRUE, 1, 50) && !UsbFrameWatch(&w, TRUE, 1, 100) &&
+          !UsbFrameWatch(&w, TRUE, 1, 150) && !UsbFrameWatch(&w, TRUE, 1, 200), "four steps");
     CHECK(!UsbFrameWatch(&w, TRUE, 1, 249), "before boundary");
     CHECK(UsbFrameWatch(&w, TRUE, 1, 250), "exact 250");
     CHECK(!UsbFrameWatch(&w, TRUE, 2, 251), "new frame restarts");
-    CHECK(UsbFrameWatch(&w, TRUE, 2, 751), "exact 500 gap counts");
-    CHECK(!UsbFrameWatch(&w, TRUE, 2, 1252), "501 gap restarts");
+    CHECK(!UsbFrameWatch(&w, TRUE, 2, 751) && w.Seen == 50, "exact 500 gap counts one step");
+    CHECK(!UsbFrameWatch(&w, TRUE, 2, 1252) && w.Seen == 50, "501 gap adds nothing");
     CHECK(!UsbFrameWatch(&w, FALSE, 2, 1500) && !w.Synced, "Counts FALSE clears existing run");
     CHECK(!UsbFrameWatch(&w, TRUE, 2, 0xFFFFFF80UL), "wrap first");
+    CHECK(!UsbFrameWatch(&w, TRUE, 2, 0xFFFFFFB2UL) && !UsbFrameWatch(&w, TRUE, 2, 0xFFFFFFE4UL) &&
+          !UsbFrameWatch(&w, TRUE, 2, 0x16) && !UsbFrameWatch(&w, TRUE, 2, 0x48), "wrap four steps");
     CHECK(!UsbFrameWatch(&w, TRUE, 2, 0x79), "wrap 249");
     CHECK(UsbFrameWatch(&w, TRUE, 2, 0x7A), "wrap exact 250");
 }
@@ -266,8 +272,44 @@ static void PortStanding(void)
     WatchEnd();
 }
 
+/* The controller taken out in the wait of a port reset, before any poll
+   sees it: every read ones. */
+static RDCU_U32 GoneRead(volatile void *b, RDCU_U32 off, int width)
+{
+    if (RdcuSvcClockMs() >= GoneAt)
+        return 0xFFFFFFFFUL;
+    return ModelRead(b, off, width);
+}
+static int GoneWrites;
+static void GoneWrite(volatile void *b, RDCU_U32 off, int width, RDCU_U32 v)
+{
+    if (RdcuSvcClockMs() >= GoneAt)
+        GoneWrites++;
+    ModelWrite(b, off, width, v);
+}
+static void ResetGone(ULONG after)
+{
+    UCHAR speed = 0xFF;
+
+    WatchFresh();
+    R.Port[0] = RH_PPS | RH_CCS;
+    GoneAt = RdcuSvcClockMs() + after;
+    FhRegRead = GoneRead;
+    FhRegWrite = GoneWrite;
+    GoneWrites = 0;
+    Host.WaitHook = NULL;
+    CHECK(OhciPortReset(Hc, 1, &speed) == USB_ERR_NODEV && speed == 0xFF && GoneWrites == 0,
+          "a controller taken out in a port reset is no port");
+    FhRegWrite = ModelWrite;
+    Host.WaitHook = Hook;
+    FhRegRead = ModelRead;
+    WatchEnd();
+}
+
 int main(void)
 {
+    ResetGone(1);
+    ResetGone(11);
     InheritedCancel(RDCU_CANCEL_STOPPING);
     InheritedCancel(RDCU_CANCEL_GONE);
     FrameUnit();

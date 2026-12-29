@@ -1699,23 +1699,43 @@ static void UhciFail(UHC *u, USHORT Sts, const char *Why)
 /* The frame counter's watch (design record 0074, section 4): FRNUM counts
    each frame while Run/Stop is set, the controller not halted and not in
    global suspend, entered or being resumed from (UHCI 1.1, sections 2.1.1,
-   2.1.2 and 2.1.4); on such passes its reading over 250 ms of OsTimeMs
-   unchanged is a controller that stopped without saying so, which no
-   status bit reports. TRUE then, logged; the poll fails the controller.
+   2.1.2 and 2.1.4); on such passes its reading unchanged over 250 ms
+   that the passes saw, and over the stalls of three of them (design record
+   0125), is a controller that stopped without saying so, which no status
+   bit reports. TRUE then, logged; the poll fails the controller. Gone: a
+   read of all ones in those stalls.
    Deferred context, lock held (the poll). */
-static BOOLEAN UhciFrameStopped(UHC *u, USHORT Sts)
+static BOOLEAN UhciFrameStopped(UHC *u, USHORT Sts, BOOLEAN *Gone)
 {
     USHORT cmd = Rd16(u, UR_USBCMD);
     USHORT fr = Rd16(u, UR_FRNUM);
+    USHORT again;
     BOOLEAN counts;
+    BOOLEAN moved = FALSE;
+    int i;
 
     counts = (BOOLEAN)(cmd != 0xFFFF && fr != 0xFFFF && (cmd & CMD_RS) && !(cmd & (CMD_EGSM | CMD_FGR)) &&
                        !(Sts & STS_HALTED));
     if (!UsbFrameWatch(&u->Hc->FrameWatch, counts, (ULONG)(fr & 0x7FF), OsTimeMs())) {
         return FALSE;
     }
+    for (i = 0; i < USB_FRAME_STALLS && !moved; i++) {
+        OsStallUs(100);
+        again = Rd16(u, UR_FRNUM);
+        if (again == 0xFFFF) {
+            /* gone: this pass does nothing more, the next one reads it in
+               the status */
+            *Gone = TRUE;
+            u->Hc->FrameWatch.Synced = 0;
+            return FALSE;
+        }
+        moved = (BOOLEAN)((again & 0x7FF) != (fr & 0x7FF));
+    }
+    if (!UsbFrameProved(&u->Hc->FrameWatch, moved)) {
+        return FALSE;
+    }
     UsbLog(LOG_ERR, "uhci: frame counter stopped at %03x for %u ms (command %04x)\n", fr & 0x7FF,
-           (unsigned)(u->Hc->FrameWatch.Last - u->Hc->FrameWatch.Since), cmd);
+           (unsigned)u->Hc->FrameWatch.Seen, cmd);
     return TRUE;
 }
 
@@ -1739,6 +1759,7 @@ static RDCU_U32 UhciPollFatal(void *Ctx)
 /* Deferred context, controller lock held, poll and staging locks absent. */
 static void UhciPoll(USB_HC *Hc)
 {
+    BOOLEAN gone = FALSE;
     UHC *u = UHCP(Hc);
     int k;
     UQH *q;
@@ -1786,8 +1807,11 @@ static void UhciPoll(USB_HC *Hc)
         UhciFail(u, fatal, NULL);
         return;
     }
-    if (UhciFrameStopped(u, sts)) {
+    if (UhciFrameStopped(u, sts, &gone)) {
         UhciFail(u, sts, "frame counter stopped");
+        return;
+    }
+    if (gone) {
         return;
     }
     for (k = 0; k < 3; k++) {

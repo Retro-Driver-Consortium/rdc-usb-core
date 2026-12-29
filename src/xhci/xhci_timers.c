@@ -280,6 +280,7 @@ VOID XhciTimersRun(PXHCI_TIMERS t)
             xhciTimerLate(t, tm, now - tm->Deadline);
             tm->Armed = 0;
             tm->Claimed = tm->Identity;
+            tm->ClaimedDue = tm->Deadline;
             tm->Firing = 1;
             xhciTimerCount(&tm->Fired);
             fire = tm->Fire;

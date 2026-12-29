@@ -119,6 +119,12 @@ typedef struct _MODEL {
     ULONG FailReadBdf;
     ULONG SizedDecoding;    /* all-ones written to a BAR while its function
                                has Memory Space on                         */
+    ULONG ChangeSlot;       /* the n-th read of this port's Slot Control   */
+    ULONG FailSlot;         /* the n-th read of this port's Slot Control fails */
+    ULONG FailReadAfterCtl; /* 1: the read back of the next Slot Control write
+                               fails, once                                 */
+    ULONG ChangeAt;         /* a read of this function latches ...         */
+    ULONG ChangePort;       /* ... Presence Detect Changed on this port, once */
     ULONG CmdWrites;        /* Slot Control writes                         */
     ULONG CmdAt[16];        /* ... their times                             */
     ULONG CmdVal[16];       /* ... and values                              */
@@ -324,6 +330,23 @@ static ULONG mread(PVOID context, ULONG bdf, ULONG offset, PULONG value)
     ULONG k;
     NODE *n;
 
+    if (m.ChangeSlot != 0 && bdf == PORT_BDF && offset == CAP + 0x18UL &&
+        --m.ChangeSlot == 0) {
+        m.N[m.ChangePort].SlotSta |= 0x8UL;
+    }
+    if (m.FailReadAfterCtl == 2 && bdf == PORT_BDF && offset == CAP + 0x18UL) {
+        m.FailReadAfterCtl = 0;
+        return 0;
+    }
+    if (m.FailSlot != 0 && bdf == PORT_BDF && offset == CAP + 0x18UL &&
+        --m.FailSlot == 0) {
+        return 0;
+    }
+    if (m.ChangeAt != 0 && bdf == m.ChangeAt && offset == 0) {
+        m.N[m.ChangePort].SlotSta |= 0x8UL;
+        m.ChangeAt = 0;
+    }
+
     (void)context;
     m.Reads++;
     if (bdf == m.FailReadBdf) {
@@ -428,6 +451,10 @@ static ULONG mwrite(PVOID context, ULONG bdf, ULONG offset, ULONG width,
     ULONG i;
     ULONG k;
     NODE *n;
+
+    if (m.FailReadAfterCtl == 1 && bdf == PORT_BDF && offset == CAP + 0x18UL) {
+        m.FailReadAfterCtl = 2;
+    }
 
     (void)context;
     m.Writes++;
@@ -2095,6 +2122,849 @@ static VOID testDeadlines(VOID)
              "deadline: no index");
 }
 
+/* ---- a refused stop (record 0124) ------------------------------------- */
+
+/* A slot with one xHCI placed, its generation returned. */
+static ULONG refusePlaced(ULONG *port, ULONG *x, ULONG card)
+{
+    const TBT_PCIHP_EVENT *e;
+
+    mreset();
+    *port = mport(1, 1);
+    *x = madd(*port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+    mbar(*x, 0, 0x10000UL, 0);
+    if (card) {
+        m.N[*x].Header |= 0x800000UL;
+    }
+    m.N[*port].CardIn = 1;
+    CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "refuse: init");
+    run(4000);
+    e = find(TBT_PCIHP_EV_PLACED, bdfOf(*x));
+    CHECK(e != NULL, "refuse: placed");
+    return e != NULL ? e->Generation : 0;
+}
+
+/* A press, and the window let run out. */
+static VOID pressAndWait(ULONG port)
+{
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + TBT_PCIHP_WINDOW_MS + 2000);
+}
+
+static VOID testRefuseOne(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG old;
+    ULONG c;
+    const TBT_PCIHP_EVENT *e;
+
+    gen = refusePlaced(&port, &x, 0);
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen,
+                                 TBT_PCIHP_STOP_UNWRITTEN), 0,
+             "refuse: before any stop asked");
+    pressAndWait(port);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "refuse: the stop asked");
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen, 0), 0,
+             "refuse: reason 0");
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen, 4), 0,
+             "refuse: reason 4");
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen + 9,
+                                 TBT_PCIHP_STOP_UNWRITTEN), 0,
+             "refuse: another generation");
+    /* A press while the answer is owed is no new request. */
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + 2000);
+    c = m.CmdWrites;
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen,
+                                 TBT_PCIHP_STOP_UNWRITTEN), 1,
+             "refuse: taken");
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen,
+                                 TBT_PCIHP_STOP_IN_USE), 0,
+             "refuse: a second refusal");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 0,
+             "refuse: stopped after refused");
+    run(m.Now + 3000);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_PLACED, "refuse: placed again");
+    CHECK_EQ(m.CmdWrites, c + 1, "refuse: one command");
+    CHECK_EQ(m.N[port].SlotCtl & 0x0700UL, 0x0100UL,
+             "refuse: powered, the indicator on");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 1, "refuse: kept told");
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 0, "refuse: nothing gone");
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "refuse: the press was dropped");
+    e = find(TBT_PCIHP_EV_KEPT, bdfOf(x));
+    CHECK(e != NULL && e->Generation != gen && e->Generation != 0 &&
+          e->Why == TBT_PCIHP_STOP_UNWRITTEN && e->Start == 1,
+          "refuse: the event's new generation and reason");
+    old = gen;
+    gen = e != NULL ? e->Generation : 0;
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), old), 0, "refuse: late");
+    run(m.Now + 20000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "refuse: stays powered");
+    /* A later press is a new request: cancelled by a second one, then
+       asked again and answered stopped. */
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + 1000);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_STOP_WINDOW, "refuse: window");
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + 1000);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_PLACED, "refuse: cancelled");
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "refuse: nothing asked");
+    pressAndWait(port);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 2, "refuse: asked again");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), old), 0,
+             "refuse: the withdrawn request's answer is not this one's");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 1, "refuse: stopped now");
+    run(m.Now + 3000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL, "refuse: powered off");
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "refuse: gone then");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 1, "refuse: no second kept");
+}
+
+/* Two functions, the xHCI and a claimed NVMe: nothing decided until both
+   have answered, the refusal wins over the stop, both told kept. */
+static VOID testRefuseTwo(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG n;
+    ULONG gx;
+    ULONG gn;
+    ULONG round;
+    ULONG k;
+    const TBT_PCIHP_EVENT *e;
+
+    for (round = 0; round < 3; round++) {
+        mreset();
+        port = mport(1, 1);
+        x = madd(port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+        m.N[x].Header |= 0x800000UL;
+        mbar(x, 0, 0x10000UL, 0);
+        n = madd(port, 0, 1, 0xA808144DUL, CLS_NVME, 0);
+        mbar(n, 0, 0x4000UL, 0x4UL);
+        m.N[port].CardIn = 1;
+        CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "two: init");
+        run(4000);
+        e = find(TBT_PCIHP_EV_PLACED, bdfOf(x));
+        gx = e != NULL ? e->Generation : 0;
+        e = find(TBT_PCIHP_EV_PLACED, bdfOf(n));
+        gn = e != NULL ? e->Generation : 0;
+        CHECK_EQ(TbtPciHpClaim(&hp, bdfOf(n), gn), 1, "two: claimed");
+        pressAndWait(port);
+        CHECK_EQ(count(TBT_PCIHP_EV_STOP), 2, "two: both asked");
+        if (round == 0) {
+            /* the xHCI stopped first, then the NVMe refused */
+            CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gx), 1, "two: x done");
+            run(m.Now + 3000);
+            CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_STOPPING, "two: waits");
+            CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(n), gn,
+                                         TBT_PCIHP_STOP_IN_USE), 1,
+                     "two: n refused");
+        } else if (round == 1) {
+            /* refused first: not decided before the other answers */
+            CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gx,
+                                         TBT_PCIHP_STOP_IN_USE), 1,
+                     "two: x refused");
+            run(m.Now + 3000);
+            CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_STOPPING, "two: waits");
+            CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "two: nothing told yet");
+            CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(n), gn), 1, "two: n done");
+        } else {
+            /* both refused: the smaller reason told */
+            CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gx,
+                                         TBT_PCIHP_STOP_OTHER), 1,
+                     "two: x refused");
+            CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(n), gn,
+                                         TBT_PCIHP_STOP_IN_USE), 1,
+                     "two: n refused");
+        }
+        run(m.Now + 3000);
+        CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_PLACED, "two: kept on");
+        CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "two: powered");
+        CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 2, "two: both told kept");
+        for (k = 0; k < nev; k++) {
+            if (evs[k].Kind == TBT_PCIHP_EV_KEPT) {
+                CHECK_EQ(evs[k].Why, TBT_PCIHP_STOP_IN_USE, "two: reason");
+            }
+        }
+        CHECK_EQ(count(TBT_PCIHP_EV_PLACED), 2, "two: no PLACED again");
+        e = find(TBT_PCIHP_EV_KEPT, bdfOf(n));
+        gn = e != NULL ? e->Generation : 0;
+        nev = 0;
+        pressAndWait(port);
+        e = find(TBT_PCIHP_EV_STOP, bdfOf(n));
+        CHECK(e != NULL && e->Generation == gn,
+              "two: the claimed one asked again, by its new generation");
+        e = find(TBT_PCIHP_EV_STOP, bdfOf(x));
+        gx = e != NULL ? e->Generation : 0;
+        CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gx), 1, "two: x stopped");
+        CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(n), gn), 1, "two: n stopped");
+        run(m.Now + 3000);
+        CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL,
+                 "two: the next request powers off");
+    }
+}
+
+/* The card taken out while the answers are owed, one refused already. */
+static VOID testRefuseRemoved(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG n;
+    ULONG gx;
+    ULONG gn;
+    const TBT_PCIHP_EVENT *e;
+
+    mreset();
+    port = mport(1, 1);
+    x = madd(port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+    m.N[x].Header |= 0x800000UL;
+    mbar(x, 0, 0x10000UL, 0);
+    n = madd(port, 0, 1, 0x15B61022UL, CLS_XHCI, 0);
+    mbar(n, 0, 0x10000UL, 0);
+    m.N[port].CardIn = 1;
+    CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "removed: init");
+    run(4000);
+    e = find(TBT_PCIHP_EV_PLACED, bdfOf(x));
+    gx = e != NULL ? e->Generation : 0;
+    pressAndWait(port);
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gx,
+                                 TBT_PCIHP_STOP_UNWRITTEN), 1,
+             "removed: refused");
+    m.N[port].CardIn = 0;
+    m.N[port].SlotSta |= 0x8UL;
+    run(m.Now + 3000);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_EMPTY, "removed: empty");
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 2, "removed: gone");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "removed: nothing kept");
+
+    /* The answer after the card left. */
+    gx = refusePlaced(&port, &x, 0);
+    pressAndWait(port);
+    m.N[port].CardIn = 0;
+    run(m.Now + 3000);
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gx,
+                                 TBT_PCIHP_STOP_UNWRITTEN), 0,
+             "removed: a late refusal");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "removed: still none");
+    e = find(TBT_PCIHP_EV_GONE, XHCI_TBT_NO_BDF);
+    gn = e != NULL ? e->Generation : 0;
+    CHECK_EQ(gn, gx, "removed: gone with its generation");
+}
+
+/* A function behind a port that stays leaves while the answers are owed:
+   told gone, owed no answer, no KEPT for it, and its refusal stands. */
+static VOID testRefuseLeft(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG n;
+    ULONG gx;
+    ULONG gn;
+    ULONG round;
+    ULONG xb;
+    ULONG nb;
+    const TBT_PCIHP_EVENT *e;
+
+    for (round = 0; round < 3; round++) {
+        mreset();
+        port = mport(1, 1);
+        x = madd(port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+        m.N[x].Header |= 0x800000UL;
+        mbar(x, 0, 0x10000UL, 0);
+        n = madd(port, 0, 1, 0x15B61022UL, CLS_XHCI, 0);
+        mbar(n, 0, 0x10000UL, 0);
+        m.N[port].CardIn = 1;
+        CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "left: init");
+        run(4000);
+        xb = bdfOf(x);
+        nb = bdfOf(n);
+        e = find(TBT_PCIHP_EV_PLACED, xb);
+        gx = e != NULL ? e->Generation : 0;
+        e = find(TBT_PCIHP_EV_PLACED, nb);
+        gn = e != NULL ? e->Generation : 0;
+        pressAndWait(port);
+        CHECK_EQ(count(TBT_PCIHP_EV_STOP), 2, "left: both asked");
+        if (round == 0) {
+            /* refused, then the refuser leaves; the other stopped */
+            CHECK_EQ(TbtPciHpStopRefused(&hp, nb, gn,
+                                         TBT_PCIHP_STOP_UNWRITTEN), 1,
+                     "left: refused");
+            m.N[n].GoneAt = m.Now;
+            CHECK_EQ(TbtPciHpStopped(&hp, xb, gx), 1, "left: stopped");
+        } else if (round == 1) {
+            /* one leaves unanswered: not waited for; the other refused */
+            m.N[n].GoneAt = m.Now;
+            CHECK_EQ(TbtPciHpStopRefused(&hp, xb, gx,
+                                         TBT_PCIHP_STOP_IN_USE), 1,
+                     "left: refused");
+        } else {
+            /* one unreachable unanswered, the other stopped: kept on */
+            m.N[n].GoneAt = m.Now;
+            CHECK_EQ(TbtPciHpStopped(&hp, xb, gx), 1, "left: stopped");
+        }
+        run(m.Now + 3000);
+        CHECK_EQ(TbtPciHpStopped(&hp, nb, gn), 0, "left: its answer refused");
+        CHECK(find(TBT_PCIHP_EV_GONE, nb) != NULL, "left: told gone");
+        CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 1UL,
+                 "left: kept told for what stays alone");
+        CHECK(find(TBT_PCIHP_EV_KEPT, nb) == NULL, "left: not the gone one");
+        CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0UL, "left: powered");
+        e = find(TBT_PCIHP_EV_KEPT, xb);
+        CHECK(e != NULL && e->Why == (round == 0 ? TBT_PCIHP_STOP_UNWRITTEN
+                                      : round == 1 ? TBT_PCIHP_STOP_IN_USE
+                                      : TBT_PCIHP_STOP_OTHER),
+              "left: the reason");
+    }
+}
+
+/* A kick on the look that ends the window, and one on a look whose read
+   fails, are kept for the port kept on. */
+static VOID testRefuseNotReady(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG old;
+    ULONG xb;
+
+    /* A function answering Configuration Request Retry Status while its
+       stop is owed could not be read: the request is refused. */
+    gen = refusePlaced(&port, &x, 0);
+    pressAndWait(port);
+    m.N[x].CrsUntil = m.Now + 5000;
+    run(m.Now + 3000);
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 0, "crs: not gone");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 1, "crs: its answer");
+    run(m.Now + 6000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0700UL, 0x0100UL, "crs: on, not blinking");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 1, "crs: kept");
+
+    /* A host of an earlier minor: as before, the port waits for the answer
+       of a function that left, and nothing new is told. */
+    gen = refusePlaced(&port, &x, 1);
+    old = gen;
+    hp.OldHost = 1;
+    xb = bdfOf(x);
+    pressAndWait(port);
+    m.N[x].GoneAt = m.Now;
+    run(m.Now + 5000);
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 0, "old host: nothing told");
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_STOPPING, "old host: waits");
+    CHECK_EQ(TbtPciHpStopRefused(&hp, xb, old, TBT_PCIHP_STOP_OTHER), 0,
+             "old host: no refusal");
+    CHECK_EQ(TbtPciHpStopped(&hp, xb, old), 1, "old host: answered");
+    run(m.Now + 3000);
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "old host: no kept");
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL, "old host: off");
+}
+
+/* A slot with an NVMe drive alone: asked and refused where the host claims
+   it, powered off unasked where it does not. */
+static VOID testRefuseNvme(VOID)
+{
+    ULONG port;
+    ULONG n;
+    ULONG gen;
+    ULONG claim;
+    const TBT_PCIHP_EVENT *e;
+
+    for (claim = 0; claim < 2; claim++) {
+        mreset();
+        port = mport(1, 1);
+        n = madd(port, 0, 0, 0xA808144DUL, CLS_NVME, 0);
+        mbar(n, 0, 0x4000UL, 0x4UL);
+        m.N[port].CardIn = 1;
+        CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "nvme: init");
+        run(4000);
+        e = find(TBT_PCIHP_EV_PLACED, bdfOf(n));
+        gen = e != NULL ? e->Generation : 0;
+        if (claim) {
+            CHECK_EQ(TbtPciHpClaim(&hp, bdfOf(n), gen), 1, "nvme: claimed");
+        }
+        pressAndWait(port);
+        CHECK_EQ(count(TBT_PCIHP_EV_STOP), claim, "nvme: asked if claimed");
+        if (claim) {
+            CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(n), gen,
+                                         TBT_PCIHP_STOP_UNWRITTEN), 1,
+                     "nvme: refused");
+            run(m.Now + 3000);
+            CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 1, "nvme: kept");
+        }
+        CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, claim ? 0UL : 0x0400UL,
+                 "nvme: power");
+    }
+}
+
+/* A card changed as the deciding command reads Slot Status: nothing written.
+   As it reads back: written, and nothing ended by it, no KEPT. A change whose clear fails holds no
+   later request up. */
+static VOID testRefuseCommandRead(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG nth;
+    ULONG refuse;
+    ULONG next;
+
+    for (refuse = 0; refuse < 2; refuse++) {
+        for (nth = 2; nth < 4; nth++) {
+            gen = refusePlaced(&port, &x, 0);
+            pressAndWait(port);
+            if (refuse) {
+                CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen,
+                                             TBT_PCIHP_STOP_OTHER), 1,
+                         "read: refused");
+            } else {
+                CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 1,
+                         "read: stopped");
+            }
+            /* the deciding look: its own read, the command's, the check's */
+            m.ChangePort = port;
+            m.ChangeSlot = nth;
+            m.Now = hp.Port[0].Due;
+            TbtPciHpWork(&hp, m.Now, 0, &next);
+            drain();
+            CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "read: no kept");
+            CHECK_EQ(count(TBT_PCIHP_EV_GONE), 0, "read: not yet gone");
+            if (!refuse && nth == 2) {
+                CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "read: not written");
+            }
+            run(m.Now + 2000);
+            CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "read: still no kept");
+            CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "read: the card gone");
+        }
+    }
+
+    gen = refusePlaced(&port, &x, 0);
+    m.N[port].FailSta = 1000;
+    m.N[port].SlotSta |= 0x8UL;
+    run(m.Now + 3000);
+    pressAndWait(port);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "read: asked beside an old latch");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 1, "read: its answer");
+    run(m.Now + 4000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL,
+             "read: an old latch holds nothing up");
+}
+
+/* Another device in the place of a function that answered as stopped, and a
+   slot with no power indicator whose card changes during the decision. */
+static VOID testRefuseReplaced(void)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG xb;
+
+    gen = refusePlaced(&port, &x, 0);
+    xb = bdfOf(x);
+    pressAndWait(port);
+    m.N[x].SwapId = 0x99991022UL;
+    m.N[x].SwapAt = m.Now;
+    CHECK_EQ(TbtPciHpStopped(&hp, xb, gen), 1, "replaced: stopped");
+    run(m.Now + 5000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "replaced: not powered off");
+
+    mreset();
+    port = mport(1, 1);
+    m.N[port].SlotCap &= ~0x10UL;           /* no power indicator */
+    x = madd(port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+    mbar(x, 0, 0x10000UL, 0);
+    m.N[port].CardIn = 1;
+    CHECK_EQ(start(one, 1), TBT_PCIHP_OK, "noind: init");
+    run(4000);
+    {
+        const TBT_PCIHP_EVENT *e = find(TBT_PCIHP_EV_PLACED, bdfOf(x));
+
+        gen = e != NULL ? e->Generation : 0;
+    }
+    pressAndWait(port);
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen, TBT_PCIHP_STOP_OTHER),
+             1, "noind: refused");
+    m.ChangePort = port;
+    m.ChangeAt = bdfOf(x);
+    run(m.Now + 4000);
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "noind: no kept for a changed card");
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "noind: gone");
+}
+
+/* Gone first and another later at its place, after it answered as stopped;
+   and a card changed as the second press's command reads Slot Status. */
+static VOID testRefuseLater2(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG y;
+    ULONG gen;
+    ULONG xb;
+    ULONG nth;
+    ULONG next;
+    const TBT_PCIHP_EVENT *e;
+
+    gen = refusePlaced(&port, &x, 1);
+    y = madd(port, 0, 1, 0x15B61022UL, CLS_XHCI, 0);
+    mbar(y, 0, 0x10000UL, 0);
+    m.N[y].AppearAt = m.Now;
+    kick();
+    run(m.Now + 3000);
+    e = find(TBT_PCIHP_EV_PLACED, bdfOf(y));
+    xb = bdfOf(x);
+    pressAndWait(port);
+    CHECK_EQ(TbtPciHpStopped(&hp, xb, gen), 1, "later2: x stopped");
+    m.N[x].GoneAt = m.Now;
+    run(m.Now + 3000);
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "later2: x gone");
+    e = find(TBT_PCIHP_EV_STOP, bdfOf(y));
+    CHECK(e != NULL, "later2: y asked");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(y), e != NULL ? e->Generation : 0), 1,
+             "later2: y stopped");
+    run(m.Now + 3000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "later2: not powered off");
+
+    for (nth = 2; nth < 4; nth++) {
+        refusePlaced(&port, &x, 0);
+        m.N[port].SlotSta |= 0x1UL;
+        run(m.Now + 1000);
+        m.N[port].SlotSta |= 0x1UL;         /* the second press */
+        m.ChangePort = port;
+        m.ChangeSlot = nth;
+        m.Now = hp.Port[0].Due;
+        TbtPciHpWork(&hp, m.Now, 0, &next);
+        drain();
+        run(m.Now + 3000);
+        CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "later2: the card gone");
+    }
+}
+
+/* A power off that took effect and was not read back, a latch read clear and
+   set again, and a card changed as the window ends. */
+static VOID testRefuseLast(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG next;
+
+    gen = refusePlaced(&port, &x, 0);
+    pressAndWait(port);
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 1, "last: stopped");
+    m.FailReadAfterCtl = 1;
+    m.Now = hp.Port[0].Due;
+    TbtPciHpWork(&hp, m.Now, 0, &next);
+    drain();
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL, "last: written");
+    run(m.Now + 5000);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_EJECTED, "last: ejected");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "last: nothing kept");
+
+    refusePlaced(&port, &x, 0);
+    pressAndWait(port);
+    /* an old latch whose clear takes effect and is reported failed */
+    hp.Port[0].Unacked = 0x8UL;
+    m.N[port].SlotSta |= 0x8UL;
+    m.N[port].StaLies = 1;
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), hp.Told[0].Generation,
+                                 TBT_PCIHP_STOP_OTHER), 1, "last: refused");
+    m.ChangePort = port;
+    m.ChangeSlot = 3;                       /* set again by the read back */
+    m.Now = hp.Port[0].Due;
+    TbtPciHpWork(&hp, m.Now, 0, &next);
+    drain();
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "last: a latch set again seen");
+
+    refusePlaced(&port, &x, 0);
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + 1000);
+    m.ChangePort = port;
+    m.ChangeAt = bdfOf(x);                  /* as the window's last look reads */
+    m.Now = hp.Port[0].Deadline;
+    TbtPciHpWork(&hp, m.Now, 0, &next);
+    drain();
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 0, "last: no stop for a changed card");
+    run(m.Now + 2000);
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "last: gone");
+}
+
+/* A card changed as the power goes; the window's last read failing. */
+static VOID testRefuseFailed(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG next;
+
+    gen = refusePlaced(&port, &x, 0);
+    pressAndWait(port);
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 1, "failed: stopped");
+    m.ChangePort = port;
+    m.ChangeSlot = 3;
+    m.Now = hp.Port[0].Due;
+    TbtPciHpWork(&hp, m.Now, 0, &next);
+    drain();
+    run(m.Now + 3000);
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "failed: the changed card gone");
+    CHECK(hp.Port[0].State != TBT_PCIHP_S_EJECTED, "failed: and arrives");
+
+    refusePlaced(&port, &x, 0);
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + 1000);
+    m.FailSlot = 2;                         /* the window's last read */
+    m.Now = hp.Port[0].Deadline;
+    TbtPciHpWork(&hp, m.Now, 0, &next);
+    drain();
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 0, "failed: no stop on a failed read");
+    run(m.Now + 2000);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "failed: asked at the next");
+}
+
+/* A function left or not read during a request: the button takes no power
+   off that card again, until it is out. */
+static VOID testRefuseUnsteady(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG y;
+    ULONG gen;
+    ULONG xb;
+    ULONG n;
+    ULONG how;
+    ULONG x_writes;
+
+    /* how: 0 gone at the press, 1 not ready at the press, 2 not ready in the
+       window, 3 gone in the window, 4 gone after its answer */
+    for (how = 0; how < 5; how++) {
+        gen = refusePlaced(&port, &x, 1);
+        xb = bdfOf(x);
+        y = madd(port, 0, 1, 0x15B61022UL, CLS_XHCI, 0);
+        mbar(y, 0, 0x10000UL, 0);
+        m.N[y].AppearAt = m.Now;
+        kick();
+        run(m.Now + 3000);
+        if (how >= 2) {
+            m.N[port].SlotSta |= 0x1UL;
+            run(m.Now + 1000);
+        }
+        if (how == 4) {
+            run(m.Now + TBT_PCIHP_WINDOW_MS + 1000);
+            CHECK_EQ(TbtPciHpStopped(&hp, xb, gen), 1, "lost: stopped");
+        }
+        if (how == 1 || how == 2) {
+            m.N[x].CrsUntil = m.Now + 1500;
+        } else {
+            m.N[x].GoneAt = m.Now;
+        }
+        if (how < 2) {
+            m.N[port].SlotSta |= 0x1UL;
+        }
+        run(m.Now + 1500);
+        m.N[x].GoneAt = NEVER;              /* back, or ready again */
+        if (how == 4) {
+            const TBT_PCIHP_EVENT *e = find(TBT_PCIHP_EV_STOP, bdfOf(y));
+
+            /* the other's answer still owed: waited for, then kept on */
+            CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(y),
+                                     e != NULL ? e->Generation : 0), 1,
+                     "lost: the other stopped");
+            run(m.Now + 2000);
+        }
+        CHECK_EQ(m.N[port].SlotCtl & 0x0700UL, 0x0100UL,
+                 "lost: the indicator on, not blinking");
+        CHECK(how == 4 || count(TBT_PCIHP_EV_STOP) == 0, "lost: nothing asked");
+        /* every later press: refused at once, however steady the slot */
+        run(m.Now + 8000);
+        nev = 0;
+        x_writes = m.CmdWrites;
+        for (n = 0; n < 2; n++) {
+            m.N[port].SlotSta |= 0x1UL;
+            run(m.Now + TBT_PCIHP_WINDOW_MS + 3000);
+        }
+        CHECK_EQ(count(TBT_PCIHP_EV_STOP), 0, "lost: never asked again");
+        CHECK_EQ(m.N[port].SlotCtl & 0x0700UL, 0x0100UL, "lost: and on");
+        CHECK_EQ(m.CmdWrites, x_writes, "lost: never blinking again");
+        /* the card out and in again: a card like any other */
+        m.N[port].CardIn = 0;
+        run(m.Now + 3000);
+        m.N[port].CardIn = 1;
+        m.N[port].CardAt = m.Now;
+        run(m.Now + 6000);
+        nev = 0;
+        pressAndWait(port);
+        CHECK(count(TBT_PCIHP_EV_STOP) != 0, "lost: a new card asked");
+    }
+
+    /* another found in a function's place by an idle look, and the button
+       pressed while the look for it is owed: found first, then asked */
+    refusePlaced(&port, &x, 0);
+    nev = 0;
+    m.N[x].SwapId = 0x99991022UL;
+    m.N[x].SwapAt = m.Now;
+    for (n = 0; n < 1000 && count(TBT_PCIHP_EV_GONE) == 0; n++) {
+        run(m.Now + 10);
+    }
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + TBT_PCIHP_WINDOW_MS + 3000);
+    CHECK_EQ(count(TBT_PCIHP_EV_PLACED), 1, "owed: the new one found");
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "owed: and asked");
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "owed: powered meanwhile");
+
+    /* answered as stopped and not ready at the decision: no power off */
+    gen = refusePlaced(&port, &x, 0);
+    pressAndWait(port);
+    m.N[x].CrsUntil = m.Now + 100000;
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(x), gen), 1, "lost: stopped");
+    run(m.Now + 3000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0700UL, 0x0100UL, "lost: kept on");
+
+    /* a card changed with the press */
+    refusePlaced(&port, &x, 0);
+    m.N[port].SlotSta |= 0x9UL;
+    run(m.Now + TBT_PCIHP_WINDOW_MS + 3000);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 0, "lost: changed at the press");
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "lost: and left on");
+
+    /* the card changed between two looks, in the window and owed */
+    for (gen = 0; gen < 2; gen++) {
+        refusePlaced(&port, &x, 0);
+        m.N[port].SlotSta |= 0x1UL;
+        run(m.Now + (gen == 0 ? 1000 : TBT_PCIHP_WINDOW_MS + 2000));
+        m.N[port].SlotSta |= 0x8UL;
+        run(m.Now + 1000);
+        CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "lost: changed, gone");
+        CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "lost: changed, no kept");
+        CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0, "lost: changed, on");
+    }
+}
+static VOID testRefuseKicks(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG n;
+    ULONG round;
+    ULONG next;
+
+    for (round = 0; round < 2; round++) {
+        gen = refusePlaced(&port, &x, 1);
+        n = madd(port, 0, 1, 0xA808144DUL, CLS_NVME, 0);
+        mbar(n, 0, 0x4000UL, 0x4UL);
+        m.N[n].AppearAt = NEVER;
+        m.N[port].SlotSta |= 0x1UL;
+        run(m.Now + 1000);
+        if (round == 0) {
+            m.Now += TBT_PCIHP_WINDOW_MS;
+            m.N[n].AppearAt = m.Now;
+            kick();
+        } else {
+            run(m.Now + TBT_PCIHP_WINDOW_MS + 2000);
+            m.N[n].AppearAt = m.Now;
+            m.FailReadBdf = PORT_BDF;
+            TbtPciHpWork(&hp, m.Now, 1, &next);
+            m.FailReadBdf = XHCI_TBT_NO_BDF;
+        }
+        run(m.Now + 2000);
+        CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_STOPPING, "kicks: stopping");
+        CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen,
+                                     TBT_PCIHP_STOP_OTHER), 1,
+                 "kicks: refused");
+        run(m.Now + 8000);
+        CHECK(find(TBT_PCIHP_EV_PLACED, bdfOf(n)) != NULL,
+              "kicks: looked at once kept");
+    }
+}
+
+/* A long pause in the calls (a suspend), a kick while stopping, and the
+   indicator's command not holding at first. */
+static VOID testRefuseLater(VOID)
+{
+    ULONG port;
+    ULONG x;
+    ULONG gen;
+    ULONG n;
+
+    gen = refusePlaced(&port, &x, 1);
+    n = madd(port, 0, 1, 0xA808144DUL, CLS_NVME, 0);
+    mbar(n, 0, 0x4000UL, 0x4UL);
+    m.N[n].AppearAt = NEVER;
+    m.N[port].SlotSta |= 0x1UL;
+    run(m.Now + 1000);
+    m.Now += 3600000UL;                     /* asleep inside the window */
+    run(m.Now + 2000);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 1, "later: asked after the pause");
+    m.Now += 3600000UL;                     /* and while stopping */
+    run(m.Now + 2000);
+    m.N[n].AppearAt = m.Now;                /* a function arrives, kicked */
+    kick();
+    m.N[port].IgnoreCtl = 1;
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(x), gen, TBT_PCIHP_STOP_OTHER),
+             1, "later: refused after it");
+    run(m.Now + 1500);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_STOPPING,
+             "later: the command did not hold");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 0, "later: not told yet");
+    run(m.Now + 5000);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_PLACED, "later: kept at last");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 1, "later: told once");
+    CHECK_EQ(m.N[port].SlotCtl & 0x0700UL, 0x0100UL, "later: on");
+    CHECK(find(TBT_PCIHP_EV_PLACED, bdfOf(n)) != NULL,
+          "later: the kick looked at once kept");
+}
+
+/* Two slots, each on its own: one refused, one stopped. */
+static VOID testRefusePorts(VOID)
+{
+    ULONG ports[2];
+    ULONG pa;
+    ULONG pb;
+    ULONG a;
+    ULONG b;
+    ULONG which;
+    ULONG ga;
+    ULONG gb;
+    const TBT_PCIHP_EVENT *e;
+
+    mreset();
+    pa = mport(1, 1);
+    pb = mport(1, 1);
+    m.N[pb].Dev = 2;
+    m.N[pb].Buses = 0x00100900UL;
+    m.N[pb].Mem = 0xA7F0A400UL;
+    a = madd(pa, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+    mbar(a, 0, 0x10000UL, 0);
+    b = madd(pb, 0, 0, 0x15B61022UL, CLS_XHCI, 0);
+    mbar(b, 0, 0x10000UL, 0);
+    m.N[pa].CardIn = 1;
+    m.N[pb].CardIn = 1;
+    ports[0] = PORT_BDF;
+    ports[1] = XHCI_TBT_BDF(0, 2, 0);
+    CHECK_EQ(TbtPciHpInit(&hp, &io, ports, 2, &which), TBT_PCIHP_OK,
+             "ports: init");
+    run(6000);
+    CHECK_EQ(count(TBT_PCIHP_EV_PLACED), 2, "ports: both placed");
+    e = find(TBT_PCIHP_EV_PLACED, bdfOf(a));
+    ga = e != NULL ? e->Generation : 0;
+    e = find(TBT_PCIHP_EV_PLACED, bdfOf(b));
+    gb = e != NULL ? e->Generation : 0;
+    m.N[pa].SlotSta |= 0x1UL;
+    m.N[pb].SlotSta |= 0x1UL;
+    run(m.Now + TBT_PCIHP_WINDOW_MS + 2000);
+    CHECK_EQ(count(TBT_PCIHP_EV_STOP), 2, "ports: both asked");
+    CHECK_EQ(TbtPciHpStopRefused(&hp, bdfOf(a), ga,
+                                 TBT_PCIHP_STOP_UNWRITTEN), 1,
+             "ports: a refused");
+    run(m.Now + 3000);
+    CHECK_EQ(hp.Port[0].State, TBT_PCIHP_S_PLACED, "ports: a kept");
+    CHECK_EQ(hp.Port[1].State, TBT_PCIHP_S_STOPPING, "ports: b still asked");
+    CHECK_EQ(TbtPciHpStopped(&hp, bdfOf(b), gb), 1, "ports: b stopped");
+    run(m.Now + 3000);
+    CHECK_EQ(m.N[pa].SlotCtl & 0x0400UL, 0, "ports: a powered");
+    CHECK_EQ(m.N[pb].SlotCtl & 0x0400UL, 0x0400UL, "ports: b off");
+    CHECK_EQ(count(TBT_PCIHP_EV_KEPT), 1, "ports: one kept");
+    CHECK_EQ(count(TBT_PCIHP_EV_GONE), 1, "ports: one gone");
+}
+
 int main(void)
 {
     testInit();
@@ -2131,6 +3001,21 @@ int main(void)
     testSwapInNumbering();
     testLookAgainReadOnly();
     testNoRoom();
+    testRefuseOne();
+    testRefuseTwo();
+    testRefuseRemoved();
+    testRefuseLater();
+    testRefuseLeft();
+    testRefuseKicks();
+    testRefuseNotReady();
+    testRefuseUnsteady();
+    testRefuseNvme();
+    testRefuseCommandRead();
+    testRefuseReplaced();
+    testRefuseLater2();
+    testRefuseLast();
+    testRefuseFailed();
+    testRefusePorts();
     printf("test_pcihp: %d checks, %d failures\n", checks, failures);
     return failures != 0 ? 1 : 0;
 }

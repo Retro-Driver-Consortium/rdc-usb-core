@@ -28,6 +28,15 @@ DEVREST_STUB(HcdDeviceSpeedClass)
 DEVREST_STUB(HcdThreadControlSoft)
 DEVREST_STUB(HcdThreadControlOutcome)
 DEVREST_STUB(HcdCfgCycle)
+
+/* Counted, not refused: the presentation asks it of a marked device
+   (record 0123). */
+int DevrestCycleAlones;
+
+void HcdCfgCycleAlone()
+{
+    DevrestCycleAlones++;
+}
 DEVREST_STUB(HcdEnumCycle)
 DEVREST_STUB(hcdCfgReset)
 DEVREST_STUB(hcdCfgResetPort)
@@ -35,3 +44,5 @@ DEVREST_STUB(hcdCfgSelectAnswer)
 DEVREST_STUB(hcdCfgSelectInterface)
 DEVREST_STUB(hcdCfgSelectOnce)
 DEVREST_STUB(hcdCfgStreamsClose)
+DEVREST_STUB(hcdCfgStreamsCount)
+DEVREST_STUB(hcdCfgStreamsOpen)

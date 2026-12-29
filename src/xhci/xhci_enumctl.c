@@ -565,6 +565,8 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
     ULONG proposed;
     ULONG request;
     ULONG bound;
+    ULONG held;
+    ULONG due;
     ULONG end;
     ULONG now;
     ULONG how;
@@ -598,7 +600,13 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
             XhciWaitArm(&phase2, HCD_COMMAND_VERDICT_MS,
                         XHCI_ENUM_BUSY_SLICE_MS);
         }
+        held = 0;
         if (phase == 3) {
+            /* A watchdog's abort joined here keeps its own further wait. */
+            if ((LONG)(now - end) >= 0 &&
+                (held = XhciCommandHeldLocked(ext, key, end)) != 0) {
+                end = now + held;
+            }
             expired = (LONG)(now - end) >= 0 ||
                       XhciWaitPollsSpent(&abortWait, "cmd.abort.poll.cap");
         } else {
@@ -606,6 +614,16 @@ static ULONG hcdCommandWaitIsolated(PXHCI_CORE hc, const XHCI_TRB *trb,
             expired = XhciTimerWaitGiveUp(&hc->CmdRung, key->Epoch,
                                           key->Generation, now, bound, nominal,
                                           XHCI_COMMAND_ABORT_MS);
+            /* The deadline that ended the wait: the nominal one, unless a
+             * live rung put it off until the bound. */
+            due = nominal && !XhciTimerRungMoving(&hc->CmdRung, key->Epoch,
+                                  key->Generation, now,
+                                  XHCI_COMMAND_ABORT_MS) ? phase2.Due : bound;
+            if (expired && ext->CommandState == XHCI_CMD_STATE_PENDING &&
+                (held = XhciCommandHeldLocked(ext, key, due)) != 0) {
+                expired = 0;
+            }
+            end = held != 0 ? now + held : bound;
             if (phase == 2 && !expired) {
                 expired = XhciWaitPollsSpent(&phase2, "cmd.verdict.poll.cap");
             }
@@ -735,6 +753,9 @@ static ULONG hcdCommandWaitOrdinary(PXHCI_CORE hc, const XHCI_TRB *trb,
     ULONG note;
     ULONG reset;
     ULONG proposed;
+    ULONG moving;
+    ULONG held;
+    ULONG due;
 
     ext = &hc->Hc;
     type = XHCI_TRB_GET_TYPE(trb->Control);
@@ -745,6 +766,7 @@ static ULONG hcdCommandWaitOrdinary(PXHCI_CORE hc, const XHCI_TRB *trb,
     aborting = 0;
     proposed = 0;
     end = 0;
+    due = RdcuSvcClockMs() + hcdCommandWaitMs(hc);
     XhciWaitArm(&recovery, XhciCommandAgeMs(ext), XHCI_ENUM_BUSY_SLICE_MS);
     for (;;) {
         RdcuSvcEventReset((RDCU_HOST *)hc->Host, &hc->CmdDoneEvent);
@@ -779,18 +801,28 @@ static ULONG hcdCommandWaitOrdinary(PXHCI_CORE hc, const XHCI_TRB *trb,
         }
         now = RdcuSvcClockMs();
         if (!reset && !aborting) {
-            if (ext->CommandState == XHCI_CMD_STATE_PENDING &&
+            moving = ext->CommandState == XHCI_CMD_STATE_PENDING &&
                 hc->CmdRung.Phase == XHCI_CMD_PHASE_COMMAND &&
                 XhciTimerRungMoving(&hc->CmdRung, key->Epoch, key->Generation,
-                                    now, XHCI_COMMAND_ABORT_MS) &&
+                                    now, XHCI_COMMAND_ABORT_MS);
+            /* An abort already begun is joined, and has its wait below. */
+            held = moving || ext->CommandState != XHCI_CMD_STATE_PENDING ? 0 :
+                       XhciCommandHeldLocked(ext, key, due);
+            if ((moving || held != 0) &&
                 !XhciWaitPollsSpent(&recovery, "cmd.recovery.poll.cap")) {
-                end = hc->CmdRung.Deadline + XHCI_COMMAND_ABORT_MS + 1UL;
+                end = moving ? hc->CmdRung.Deadline + XHCI_COMMAND_ABORT_MS + 1UL :
+                               now + held;
             } else {
                 aborting = 1;
                 end = hcdCommandAbortEndLocked(ext, key, note, now);
                 XhciWaitArm(&recovery, HCD_COMMAND_ABORT_WINDOW_MS,
                             XHCI_ENUM_BUSY_SLICE_MS);
             }
+        }
+        if (!reset && aborting && (LONG)(now - end) >= 0 &&
+            (held = XhciCommandHeldLocked(ext, key, end)) != 0) {
+            /* A watchdog's abort joined here keeps its own further wait. */
+            end = now + held;
         }
         if (reset || (aborting && ((LONG)(now - end) >= 0 ||
             XhciWaitPollsSpent(&recovery, "cmd.recovery.abort.poll.cap")))) {
@@ -916,7 +948,7 @@ static ULONG hcdCommandEx(PXHCI_CORE hc, const XHCI_TRB *trb,
     key = hc->Hc.CommandKey;
     key.PA = trbPA;
     XhciControllerLockRelease(&hc->Hc, oldIrql);
-    if (hc->IsolationApplies) {
+    if (hc->IsolationApplies || hc->StreamsOpenAlone) {
         return hcdCommandWaitIsolated(hc, trb, &key, submitAt, control,
                                       strictOn, &strict, settle);
     }
@@ -2436,6 +2468,10 @@ static ULONG hcdThreadControlQuiet(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
         XhciTestWaitLook(hc, dev);
 #endif
         expired = sliceCap || XhciWaitSpent(&deadline, "ep0.transfer.poll.cap");
+        if (expired && !sliceCap && probeMs == 0 &&
+            XhciWaitHeld(&deadline, HCD_TRANSFER_WAIT_MS)) {
+            expired = 0;
+        }
         XhciControllerLockAcquire(&hc->Hc, &oldIrql);
         step = XhciTolWaitStep(dev->Ep0Done,
                                XhciTolMarkPending(&dev->CycleMark), expired);
@@ -6321,7 +6357,10 @@ static ULONG hcdDeviceRetainedDcis(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
     ULONG named;
 
     named = 0;
-    if (!hc->IsolationApplies) {
+    /* A device with an aborted command's mark on a controller that is not
+     * listed is one whose streams open was aborted (record 0123): what that
+     * left may be Running and is stopped before its Disable Slot too. */
+    if (!hc->IsolationApplies && dev->AbortVerdict == 0) {
         return 0;
     }
     for (pipe = dev->Retained; pipe != NULL; pipe = pipe->RetainNext) {

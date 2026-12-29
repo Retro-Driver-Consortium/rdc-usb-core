@@ -317,6 +317,53 @@ static void SatisfyPoll(RDCU_HOST *host, void *context)
     ((ULONG *)context)[1] = 0x103;
 }
 
+static int HeldLeft;
+
+/* The first sleep holds a standstill of 10 s; the register is ready two
+   sleeps of the machine's own time later. */
+static void HeldPoll(RDCU_HOST *host, void *context)
+{
+    (void)host;
+    if (HeldLeft == 1)
+        FhSetClock(RdcuSvcClockMs() + 10000UL);
+    if (HeldLeft++ == 3)
+        ((ULONG *)context)[1] = 3;
+}
+
+/* The time seen, at the clock's edges. */
+static void TestSeen(void)
+{
+    HS_SEEN s;
+    ULONG k;
+
+    Fresh("the time a waiter saw");
+    HsSeenStart(&s, 0xFFFFFFF0UL);
+    CHECK(HsSeenMs(&s, 0xFFFFFFF8UL, 200) == 8 && HsSeenMs(&s, 8, 200) == 24, "small steps count whole, across the wrap");
+    CHECK(HsSeenMs(&s, 10008, 200) == 74 && HsSeenMs(&s, 10008, 200) == 74, "a standstill counts 50 ms");
+    CHECK(HsSeenMs(&s, 8, 200) == 124 && HsSeenMs(&s, 10, 200) == 126, "a clock set back counts one step");
+    HsSeenStart(&s, 0);
+    for (k = 1; HsSeenMs(&s, k * 16, 50) <= 50; k++) { }
+    CHECK(k == 4, "a clock of 16 ms loses no time at 50 ms");
+    HsSeenStart(&s, 0);
+    for (k = 1; HsSeenMs(&s, k * 16, 20) <= 20; k++) { }
+    CHECK(k == 2, "a clock of 16 ms loses no time at 20 ms");
+    HsSeenStart(&s, 0);
+    CHECK(HsSeenMs(&s, 16, 2) > 2, "a clock of 16 ms loses no time at 2 ms");
+    HsSeenStart(&s, 0);
+    for (k = 1; HsSeenMs(&s, k * 1000, 20) <= 20; k++) { }
+    CHECK(k == 5, "a short limit takes several looks");
+    HsSeenStart(&s, 0);
+    CHECK(HsSeenMs(&s, 16, 20) == 16 && HsSeenMs(&s, 1016, 20) == 19 && HsSeenMs(&s, 1017, 20) == 20 &&
+          HsSeenMs(&s, 1018, 20) == 21, "a standstill near the limit leaves a look after it");
+    CHECK(HsSeenMs(&s, 5000, 20) > 20, "once");
+    HsSeenStart(&s, 0);
+    CHECK(HsSeenMs(&s, 15, 32) == 15 && HsSeenMs(&s, 31, 32) == 31 && HsSeenMs(&s, 1031, 32) == 31 &&
+          HsSeenMs(&s, 1032, 32) == 32 && (HsSeenStart(&s, 980), s.Spent = 980, HsSeenMs(&s, 1000, 1000) == 999),
+          "a standstill in the last millisecond leaves a look after it");
+    HsSeenStart(&s, 0);
+    CHECK(HsSeenMs(&s, 1000, 0) == 1, "no limit: one look");
+}
+
 static void TestPollReg(void)
 {
     ULONG regs[2] = { 0, 3 };
@@ -356,6 +403,17 @@ static void TestPollReg(void)
             call->Offset == 4 && call->Value == 0) reads++;
     }
     CHECK(reads == 2 && !FhTraceDropped(), "one read before and one after the wake");
+
+    Fresh("start poll across a standstill of the machine");
+    regs[1] = 0;
+    HeldLeft = 1;
+    Host[0].WaitHook = HeldPoll;
+    Host[0].WaitHookContext = regs;
+    CHECK(HsPollReg(&Hc[0], ReadPollReg, regs, 4, 3, 3, 100) == RDCU_OK &&
+          Host[0].Sleeps == 3 && RdcuSvcClockMs() >= 10000,
+          "a standstill in the wait leaves the register its time");
+    Host[0].WaitHook = NULL;
+    regs[1] = 0;
 
     Fresh("start poll abandons on cancel");
     Host[0].PumpPeriodMs = 10;
@@ -414,6 +472,7 @@ int main(void)
     TestHandles();
     TestPci();
     TestWaits();
+    TestSeen();
     TestPollReg();
     TestKeptSpellings();
     printf("test_hsvc: %d checks, %d failed\n", Checks, Fails);

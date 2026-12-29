@@ -2547,8 +2547,12 @@ static void boundary_retry(ULONG payload, ULONG ms, ULONG used, ULONG note,
 /* Setting zero is what it was before private rings of 1,024 packets (record
  * 0063, section 15.7). The value is the trace of the tree before that change:
  * the size and order of every allocation, the DMA limits, each pipe's grant,
- * ring, records and charges, and the sizes of the records themselves. */
-#define ZERO_OPEN_TRACE 0x7A63417DUL
+ * ring, records and charges, and the sizes of the records themselves. Of
+ * those, XHCI_CORE grew since, by one member (StreamsOpenAlone, record 0123)
+ * and by 27 words (record 0125: four for a command's further wait, one in
+ * each of 6 timers and 17 deadlines), the one value of the trace that
+ * moved. */
+#define ZERO_OPEN_TRACE 0x9ECC24ADUL
 static void setting_zero_opens(void)
 {
     static const ULONG payloads[] = { 1, 192, 1023, 1024, 3072, 4096, 4097, 9216 };

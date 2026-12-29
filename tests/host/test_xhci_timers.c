@@ -251,6 +251,22 @@ static void Wrap(void)
     CHECK(T.Timer[0].Late[0] == 1, "on time");
 }
 
+/* What the watchdog reads of its own arm while it fires. */
+static void ClaimedDeadline(void)
+{
+    ULONG late;
+
+    for (late = 0; late < 2; late++) {
+        reset(0xFFFFFF00UL);
+        (void)arm(5000, 1, 1 + late, 0);
+        Now += 5000UL + late * 10000UL;
+        RearmMs = 700;
+        XhciTimersRun(&T);
+        CHECK(Fired == 1 && T.Timer[XHCI_TIMER_WATCHDOG].ClaimedDue == Now - late * 10000UL,
+              "the claimed arm's deadline kept, whatever is armed after it");
+    }
+}
+
 static void EarlyLate(void)
 {
     Case = "early and late runs";
@@ -934,6 +950,7 @@ int main(void)
     Arms();
     Wrap();
     EarlyLate();
+    ClaimedDeadline();
     Reentrant();
     Others();
     Delivery();

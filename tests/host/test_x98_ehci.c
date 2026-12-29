@@ -238,9 +238,11 @@ static void RetainedSleep(void)
         CHECK(Hc->PortStand[i] == 0, "resume clears every port run");
     WatchPoll(resumed);
     CHECK(!Hc->Failed && !Host.Failed && !WatchLogs, "first resumed poll starts fresh");
+    WatchRun(resumed, 4, 50);
     WatchPoll(resumed + 249);
     CHECK(!Hc->Failed && !Host.Failed && !WatchLogs, "249 sampled ms after resume");
     WatchPoll(resumed + 250);
+    WatchRun(resumed + 250, 2, 1);
     CHECK(Hc->Failed && Host.Failed == 1 && WatchLogs == 1, "250 sampled ms after resume fails");
     WatchEnd();
 }
@@ -250,6 +252,42 @@ static RDCU_U32 OnesRead(volatile void *b, RDCU_U32 off, int width)
     RDCU_U32 a = (RDCU_U32)((volatile RDCU_U8 *)b + off - Win);
     if (a == OPB + EOP_FRINDEX) return 0xFFFFFFFFUL;
     return ModelRead(b, off, width);
+}
+/* The controller taken out in the third proof, its counter standing at the
+   value all ones are masked to. */
+static void OnesInProof(RDCU_U32 us, void *context)
+{
+    (void)us;
+    (void)context;
+    FhRegRead = OnesRead;
+}
+static int ProofWrites;
+static void CountedWrite(volatile void *b, RDCU_U32 off, int width, RDCU_U32 v)
+{
+    ProofWrites++;
+    ModelWrite(b, off, width, v);
+}
+static void GoneInProof(void)
+{
+    ULONG at;
+
+    WatchFresh();
+    Frx = 0x3FFF;
+    at = RdcuSvcClockMs();
+    WatchPoll(at);
+    at = WatchRun(at, 6, 50);
+    CHECK(!Hc->Failed && Hc->FrameWatch.Proved == 2, "two proofs before the removal");
+    FhStallHook = OnesInProof;
+    FhRegWrite = CountedWrite;
+    ProofWrites = 0;
+    Sts |= STS_USBINT;
+    WatchRun(at, 1, 50);
+    FhRegWrite = ModelWrite;
+    FhStallHook = NULL;
+    CHECK(ProofWrites == 0, "nothing written after a removal in the proof");
+    CHECK(!Hc->Failed && !Host.Failed && !WatchLogs, "a removal in the proof is no stopped counter");
+    FhRegRead = ModelRead;
+    WatchEnd();
 }
 static void AllOnesFrame(void)
 {
@@ -267,10 +305,37 @@ static void AllOnesFrame(void)
     }
     FhRegRead = ModelRead;
     WatchPoll(at + 400);
+    WatchRun(at + 400, 4, 50);
     WatchPoll(at + 649);
     CHECK(!Hc->Failed && !WatchLogs, "valid reads get fresh budget after all ones");
     WatchPoll(at + 650);
+    WatchRun(at + 650, 2, 1);
     CHECK(Hc->Failed && Host.Failed == 1 && WatchLogs == 1, "valid frozen reads eventually fail");
+    WatchEnd();
+}
+
+/* The doorbell's wait over a standstill of the machine: the clock runs
+   10 s on in its first sleep, the answer comes in its third. */
+static int HeldSleeps;
+static void HeldDoorbell(RDCU_HOST *h, void *context)
+{
+    (void)h;
+    (void)context;
+    if (++HeldSleeps == 1) FhSetClock(RdcuSvcClockMs() + 10000UL);
+    if (HeldSleeps == 3) Sts |= STS_IAA;
+}
+static void HeldAdvance(void)
+{
+    WatchFresh();
+    Cmd |= CMD_ASE;
+    Sts |= STS_ASS;
+    DoorbellDead = 1;
+    HeldSleeps = 0;
+    Host.WaitHook = HeldDoorbell;
+    CHECK(AsyncWaitAdvance(E) && HeldSleeps == 3, "a standstill leaves the doorbell its time");
+    Host.WaitHook = Hook;
+    DoorbellDead = 0;
+    Sts &= ~STS_IAA;
     WatchEnd();
 }
 
@@ -291,6 +356,9 @@ static void CoarseClock(void)
         CHECK(RdcuSvcClockMs() - at == 240 && !Hc->Failed && !WatchLogs,
               "same coarse tick still below threshold");
         WatchPoll(at + 256);
+        WatchPoll(at + 257);
+        CHECK(!Hc->Failed, "two proofs are not enough");
+        WatchPoll(at + 258);
         CHECK(RdcuSvcClockMs() - at == 256 &&
               (moving ? !Hc->Failed && !Host.Failed && !WatchLogs :
                         Hc->Failed && Host.Failed == 1 && WatchLogs == 1),
@@ -325,10 +393,12 @@ static void FrameWatchNoHalt(void)
     HaltNever = 1;
     at = RdcuSvcClockMs();
     WatchPoll(at);
+    WatchRun(at, 4, 50);
     WatchPoll(at + 249);
     CHECK(!Hc->Failed && !Host.Failed && !WatchLogs && Xf[0].Busy && Xf[1].Busy,
           "frozen requests pending below threshold");
     WatchPoll(at + 250);
+    WatchRun(at + 250, 2, 1);
     CHECK(!(Cmd & CMD_RS) && !(Sts & STS_HALTED), "Run/Stop cleared but model refuses halt");
     CHECK(Hc->Failed && Hc->DmaKept && Host.DmaKept == 1, "failed DMA kept and told once");
     CHECK(Host.Failed == 1 && WatchLogs == 1, "failure and stopped counter line once");
@@ -357,6 +427,8 @@ static void FrameWatchNoHalt(void)
 int main(void)
 {
     FrameWatchNoHalt();
+    HeldAdvance();
+    GoneInProof();
     RetainedSleep();
     AllOnesFrame();
     CoarseClock();

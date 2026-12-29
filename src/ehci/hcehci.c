@@ -366,10 +366,12 @@ static int WaitOpSleep(EHC *e, ULONG reg, ULONG mask, ULONG value, ULONG timeout
    cancellation, including when the host can no longer park the worker. */
 static BOOLEAN WaitOp(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
 {
-    ULONG start = OsTimeMs();
+    HS_SEEN seen;
     ULONG allowance = e->ClockResolutionMs * 10UL + 1;
     ULONG stalls = TimeoutMs > (0xFFFFFFFFUL - allowance) / 10UL ?
                    0xFFFFFFFFUL : TimeoutMs * 10UL + allowance;
+
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         ULONG v = OpRd(e, Reg);
         if (v == 0xFFFFFFFF) {
@@ -378,7 +380,7 @@ static BOOLEAN WaitOp(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
         if ((v & Mask) == Val) {
             return TRUE;
         }
-        if (OsTimeMs() - start > TimeoutMs)
+        if (HsSeenMs(&seen, OsTimeMs(), TimeoutMs + 1) > TimeoutMs)
             return FALSE;
         if (stalls == 0) {
             (void)RdcuSvcLogLine("ehci.op.poll.cap");
@@ -401,11 +403,12 @@ static BOOLEAN WaitOp(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
  */
 static BOOLEAN WaitAdvanceSleep(EHC *e, ULONG TimeoutMs)
 {
-    ULONG start = OsTimeMs();
+    HS_SEEN seen;
     ULONG stalls = 0;
     ULONG value;
     BOOLEAN last = FALSE;
 
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         value = OpRd(e, EOP_USBSTS);
         if (value == 0xFFFFFFFF) {
@@ -417,7 +420,7 @@ static BOOLEAN WaitAdvanceSleep(EHC *e, ULONG TimeoutMs)
         if (last) {
             return FALSE;
         }
-        if (OsTimeMs() - start > TimeoutMs) {
+        if (HsSeenMs(&seen, OsTimeMs(), TimeoutMs + 1) > TimeoutMs) {
             /* An ISR can publish IAA between the first look and the deadline. */
             last = TRUE;
             continue;
@@ -439,9 +442,10 @@ static BOOLEAN WaitAdvanceSleep(EHC *e, ULONG TimeoutMs)
  */
 static int WaitOpGone(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
 {
-    ULONG start = OsTimeMs();
+    HS_SEEN seen;
     ULONG stalls = 0;
 
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         ULONG v = OpRd(e, Reg);
         if (v == 0xFFFFFFFF) {
@@ -450,7 +454,7 @@ static int WaitOpGone(EHC *e, ULONG Reg, ULONG Mask, ULONG Val, ULONG TimeoutMs)
         if ((v & Mask) == Val) {
             return 1;
         }
-        if (OsTimeMs() - start > TimeoutMs) {
+        if (HsSeenMs(&seen, OsTimeMs(), TimeoutMs + 1) > TimeoutMs) {
             return 0;
         }
         if (stalls < 20) {
@@ -485,10 +489,11 @@ static void UsersDown(EHC *e)
  */
 static BOOLEAN DrainUsers(EHC *e)
 {
-    ULONG start = OsTimeMs();
+    HS_SEEN seen;
     ULONG left;
     OS_IRQL irql;
 
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         irql = HsLock(e->Hc);
         left = e->RegUsers;
@@ -496,7 +501,7 @@ static BOOLEAN DrainUsers(EHC *e)
         if (left == 0) {
             return TRUE;
         }
-        if (OsTimeMs() - start > 100) {
+        if (HsSeenMs(&seen, OsTimeMs(), 100 + 1) > 100) {
             e->Hc->DmaKept = 1;
             UsbLog(LOG_ERR, "ehci: %u register user(s) still in flight after 100 ms; its memory kept\n", left);
             return FALSE;
@@ -515,8 +520,9 @@ static BOOLEAN DrainUsers(EHC *e)
  */
 static BOOLEAN WaitSuspendHalt(EHC *e)
 {
-    ULONG start = OsTimeMs();
+    HS_SEEN seen;
 
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         ULONG cmd = OpRd(e, EOP_USBCMD);
         ULONG sts = OpRd(e, EOP_USBSTS);
@@ -526,7 +532,7 @@ static BOOLEAN WaitSuspendHalt(EHC *e)
         if (!(cmd & CMD_RS) && (sts & STS_HALTED)) {
             return TRUE;
         }
-        if (OsTimeMs() - start > 100) {
+        if (HsSeenMs(&seen, OsTimeMs(), 100 + 1) > 100) {
             return FALSE;
         }
         SleepP(e->Hc);
@@ -871,11 +877,13 @@ static int EhciHandoff(EHC *e, BOOLEAN *Gone)
             if (cap & (1UL << 16)) {
                 ULONG start = OsTimeMs();
                 HS_WAIT_BOUND bound;
+                HS_SEEN seen;
                 ULONG now;
                 ULONG probe_stalls = hc->StartPollStallUs == 0 ? 2 : 1;
                 int count;
 
                 HsWaitBoundInit(&bound, EHCI_HANDOFF_MS, EHCI_HANDOFF_STEP_MS, start);
+                HsSeenStart(&seen, start);
                 for (;;) {
                     if (RdcuSvcWaitCancelled(hc->Host) != RDCU_CANCEL_NONE)
                         return HsAbandon(hc);
@@ -884,7 +892,7 @@ static int EhciHandoff(EHC *e, BOOLEAN *Gone)
                         goto gone;
                     }
                     now = OsTimeMs();
-                    if (!(cap & (1UL << 16)) || now - start >= EHCI_HANDOFF_MS) {
+                    if (!(cap & (1UL << 16)) || HsSeenMs(&seen, now, EHCI_HANDOFF_MS) >= EHCI_HANDOFF_MS) {
                         break;
                     }
                     count = HsWaitBoundSpent(&bound, now, probe_stalls, "ehci.bios.poll.cap");
@@ -3061,28 +3069,48 @@ static void EhciFail(EHC *e, ULONG Sts, const char *Why)
 
 /* The frame counter's watch (design record 0074, section 4): FRINDEX
    counts each microframe while Run/Stop is set and the controller is not
-   halted (EHCI 1.0, sections 2.3.1, 2.3.2 and 2.3.4); then its reading over
-   250 ms of OsTimeMs unchanged is a controller that stopped without saying
-   so, which no status bit reports. TRUE then, logged; the poll fails the
-   controller. A controller marked asleep is not polled. Deferred context,
+   halted (EHCI 1.0, sections 2.3.1, 2.3.2 and 2.3.4); then its reading
+   unchanged over 250 ms that the passes saw, and over the stalls of three
+   of them (design record 0125; Gone: a read of all ones in them), is a
+   controller that stopped without saying so, which no status bit reports.
+   TRUE then, logged; the poll fails the controller. A controller marked asleep is not polled. Deferred context,
    lock held (the poll). */
-static BOOLEAN EhciFrameStopped(EHC *e, ULONG Sts)
+static BOOLEAN EhciFrameStopped(EHC *e, ULONG Sts, BOOLEAN *Gone)
 {
     ULONG cmd = OpRd(e, EOP_USBCMD);
     ULONG fr = OpRd(e, EOP_FRINDEX);
+    ULONG again;
     BOOLEAN counts;
+    BOOLEAN moved = FALSE;
+    int i;
 
     counts = (BOOLEAN)(cmd != 0xFFFFFFFF && fr != 0xFFFFFFFF && (cmd & CMD_RS) && !(Sts & STS_HALTED));
     if (!UsbFrameWatch(&e->Hc->FrameWatch, counts, fr & 0x3FFF, OsTimeMs())) {
         return FALSE;
     }
+    for (i = 0; i < USB_FRAME_STALLS && !moved; i++) {
+        OsStallUs(100);
+        again = OpRd(e, EOP_FRINDEX);
+        if (again == 0xFFFFFFFF) {
+            /* gone: this pass does nothing more, the next one reads it in
+               the status */
+            *Gone = TRUE;
+            e->Hc->FrameWatch.Synced = 0;
+            return FALSE;
+        }
+        moved = (BOOLEAN)((again & 0x3FFF) != (fr & 0x3FFF));
+    }
+    if (!UsbFrameProved(&e->Hc->FrameWatch, moved)) {
+        return FALSE;
+    }
     UsbLog(LOG_ERR, "ehci: frame counter stopped at %04x for %u ms (command %08x)\n", fr & 0x3FFF,
-           (unsigned)(e->Hc->FrameWatch.Last - e->Hc->FrameWatch.Since), cmd);
+           (unsigned)e->Hc->FrameWatch.Seen, cmd);
     return TRUE;
 }
 
 static void EhciPoll(USB_HC *Hc)
 {
+    BOOLEAN gone = FALSE;
     EHC *e = EHCP(Hc);
     EQH *q;
     ULONG sts;
@@ -3119,8 +3147,11 @@ static void EhciPoll(USB_HC *Hc)
         EhciFail(e, sts, NULL);
         return;
     }
-    if (EhciFrameStopped(e, sts)) {
+    if (EhciFrameStopped(e, sts, &gone)) {
         EhciFail(e, sts, "frame counter stopped");
+        return;
+    }
+    if (gone) {
         return;
     }
     for (q = e->AsyncHead.Next; q != NULL; q = q->Next) {
@@ -3705,7 +3736,7 @@ static int EhciSuspend(USB_HC *Hc)
     ULONG sc;
     ULONG mask = 0;
     ULONG left = 0;
-    ULONG start;
+    HS_SEEN seen;
     ULONG n = 0;
     int port;
     int w;
@@ -3802,7 +3833,7 @@ static int EhciSuspend(USB_HC *Hc)
             mask |= 1UL << port;
         }
     }
-    start = OsTimeMs();
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         left = 0;
         for (port = 1; port <= Hc->NumPorts; port++) {
@@ -3818,7 +3849,7 @@ static int EhciSuspend(USB_HC *Hc)
                 left |= 1UL << port;
             }
         }
-        if (left == 0 || OsTimeMs() - start > 5) {
+        if (left == 0 || HsSeenMs(&seen, OsTimeMs(), 5 + 1) > 5) {
             break;
         }
         OsStallUs(100);
@@ -3972,7 +4003,7 @@ static int EhciResume(USB_HC *Hc)
     ULONG hcs;
     ULONG mask = 0;
     ULONG left = 0;
-    ULONG start;
+    HS_SEEN seen;
     ULONG n = 0;
     BOOLEAN running = FALSE;
     BOOLEAN gone;
@@ -4200,7 +4231,7 @@ static int EhciResume(USB_HC *Hc)
                 goto halted;
             }
         }
-        start = OsTimeMs();
+        HsSeenStart(&seen, OsTimeMs());
         for (;;) {
             left = 0;
             for (port = 1; port <= Hc->NumPorts; port++) {
@@ -4216,7 +4247,7 @@ static int EhciResume(USB_HC *Hc)
                     left |= 1UL << port;
                 }
             }
-            if (left == 0 || OsTimeMs() - start > 2) {
+            if (left == 0 || HsSeenMs(&seen, OsTimeMs(), 2 + 1) > 2) {
                 break;
             }
             OsStallUs(100);

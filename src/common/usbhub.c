@@ -820,7 +820,7 @@ void UsbHubReap(USB_HC *Hc, BOOLEAN All)
 static int HubResetPort(HUB *h, int Port, UCHAR *Speed)
 {
     USHORT st = 0, ch = 0;
-    ULONG start;
+    HS_SEEN seen;
     int r;
     BOOLEAN warm = FALSE;
 
@@ -835,7 +835,7 @@ static int HubResetPort(HUB *h, int Port, UCHAR *Speed)
     if (r != USB_OK) {
         return r;
     }
-    start = OsTimeMs();
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         /* class B of section 4 (design record 0056): abandoned on the
            contract; a port left in reset ends with the stop's halt */
@@ -850,7 +850,7 @@ static int HubResetPort(HUB *h, int Port, UCHAR *Speed)
         if (!(st & HPS_RESET) && (ch & (HPS_RESET | (h->Ss ? SSPC_BH_RESET : 0)))) {
             break;
         }
-        if (OsTimeMs() - start > 500) {
+        if (HsSeenMs(&seen, OsTimeMs(), 500 + 1) > 500) {
             return USB_ERR_TIMEOUT;
         }
     }

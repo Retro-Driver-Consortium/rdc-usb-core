@@ -734,6 +734,19 @@ void RdcuSvcDmaFree(RDCU_HOST *host, void *p, RDCU_SIZE size)
     Violate(FH_SVC_DMA_FREE, FH_WHY_ARG);
 }
 
+void *FhDmaCpu(RDCU_DEVADDR addr, RDCU_SIZE bytes)
+{
+    int i;
+    for (i = 0; i < FH_DMA_MAX; i++) {
+        if (DmaBlocks[i].Raw != NULL && addr >= DmaBlocks[i].DevAddr &&
+            addr - DmaBlocks[i].DevAddr < DmaBlocks[i].Size &&
+            bytes <= DmaBlocks[i].Size - (RDCU_SIZE)(addr - DmaBlocks[i].DevAddr)) {
+            return (RDCU_U8 *)DmaBlocks[i].Cpu + (addr - DmaBlocks[i].DevAddr);
+        }
+    }
+    return RDCU_NULL;
+}
+
 void RdcuSvcDmaKeep(RDCU_HOST *host)
 {
     CheckHost(FH_SVC_DMA_KEEP, host);
@@ -1143,6 +1156,7 @@ void RdcuSvcEventReset(RDCU_HOST *host, RDCU_EVENT *ev)
 RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
 {
     RDCU_U32 done = 0;
+    RDCU_U32 start = NowMs;
     FH_EVENT *e;
     CheckHost(FH_SVC_EVENT_WAIT, host);
     e = EventOf(FH_SVC_EVENT_WAIT, ev);
@@ -1155,7 +1169,7 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
                 e->Signalled = 0;
             return RDCU_WAIT_SIGNALLED;
         }
-        if (done >= ms)
+        if (done >= ms || (host->EventByClock && NowMs - start >= ms))
             return RDCU_WAIT_TIMED_OUT;
         WaitStep(host);
         done++;
@@ -1448,8 +1462,8 @@ RDCU_STATUS RdcuSvcCtlStep(RDCU_HOST *host, RDCU_U32 step)
 
 RDCU_STATUS RdcuSvcDevPresent(RDCU_HOST *host, RDCU_DEV *dev)
 {
-    (void)dev;
     CheckHost(FH_SVC_DEV_PRESENT, host);
+    host->Presented = dev;
     host->Presents++;
     return host->PresentAnswer;
 }

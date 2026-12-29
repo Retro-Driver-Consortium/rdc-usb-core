@@ -74,8 +74,12 @@ RDCU_C_ASSERT(StartFirmwareLast, sizeof(RDCU_START) ==
 RDCU_C_ASSERT(TableDmaNeedAfter,
               RDCU_OFFSET(RDCU_CORE, CtlDmaNeed) ==
               RDCU_OFFSET(RDCU_CORE, CtlBiosRecord) + sizeof(void (*)(void)));
-RDCU_C_ASSERT(TableDmaNeedLast, sizeof(RDCU_CORE) ==
+/* the streams' three (0.49; design record 0123), last */
+RDCU_C_ASSERT(TableStreamsAfter,
+              RDCU_OFFSET(RDCU_CORE, StreamsQuery) ==
               RDCU_OFFSET(RDCU_CORE, CtlDmaNeed) + sizeof(void (*)(void)));
+RDCU_C_ASSERT(TableStreamsLast, sizeof(RDCU_CORE) ==
+              RDCU_OFFSET(RDCU_CORE, StreamsClose) + sizeof(void (*)(void)));
 
 RDCU_C_ASSERT(PartModeFirst, RDCU_OFFSET(RDCU_LOG_PART, Mode) == 0);
 RDCU_C_ASSERT(LogCoreKinds, RDCU_LOG_CORE_XHCI == 1 && RDCU_LOG_CORE_UHCI == 2 &&
@@ -135,14 +139,17 @@ const RDCU_CORE CheckTable = {
     RdcuXferCancelOne,
     RdcuDevSelectConfig,
     RdcuCtlBiosRecord,
-    RdcuCtlDmaNeed
+    RdcuCtlDmaNeed,
+    RdcuPipeStreamsQuery,
+    RdcuPipeStreamsOpen,
+    RdcuPipeStreamsClose
 };
 
 /* A table of a core with no device layer's pipes yet (0.11; record 0057,
    section 6): the five members that may be RDCU_NULL left so; and with
    no part of the log's export (0.15), no isochronous slice (0.16), no
    one-transfer cancel (0.18), no configuration's selection (0.23), no
-   firmware record (0.25) and no DMA need query (0.43). C89 zeroes the
+   firmware record (0.25), no DMA need query (0.43) and no streams (0.49). C89 zeroes the
    omitted members. */
 const RDCU_CORE CheckTableShort = {
     RDCU_CONTRACT_VERSION,

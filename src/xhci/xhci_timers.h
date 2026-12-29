@@ -53,6 +53,7 @@ typedef struct _XHCI_TIMER {
     ULONG Armed;
     ULONG Deadline;                 /* on RdcuSvcClockMs, while Armed       */
     ULONG Identity;                 /* the arm's sequence number            */
+    ULONG ClaimedDue;               /* the deadline of the arm last claimed */
     XHCI_TIMER_FIRE *Fire;
     XHCI_TIMER_OLDER *Older;
     ULONG ContextLength;

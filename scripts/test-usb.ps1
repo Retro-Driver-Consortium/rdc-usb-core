@@ -791,6 +791,18 @@ $Tests["test_xadapt_pipes"] = @("tests\host\test_xadapt_pipes.c", "tests\host\fa
 $Defines["test_xadapt_pipes"] = @("RDCU_ON_CONTRACT")
 $XhciTests += @("test_xadapt_pipes")
 
+# A streams endpoint end to end (design record 0123): every file of src\xhci
+# and the units of src\common the image's third link takes (build-usb.ps1),
+# none stubbed, on the fake host, against the controller model of
+# tests\host\xhci_model.c.
+$Tests["test_xhci_streams_e2e"] = @("tests\host\test_xhci_streams_e2e.c", "tests\host\xhci_model.c",
+    "tests\host\fakehost.c", "tests\compile\xhci_image.c", "src\common\rdcufront.c", "src\common\rdcukept.c",
+    "src\common\usblogw.c", "src\common\usblogx.c", "src\common\rdcupsw.c") +
+    @(Get-ChildItem -LiteralPath (Join-Path $Root "src\xhci") -Filter "*.c" | Sort-Object Name |
+        ForEach-Object { "src\xhci\$($_.Name)" })
+$Defines["test_xhci_streams_e2e"] = @("RDCU_ON_CONTRACT", "FH_DMA_MAX=256")
+$XhciTests += "test_xhci_streams_e2e"
+
 # The xHCI core's device layer (src\xhci\xhci_devev.c, moved from the bus
 # driver's rdcu_hcd_dev.c) on a fake host and a model pipe, queue and ring:
 # the test includes the unit and links the transfer engine, the rings, the
@@ -826,6 +838,9 @@ $PythonTests = [ordered]@{
     "test_queue_uhci_mutations" = @("tests\test-queue-uhci-mutations.py")
     "test_queue_ehci_mutations" = @("tests\test-queue-ehci-mutations.py")
     "test_heap_mutations" = @("tests\test-heap-mutations.py")
+    "test_held_mutations" = @("tests\test-held-mutations.py")
+    "test_xhci_streams_state_mutations" = @("tests\test-xhci-streams-state-mutations.py")
+    "test_xhci_streams_e2e_mutations" = @("tests\test-xhci-streams-e2e-mutations.py")
     # The interim seam's altered copies take over an hour to judge, so a run
     # here only holds their anchors to the tree; the scripts judge them.
     "test_common_seam_anchors" = @("tests\test-common-seam-mutations.py", "--anchors")
@@ -924,6 +939,11 @@ foreach ($t in @("test_cmd", "test_xhci_zero64", "test_xhci_legctl", "test_xhci_
     if ($t -ne "test_xhci_isopub") {
         $Tests[$t] += "tests\host\xhci_init_host_fake.c"
     }
+}
+
+# The suites that run the work's own wait for a command.
+foreach ($t in @("test_xhci_ep0ctl", "test_xhci_enumctl", "test_x98_enumport", "test_x98_speedroot")) {
+    $Tests[$t] += "src\xhci\xhci_cmdtimer.c"
 }
 
 # The small suites with a modeled reset sink.

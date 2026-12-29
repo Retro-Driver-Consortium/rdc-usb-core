@@ -270,6 +270,7 @@ struct RdcuHost {
 
     FH_WAIT_HOOK    WaitHook;
     void           *WaitHookContext;
+    RDCU_BOOL       EventByClock;       /* an event's wait ends by the clock's jump too */
 
     /* A host that names no device by its serial (rdcuhost.h, the serial
        hold): with SerialNoLock set, RdcuSvcSerialHold and
@@ -308,6 +309,10 @@ struct RdcuHost {
     RDCU_U32        PumpPeriodMs;
     RDCU_U32        WakeLateMs;
     unsigned        Parks;
+
+    /* The device of the last RdcuSvcDevPresent. Appended so no earlier field
+       moves. */
+    RDCU_DEV       *Presented;
 };
 
 /* Every field zeroed, then: the magic, PciSize 256, every optional route
@@ -439,6 +444,10 @@ extern int FhDmaAskCount;
 /* Force the next device address to model an allocator that ignores alignment. */
 extern RDCU_DEVADDR FhDmaForceNext;
 extern RDCU_U32 FhDmaNext;              /* where the next device address is placed from */
+/* The memory behind `bytes` of device addresses from `addr`, or RDCU_NULL
+   when no block held now covers them: a controller model's DMA, so that an
+   access to a block already given back is seen. Any context; no service. */
+void *FhDmaCpu(RDCU_DEVADDR addr, RDCU_SIZE bytes);
 /* The next RdcuSvcDmaAlloc gives this memory under this device address (a
    model's own), zeroed, where it fits what is asked; one block. */
 void FhDmaGive(void *cpu, RDCU_DEVADDR devaddr, RDCU_SIZE size);

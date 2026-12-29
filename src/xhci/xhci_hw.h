@@ -1067,6 +1067,10 @@ VOID XhciSlotInvalidateAll(PXHCI_EXTENSION ext, ULONG controllerStopped);
  */
 #define XHCI_COMMAND_TIMEOUT_MS 5000UL
 #define XHCI_COMMAND_ABORT_MS   5000UL
+/* A watchdog rung served this late or later slept through a standstill of
+ * the machine, the controller with it: it waits as long again before it
+ * acts, once for each phase of a command (design record 0125). */
+#define XHCI_COMMAND_HELD_MS    1000UL
 
 /*
  * How many further abort intervals to wait when CRR has negated but the Command
@@ -1145,6 +1149,9 @@ VOID XhciSlotInvalidateAll(PXHCI_EXTENSION ext, ULONG controllerStopped);
 ULONG XhciCommandTimeoutSet(PXHCI_EXTENSION ext, ULONG milliseconds);
 ULONG XhciCommandTimeoutMs(PXHCI_EXTENSION ext);
 ULONG XhciCommandAgeMs(PXHCI_EXTENSION ext);
+struct _XHCI_COMMAND_KEY;
+ULONG XhciCommandHeldLocked(PXHCI_EXTENSION ext,
+                            const struct _XHCI_COMMAND_KEY *key, ULONG due);
 
 #define XHCI_ABORT_WATCHDOG 1UL
 #define XHCI_ABORT_AGE      2UL

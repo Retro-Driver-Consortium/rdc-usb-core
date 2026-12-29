@@ -207,6 +207,7 @@ typedef struct _XHCI_DEADLINE {
     ULONG PollSample;
     ULONG PollProbeLeft;
     ULONG PollFinalLook;   /* caller checks again after the last probe stall */
+    ULONG Held;                 /* XhciWaitHeld's one further wait taken */
 } XHCI_DEADLINE, *PXHCI_DEADLINE;
 
 VOID XhciDeadlineInit(PXHCI_DEADLINE d);
@@ -215,6 +216,9 @@ ULONG XhciDeadlineDue(PXHCI_DEADLINE d);
 VOID XhciDeadlineStop(PXHCI_DEADLINE d);
 VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs);
 ULONG XhciWaitSpent(PXHCI_DEADLINE d, const char *trace);
+#define XHCI_WAIT_LATE_MS   100UL
+#define XHCI_WAIT_MORE_MS   500UL
+ULONG XhciWaitHeld(PXHCI_DEADLINE d, ULONG limitMs);
 ULONG XhciWaitPollsSpent(PXHCI_DEADLINE d, const char *trace);
 ULONG XhciWaitStartPollsSpent(PXHCI_DEADLINE d, ULONG stallUs, const char *trace);
 ULONG XhciWaitCharge(PXHCI_DEADLINE d, ULONG polls, const char *trace);
@@ -360,6 +364,10 @@ typedef struct _XHCI_CORE {
                                  * default), XhciCommandTimeoutSet */
     ULONG CommandAgeMs;         /* the backstop computed from it      */
     XHCI_TIMERS Timers;         /* the logical timers (xhci_timers.h) */
+    ULONG CmdHeldEpoch;         /* the command and phase whose late      */
+    ULONG CmdHeldGeneration;    /* watchdog rung was given its one       */
+    ULONG CmdHeldPhase;         /* further wait, controller lock         */
+    ULONG CmdHeldUntil;         /* and when that wait is over            */
     XHCI_TIMER_RUNG CmdRung;    /* the watchdog's last rung armed,
                                  * controller lock (issue 0012)       */
     RDCU_KEPT Kept;             /* the transfers the core holds, to be
@@ -692,6 +700,11 @@ typedef struct _XHCI_CORE {
 
     XHCI_CMD_ABORT_MARK CmdAbort;
     ULONG IsolationApplies;
+    /* Nonzero only inside XhciAdaptStreamsOpen (record 0123): its commands
+     * wait as on a listed controller, whatever IsolationApplies says, so a
+     * clean abort fails the device and not the controller. No route leave
+     * comes with it. */
+    ULONG StreamsOpenAlone;
 
     ULONG InputHeldSlot;
 

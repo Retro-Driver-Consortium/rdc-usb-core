@@ -1173,6 +1173,29 @@ static int SyncLeave(USB_DEV *d)
     return HsAbandon(d->Hc);
 }
 
+/* The wait for the transfer's end. A wait that came back SYNC_LATE_MS or
+   more after its limit slept through a standstill of the machine, in which
+   the controller did nothing either: once, a further wait of up to
+   SYNC_MORE_MS (design record 0125). Work context, no lock held. */
+#define SYNC_LATE_MS    100UL
+#define SYNC_MORE_MS    500UL
+static RDCU_U32 SyncWait(USB_DEV *d, ULONG TimeoutMs)
+{
+    ULONG t0 = OsTimeMs();
+    RDCU_U32 w = HsEventWait(d->Hc, &d->CtlEvent, TimeoutMs);
+    ULONG t;
+
+    if (HsCancelled(w) || HsSignalled(w)) {
+        return w;
+    }
+    t = (OsTimeMs() - t0) & 0xFFFFFFFFUL;
+    if (t < TimeoutMs || t - TimeoutMs < SYNC_LATE_MS) {
+        return w;
+    }
+    return HsEventWait(d->Hc, &d->CtlEvent,
+                       TimeoutMs < SYNC_MORE_MS ? TimeoutMs : SYNC_MORE_MS);
+}
+
 /* Work context, no lock held. The wait is the event's, which a deferred
    run sets: work never polls (section 5.3). A wait the cancel word ends
    leaves at once, its transfer still accepted (SyncLeft): its end is the
@@ -1221,7 +1244,7 @@ static int XferSync(USB_XFER *X, ULONG TimeoutMs)
     if (X->Pipe->TtHold & USB_TT_DEFERRED) {
         UsbTtClearSend(hc, X->Pipe);
     }
-    w = HsEventWait(hc, &d->CtlEvent, TimeoutMs);
+    w = SyncWait(d, TimeoutMs);
     if (HsCancelled(w)) {
         return SyncLeave(d);
     }

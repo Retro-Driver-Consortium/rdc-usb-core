@@ -1848,6 +1848,46 @@
       "count": 1,
       "reason": "Exercise the USB 2 guard defaults, sliding window, releases, bypass, and tick wrap.",
       "record": "Maintainer decision for the USB 2 root-port reconnect-loop guard"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.c",
+      "source": "    return NULL;\n}\n\n/*\n * The streams an open of `pipe` may be asked for (record 0123): the plan's\n * count for the most a request states, so the controller's array, the\n * broken-streams quirk, the companion and the cores' limit; 0 where the\n * controller or the endpoint has none. Thread only.\n */\nULONG hcdCfgStreamsCount(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                         PHCD_PIPE pipe, ULONG speedClass)\n{\n    XHCI_STREAM_PLAN plan;\n    ULONG hcEntries;\n    ULONG exponent;\n\n    hcEntries = XhciStreamHcEntries(\n        XhciQuirkStreamsHcc1(XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_STREAMS_OFF),\n                             XhciBarReader(&hc->Hc, XHCI_CAP_HCCPARAMS1)));\n    if (hcEntries == 0 || pipe->TransferType != XHCI_PIPE_XFER_BULK ||\n        speedClass < XHCI_SPEED_SUPER ||\n        hcdCfgStreamExponent(dev, pipe, &exponent) != XHCI_STREAM_OK ||\n        XhciStreamPlan(RDCU_STREAMS_MAX, exponent, hcEntries,\n                       XHCI_STREAM_MAX_ENTRIES, &plan) != XHCI_STREAM_OK) {\n        return 0;\n    }\n    return plan.Streams;\n}\n\n/* Whether the device's sequence on endpoint `pipe` has moved since both ends\n * last restarted it (SeqUsed, set at each publication by hcd_io.c on the\n * endpoint whichever stream carried it). Read under the lock, by a caller that\n",
+      "arrived": "    return NULL;\n}\n\n/* Whether the device's sequence on endpoint `pipe` has moved since both ends\n * last restarted it (SeqUsed, set at each publication by hcd_io.c on the\n * endpoint whichever stream carried it). Read under the lock, by a caller that\n",
+      "count": 1,
+      "reason": "Serve the contract's stream entries: exact open and close for one device, a device-alone verdict for an aborted open.",
+      "record": "record 0123"
+    },
+    {
+      "file": "src/xhci/xhci_cfgctl.h",
+      "source": "                      PXHCI_CFG_SELECT sel);\nULONG hcdCfgStreamsClose(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                         PHCD_PIPE pipe);\n/* The streams an open of `pipe` may be asked for, 0 where none. */\nULONG hcdCfgStreamsCount(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                         PHCD_PIPE pipe, ULONG speedClass);\nULONG hcdCfgStreamsOpen(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                        PHCD_PIPE pipe, ULONG speedClass,\n                        PRDCU_STREAMS_REQUEST rq, ULONG exact);\n",
+      "arrived": "                      PXHCI_CFG_SELECT sel);\nULONG hcdCfgStreamsClose(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                         PHCD_PIPE pipe);\nULONG hcdCfgStreamsOpen(PXHCI_CORE hc, PHCD_USB_DEVICE dev,\n                        PHCD_PIPE pipe, ULONG speedClass,\n                        PRDCU_STREAMS_REQUEST rq, ULONG exact);\n",
+      "count": 1,
+      "reason": "Declare the calls the contract's stream entries make.",
+      "record": "record 0123"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    key = hc->Hc.CommandKey;\n    key.PA = trbPA;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (hc->IsolationApplies || hc->StreamsOpenAlone) {\n        return hcdCommandWaitIsolated(hc, trb, &key, submitAt, control,\n                                      strictOn, &strict, settle);\n    }\n",
+      "arrived": "    key = hc->Hc.CommandKey;\n    key.PA = trbPA;\n    XhciControllerLockRelease(&hc->Hc, oldIrql);\n    if (hc->IsolationApplies) {\n        return hcdCommandWaitIsolated(hc, trb, &key, submitAt, control,\n                                      strictOn, &strict, settle);\n    }\n",
+      "count": 1,
+      "reason": "Fail the device alone where a streams open's command is aborted on a controller that is not listed, and stop what it left before Disable Slot.",
+      "record": "record 0123"
+    },
+    {
+      "file": "src/xhci/xhci_enumctl.c",
+      "source": "    ULONG named;\n\n    named = 0;\n    /* A device with an aborted command's mark on a controller that is not\n     * listed is one whose streams open was aborted (record 0123): what that\n     * left may be Running and is stopped before its Disable Slot too. */\n    if (!hc->IsolationApplies && dev->AbortVerdict == 0) {\n        return 0;\n    }\n    for (pipe = dev->Retained; pipe != NULL; pipe = pipe->RetainNext) {\n",
+      "arrived": "    ULONG named;\n\n    named = 0;\n    if (!hc->IsolationApplies) {\n        return 0;\n    }\n    for (pipe = dev->Retained; pipe != NULL; pipe = pipe->RetainNext) {\n",
+      "count": 1,
+      "reason": "Fail the device alone where a streams open's command is aborted on a controller that is not listed, and stop what it left before Disable Slot.",
+      "record": "record 0123"
+    },
+    {
+      "file": "src/xhci/xhci_core.h",
+      "source": "\n    XHCI_CMD_ABORT_MARK CmdAbort;\n    ULONG IsolationApplies;\n    /* Nonzero only inside XhciAdaptStreamsOpen (record 0123): its commands\n     * wait as on a listed controller, whatever IsolationApplies says, so a\n     * clean abort fails the device and not the controller. No route leave\n     * comes with it. */\n    ULONG StreamsOpenAlone;\n\n    ULONG InputHeldSlot;\n\n",
+      "arrived": "\n    XHCI_CMD_ABORT_MARK CmdAbort;\n    ULONG IsolationApplies;\n\n    ULONG InputHeldSlot;\n\n",
+      "count": 1,
+      "reason": "The word that says a streams open of the contract is under way.",
+      "record": "record 0123"
     }
   ],
   "regions": [

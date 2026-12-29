@@ -849,6 +849,7 @@ static int OhciPortReset(USB_HC *Hc, int Port, UCHAR *Speed)
     OHC *o = OHCP(Hc);
     ULONG sc;
     ULONG start;
+    HS_SEEN seen;
 
     sc = Rd(o, OR_RHPORT(Port));
     if (sc == 0xFFFFFFFF) {
@@ -856,8 +857,9 @@ static int OhciPortReset(USB_HC *Hc, int Port, UCHAR *Speed)
     }
     if (sc & RH_PRS) {
         start = OsTimeMs();
+        HsSeenStart(&seen, start);
         while (sc & RH_PRS) {
-            if (OsTimeMs() - start > 200) {
+            if (HsSeenMs(&seen, OsTimeMs(), 200 + 1) > 200) {
                 UsbLog(LOG_ERR, "ohci: port %d reset found running did not end (status %08x)\n", Port, sc);
                 return USB_ERR_TIMEOUT;
             }
@@ -874,17 +876,20 @@ static int OhciPortReset(USB_HC *Hc, int Port, UCHAR *Speed)
         Wr(o, OR_RHPORT(Port), RH_PRSC);
     }
     Wr(o, OR_RHPORT(Port), RH_PRS);
-    start = OsTimeMs();
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         /* class B (design record 0056, section 4): the cancel word abandons
            the reset, nothing more written; a port left in reset signalling
            ends with the stop's halt */
         HsSleepB(Hc, 10, return HsAbandon(Hc));
         sc = Rd(o, OR_RHPORT(Port));
+        if (sc == 0xFFFFFFFF) {
+            return USB_ERR_NODEV;   /* gone in the reset */
+        }
         if (sc & RH_PRSC) {
             break;
         }
-        if (OsTimeMs() - start > 200) {
+        if (HsSeenMs(&seen, OsTimeMs(), 200 + 1) > 200) {
             UsbLog(LOG_ERR, "ohci: port %d reset timeout\n", Port);
             return USB_ERR_TIMEOUT;
         }
@@ -892,7 +897,7 @@ static int OhciPortReset(USB_HC *Hc, int Port, UCHAR *Speed)
     Wr(o, OR_RHPORT(Port), RH_PRSC);
     HsSleepB(Hc, 10, return HsAbandon(Hc));
     sc = Rd(o, OR_RHPORT(Port));
-    if (!(sc & RH_CCS)) {
+    if (sc == 0xFFFFFFFF || !(sc & RH_CCS)) {
         return USB_ERR_NODEV;
     }
     if (!(sc & RH_PES)) {
@@ -1471,10 +1476,11 @@ static BOOLEAN EdOut(OED *q)
  */
 static void EdWaitBack(OHC *o, OED *q)
 {
-    ULONG t0 = OsTimeMs();
+    HS_SEEN seen;
     OS_IRQL irql;
     BOOLEAN out;
 
+    HsSeenStart(&seen, OsTimeMs());
     for (;;) {
         irql = HsLock(o->Hc);
         if (o->Asleep) {
@@ -1498,7 +1504,7 @@ static void EdWaitBack(OHC *o, OED *q)
             }
         }
         HsUnlock(o->Hc, irql);
-        if (!out || o->Hc->Removed || OsTimeMs() - t0 > 10) {
+        if (!out || o->Hc->Removed || HsSeenMs(&seen, OsTimeMs(), 10 + 1) > 10) {
             return;
         }
         /* class P (design record 0056, section 4): where the cancel word
@@ -2360,22 +2366,41 @@ static BOOLEAN DoneHeld(OHC *o)
 
 /* The frame counter's watch (design record 0074, section 4): FrameNumber
    counts each frame while the functional state is UsbOperational (OHCI
-   1.0a, sections 6.2 and 7.3.3); in that state its reading over 250 ms of
-   OsTimeMs unchanged is a controller that stopped without saying so,
-   which no status bit reports. TRUE then, logged; the poll fails the
-   controller. Deferred context, lock held (the poll). */
-static BOOLEAN OhciFrameStopped(OHC *o)
+   1.0a, sections 6.2 and 7.3.3); in that state its reading unchanged over
+   250 ms that the passes saw, and over the stalls of three of them (design
+   record 0125), is a controller that stopped without saying so, which no
+   status bit reports. TRUE then, logged; the poll fails the controller.
+   Gone: a read of all ones in those stalls. Deferred context, lock held (the poll). */
+static BOOLEAN OhciFrameStopped(OHC *o, BOOLEAN *Gone)
 {
     ULONG ctl = Rd(o, OR_CONTROL);
     ULONG fr = Rd(o, OR_FMNUMBER);
+    ULONG again;
     BOOLEAN counts;
+    BOOLEAN moved = FALSE;
+    int i;
 
     counts = (BOOLEAN)(ctl != 0xFFFFFFFF && fr != 0xFFFFFFFF && (ctl & CTL_HCFS_MASK) == CTL_HCFS_OPER);
     if (!UsbFrameWatch(&o->Hc->FrameWatch, counts, fr & 0xFFFF, OsTimeMs())) {
         return FALSE;
     }
+    for (i = 0; i < USB_FRAME_STALLS && !moved; i++) {
+        OsStallUs(100);
+        again = Rd(o, OR_FMNUMBER);
+        if (again == 0xFFFFFFFF) {
+            /* gone: this pass does nothing more, the next one reads it in
+               the status */
+            *Gone = TRUE;
+            o->Hc->FrameWatch.Synced = 0;
+            return FALSE;
+        }
+        moved = (BOOLEAN)((again & 0xFFFF) != (fr & 0xFFFF));
+    }
+    if (!UsbFrameProved(&o->Hc->FrameWatch, moved)) {
+        return FALSE;
+    }
     UsbLog(LOG_ERR, "ohci: frame counter stopped at %04x for %u ms (control %08x)\n", fr & 0xFFFF,
-           (unsigned)(o->Hc->FrameWatch.Last - o->Hc->FrameWatch.Since), ctl);
+           (unsigned)o->Hc->FrameWatch.Seen, ctl);
     return TRUE;
 }
 
@@ -2396,6 +2421,7 @@ static RDCU_U32 OhciPollFatal(void *Ctx)
 /* Deferred context, controller lock held, poll and staging locks absent. */
 static void OhciPoll(USB_HC *Hc)
 {
+    BOOLEAN gone = FALSE;
     OHC *o = OHCP(Hc);
     int k;
     OED *q;
@@ -2431,8 +2457,11 @@ static void OhciPoll(USB_HC *Hc)
         OhciFail(o, NULL);
         return;
     }
-    if (OhciFrameStopped(o)) {
+    if (OhciFrameStopped(o, &gone)) {
         OhciFail(o, "frame counter stopped");
+        return;
+    }
+    if (gone) {
         return;
     }
     if (!DoneHeld(o)) {

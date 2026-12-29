@@ -503,7 +503,7 @@ typedef struct RdcuPciHpGrant {
    bound: 2,816 bytes (docs/testing/pcihp.md); the rest, some 5,300 bytes,
    for what the host's services put on it. MSVC 6.0's and Open Watcom 2's
    frames were not summed. RdcuPciHpCreate states it again. The state it
-   allocates is some 29 KB (28,880 bytes on x86). */
+   allocates is some 29 KB (29,664 bytes on x86). */
 #define RDCU_PCIHP_WORK_STACK_BYTES     8192UL
 
 typedef struct RdcuPciHpNeeds {
@@ -515,6 +515,13 @@ typedef struct RdcuPciHpNeeds {
 #define RDCU_PCIHP_EV_STOP      2UL     /* the host to stop a function it took */
 #define RDCU_PCIHP_EV_GONE      3UL     /* a function told is gone */
 #define RDCU_PCIHP_EV_REFUSED   4UL     /* a port refused, for the log */
+#define RDCU_PCIHP_EV_KEPT      5UL     /* a stop asked withdrawn, the slot kept
+                                           on (from minor 50) */
+
+/* The reasons of RdcuPciHpStopRefused (from minor 50). */
+#define RDCU_PCIHP_STOP_UNWRITTEN   1UL /* data not written to a device */
+#define RDCU_PCIHP_STOP_IN_USE      2UL /* a device cannot be removed now */
+#define RDCU_PCIHP_STOP_OTHER       3UL
 
 typedef struct RdcuPciHpEvent {
     RDCU_U32    Kind;                   /* RDCU_PCIHP_EV_* */
@@ -525,7 +532,8 @@ typedef struct RdcuPciHpEvent {
     RDCU_U32    Generation;             /* never 0; the host's answers name it */
     RDCU_BOOL   Start;                  /* PLACED: an OHCI, EHCI or xHCI, the host's to start, polled;
                                            RDCU_FALSE for the rest, a UHCI among them */
-    RDCU_U32    Why;                    /* REFUSED: why, for the log */
+    RDCU_U32    Why;                    /* REFUSED: why, for the log; KEPT: the
+                                           RDCU_PCIHP_STOP_* */
     RDCU_U32    Outcome;                /* REFUSED: the numbering's outcome, for the log */
     RDCU_U32    WinOutcome;             /* REFUSED: the windows', for the log */
 } RDCU_PCIHP_EVENT;
@@ -584,7 +592,8 @@ RDCU_BOOL RdcuPciHpEvent(RDCU_PCIHP *hp, RDCU_PCIHP_EVENT *event);
 /* The host claims a function told with Start RDCU_FALSE that it drives all
    the same (an NVMe controller): the attention button then asks its stop by
    a STOP event and the slot keeps its power until RdcuPciHpStopped answers
-   it. Without a claim such a function is asked nothing and the slot is
+   it, or RdcuPciHpStopRefused does and the request is withdrawn once every
+   stop on the port is answered. The claim holds across a withdrawn request. Without a claim such a function is asked nothing and the slot is
    powered off with it. Claimed in the work pass that read its PLACED event,
    so that the claim is there before a button's window ends. RDCU_OK;
    RDCU_E_PARAM where location and generation name no unstarted function
@@ -594,11 +603,48 @@ RDCU_STATUS RdcuPciHpClaim(RDCU_PCIHP *hp, RDCU_U32 location,
 
 /* The host's answer to a STOP event: the function at location, told with
    generation, is stopped. RDCU_OK; RDCU_E_PARAM for an answer naming no
-   stop asked (another generation among them), ignored and counted. The
-   slot is powered off only once every stop asked of it is answered; a host
-   that never answers leaves it powered. Context: work. Never waits. */
+   stop asked (another generation among them, or one answered already),
+   ignored and counted. The slot is powered off only once every stop asked
+   of it is answered and none was refused; a host that never answers leaves
+   it powered, its indicator blinking and the button without effect.
+   Context: work. Never waits. */
 RDCU_STATUS RdcuPciHpStopped(RDCU_PCIHP *hp, RDCU_U32 location,
                              RDCU_U32 generation);
+
+/* The host's other answer to a STOP event, from minor 50 (record 0124): the
+   function cannot be stopped, for `reason`, a RDCU_PCIHP_STOP_*. Each stop
+   asked takes one answer, this or RdcuPciHpStopped. Once every stop asked on
+   the port is answered and one was refused, the request is withdrawn: the
+   slot keeps its power, the power indicator, where the slot has one, goes
+   from blinking back to on, and each function asked, one answered as stopped
+   among them, is told by a KEPT event with the smallest reason given on the
+   port and a new generation, which names it from then on (the old one names
+   nothing: a late or repeated answer to the withdrawn request is refused).
+   Such a function stays the host's as after PLACED, and no PLACED follows:
+   one the host had stopped it starts again itself, or what is on it stays
+   unused until the card is taken out. A press of the attention button after
+   that is a new request; a press while answers are owed is dropped. While a
+   Slot Control command for the indicator does not hold, KEPT waits for it.
+   A function answering Configuration Request Retry Status is not taken as
+   gone. From the button's press to the decision one found gone or another
+   (told GONE, not KEPT; both entries answer RDCU_E_PARAM for it), answering
+   Retry Status or not read, refuses the request, RDCU_PCIHP_STOP_OTHER where
+   no other reason was given, and the button takes no power off that card
+   again until it is out or the handle is made anew. A card seen taken out
+   and put back (Presence Detect Changed) during that time is a card gone:
+   GONE for every function, no KEPT, and a new arrival. A function may be
+   changed after its last read and before KEPT is taken: a host reads its
+   identity again before it starts one. A press while the port is stopping is
+   dropped, one latched only as the request is being ended is the next one.
+   Below a port that stays present a function is told by its location and its
+   vendor and device ID alone: another of the same two at the same place, put
+   in between two looks, is not seen as another. A host whose grant states a
+   minor below 50 is served as before, and this entry answers it
+   RDCU_E_PARAM. RDCU_OK; RDCU_E_PARAM, ignored, for a reason not listed or
+   an answer naming no stop asked (the latter counted). Context: work. Never
+   waits. */
+RDCU_STATUS RdcuPciHpStopRefused(RDCU_PCIHP *hp, RDCU_U32 location,
+                                 RDCU_U32 generation, RDCU_U32 reason);
 
 /* Frees the state, after the host has stopped and removed every function
    it started from this handle's events, made a last RdcuPciHpWork that

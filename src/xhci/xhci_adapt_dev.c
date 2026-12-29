@@ -35,6 +35,8 @@
 #include "xhci_cfgctl.h"
 #include "xhci_xferio.h"
 #include "rdcuxhc.h"
+#include "rdcustream.h"
+#include "rdcu_streams.h"
 
 /* The number the next presentation gives (RDCU_DEV_INFO.Generation): one
  * count for every controller of the image, so that no two presentations
@@ -639,8 +641,60 @@ RDCU_STATUS XhciAdaptPipeOpen(RDCU_DEV *dev, const RDCU_U8 *endpoint,
                               HCD_USBD_INVALID_PARAMETER);
     }
     ph->Opened = 1;
+    ph->Fenced = (rec->Streams != NULL) ? 1UL : 0UL;    /* kept, or rolled back */
     *pipe = (RDCU_PIPE *)(PVOID)ph;
     return xhciAdaptLeave(dh, RDCU_OK, XHCI_USBD_STATUS_SUCCESS);
+}
+
+/* The stream entries (record 0123, "What each state answers"). */
+#define XHCI_ADAPT_ST_QUERY 0UL
+#define XHCI_ADAPT_ST_OPEN  1UL
+#define XHCI_ADAPT_ST_CLOSE 2UL
+
+/* What the device's state answers a stream entry: the one place the
+ * record's table is applied from. RDCU_OK lets the entry look at the pipe.
+ * Context: work; no lock held. */
+static RDCU_STATUS xhciAdaptStreamsState(PHCD_PIPE rec, ULONG op)
+{
+    PHCD_USB_DEVICE d;
+    PHCD_DEVICE_HOST dh;
+    ULONG passes;
+
+    d = rec->Device;
+    dh = d->Host;
+    if (dh->Absent || d->Gone || HCD_DEV_FROZEN(d) ||
+        !xhciAdaptDevSendable(xhciAdaptDevObj(dh))) {
+        return RDCU_E_GONE;
+    }
+    if (xhciAdaptDevObj(dh)->Suspended) {
+        return RDCU_E_BUSY;     /* the controller: no register has power */
+    }
+    passes = (op == XHCI_ADAPT_ST_CLOSE) ? XHCI_ADAPT_GATE_BEGIN
+                                         : XHCI_ADAPT_GATE_RESTORE;
+    if (dh->Gate != XHCI_ADAPT_GATE_OPEN && dh->Gate != passes) {
+        return RDCU_E_BUSY;
+    }
+    if (op == XHCI_ADAPT_ST_QUERY) {
+        return RDCU_OK;                     /* reads descriptors alone */
+    }
+    if (d->Susp.State != XHCI_SUSP_ACTIVE) {
+        return RDCU_E_BUSY;                 /* suspended: again once resumed */
+    }
+    if (op == XHCI_ADAPT_ST_OPEN && rec->Interface < 32 &&
+        (dh->UnsettledIf & (1UL << rec->Interface)) != 0) {
+        return RDCU_E_IO;
+    }
+    return RDCU_OK;
+}
+
+/* The pipe's fence, under the lock the submit reads it under. */
+static VOID xhciAdaptFence(PXHCI_CORE core, PHCD_PIPE_HOST ph, ULONG fenced)
+{
+    XHCI_LOCK_WORD w;
+
+    XhciControllerLockAcquire(&core->Hc, &w);
+    ph->Fenced = fenced;
+    XhciControllerLockRelease(&core->Hc, w);
 }
 
 /*
@@ -665,6 +719,7 @@ RDCU_STATUS XhciAdaptPipeClose(RDCU_PIPE *pipe)
     PHCD_USB_DEVICE d;
     PHCD_DEVICE_HOST dh;
     RDCU_STATUS st;
+    RDCU_STATUS closing;
 
     if (pipe == RDCU_NULL) {
         return RDCU_E_PARAM;
@@ -674,7 +729,7 @@ RDCU_STATUS XhciAdaptPipeClose(RDCU_PIPE *pipe)
     d = rec->Device;
     dh = d->Host;
     xhciAdaptEnter(dh);
-    if (rec == &d->Ep0Pipe) {
+    if (rec == &d->Ep0Pipe || rec->StreamId != 0) {
         return xhciAdaptLeave(dh, RDCU_E_PARAM,
                               HCD_USBD_INVALID_PARAMETER);
     }
@@ -682,12 +737,24 @@ RDCU_STATUS XhciAdaptPipeClose(RDCU_PIPE *pipe)
         dh->Gate != XHCI_ADAPT_GATE_BEGIN) {
         return xhciAdaptLeave(dh, RDCU_E_BUSY, HCD_USBD_ERROR_BUSY);
     }
+    /* Record 0123: a pipe with streams on a suspended device is left as it
+     * is; on a gone or frozen one the teardown ends the streams. */
+    closing = RDCU_E_GONE;
+    if (rec->Streams != NULL) {
+        closing = xhciAdaptStreamsState(rec, XHCI_ADAPT_ST_CLOSE);
+        if (closing == RDCU_E_BUSY) {
+            return xhciAdaptLeave(dh, closing, xhciAdaptUsbdOf(closing));
+        }
+    }
     st = XhciAdaptPipeDrain(pipe);
     if (st == RDCU_E_TIMEOUT) {
         return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
     }
-    if (st != RDCU_E_CANCELLED && rec->Streams != NULL &&
-        xhciAdaptDevSendable(xhciAdaptDevObj(dh)) &&
+    /* The drain waits: what was so before it is asked again. */
+    if (rec->Streams != NULL) {
+        closing = xhciAdaptStreamsState(rec, XHCI_ADAPT_ST_CLOSE);
+    }
+    if (st != RDCU_E_CANCELLED && rec->Streams != NULL && closing == RDCU_OK &&
         hcdCfgStreamsClose(xhciAdaptDevObj(dh)->Core, d, rec) !=
             RDCU_STREAMS_SUCCESS) {
         if (rec->Interface < 32) {
@@ -1095,6 +1162,9 @@ RDCU_STATUS XhciAdaptPipeReset(RDCU_PIPE *pipe)
         return xhciAdaptLeave(dh, RDCU_E_PARAM,
                               HCD_USBD_INVALID_PARAMETER);
     }
+    if (rec->StreamId != 0) {
+        rec = rec->Parent;  /* a stream's reset is the endpoint's (G5) */
+    }
     st = xhciAdaptRefused(dh, XHCI_ADAPT_GATE_OPEN);
     if (st != RDCU_OK) {
         return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
@@ -1104,6 +1174,206 @@ RDCU_STATUS XhciAdaptPipeReset(RDCU_PIPE *pipe)
     st = (usbd == XHCI_USBD_STATUS_STALL_PID) ? RDCU_E_STALL
                                               : xhciAdaptStatusOf(usbd);
     return xhciAdaptLeave(dh, st, usbd);
+}
+
+/* The record of a streams entry's pipe, NULL for a pipe it does not take:
+ * the default pipe, a stream's handle or a pipe not open. Context: work. */
+static PHCD_PIPE xhciAdaptStreamPipe(RDCU_PIPE *pipe, PHCD_DEVICE_HOST *dh)
+{
+    PHCD_PIPE_HOST ph;
+    PHCD_PIPE rec;
+
+    ph = xhciAdaptPh(pipe);
+    rec = ph->Pipe;
+    *dh = rec->Device->Host;
+    return (rec == &rec->Device->Ep0Pipe || rec->StreamId != 0 || !ph->Opened)
+               ? NULL
+               : rec;
+}
+
+/* RdcuPipeStreamsQuery (record 0123). Context: work. */
+RDCU_STATUS XhciAdaptStreamsQuery(RDCU_PIPE *pipe, RDCU_U32 *count,
+                                  RDCU_U32 *answer)
+{
+    PHCD_PIPE rec;
+    PHCD_DEVICE_HOST dh;
+    PXHCI_CORE core;
+    RDCU_STATUS st;
+
+    if (pipe == RDCU_NULL || count == RDCU_NULL || answer == RDCU_NULL) {
+        return RDCU_E_PARAM;
+    }
+    *count = 0;
+    *answer = 0;
+    rec = xhciAdaptStreamPipe(pipe, &dh);
+    xhciAdaptEnter(dh);
+    if (rec == NULL) {
+        return xhciAdaptLeave(dh, RDCU_E_PARAM,
+                              HCD_USBD_INVALID_PARAMETER);
+    }
+    st = xhciAdaptStreamsState(rec, XHCI_ADAPT_ST_QUERY);
+    if (st != RDCU_OK) {
+        return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
+    }
+    core = xhciAdaptDevObj(dh)->Core;
+    *count = hcdCfgStreamsCount(core, rec->Device, rec,
+                                HcdDeviceSpeedClass(core, rec->Device));
+    if (*count != 0 && core->StreamSetDeqUntrusted) {
+        *answer = RDCU_STREAM_HC_RESTRICTED;
+    }
+    return xhciAdaptLeave(dh, RDCU_OK, XHCI_USBD_STATUS_SUCCESS);
+}
+
+/*
+ * RdcuPipeStreamsOpen (record 0123): hcdCfgStreamsOpen, exact. A refusal
+ * before anything is sent, or one the core undid, is RDCU_E_NOT_SUPPLIED,
+ * RDCU_E_NOMEM or RDCU_E_PARAM; its RDCU_STREAMS_FAILED, after which the
+ * endpoint may be paused, retired or waiting for a reset, is RDCU_E_IO,
+ * the interface then unsettled as after a failed close. In a port reset's
+ * Restore step the streams the core kept are handed out again for the same
+ * count and declaration (G7). Context: work.
+ */
+RDCU_STATUS XhciAdaptStreamsOpen(RDCU_PIPE *pipe, RDCU_U32 count,
+                                 RDCU_U32 declaration, RDCU_PIPE **streams,
+                                 RDCU_U32 *answer)
+{
+    RDCU_STREAMS_REQUEST rq;
+    PHCD_PIPE rec;
+    PHCD_DEVICE_HOST dh;
+    PHCD_USB_DEVICE d;
+    PXHCI_CORE core;
+    RDCU_STATUS st;
+    ULONG reason;
+    ULONG speed;
+    ULONG acked;
+    ULONG i;
+    PHCD_PIPE_HOST ph;
+    XHCI_LOCK_WORD w;
+
+    if (pipe == RDCU_NULL || streams == RDCU_NULL || answer == RDCU_NULL) {
+        return RDCU_E_PARAM;
+    }
+    *answer = 0;
+    rec = xhciAdaptStreamPipe(pipe, &dh);
+    xhciAdaptEnter(dh);
+    if (rec == NULL || count == 0 || count > RDCU_STREAMS_MAX ||
+        (declaration & ~RDCU_STREAM_DECL_KNOWN) != 0) {
+        return xhciAdaptLeave(dh, RDCU_E_PARAM,
+                              HCD_USBD_INVALID_PARAMETER);
+    }
+    st = xhciAdaptStreamsState(rec, XHCI_ADAPT_ST_OPEN);
+    if (st != RDCU_OK) {
+        return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
+    }
+    d = rec->Device;
+    core = xhciAdaptDevObj(dh)->Core;
+    acked = (declaration & RDCU_STREAM_CLIENT_RECOVERS) != 0 &&
+            core->StreamSetDeqUntrusted;
+    if (rec->Streams != NULL) {
+        if (dh->Gate != XHCI_ADAPT_GATE_RESTORE || !rec->Streams->Live ||
+            rec->Streams->Count != count ||
+            rec->StreamContract != (acked ? 1UL : 0UL) ||
+            xhciAdaptPh(pipe)->Declaration != declaration) {
+            return xhciAdaptLeave(dh, RDCU_E_PARAM,
+                                  HCD_USBD_INVALID_PARAMETER);
+        }
+    } else {
+        speed = HcdDeviceSpeedClass(core, d);
+        i = hcdCfgStreamsCount(core, d, rec, speed);
+        if (count > i) {
+            st = (i == 0) ? RDCU_E_NOT_SUPPLIED : RDCU_E_PARAM;
+            return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
+        }
+        rq.StreamsRequested = count;
+        rq.StreamsGranted = 0;
+        rq.Flags = (declaration & RDCU_STREAM_CLIENT_RECOVERS) != 0
+                       ? RDCU_STREAMS_F_CLIENT_RECOVERS
+                       : 0UL;
+        /* A command of this open that never completes and is aborted
+         * cleanly fails this device alone: the controller it is on may be
+         * the one the system disk is on (record 0123). */
+        /* The pipe fenced with nothing of its own left: a transfer queued
+         * behind a cancel would reach the endpoint after the switch. */
+        ph = xhciAdaptPh(pipe);
+        XhciControllerLockAcquire(&core->Hc, &w);
+        i = (!IsListEmpty(&ph->Outstanding) || ph->Gate != 0) ? 1UL : 0UL;
+        if (i == 0) {
+            ph->Fenced = 1;
+        }
+        XhciControllerLockRelease(&core->Hc, w);
+        if (i != 0) {
+            return xhciAdaptLeave(dh, RDCU_E_BUSY, HCD_USBD_ERROR_BUSY);
+        }
+        core->StreamsOpenAlone = 1;
+        reason = hcdCfgStreamsOpen(core, d, rec, speed, &rq, 1UL);
+        core->StreamsOpenAlone = 0;
+        if (reason == RDCU_STREAMS_SUCCESS) {
+            ph->Declaration = declaration;
+        } else if (reason != RDCU_STREAMS_FAILED) {
+            xhciAdaptFence(core, ph, 0UL);  /* the endpoint as it was */
+        }
+        if (reason != RDCU_STREAMS_SUCCESS) {
+            if (reason == RDCU_STREAMS_NO_RESOURCES) {
+                st = RDCU_E_NOMEM;
+            } else if (reason == RDCU_STREAMS_NO_CONTROLLER ||
+                       reason == RDCU_STREAMS_NO_ENDPOINT) {
+                st = RDCU_E_NOT_SUPPLIED;
+            } else if (reason == RDCU_STREAMS_INVALID_REQUEST) {
+                st = RDCU_E_PARAM;
+            } else {
+                if (rec->Interface < 32) {
+                    dh->UnsettledIf |= 1UL << rec->Interface;
+                }
+                st = RDCU_E_IO;
+            }
+            return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
+        }
+    }
+    for (i = 0; i < count; i++) {
+        streams[i] = RdcuXhciPipeHandle(rec->Streams->Pipe[i + 1]);
+    }
+    if (core->StreamSetDeqUntrusted) {
+        *answer = RDCU_STREAM_HC_RESTRICTED;
+        if (rec->StreamContract) {
+            *answer |= RDCU_STREAM_EP_ACKNOWLEDGED;
+        }
+    }
+    return xhciAdaptLeave(dh, RDCU_OK, XHCI_USBD_STATUS_SUCCESS);
+}
+
+/* RdcuPipeStreamsClose (record 0123): hcdCfgStreamsClose, under the gate
+ * rules of RdcuPipeClose. Context: work. */
+RDCU_STATUS XhciAdaptStreamsClose(RDCU_PIPE *pipe)
+{
+    PHCD_PIPE rec;
+    PHCD_DEVICE_HOST dh;
+    RDCU_STATUS st;
+
+    if (pipe == RDCU_NULL) {
+        return RDCU_E_PARAM;
+    }
+    rec = xhciAdaptStreamPipe(pipe, &dh);
+    xhciAdaptEnter(dh);
+    if (rec == NULL || rec->Streams == NULL) {
+        return xhciAdaptLeave(dh, RDCU_E_PARAM,
+                              HCD_USBD_INVALID_PARAMETER);
+    }
+    st = xhciAdaptStreamsState(rec, XHCI_ADAPT_ST_CLOSE);
+    if (st != RDCU_OK) {
+        return xhciAdaptLeave(dh, st, xhciAdaptUsbdOf(st));
+    }
+    /* Fenced first: the streams are detached before the endpoint is an
+     * ordinary one again. */
+    xhciAdaptFence(xhciAdaptDevObj(dh)->Core, xhciAdaptPh(pipe), 1UL);
+    if (hcdCfgStreamsClose(xhciAdaptDevObj(dh)->Core, rec->Device, rec) !=
+        RDCU_STREAMS_SUCCESS) {
+        if (rec->Interface < 32) {
+            dh->UnsettledIf |= 1UL << rec->Interface;
+        }
+        return xhciAdaptLeave(dh, RDCU_E_IO, HCD_USBD_INTERNAL_HC_ERROR);
+    }
+    xhciAdaptFence(xhciAdaptDevObj(dh)->Core, xhciAdaptPh(pipe), 0UL);
+    return xhciAdaptLeave(dh, RDCU_OK, XHCI_USBD_STATUS_SUCCESS);
 }
 
 /* Whether the device is still its port's (hcdCfgResetPort's own check).

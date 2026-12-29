@@ -30,23 +30,42 @@ void UsbMemCpy(void *Dst, const void *Src, ULONG Len)
     }
 }
 
-/* usbnt.h (design record 0074, section 3). The differences are taken
-   modulo 2^32, so OsTimeMs's wrap is a difference like any other */
+/* usbnt.h (design records 0074, section 3, and 0125). The differences are
+   taken modulo 2^32, so OsTimeMs's wrap is a difference like any other and
+   a clock set back reads as a long gap */
 BOOLEAN UsbFrameWatch(USB_FRAME_WATCH *W, BOOLEAN Counts, ULONG Frame, ULONG Now)
 {
+    ULONG gone;
+
     if (!Counts) {
         W->Synced = 0;
         return FALSE;
     }
-    if (!W->Synced || Frame != W->Frame || Now - W->Last > USB_FRAME_GAP_MS) {
+    gone = (Now - W->Last) & 0xFFFFFFFFUL;
+    if (!W->Synced || Frame != W->Frame) {
         W->Frame = Frame;
-        W->Since = Now;
+        W->Seen = 0;
+        W->Proved = 0;
         W->Last = Now;
         W->Synced = 1;
         return FALSE;
     }
     W->Last = Now;
-    return (BOOLEAN)(Now - W->Since >= USB_FRAME_STALL_MS);
+    if (gone <= USB_FRAME_GAP_MS) {
+        W->Seen += gone < HS_SEEN_STEP_MS ? gone : HS_SEEN_STEP_MS;
+    }
+    return (BOOLEAN)(W->Seen >= USB_FRAME_STALL_MS);
+}
+
+/* usbnt.h (design record 0125) */
+BOOLEAN UsbFrameProved(USB_FRAME_WATCH *W, BOOLEAN Moved)
+{
+    if (Moved) {
+        W->Synced = 0;
+        return FALSE;
+    }
+    W->Proved++;
+    return (BOOLEAN)(W->Proved >= USB_FRAME_PROOFS);
 }
 
 void UsbMemSet(void *Dst, int Val, ULONG Len)

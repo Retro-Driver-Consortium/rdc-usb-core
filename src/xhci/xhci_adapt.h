@@ -294,6 +294,12 @@ struct _HCD_PIPE_HOST {
      * kept, so that a close tells RDCU_E_KEPT. */
     ULONG               Opened;
     ULONG               KeptSeen;
+    /* Record 0123: Fenced, under the controller lock, from the start of a
+     * streams open until the endpoint is an ordinary one again, when the
+     * pipe itself takes no transfer; Declaration, what the open was given,
+     * compared at a port reset's Restore (work). */
+    ULONG               Fenced;
+    RDCU_U32            Declaration;
     /* Design record 0122: the pipe's own transfer node, taken at its open
      * with the pipe, so that a pipe with one transfer out at a time takes
      * no memory to submit; SpareBusy claimed by an exchange. */
@@ -466,6 +472,14 @@ RDCU_STATUS XhciAdaptDevSelectAltSource(RDCU_DEV *dev, RDCU_U32 number,
 RDCU_STATUS XhciAdaptDevSelectAlt(RDCU_DEV *dev, RDCU_U32 interface_number,
                                   RDCU_U32 alternate);
 RDCU_STATUS XhciAdaptPipeReset(RDCU_PIPE *pipe);
+/* RdcuPipeStreamsQuery, Open and Close (rdcuhost.h, 0.49; record 0123).
+ * Context: work. */
+RDCU_STATUS XhciAdaptStreamsQuery(RDCU_PIPE *pipe, RDCU_U32 *count,
+                                  RDCU_U32 *answer);
+RDCU_STATUS XhciAdaptStreamsOpen(RDCU_PIPE *pipe, RDCU_U32 count,
+                                 RDCU_U32 declaration, RDCU_PIPE **streams,
+                                 RDCU_U32 *answer);
+RDCU_STATUS XhciAdaptStreamsClose(RDCU_PIPE *pipe);
 RDCU_STATUS XhciAdaptDevReset(RDCU_DEV *dev, RDCU_U32 kind);
 RDCU_STATUS XhciAdaptDevSelectConfig(RDCU_DEV *dev, const RDCU_U8 *config,
                                      RDCU_U32 length, const RDCU_U8 *select,

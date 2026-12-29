@@ -150,6 +150,13 @@ void RdcuSvcStall(RDCU_U32 us)
 /* The command engine's script. */
 static ULONG CmdPending, CmdPa, CmdNext, CmdCode, CmdControl;
 static ULONG ArmCmdRung;
+static ULONG WaiterAborts;  /* aborts the work's own wait began */
+static ULONG JoinAt;        /* the command wait in which the watchdog aborts */
+static ULONG JoinLate;      /* that abort's rung not yet published */
+static ULONG HeldEnd;       /* the clock as the standstill ends */
+static ULONG RungMs;        /* the rung's interval, 0: the age bound's */
+static ULONG CmdHeldAt;     /* the command wait that holds a standstill */
+static ULONG HeldMs;        /* and its length */
 static ULONG CmdNever;          /* no completion at any slice */
 static ULONG CmdAtZero;         /* the completion seen first at a zero look */
 static ULONG CmdAfter;          /* slices before the completion */
@@ -292,6 +299,9 @@ static void cmd_complete(void)
     Core.Hc.CommandState = XHCI_CMD_STATE_IDLE;
 }
 
+static ULONG HeldAt;        /* the EP0 wait that holds a standstill of 10 s */
+static ULONG HeldEach;      /* and each wait after it */
+
 static ULONG timed_out(ULONG ms)
 {
     Real += StepPerWait != 0 ? StepPerWait : ms;
@@ -314,6 +324,18 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
         }
         SliceWaits++;
         LastSlice = ms;
+        if (CmdHeldAt != 0 && SliceWaits == CmdHeldAt)
+            HeldEnd = Real += HeldMs;
+        if (JoinAt != 0 && SliceWaits == JoinAt) {
+            /* JoinLate: the standstill lies before the abort's own arm */
+            Core.Hc.CommandState = XHCI_CMD_STATE_ABORTING;
+            Core.Hc.CommandAbortOrigin = XHCI_ABORT_WATCHDOG;
+            Core.Hc.CommandAbortAt = Real;
+            if (!JoinLate) {
+                Core.CmdRung.Phase = XHCI_CMD_PHASE_ABORT;
+                Core.CmdRung.Deadline = Real + XHCI_COMMAND_ABORT_MS;
+            }
+        }
         if (ms > XHCI_ENUM_BUSY_SLICE_MS)
             BadSlice++;
         if (CmdPending && !CmdNever && !CmdAtZero && CmdSlices++ >= CmdAfter) {
@@ -324,6 +346,8 @@ RDCU_U32 RdcuSvcEventWait(RDCU_HOST *host, RDCU_EVENT *ev, RDCU_U32 ms)
     }
     if (ev == &Core.XferDoneEvent) {
         XferWaits++;
+        if (HeldAt != 0 && (XferWaits == HeldAt || (HeldEach && XferWaits > HeldAt)))
+            Real += 10000UL;
         if (XferRemark)
             RemarkOnClock = 1;
         if (ms != HCD_WAIT_SLICE_MS)
@@ -472,7 +496,7 @@ ULONG XhciCommandSubmit(PXHCI_EXTENSION ext, const XHCI_TRB *command,
         Core.CmdRung.Epoch = ext->CommandKey.Epoch;
         Core.CmdRung.Generation = ext->CommandKey.Generation;
         Core.CmdRung.Phase = XHCI_CMD_PHASE_COMMAND;
-        Core.CmdRung.Deadline = SubmitAt + XhciCommandAgeMs(ext);
+        Core.CmdRung.Deadline = SubmitAt + (RungMs != 0 ? RungMs : XhciCommandAgeMs(ext));
     }
     CmdCode = CmdAnswerFor[type & 63] != 0 ? CmdAnswerFor[type & 63] : XHCI_CC_SUCCESS;
     CmdControl = 0x55;
@@ -508,6 +532,7 @@ ULONG xhciCommandAbortRungLocked(PXHCI_EXTENSION ext,
     if (ext->CommandState != XHCI_CMD_STATE_PENDING) {
         return 0;
     }
+    WaiterAborts++;
     ext->CommandState = XHCI_CMD_STATE_ABORTING;
     ext->CommandAbortOrigin = origin;
     ext->CommandAbortAt = RdcuSvcClockMs();
@@ -1459,6 +1484,123 @@ static void case_outcomes(void)
     CHECK(control_in(18, &bytes) == HCD_CTL_ABANDONED, "nothing more sent to it");
 }
 
+/* An EP0 transfer over a standstill of the machine: the answer comes 20
+ * waits later, or never. */
+static void case_held(void)
+{
+    ULONG actual;
+    ULONG never;
+    ULONG r;
+
+    for (never = 0; never < 2; never++) {
+        Case = never ? "EP0 dead after a standstill" : "EP0 over a standstill";
+        reset_fake();
+        HeldAt = 10;
+        XferAfter = 30;
+        XferNever = never;
+        XferBytes = 18;
+        StepPerWait = 1;
+        r = control_in(18, &actual);
+        CHECK(r == (never ? HCD_CTL_NOT_SENT : HCD_CTL_DONE),
+              "the answer after a standstill is taken");
+        CHECK(Resets == never, "no reset of the controller for a standstill");
+        if (never)
+            CHECK(XferWaits == 10 + XHCI_WAIT_MORE_MS, "one further wait, bounded");
+    }
+    Case = "EP0 with every wait late";
+    reset_fake();
+    HeldAt = 1;
+    HeldEach = 1;
+    XferAfter = 30;
+    XferBytes = 18;
+    StepPerWait = 1;
+    r = control_in(18, &actual);
+    CHECK(r == HCD_CTL_NOT_SENT && XferWaits == 2, "one further wait, bounded");
+    HeldAt = HeldEach = 0;
+}
+
+/* A command over a standstill of 40 s, past every bound: the answer comes
+ * 5 waits after it. The watchdog's rung is 5 s after the submit. */
+static void case_command_held(void)
+{
+    ULONG isolated;
+    ULONG join;
+
+    HeldMs = 40000UL;
+    for (isolated = 0; isolated < 2; isolated++) {
+        Case = isolated ? "a standstill in the isolated wait" : "a standstill in the ordinary wait";
+        reset_fake();
+        Core.IsolationApplies = isolated;
+        Core.Hc.CommandKey.Epoch = Core.Hc.StartEpoch;
+        ArmCmdRung = 1;
+        RungMs = TimeoutMs;
+        StepPerWait = 1;
+        CmdHeldAt = 3;
+        CmdAfter = 8;
+        WaiterAborts = 0;
+        CHECK(run_command() == XHCI_CC_SUCCESS && Resets == 0 && WaiterAborts == 0 &&
+                  BadSlice == 0,
+              "the waiter leaves a command its time after a standstill");
+        reset_fake();
+        Core.IsolationApplies = isolated;
+        ArmCmdRung = 1;
+        RungMs = TimeoutMs;
+        StepPerWait = 1;
+        CmdHeldAt = 3;
+        CmdNever = 1;
+        CHECK(run_command() == 0 && Resets == 1 && WaiterAborts == 1, "a dead command is still given up");
+        CHECK(Real - HeldEnd >= XHCI_COMMAND_HELD_MS + HCD_COMMAND_ABORT_WINDOW_MS &&
+                  Real - HeldEnd <= XHCI_COMMAND_HELD_MS + HCD_COMMAND_ABORT_WINDOW_MS + 10UL,
+              "one further wait before the abort window");
+
+        /* The watchdog's abort joined, its rung published or not yet, then
+         * the standstill. */
+        for (join = 0; join < 4; join++) {
+            if (join == (isolated ? 3UL : 2UL))
+                continue;
+            reset_fake();
+            Core.IsolationApplies = isolated;
+            ArmCmdRung = 1;
+            RungMs = TimeoutMs;
+            StepPerWait = 1;
+            JoinAt = 3;
+            JoinLate = join == 1 || join == 3;
+            CmdHeldAt = 5;
+            if (join == 2) {        /* in the isolated wait's last phase */
+                RungMs = 26000UL;
+                JoinAt = 27000UL;
+                CmdHeldAt = 33000UL;
+            }
+            if (join == 3)          /* the work's own deadline barely over */
+                HeldMs = HCD_COMMAND_ABORT_WINDOW_MS + 400UL;
+            CmdNever = 1;
+            WaiterAborts = 0;
+            CHECK(run_command() == 0 && Resets == 1 && WaiterAborts == 0, "a joined abort still ends");
+            CHECK(Real - HeldEnd >= XHCI_COMMAND_HELD_MS && Real - HeldEnd <= XHCI_COMMAND_HELD_MS + 10UL,
+                  join == 3 ? "an abort joined before its rung has its time after a standstill" :
+                              "a joined abort has its time after a standstill");
+            HeldMs = 40000UL;
+        }
+        JoinLate = 0;
+        JoinAt = 0;
+        RungMs = 0;
+
+        /* The isolated wait stands still as its verdict's time ends. */
+        /* No watchdog at all: the work's own deadline tells. */
+        reset_fake();
+        Core.IsolationApplies = isolated;
+        StepPerWait = 1;
+        CmdHeldAt = isolated ? TimeoutMs + HCD_COMMAND_VERDICT_MS - 10UL : 3UL;
+        CmdAfter = CmdHeldAt + 5UL;
+        HeldMs = isolated ? 2000UL : 6500UL;
+        WaiterAborts = 0;
+        CHECK(run_command() == XHCI_CC_SUCCESS && Resets == 0 && WaiterAborts == 0,
+              "a command with no watchdog has its time after a standstill");
+        HeldMs = 40000UL;
+        CmdHeldAt = 0;
+    }
+}
+
 static void case_door(void)
 {
     ULONG bytes;
@@ -2200,6 +2342,8 @@ int main(void)
     case_isolated();
     case_admission();
     case_outcomes();
+    case_held();
+    case_command_held();
     case_door();
     case_out_refused();
     case_quiet();

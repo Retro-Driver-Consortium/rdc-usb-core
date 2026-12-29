@@ -1222,6 +1222,7 @@ static void setup_command_window(ULONG isolated, ULONG wakes, ULONG start,
     CmdWakeRounds = wakes;
     Now = start;
     Core.IsolationApplies = isolated;
+    Core.CmdHeldEpoch = 0;      /* each window reuses the command's key */
     Core.Hc.Signature = XHCI_EXTENSION_SIGNATURE;
     Core.Hc.TrailingSignature = XHCI_EXTENSION_TRAILING;
     Core.Hc.StartEpoch = 1;
@@ -1281,6 +1282,43 @@ static void case_command_verdicts(void)
     CHECK(verdict == XHCI_CC_COMMAND_ABORTED && CmdLastReset == XHCI_WHY_CMD_KEPT,
           "the same clean abort keeps Stop Endpoint recovery");
 
+    /* A streams open on a controller that is not listed (record 0123). */
+    setup_command_window(0, 0, 1000, 0);
+    Core.StreamsOpenAlone = 1;
+    CmdEventAt = 22000;
+    CmdEventKind = CMD_EVENT_CLEAN;
+    verdict = run_command(XHCI_TRB_TYPE_CONFIGURE_EP, &control);
+    CHECK(verdict == XHCI_CC_COMMAND_ABORTED && CmdLastReset == 0,
+          "a streams open's aborted Configure Endpoint resets nothing");
+
+    setup_command_window(0, 0, 1000, 0);
+    CmdEventAt = 22000;
+    CmdEventKind = CMD_EVENT_CLEAN;
+    verdict = run_command(XHCI_TRB_TYPE_CONFIGURE_EP, &control);
+    CHECK(verdict == 0 && CmdLastReset == XHCI_WHY_CMD_NO_VERDICT,
+          "outside a streams open an unanswered command resets the controller");
+
+    /* The aborted open marks its device, by the command's slot: what the
+       teardown stops before Disable Slot (case_retained_after_open). */
+    {
+        static HCD_USB_DEVICE marked;
+        XHCI_TRB trb;
+
+        setup_command_window(0, 0, 1000, 0);
+        Core.StreamsOpenAlone = 1;
+        memset(&marked, 0, sizeof(marked));
+        Core.SlotDevice[1] = &marked;
+        CmdEventAt = 22000;
+        CmdEventKind = CMD_EVENT_CLEAN;
+        memset(&trb, 0, sizeof(trb));
+        trb.Control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_CONFIGURE_EP) | (1UL << 24);
+        verdict = hcdCommand(&Core, &trb, &control);
+        CHECK(verdict == XHCI_CC_COMMAND_ABORTED &&
+                  marked.AbortVerdict == XHCI_TRB_TYPE_CONFIGURE_EP,
+              "the aborted open marks its device");
+        Core.SlotDevice[1] = NULL;
+    }
+
     setup_command_window(1, 0, 1000, 0);
     CmdEventAt = 22000;
     CmdEventKind = CMD_EVENT_ROUTE;
@@ -1309,6 +1347,27 @@ static void case_command_verdicts(void)
     verdict = run_command(XHCI_TRB_TYPE_ENABLE_SLOT, &control);
     CHECK(verdict == XHCI_CC_SUCCESS && control == 0x1234 && CmdLastReset == 0,
           "own completion published on the final wake wins");
+}
+
+/* Context: host test work. What a teardown stops before Disable Slot where
+ * the controller is not listed (record 0123). */
+static void case_retained_after_open(void)
+{
+    static HCD_USB_DEVICE dev;
+    static HCD_STREAMS st;
+
+    Case = "a retired stream block after an aborted open";
+    reset_fake();
+    memset(&dev, 0, sizeof(dev));
+    memset(&st, 0, sizeof(st));
+    st.Dci = 3;
+    dev.StreamsRetired = &st;
+    Core.IsolationApplies = 0;
+    CHECK(hcdDeviceRetainedDcis(&Core, &dev) == 0,
+          "an unmarked device of an unlisted controller is torn down as before");
+    dev.AbortVerdict = XHCI_TRB_TYPE_CONFIGURE_EP;
+    CHECK(hcdDeviceRetainedDcis(&Core, &dev) == (1UL << 3),
+          "the aborted open's endpoint is named for the stop before Disable Slot");
 }
 
 static void case_command_reset_refused(void)
@@ -1342,7 +1401,7 @@ static void case_command_join_and_late(void)
     CmdEventAt = 10000;
     CmdEventKind = CMD_EVENT_WATCHDOG;
     CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == 0 &&
-          CmdResetAt - 1000 == 25000 &&
+          CmdResetAt - 1000 == 25000 + XHCI_COMMAND_HELD_MS &&
           Core.Hc.CommandAbortOrigin == XHCI_ABORT_WATCHDOG &&
           Core.Hc.CommandWaitWindow,
           "isolated waiter joins the watchdog's original deadline");
@@ -1351,7 +1410,7 @@ static void case_command_join_and_late(void)
     CmdEventAt = 5000;
     CmdEventKind = CMD_EVENT_WATCHDOG;
     CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == 0 &&
-          CmdResetAt - 1000 == 20000 &&
+          CmdResetAt - 1000 == 20000 + XHCI_COMMAND_HELD_MS &&
           Core.Hc.CommandAbortOrigin == XHCI_ABORT_WATCHDOG,
           "the watchdog gets the first abort at the ordinary deadline");
 
@@ -1359,7 +1418,8 @@ static void case_command_join_and_late(void)
     CmdLateAt = 21000;
     CmdLateMs = 14000;
     CHECK(run_command(XHCI_TRB_TYPE_STOP_EP, &control) == 0 &&
-          Core.Hc.CommandAbortAt == 36000 && CmdResetAt == 51000,
+          Core.Hc.CommandAbortAt == 36000 + XHCI_COMMAND_HELD_MS &&
+          CmdResetAt == 51000 + XHCI_COMMAND_HELD_MS,
           "late dispatch still receives the full abort window");
 }
 
@@ -1844,14 +1904,17 @@ static void case_ticket_removal_indication(void)
 int main(void)
 {
     case_command_verdicts();
+    case_retained_after_open();
     case_command_join_and_late();
     case_command_reset_refused();
     run_command_window(0, 4, 1000, 0, 15040);
     run_command_window(1, 0, 1000, 0, 36000);
-    run_command_window(1, 0, 1000, 5000, 36000);
+    /* A rung never served is late like one after a standstill: its one
+     * further wait comes first (record 0125). */
+    run_command_window(1, 0, 1000, 5000, 36000 + XHCI_COMMAND_HELD_MS);
     run_command_window(1, 0, 0xfffff000UL, 32000, 47000);
     run_command_window(0, 0, 1000, 0, 20000);
-    run_command_window(0, 0, 1000, 5000, 25001);
+    run_command_window(0, 0, 1000, 5000, 25001 + XHCI_COMMAND_HELD_MS);
     case_settle_ask();
     case_settle_answers();
     case_settle_end();

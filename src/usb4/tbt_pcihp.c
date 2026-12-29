@@ -107,6 +107,16 @@ static VOID hpPush(PTBT_PCIHP hp, const TBT_PCIHP_EVENT *ev)
     hp->EventCount++;
 }
 
+/* A function's generation, told or renewed: never 0. */
+static ULONG hpNextGeneration(PTBT_PCIHP hp)
+{
+    hp->Generation++;
+    if (hp->Generation == 0) {
+        hp->Generation = 1;
+    }
+    return hp->Generation;
+}
+
 static VOID hpEvZero(TBT_PCIHP_EVENT *ev)
 {
     ev->Kind = 0;
@@ -1436,10 +1446,7 @@ static VOID hpTell(PTBT_PCIHP hp, ULONG i)
             hpLog(hp, "pcihp: no room to tell", n->Bdf);
             continue;
         }
-        hp->Generation++;
-        if (hp->Generation == 0) {
-            hp->Generation = 1;
-        }
+        (VOID)hpNextGeneration(hp);
         hp->Told[t].Used = 1;
         hp->Told[t].Port = i;
         hp->Told[t].Bdf = n->Bdf;
@@ -1451,6 +1458,7 @@ static VOID hpTell(PTBT_PCIHP hp, ULONG i)
         hp->Told[t].Claimed = 0;
         hp->Told[t].StopAsked = 0;
         hp->Told[t].Stopped = 0;
+        hp->Told[t].Refused = 0;
         for (j = 0; j < 6; j++) {
             hp->Told[t].Base[j] = n->Place[j];
             hp->Told[t].Size[j] = n->Place[j] == 0 ? 0UL
@@ -1776,6 +1784,17 @@ static ULONG hpAttempt(PTBT_PCIHP hp, ULONG i, ULONG again)
 
 /* ---- the slot --------------------------------------------------------- */
 
+/* A command carrying out the button's request, its Slot Status `v` showing a
+   card changed since it was last cleared (a latch whose clear failed is an
+   old one): neither written nor held, the next look seeing the change. */
+static ULONG hpChanged(PTBT_PCIHP hp, PTBT_PCIHP_PORT p, ULONG v)
+{
+    /* an old latch read clear is retired: set again, it is a new one */
+    p->Unacked &= (v >> 16);
+    return (hp->Commit &&
+            ((v >> 16) & HP_STA_PDC & ~p->Unacked) != 0) ? 1UL : 0UL;
+}
+
 /*
  * One Slot Control command: `mask` replaced with `value`, the power
  * indicator's part left out where the slot has none. One at a time (record
@@ -1803,10 +1822,18 @@ static ULONG hpCommand(PTBT_PCIHP hp, PTBT_PCIHP_PORT p, ULONG mask,
         value &= ~HP_CTL_PCC;
     }
     if (mask == 0) {
+        /* nothing to write: the card's change is read all the same */
+        if (hp->Commit && (!hpRaw(hp, p->Bdf, p->Cap + HP_SLOTCTL, &v) ||
+                           v == HP_ALL_ONES || hpChanged(hp, p, v))) {
+            return 0;
+        }
         return 1;
     }
     if (!hpRaw(hp, p->Bdf, p->Cap + HP_SLOTCTL, &v) || v == HP_ALL_ONES) {
         hpLog(hp, "pcihp: Slot Control not read", p->Bdf);
+        return 0;
+    }
+    if (hpChanged(hp, p, v)) {
         return 0;
     }
     v = ((v & 0xFFFFUL) & ~mask) | value;
@@ -1820,13 +1847,14 @@ static ULONG hpCommand(PTBT_PCIHP hp, PTBT_PCIHP_PORT p, ULONG mask,
         hpLog(hp, "pcihp: Slot Control not held", p->Bdf);
         return 0;
     }
-    return 1;
+    return hpChanged(hp, p, v) ? 0UL : 1UL;
 }
 
 /* An arrival begun at `eventMs`: the guard of the watched port first. */
 static VOID hpSettle(PTBT_PCIHP_PORT p, ULONG eventMs)
 {
     hpArrival(p);
+    p->Refused = 0;
     p->State = TBT_PCIHP_S_SETTLING;
     p->EventMs = eventMs;
 }
@@ -1841,47 +1869,125 @@ static VOID hpPowerOn(PTBT_PCIHP hp, PTBT_PCIHP_PORT p)
     }
 }
 
-/* The stops answered: power off by a command that leaves the indicator,
-   every function told gone. */
+/* Every stop asked answered. With none refused, power off by a command that
+   leaves the indicator, every function told gone. With one refused the
+   request is withdrawn (record 0124): the power left as it is, the
+   indicator on again (the PCI Express Base Specification, section 6.7.1.5,
+   gives a cancelled request's indicator), each function asked given a new
+   generation and told kept, so that an answer to this request names none
+   of a later one, and the port placed again. A function that has left is
+   owed no answer; a refusal it gave stands. Until the command holds, the
+   port stays in stopping and is tried at a later look. */
 static VOID hpStopsDone(PTBT_PCIHP hp, ULONG i)
 {
     PTBT_PCIHP_PORT p;
+    TBT_PCIHP_EVENT ev;
+    TBT_PCIHP_TOLD *t;
+    ULONG reason;
     ULONG k;
+    ULONG done;
 
     p = &hp->Port[i];
     for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
-        if (hp->Told[k].Used && hp->Told[k].Port == i &&
-            hp->Told[k].StopAsked && !hp->Told[k].Stopped) {
+        t = &hp->Told[k];
+        if (t->Used && t->Port == i && t->StopAsked && !t->Stopped &&
+            !t->Refused) {
             return;
         }
     }
-    if (!hpCommand(hp, p, HP_CTL_PCC, HP_CTL_PCC)) {
+    reason = p->Refused;
+    /* The functions may have been read since the look's Slot Status: the
+       command reads it again, for a host that knows KEPT, and is not made or
+       not taken as made for a card changed meanwhile. */
+    hp->Commit = hp->OldHost ? 0UL : 1UL;
+    done = hpCommand(hp, p, reason != 0 ? HP_CTL_PIC : HP_CTL_PCC,
+                     reason != 0 ? HP_CTL_PIC_ON : HP_CTL_PCC);
+    hp->Commit = 0;
+    if (!done) {
+        return;
+    }
+    if (reason != 0) {
+        for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
+            t = &hp->Told[k];
+            if (!t->Used || t->Port != i || !t->StopAsked) {
+                continue;
+            }
+            t->StopAsked = 0;
+            t->Stopped = 0;
+            t->Refused = 0;
+            t->Generation = hpNextGeneration(hp);
+            hpEvZero(&ev);
+            ev.Kind = TBT_PCIHP_EV_KEPT;
+            ev.Port = p->Bdf;
+            ev.Bdf = t->Bdf;
+            ev.Id = t->Id;
+            ev.Class = t->Class;
+            ev.Generation = t->Generation;
+            ev.Start = t->Start;
+            ev.Why = reason;
+            hpPush(hp, &ev);
+        }
+        p->Refused = 0;
+        hpLog(hp, "pcihp: slot kept on, port", p->Bdf);
+        hpLog(hp, "pcihp: stop refused", reason);
+        p->State = TBT_PCIHP_S_PLACED;
         return;
     }
     hpGoneAll(hp, i);
+    /* a look again owed for this card goes with its power */
+    p->Rescan = 0;
     p->State = TBT_PCIHP_S_POWERING_OFF;
     p->Deadline = hp->Now + TBT_PCIHP_POWEROFF_MS;
 }
 
+/* A function left, or could not be read, while the button's request ran:
+   the request is refused, and no later one takes the power off this card
+   (record 0124), since what was lost cannot be asked. */
+static VOID hpLost(PTBT_PCIHP_PORT p)
+{
+    p->Left = 1;
+    if (p->Refused == 0) {
+        p->Refused = TBT_PCIHP_STOP_OTHER;
+    }
+}
+
 /* The functions told below port i read again: FFFFh or another identity is
-   gone, the second a look again owed. */
+   gone, the second a look again owed. From the button's press to the
+   decision (not for a host of an earlier minor) one gone or not read, a
+   Configuration Request Retry Status among them, is hpLost's; outside that,
+   a function answering Retry Status is not gone for those hosts. */
 static VOID hpRemoval(PTBT_PCIHP hp, ULONG i)
 {
+    PTBT_PCIHP_PORT p;
+    TBT_PCIHP_TOLD *t;
     ULONG k;
     ULONG v;
+    ULONG asking;
 
+    p = &hp->Port[i];
+    asking = (!hp->OldHost && (p->State == TBT_PCIHP_S_STOP_WINDOW ||
+                               p->State == TBT_PCIHP_S_STOPPING ||
+                               p->Button)) ? 1UL : 0UL;
     for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
-        if (!hp->Told[k].Used || hp->Told[k].Port != i) {
+        t = &hp->Told[k];
+        if (!t->Used || t->Port != i) {
             continue;
         }
-        if (!hpRaw(hp, hp->Told[k].Bdf, XHCI_TBT_CFG_ID, &v)) {
+        if (!hpRaw(hp, t->Bdf, XHCI_TBT_CFG_ID, &v) ||
+            (!hp->OldHost && (v & 0xFFFFUL) == 0x0001UL)) {
+            if (asking) {
+                hpLost(p);
+            }
             continue;
         }
-        if ((v & 0xFFFFUL) == 0xFFFFUL || v != hp->Told[k].Id) {
-            hpTellTold(hp, TBT_PCIHP_EV_GONE, &hp->Told[k]);
-            hp->Told[k].Used = 0;
+        if ((v & 0xFFFFUL) == 0xFFFFUL || v != t->Id) {
+            if (asking) {
+                hpLost(p);
+            }
+            hpTellTold(hp, TBT_PCIHP_EV_GONE, t);
+            t->Used = 0;
             if ((v & 0xFFFFUL) != 0xFFFFUL) {
-                hp->Port[i].Rescan = 1;
+                p->Rescan = 1;
             }
         }
     }
@@ -1952,9 +2058,15 @@ static VOID hpLook(PTBT_PCIHP hp, ULONG i, ULONG kick)
     ULONG a;
     ULONG k;
     ULONG was;
+    ULONG done;
 
     p = &hp->Port[i];
     was = p->State;
+    if (kick && !hp->OldHost && (p->State == TBT_PCIHP_S_STOP_WINDOW ||
+                                 p->State == TBT_PCIHP_S_STOPPING)) {
+        /* kept for a port that may be kept on, before anything can fail */
+        p->Rescan = 1;
+    }
     p->Looked = 1;
     p->Due = hp->Now + TBT_PCIHP_PERIOD_MS;
     if (!hpRaw(hp, p->Bdf, p->Cap + HP_SLOTCTL, &v) || v == HP_ALL_ONES ||
@@ -2029,13 +2141,33 @@ static VOID hpLook(PTBT_PCIHP hp, ULONG i, ULONG kick)
         }
         break;
     case TBT_PCIHP_S_PLACED:
+        if (p->Button && present && !hp->OldHost && (ev & HP_STA_PDC) != 0) {
+            /* taken out and put back since the last look: the press was for
+               a card that has gone, or the new one's before it was told */
+            hpGoneAll(hp, i);
+            p->Button = 0;
+            p->State = TBT_PCIHP_S_EMPTY;
+            break;
+        }
         hpRemoval(hp, i);
         if (!present) {
             hpGoneAll(hp, i);
             p->State = TBT_PCIHP_S_EMPTY;
             break;
         }
-        if (p->Button) {
+        if (p->Button && p->Left) {
+            /* never powered off by the button: the indicator stays on */
+            p->Button = 0;
+            hpLog(hp, "pcihp: press refused, a function was lost, port",
+                  p->Bdf);
+            break;
+        }
+        /* a look again owed is made before a press is taken, so that what
+           it finds is asked */
+        if (p->Button && (hp->OldHost || p->Rescan == 0)) {
+            if (kick && !hp->OldHost) {
+                p->Rescan = 1;
+            }
             if (hpCommand(hp, p, HP_CTL_PIC, HP_CTL_PIC_BLINK)) {
                 p->Button = 0;
                 p->State = TBT_PCIHP_S_STOP_WINDOW;
@@ -2064,20 +2196,45 @@ static VOID hpLook(PTBT_PCIHP hp, ULONG i, ULONG kick)
         }
         break;
     case TBT_PCIHP_S_STOP_WINDOW:
+        if (present && !hp->OldHost && (ev & HP_STA_PDC) != 0) {
+            /* taken out and put back between two looks */
+            hpGoneAll(hp, i);
+            p->State = TBT_PCIHP_S_EMPTY;
+            break;
+        }
         hpRemoval(hp, i);
         if (!present) {
             hpGoneAll(hp, i);
             p->State = TBT_PCIHP_S_EMPTY;
             break;
         }
-        if (p->Button) {
-            if (hpCommand(hp, p, HP_CTL_PIC, HP_CTL_PIC_ON)) {
+        if (p->Button || p->Left) {
+            /* the second press, or a function lost: the request cancelled */
+            hp->Commit = hp->OldHost ? 0UL : 1UL;
+            done = hpCommand(hp, p, HP_CTL_PIC, HP_CTL_PIC_ON);
+            hp->Commit = 0;
+            if (done) {
                 p->Button = 0;
+                p->Refused = 0;
                 p->State = TBT_PCIHP_S_PLACED;
             }
             break;
         }
         if (HP_DUE(hp->Now, p->Deadline)) {
+            /* the functions' reads may have taken long: no stop is told for
+               a card changed meanwhile, the next look seeing it */
+            if (!hp->OldHost) {
+                if (!hpRaw(hp, p->Bdf, p->Cap + HP_SLOTCTL, &v) ||
+                    v == HP_ALL_ONES) {
+                    break;
+                }
+                hp->Commit = 1;
+                k = hpChanged(hp, p, v);
+                hp->Commit = 0;
+                if (k) {
+                    break;
+                }
+            }
             p->State = TBT_PCIHP_S_STOPPING;
             for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
                 if (hp->Told[k].Used && hp->Told[k].Port == i &&
@@ -2097,7 +2254,28 @@ static VOID hpLook(PTBT_PCIHP hp, ULONG i, ULONG kick)
             p->State = TBT_PCIHP_S_EMPTY;
             break;
         }
+        /* A press now is no cancel: the window is over (dropped). A card
+           taken out and put back between two looks is a card gone; a function
+           that has left, or another at its place, is told gone and owes no
+           answer. A host of an earlier minor is served as before. */
         p->Button = 0;
+        if (!hp->OldHost) {
+            if ((ev & HP_STA_PDC) != 0) {
+                hpGoneAll(hp, i);
+                p->State = TBT_PCIHP_S_EMPTY;
+                break;
+            }
+            if (off) {
+                /* the power is off already, a power off made and not read
+                   back: nothing left to keep on */
+                hpGoneAll(hp, i);
+                p->Rescan = 0;
+                p->State = TBT_PCIHP_S_POWERING_OFF;
+                p->Deadline = hp->Now + TBT_PCIHP_POWEROFF_MS;
+                break;
+            }
+            hpRemoval(hp, i);
+        }
         hpStopsDone(hp, i);
         break;
     case TBT_PCIHP_S_POWERING_OFF:
@@ -2131,6 +2309,10 @@ static VOID hpLook(PTBT_PCIHP hp, ULONG i, ULONG kick)
             hpSettle(p, hp->Now);
         }
         break;
+    }
+
+    if (p->State == TBT_PCIHP_S_EMPTY) {
+        p->Left = 0;        /* the card is out */
     }
 
     if (p->State == TBT_PCIHP_S_SETTLING) {
@@ -2310,8 +2492,37 @@ ULONG TbtPciHpStopped(PTBT_PCIHP hp, ULONG bdf, ULONG generation)
     for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
         if (hp->Told[k].Used && hp->Told[k].Bdf == bdf &&
             hp->Told[k].Generation == generation && hp->Told[k].StopAsked &&
-            !hp->Told[k].Stopped) {
+            !hp->Told[k].Stopped && hp->Told[k].Refused == 0) {
             hp->Told[k].Stopped = 1;
+            return 1;
+        }
+    }
+    hp->StaleAnswers++;
+    return 0;
+}
+
+ULONG TbtPciHpStopRefused(PTBT_PCIHP hp, ULONG bdf, ULONG generation,
+                          ULONG reason)
+{
+    ULONG k;
+
+    if (hp->OldHost) {
+        return 0;
+    }
+    if (reason < TBT_PCIHP_STOP_UNWRITTEN || reason > TBT_PCIHP_STOP_OTHER) {
+        return 0;
+    }
+    for (k = 0; k < TBT_PCIHP_MAX_TOLD; k++) {
+        if (hp->Told[k].Used && hp->Told[k].Bdf == bdf &&
+            hp->Told[k].Generation == generation && hp->Told[k].StopAsked &&
+            !hp->Told[k].Stopped && hp->Told[k].Refused == 0) {
+            hp->Told[k].Refused = 1;
+            if (hp->Port[hp->Told[k].Port].Refused == 0 ||
+                reason < hp->Port[hp->Told[k].Port].Refused) {
+                hp->Port[hp->Told[k].Port].Refused = reason;
+            }
+            hpLog(hp, "pcihp: stop refused", bdf);
+            hpLog(hp, "pcihp: refused for", reason);
             return 1;
         }
     }

@@ -6636,6 +6636,32 @@ fail:
     return NULL;
 }
 
+/*
+ * The streams an open of `pipe` may be asked for (record 0123): the plan's
+ * count for the most a request states, so the controller's array, the
+ * broken-streams quirk, the companion and the cores' limit; 0 where the
+ * controller or the endpoint has none. Thread only.
+ */
+ULONG hcdCfgStreamsCount(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                         PHCD_PIPE pipe, ULONG speedClass)
+{
+    XHCI_STREAM_PLAN plan;
+    ULONG hcEntries;
+    ULONG exponent;
+
+    hcEntries = XhciStreamHcEntries(
+        XhciQuirkStreamsHcc1(XhciQuirkOn(&hc->Hc.Quirk, XHCI_QK_STREAMS_OFF),
+                             XhciBarReader(&hc->Hc, XHCI_CAP_HCCPARAMS1)));
+    if (hcEntries == 0 || pipe->TransferType != XHCI_PIPE_XFER_BULK ||
+        speedClass < XHCI_SPEED_SUPER ||
+        hcdCfgStreamExponent(dev, pipe, &exponent) != XHCI_STREAM_OK ||
+        XhciStreamPlan(RDCU_STREAMS_MAX, exponent, hcEntries,
+                       XHCI_STREAM_MAX_ENTRIES, &plan) != XHCI_STREAM_OK) {
+        return 0;
+    }
+    return plan.Streams;
+}
+
 /* Whether the device's sequence on endpoint `pipe` has moved since both ends
  * last restarted it (SeqUsed, set at each publication by hcd_io.c on the
  * endpoint whichever stream carried it). Read under the lock, by a caller that

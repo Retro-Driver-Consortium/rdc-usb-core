@@ -55,19 +55,29 @@ void    PUTBE32(void *P, ULONG V);
    poll gives it, each pass, whether its controller's frame counter
    should be counting (running, not suspended, not halted), the counter's
    reading and OsTimeMs. TRUE once the counter has read the same over
-   USB_FRAME_STALL_MS of passes, none more than USB_FRAME_GAP_MS after the
-   one before: a longer gap, a pass on which the counter should not count
-   or a new reading starts the watch afresh, so that a time no pass saw
-   is never counted. Zeroed with USB_HC and at each start (not synced).
+   USB_FRAME_STALL_MS seen by the passes. Each pass adds the time since
+   the one before, at most HS_SEEN_STEP_MS (design record 0125), so that
+   five more passes after the first are the least, however long the
+   machine stood still between two. A gap over USB_FRAME_GAP_MS adds
+   nothing and keeps what was seen; a pass on which the counter should not
+   count or a new reading starts the watch afresh. Zeroed with USB_HC and at each start (not synced).
    Any context; the caller serializes (the poll, the lock held). */
 typedef struct _USB_FRAME_WATCH {
     ULONG   Frame;      /* the reading the watch holds */
-    ULONG   Since;      /* OsTimeMs when that reading was first seen */
+    ULONG   Seen;       /* ms the passes saw it stand */
+    ULONG   Proved;     /* passes that then saw it stand over their own stalls */
     ULONG   Last;       /* OsTimeMs of the latest pass */
     UCHAR   Synced;     /* Frame, Since and Last hold a reading */
 } USB_FRAME_WATCH;
 #define USB_FRAME_STALL_MS  250UL
 #define USB_FRAME_GAP_MS    500UL
+/* After UsbFrameWatch's TRUE the core reads the counter over 20 stalls of
+   100 us, in which a frame passes whatever the clock did before, and
+   says whether it moved. TRUE on the third such pass in a row on which it
+   did not. Context as UsbFrameWatch's. */
+#define USB_FRAME_PROOFS    3UL
+#define USB_FRAME_STALLS    20
+BOOLEAN UsbFrameProved(USB_FRAME_WATCH *W, BOOLEAN Moved);
 BOOLEAN UsbFrameWatch(USB_FRAME_WATCH *W, BOOLEAN Counts, ULONG Frame, ULONG Now);
 
 /* ------------------------------------------------------------------ */

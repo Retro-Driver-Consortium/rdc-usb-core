@@ -181,6 +181,7 @@ static XHCI_TIMER_FIRE *timerCb[TIMER_MAX];
 static XHCI_COMMAND_TIMEOUT timerCtx[TIMER_MAX];
 static ULONG timerCount;
 static ULONG timerLastMs;
+static ULONG hwTimerDue;        /* the deadline of the last arm */
 
 /* The slot layer and the reset service. */
 static ULONG slotEvents;
@@ -505,9 +506,10 @@ ULONG XhciTimerArm(PXHCI_TIMERS t, ULONG index, ULONG milliseconds,
     timerCb[timerCount] = fire;
     memcpy(&timerCtx[timerCount], context, sizeof(XHCI_COMMAND_TIMEOUT));
     timerCount++;
+    hwTimerDue = hwClockMs + milliseconds;
     if (armed != NULL) {
         armed->Sequence = timerCount;
-        armed->Deadline = milliseconds;
+        armed->Deadline = hwClockMs + milliseconds;
     }
     return XHCI_TIMER_ARM_MADE;
 }
@@ -517,7 +519,7 @@ ULONG XhciTimerRungPublish(XHCI_TIMER_RUNG *rung, const XHCI_TIMER_ARMED *armed,
                            ULONG attempt)
 {
     CHECK(lockDepth != 0, "the rung published under the controller lock");
-    CHECK(armed->Sequence == timerCount && armed->Deadline == timerLastMs,
+    CHECK(armed->Sequence == timerCount && armed->Deadline == hwTimerDue,
           "the rung published with what the arm just made was given");
     rung->Epoch = epoch;
     rung->Generation = generation;
@@ -1652,6 +1654,70 @@ static void test_abort_age_origin(void)
     hwMfindex = 0;
 }
 
+/* A watchdog rung served after a standstill of the machine waits once
+ * more, for each phase, before it acts (design record 0125). */
+static void test_watchdog_held(void)
+{
+    ULONG phase;
+
+    for (phase = 0; phase < 2; phase++) {
+        reset();
+        hwWedged = 1;
+        hwClockMs = 0;
+        (VOID)submit(T_NOOP_CMD);
+        if (phase == 1) {
+            hwClockMs = XHCI_COMMAND_TIMEOUT_MS + XHCI_COMMAND_HELD_MS - 1UL;
+            fireTimer();
+            CHECK_EQ(gExt.CommandState, XHCI_CMD_STATE_ABORTING,
+                     "a rung late by less acts at once");
+            CHECK_EQ(hwAborts, 1, "one CA");
+            hwCrr = 1;
+        }
+        hwClockMs = 15000UL;
+        fireTimer();
+        CHECK_EQ(hwAborts, phase, "a held rung writes no CA");
+        CHECK_EQ(resetRequests, 0, "a held rung asks for no reset");
+        CHECK_EQ(gExt.CommandState,
+                 phase ? XHCI_CMD_STATE_ABORTING : XHCI_CMD_STATE_PENDING,
+                 "a held rung leaves the command as it was");
+        CHECK_EQ(timerCount, 1, "a held rung is armed again");
+        CHECK_EQ(timerLastMs, XHCI_COMMAND_HELD_MS, "for its one further wait");
+        hwClockMs = 40000UL;
+        fireTimer();
+        CHECK_EQ(gExt.CommandState, XHCI_CMD_STATE_ABORTING,
+                 "held once only: the rung acts");
+        CHECK_EQ(hwAborts, 1, "the CA after the further wait");
+        CHECK_EQ(resetRequests, phase, "the stuck abort's reset after it");
+    }
+    /* The abort's rung served in its time, or late by less, acts. */
+    for (phase = 0; phase < 2; phase++) {
+        reset();
+        hwWedged = 1;
+        hwClockMs = 0;
+        (VOID)submit(T_NOOP_CMD);
+        hwClockMs = hwTimerDue;
+        fireTimer();
+        hwCrr = 1;
+        hwClockMs = hwTimerDue + (phase ? XHCI_COMMAND_HELD_MS - 1UL : 0UL);
+        fireTimer();
+        CHECK_EQ(resetRequests, 1, "an abort's rung in its time is not held");
+    }
+    /* Served before the arm's caller published the rung. */
+    reset();
+    hwWedged = 1;
+    hwClockMs = 0;
+    (VOID)submit(T_NOOP_CMD);
+    gCore.CmdRung.Valid = 0;
+    gCore.Timers.Timer[XHCI_TIMER_WATCHDOG].Firing = 1;
+    gCore.Timers.Timer[XHCI_TIMER_WATCHDOG].Claimed = timerCount - 1;
+    gCore.Timers.Timer[XHCI_TIMER_WATCHDOG].ClaimedDue = hwTimerDue;
+    hwClockMs = 15000UL;
+    fireTimer();
+    CHECK_EQ(hwAborts, 0, "a rung served before it was published is held too");
+    gCore.Timers.Timer[XHCI_TIMER_WATCHDOG].Firing = 0;
+    hwClockMs = 0;
+}
+
 static void test_event_origin_stop(void)
 {
     ULONG index;
@@ -1881,6 +1947,7 @@ int main(void)
 {
     test_endpoint_doorbell_completion();
     test_abort_age_origin();
+    test_watchdog_held();
     test_age_bad_sample();
     test_event_origin_stop();
     test_deferred_command_age();

@@ -243,6 +243,45 @@ RDCU_STATUS RdcuPipeReset(RDCU_PIPE *pipe)
     return core->PipeReset(pipe);
 }
 
+RDCU_STATUS RdcuPipeStreamsQuery(RDCU_PIPE *pipe, RDCU_U32 *count,
+                                 RDCU_U32 *answer)
+{
+    const RDCU_CORE *core;
+
+    if (pipe == RDCU_NULL)
+        return RDCU_E_PARAM;
+    core = PIPE_CORE(pipe);
+    if (core->StreamsQuery == RDCU_NULL)
+        return RDCU_E_NOT_SUPPLIED;
+    return core->StreamsQuery(pipe, count, answer);
+}
+
+RDCU_STATUS RdcuPipeStreamsOpen(RDCU_PIPE *pipe, RDCU_U32 count,
+                                RDCU_U32 declaration, RDCU_PIPE **streams,
+                                RDCU_U32 *answer)
+{
+    const RDCU_CORE *core;
+
+    if (pipe == RDCU_NULL)
+        return RDCU_E_PARAM;
+    core = PIPE_CORE(pipe);
+    if (core->StreamsOpen == RDCU_NULL)
+        return RDCU_E_NOT_SUPPLIED;
+    return core->StreamsOpen(pipe, count, declaration, streams, answer);
+}
+
+RDCU_STATUS RdcuPipeStreamsClose(RDCU_PIPE *pipe)
+{
+    const RDCU_CORE *core;
+
+    if (pipe == RDCU_NULL)
+        return RDCU_E_PARAM;
+    core = PIPE_CORE(pipe);
+    if (core->StreamsClose == RDCU_NULL)
+        return RDCU_E_NOT_SUPPLIED;
+    return core->StreamsClose(pipe);
+}
+
 RDCU_STATUS RdcuPipeIsoInfo(RDCU_PIPE *pipe, RDCU_ISO_INFO *info)
 {
     const RDCU_CORE *core = PIPE_CORE(pipe);

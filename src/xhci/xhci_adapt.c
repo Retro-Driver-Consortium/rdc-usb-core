@@ -688,6 +688,9 @@ static RDCU_STATUS xhciAdaptXferSubmitIn(RDCU_PIPE *pipe, RDCU_XFER *xfer)
     } else if (p->Device->BotFenced || p->Device->ResumePortFence) {
         p->Device->BotLatch = 0;
         refused = RDCU_E_REFUSED;
+    } else if (ph->Fenced != 0 || p->Streams != NULL) {
+        /* Record 0123: the endpoint's doorbell is a stream's now. */
+        refused = RDCU_E_REFUSED;
     } else if (!xhciAdaptSubmitPasses(p)) {
         /* A port reset's gate: the device's transfers refused until its
          * End (record 0071, section 3.5). */
@@ -881,10 +884,17 @@ static RDCU_U32 xhciAdaptXferCancelRequest(RDCU_PIPE *pipe)
         return 0;
     }
     (VOID)xhciAdaptMarkLocked(obj, ph, &marked);
-    ph->HwCount++;
-    if (!ph->OwedLinked) {
-        ph->OwedLinked = 1;
-        InsertTailList(&obj->HwOwed, &ph->Owed);
+    if (ph->Pipe->Closed || ph->Pipe->Device->Gone) {
+        /* No part owed: whoever closed the pipe drains it, and may be the
+         * work entry itself, waiting inside that drain for a part only the
+         * work entry would clear (a callback's cancel during a close). */
+        ph->Gate--;
+    } else {
+        ph->HwCount++;
+        if (!ph->OwedLinked) {
+            ph->OwedLinked = 1;
+            InsertTailList(&obj->HwOwed, &ph->Owed);
+        }
     }
     ended = !IsListEmpty(&obj->Ended);
     xhciAdaptUnlock(obj, w);
@@ -2384,7 +2394,8 @@ const RDCU_CORE RdcuCoreXhci = {
     xhciAdaptCtlFrame, xhciAdaptPipeIsoInfo,
     xhciAdaptXferCancelOne,
     XhciAdaptDevSelectConfig,
-    xhciAdaptCtlBiosRecord, xhciAdaptCtlDmaNeed
+    xhciAdaptCtlBiosRecord, xhciAdaptCtlDmaNeed,
+    XhciAdaptStreamsQuery, XhciAdaptStreamsOpen, XhciAdaptStreamsClose
 };
 
 /* Serialized work, no contract lock held (record 0107). */
@@ -2576,6 +2587,13 @@ LONG HcdDevicePdoCreate(struct _HCD_CONTROLLER *hc, PHCD_USB_DEVICE dev)
     if (st == RDCU_OK) {
         dev->PdoGroup = dev->Host->Generation;
         dev->Presented = 1;
+        /* Record 0123: a streams open inside the upcall whose command was
+         * aborted marked a device not yet published, which nothing cycles
+         * afterwards. Now it is published. */
+        if (HCD_DEV_FROZEN(dev) && dev->Hub == NULL && !dev->AloneCycled) {
+            HcdCfgCycleAlone(((PXHCI_ADAPT_CTL)(PVOID)dev->Host->Head.Ctl)->Core,
+                             dev);
+        }
     }
     return (LONG)st;
 }

@@ -70,6 +70,14 @@
 #define TBT_PCIHP_EV_STOP       2UL     /* the host to stop a function   */
 #define TBT_PCIHP_EV_GONE       3UL     /* a function told is gone       */
 #define TBT_PCIHP_EV_REFUSED    4UL     /* a port refused                */
+#define TBT_PCIHP_EV_KEPT       5UL     /* a stop asked is withdrawn: the
+                                           slot stays powered (record 0124) */
+
+/* Why the host refuses a stop (TbtPciHpStopRefused); the smallest of those
+   given on a port is the one told and logged. */
+#define TBT_PCIHP_STOP_UNWRITTEN    1UL /* data not written to a device  */
+#define TBT_PCIHP_STOP_IN_USE       2UL /* a device cannot be removed    */
+#define TBT_PCIHP_STOP_OTHER        3UL
 
 /* TBT_PCIHP_EVENT.Why for EV_REFUSED: brnum, the outcomes of tbt_brnum.c
    in Outcome and WinOutcome; the rest this file's. */
@@ -94,7 +102,8 @@ typedef struct _TBT_PCIHP_EVENT {
     ULONG Start;            /* PLACED: 1 for an OHCI, EHCI or xHCI, the
                                host's to start; 0 for the rest (a UHCI,
                                no I/O window being opened, among them)     */
-    ULONG Why;              /* REFUSED: TBT_PCIHP_WHY_*                    */
+    ULONG Why;              /* REFUSED: TBT_PCIHP_WHY_*; KEPT:
+                               TBT_PCIHP_STOP_*                            */
     ULONG Outcome;          /* REFUSED: tbt_brnum.c's Outcome ...          */
     ULONG WinOutcome;       /* ... and WinOutcome                          */
 } TBT_PCIHP_EVENT, *PTBT_PCIHP_EVENT;
@@ -167,6 +176,7 @@ typedef struct _TBT_PCIHP_TOLD {
     ULONG Claimed;          /* not started, but the host's to stop        */
     ULONG StopAsked;
     ULONG Stopped;
+    ULONG Refused;          /* 1: the stop asked was answered as refused   */
     ULONG Base[6];          /* each memory BAR as told, the intervals a look
                                again keeps in use without touching it      */
     ULONG Size[6];
@@ -194,6 +204,11 @@ typedef struct _TBT_PCIHP_PORT {
     ULONG Looked;           /* looked at once at least: Due valid          */
     ULONG NextTry;          /* the next attempt, once the guard has ended  */
     ULONG Button;           /* an attention button press not yet acted on  */
+    ULONG Refused;          /* the request's smallest TBT_PCIHP_STOP_*, 0
+                               none: kept when the refuser leaves          */
+    ULONG Left;             /* a function left or could not be read during
+                               a request: the button takes no power off
+                               this card                                   */
     ULONG Unacked;          /* Slot Status events whose clear failed: read
                                set again, the same latch, not a new event  */
     ULONG Rescan;           /* a look again of a placed port: 1 owed, 2
@@ -223,6 +238,10 @@ typedef struct _TBT_PCIHP {
     ULONG StaleAnswers;     /* TbtPciHpStopped naming no stop asked        */
     ULONG KickPending;      /* kicks given while a look waited for room    */
     ULONG Now;              /* the time of the running entry               */
+    ULONG Commit;           /* 1: the command running carries out a request
+                               and is not made for a card changed          */
+    ULONG OldHost;          /* 1: a host of a minor below 50, which knows no
+                               KEPT: set by the adapter after the init     */
     /* The attempt running: the accessors' state inside tbt_brnum.c's
        stages and this file's own walk. */
     ULONG AtPort;           /* the port's index, TBT_PCIHP_MAX_PORTS none  */
@@ -294,5 +313,14 @@ ULONG TbtPciHpClaim(PTBT_PCIHP hp, ULONG bdf, ULONG generation);
  * generation among them), ignored and counted.
  */
 ULONG TbtPciHpStopped(PTBT_PCIHP hp, ULONG bdf, ULONG generation);
+
+/*
+ * The host's other answer to a stop asked: the function cannot be stopped,
+ * `reason` a TBT_PCIHP_STOP_*. Once every stop asked on the port is
+ * answered, one such answer keeps the slot powered (record 0124). 1 when
+ * taken; 0, counted, when it names no stop asked, and 0 for another reason.
+ */
+ULONG TbtPciHpStopRefused(PTBT_PCIHP hp, ULONG bdf, ULONG generation,
+                          ULONG reason);
 
 #endif /* TBT_PCIHP_H */

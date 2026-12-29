@@ -90,3 +90,7 @@ with zero failures after the fix. Guest confirmation remains pending.
 ## The host's claim (contract 0.48)
 
 `RdcuPciHpClaim`: `test_pcihp`'s `testButtonClaim`, a function not started and claimed or not, and a claim made while the port is stopping for another. Host tests only, with the `gcc` line above; no hardware, emulator or system. Three altered copies of `tbt_pcihp.c`, each failing: the window's end asking only the started functions; a claim taken and not kept; a claim made while stopping not asked at once. Not run: `tests/compile/build-contract.ps1` and `scripts/build-usb.ps1`, the batch build's.
+
+## A refused stop (contract 0.50, record 0124)
+
+Host suites alone, MSVC 6.0 and Open Watcom 2: `test_pcihp` 677 checks and `test_pcihp_ct` 229 checks, no failure. The old handle has no such entry, so the new cases do not build against it; instead thirty-three altered copies of `tbt_pcihp.c`, each built with MSVC 6.0, fail `test_pcihp` by its result, among them: a refusal taken as stopped, the first refusal deciding, the indicator left blinking, the generation not renewed, a function that left or could not be read not barring the power off, the bar kept past the card, a card changed between two looks unseen, a press taken before an owed look. The state allocated by the creation was not read again after the last fields. No guest or machine reading in this repository.

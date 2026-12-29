@@ -30,6 +30,8 @@
  *   none, the opens refused until a later select succeeds) with its USBD
  *   status; the request's source asked of the host (section 3.7);
  * - the pipe's reset (section 3.4) with both parts;
+ * - bulk streams (record 0123): the query, the exact open and its
+ *   refusals, the close, the handles kept through a port reset;
  * - the port reset (section 3.5): the three upcalls in order with the
  *   gate's refusals at each step, the restore's open giving the same
  *   handle and record, a select of the restored alternate sending
@@ -116,6 +118,7 @@ static PHCD_PIPE recNew(ULONG dci, ULONG address, ULONG iface)
     rec->Interface = iface;
     ph->Head.Ctl = (RDCU_CTL *)(PVOID)&Obj;
     ph->Pipe = rec;
+    InitializeListHead(&ph->Outstanding);
     RecLive++;
     return rec;
 }
@@ -247,6 +250,13 @@ static int PortOpenAtCall;
 static int StreamsCloses;
 static PHCD_PIPE StreamsPipe;
 static ULONG StreamsAnswer;
+static int StreamsOpens;
+static ULONG StreamsCloseFenced;    /* the fence as the close began */
+static ULONG StreamsOpenAnswer;
+static ULONG StreamsCan;            /* hcdCfgStreamsCount's answer */
+static ULONG StreamsAsked, StreamsDecl;
+static HCD_STREAMS StreamsBlock;
+static int StreamsMade;
 static int CfgCycles, EnumCycles;
 static ULONG EnumPort, EnumSerial;
 static int Pauses;
@@ -489,11 +499,59 @@ ULONG hcdCfgStreamsClose(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe)
 {
     (void)hc; (void)dev;
     StreamsCloses++;
+    StreamsCloseFenced = pipe->Host->Fenced;
     StreamsPipe = pipe;
     if (StreamsAnswer != RDCU_STREAMS_SUCCESS)
         return StreamsAnswer;   /* the streams left attached */
     pipe->Streams = NULL;
     return RDCU_STREAMS_SUCCESS;
+}
+
+ULONG hcdCfgStreamsCount(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe,
+                         ULONG speedClass)
+{
+    (void)hc; (void)dev; (void)pipe; (void)speedClass;
+    return StreamsCan;
+}
+
+/* As the core's: a block of child records on the endpoint, exact. */
+ULONG hcdCfgStreamsOpen(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe,
+                        ULONG speedClass, PRDCU_STREAMS_REQUEST rq, ULONG exact)
+{
+    PHCD_PIPE rec;
+    ULONG id;
+
+    (void)speedClass;
+    CHECK(hc == Core && dev == Dev && exact == 1UL, "an exact open of the device");
+    CHECK(hc->StreamsOpenAlone == 1UL && hc->IsolationApplies == 0,
+          "the open's commands fail the device alone, no route leave");
+    CHECK(pipe->Host->Fenced == 1UL, "the pipe fenced during the open");
+    StreamsOpens++;
+    StreamsAsked = rq->StreamsRequested;
+    StreamsDecl = rq->Flags;
+    if (StreamsOpenAnswer != RDCU_STREAMS_SUCCESS)
+        return StreamsOpenAnswer;
+    memset(&StreamsBlock, 0, sizeof(StreamsBlock));
+    StreamsBlock.Count = rq->StreamsRequested;
+    StreamsBlock.Live = 1;
+    for (id = 1; id <= StreamsBlock.Count; id++) {
+        rec = recNew(pipe->Dci, pipe->EndpointAddress, pipe->Interface);
+        rec->StreamId = id;
+        rec->Parent = pipe;
+        StreamsBlock.Pipe[id] = rec;
+    }
+    StreamsMade = (int)StreamsBlock.Count;
+    pipe->Streams = &StreamsBlock;
+    pipe->StreamContract = (hc->StreamSetDeqUntrusted &&
+                            (rq->Flags & RDCU_STREAMS_F_CLIENT_RECOVERS) != 0) ? 1UL : 0UL;
+    rq->StreamsGranted = StreamsBlock.Count;
+    return RDCU_STREAMS_SUCCESS;
+}
+
+RDCU_PIPE *RdcuXhciPipeHandle(struct _HCD_PIPE *pipe)
+{
+    return pipe == NULL ? (RDCU_PIPE *)RDCU_NULL
+                        : (RDCU_PIPE *)(PVOID)pipe->Host;
 }
 
 VOID HcdCfgCycle(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
@@ -656,6 +714,8 @@ static void caseStart(const char *name)
     PortCalls = 0; PortUsbd = XHCI_USBD_STATUS_SUCCESS; PortGate = 0;
     StreamsCloses = 0; StreamsPipe = NULL;
     StreamsAnswer = RDCU_STREAMS_SUCCESS;
+    StreamsOpens = 0; StreamsOpenAnswer = RDCU_STREAMS_SUCCESS;
+    StreamsCan = 4; StreamsAsked = StreamsDecl = 0; StreamsMade = 0;
     LockDepth = LockFaults = LockTakes = 0;
     CfgCycles = EnumCycles = 0; EnumPort = EnumSerial = 0;
     Pauses = 0; SourceCalls = 0; SourceFunction = 0; SourceMask = 0;
@@ -677,6 +737,9 @@ static void caseEnd(void)
         printf("FAIL %s: violation %s (%s)\n", Case, FhServiceName(svc),
                FhWhyName(why));
         Fails++;
+    }
+    for (dci = 1; dci <= (ULONG)StreamsMade; dci++) {
+        recFree(StreamsBlock.Pipe[dci]);
     }
     CHECK(graveIntact(), "nothing written into a freed record");
     CHECK(LockDepth == 0 && LockFaults == 0, "the controller lock balanced");
@@ -1179,8 +1242,12 @@ static int HookMode;
 #define HOOK_REOPEN     2   /* Restore opens 0x81 alone             */
 #define HOOK_CLASS      3   /* the class adapter's calls            */
 #define HOOK_CANCEL     4   /* the class adapter's, a cancel inside */
+#define HOOK_STREAMS    5   /* the streams opened again in Restore  */
 static RDCU_PIPE *Opened81;
 static RDCU_PIPE *Opened02;
+
+static RDCU_PIPE *HookStreams[RDCU_STREAMS_MAX];
+static RDCU_U32 HookAck;
 
 static void hook(RDCU_HOST *host, RDCU_DEV *dev, int step)
 {
@@ -1219,6 +1286,21 @@ static void hook(RDCU_HOST *host, RDCU_DEV *dev, int step)
         HookUsbd = usbd();          /* a nested call writes no status */
         HookAnswer[3] = selectAll();
         HookAnswer[4] = RdcuPipeReset(HookPipe[0]);
+    }
+    if (HookMode == HOOK_STREAMS && step == FH_DEV_BEGIN) {
+        HookAnswer[0] = RdcuPipeStreamsOpen(Opened81, 2, 0, HookStreams, &HookAck);
+    }
+    if (HookMode == HOOK_STREAMS && step == FH_DEV_RESTORE) {
+        HookAnswer[1] = openAt(OffEp81, &HookPipe[0]);
+        HookAnswer[2] = RdcuPipeStreamsClose(HookPipe[0]);
+        HookAnswer[3] = RdcuPipeStreamsOpen(HookPipe[0], 3,
+                                            RDCU_STREAM_CLIENT_RECOVERS,
+                                            HookStreams, &HookAck);
+        HookAnswer[4] = RdcuPipeStreamsOpen(HookPipe[0], 2, 0, HookStreams,
+                                            &HookAck);
+        HookAnswer[5] = RdcuPipeStreamsOpen(HookPipe[0], 2,
+                                            RDCU_STREAM_CLIENT_RECOVERS,
+                                            HookStreams, &HookAck);
     }
     if ((HookMode == HOOK_CLASS || HookMode == HOOK_CANCEL) &&
         step == FH_DEV_BEGIN) {
@@ -1405,6 +1487,287 @@ static void testPortReset(void)
     caseEnd();
 }
 
+/* ---- Streams (record 0123) -------------------------------------------- */
+
+static void testStreams(void)
+{
+    RDCU_PIPE *p;
+    RDCU_PIPE *q;
+    RDCU_PIPE *s[RDCU_STREAMS_MAX];
+    RDCU_PIPE *t[RDCU_STREAMS_MAX];
+    RDCU_U32 count;
+    RDCU_U32 ack;
+
+    caseStart("streams: query and open");
+    CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &p) == RDCU_OK, "set up");
+    count = 99; ack = 99;
+    CHECK(RdcuPipeStreamsQuery(p, &count, &ack) == RDCU_OK && count == 4 && ack == 0,
+          "the core's count, no restriction");
+    Core->StreamSetDeqUntrusted = 1;
+    CHECK(RdcuPipeStreamsQuery(p, &count, &ack) == RDCU_OK &&
+              ack == RDCU_STREAM_HC_RESTRICTED, "the restriction told");
+    memset(s, 0, sizeof(s));
+    CHECK(RdcuPipeStreamsOpen(p, 0, 0, s, &ack) == RDCU_E_PARAM, "a count of 0");
+    CHECK(RdcuPipeStreamsQuery(RDCU_NULL, &count, &ack) == RDCU_E_PARAM &&
+              RdcuPipeStreamsOpen(RDCU_NULL, 2, 0, s, &ack) == RDCU_E_PARAM &&
+              RdcuPipeStreamsClose(RDCU_NULL) == RDCU_E_PARAM, "no pipe");
+    CHECK(RdcuPipeStreamsOpen(p, RDCU_STREAMS_MAX + 1UL, 0, s, &ack) == RDCU_E_PARAM,
+          "above the limit");
+    CHECK(RdcuPipeStreamsOpen(p, 2, 2, s, &ack) == RDCU_E_PARAM, "an unknown declaration");
+    CHECK(RdcuPipeStreamsOpen(p, 5, 0, s, &ack) == RDCU_E_PARAM, "above the query's");
+    CHECK(RdcuPipeStreamsOpen(RdcuDevPipe0(handle()), 2, 0, s, &ack) == RDCU_E_PARAM,
+          "the default pipe");
+    CHECK(RdcuPipeStreamsOpen(handleAt(4), 2, 0, s, &ack) == RDCU_E_PARAM,
+          "a pipe not open");
+    CHECK(StreamsOpens == 0 && s[0] == RDCU_NULL, "nothing sent, nothing written");
+    CHECK(RdcuPipeStreamsOpen(p, 2, RDCU_STREAM_CLIENT_RECOVERS, s, &ack) == RDCU_OK,
+          "two opened");
+    CHECK(StreamsAsked == 2 && StreamsDecl == RDCU_STREAMS_F_CLIENT_RECOVERS,
+          "the request as asked");
+    CHECK(Core->StreamsOpenAlone == 0, "for the open only");
+    CHECK(ack == (RDCU_STREAM_HC_RESTRICTED | RDCU_STREAM_EP_ACKNOWLEDGED),
+          "acknowledged");
+    CHECK(s[0] == (RDCU_PIPE *)(PVOID)StreamsBlock.Pipe[1]->Host &&
+              s[1] == (RDCU_PIPE *)(PVOID)StreamsBlock.Pipe[2]->Host &&
+              s[2] == RDCU_NULL, "Stream ID n at index n - 1");
+    CHECK(RdcuPipeStreamsOpen(p, 2, RDCU_STREAM_CLIENT_RECOVERS, t, &ack) == RDCU_E_PARAM &&
+              StreamsOpens == 1, "open already, outside a reset");
+    CHECK(RdcuPipeStreamsOpen(s[0], 2, 0, t, &ack) == RDCU_E_PARAM, "of a stream");
+    CHECK(RdcuPipeStreamsClose(s[0]) == RDCU_E_PARAM && StreamsCloses == 0,
+          "a stream's close refused");
+    CHECK(RdcuPipeClose(s[0]) == RDCU_E_PARAM && DrainCalls == 0,
+          "a stream is no pipe to close");
+    CHECK(RdcuPipeReset(s[1]) == RDCU_OK && ResetPipe == Dev->Pipes[3],
+          "a stream's reset is the endpoint's");
+    CHECK(Dev->Pipes[3]->Host->Fenced == 1UL, "fenced while open");
+    CHECK(RdcuPipeStreamsClose(p) == RDCU_OK && StreamsCloses == 1 &&
+              StreamsPipe == Dev->Pipes[3] && Dev->Pipes[3]->Host->Opened,
+          "closed, the pipe still open");
+    CHECK(Dev->Pipes[3]->Host->Fenced == 0UL, "the pipe itself again");
+    CHECK(RdcuPipeStreamsClose(p) == RDCU_E_PARAM, "none open");
+    caseEnd();
+
+    caseStart("streams: the refusals of an open");
+    CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &p) == RDCU_OK &&
+              openAt(OffEp85, &q) == RDCU_OK, "set up");
+    memset(s, 0, sizeof(s));
+    StreamsCan = 0;
+    CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_E_NOT_SUPPLIED &&
+              StreamsOpens == 0, "none here");
+    StreamsCan = 4;
+    StreamsOpenAnswer = RDCU_STREAMS_NO_RESOURCES;
+    CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_E_NOMEM, "no memory");
+    StreamsOpenAnswer = RDCU_STREAMS_NO_CONTROLLER;
+    CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_E_NOT_SUPPLIED, "no controller");
+    CHECK((Dev->Host->UnsettledIf & 1UL) == 0, "the interface still settled");
+    StreamsOpenAnswer = RDCU_STREAMS_FAILED;
+    CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_E_IO, "failed: unknown state");
+    CHECK((Dev->Host->UnsettledIf & 1UL) != 0, "the interface unsettled");
+    CHECK(s[0] == RDCU_NULL, "nothing written");
+    caseEnd();
+
+    caseStart("streams: the close fails");
+    CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &p) == RDCU_OK &&
+              RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_OK, "set up");
+    StreamsAnswer = RDCU_STREAMS_FAILED;
+    CHECK(RdcuPipeStreamsClose(p) == RDCU_E_IO &&
+              (Dev->Host->UnsettledIf & 1UL) != 0, "RDCU_E_IO, unsettled");
+    CHECK(Dev->Pipes[3]->Host->Fenced == 1UL, "a failed close keeps the fence");
+    StreamsAnswer = RDCU_STREAMS_SUCCESS;
+    Dev->Pipes[3]->Streams = NULL;
+    caseEnd();
+
+    caseStart("streams: kept through a port reset");
+    CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &Opened81) == RDCU_OK, "set up");
+    Core->StreamSetDeqUntrusted = 1;
+    CHECK(RdcuPipeStreamsOpen(Opened81, 2, RDCU_STREAM_CLIENT_RECOVERS, s, &ack) == RDCU_OK,
+          "opened");
+    memset(HookStreams, 0, sizeof(HookStreams));
+    hookStart(HOOK_STREAMS);
+    CHECK(RdcuDevReset(handle(), RDCU_RESET_PORT) == RDCU_OK, "reset");
+    CHECK(HookAnswer[0] == RDCU_E_BUSY, "in Begin: no open");
+    CHECK(HookAnswer[1] == RDCU_OK && HookAnswer[2] == RDCU_E_BUSY, "in Restore: no close");
+    CHECK(HookAnswer[3] == RDCU_E_PARAM, "another count refused");
+    CHECK(HookAnswer[4] == RDCU_E_PARAM, "another declaration refused");
+    CHECK(HookAnswer[5] == RDCU_OK && HookStreams[0] == s[0] && HookStreams[1] == s[1],
+          "the same handles");
+    CHECK(Dev->Pipes[3]->Host->Fenced == 1UL, "the kept streams' pipe fenced after the reset");
+    CHECK(StreamsOpens == 1 && StreamsCloses == 0, "nothing sent");
+    Dev->Pipes[3]->Streams = NULL;
+    caseEnd();
+
+    caseStart("streams: the declaration at a Restore, no restriction");
+    CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &Opened81) == RDCU_OK, "set up");
+    Core->StreamSetDeqUntrusted = 0;
+    CHECK(RdcuPipeStreamsOpen(Opened81, 2, RDCU_STREAM_CLIENT_RECOVERS, s, &ack) == RDCU_OK,
+          "opened");
+    hookStart(HOOK_STREAMS);
+    CHECK(RdcuDevReset(handle(), RDCU_RESET_PORT) == RDCU_OK, "reset");
+    CHECK(HookAnswer[4] == RDCU_E_PARAM, "another declaration refused");
+    CHECK(HookAnswer[5] == RDCU_OK, "the same one served");
+    Dev->Pipes[3]->Streams = NULL;
+    caseEnd();
+}
+
+/* ---- Record 0123, "What each state answers": every cell ---------------- */
+
+enum {
+    ST_CLOSED, ST_OPEN, ST_CLOSE_FAILED, ST_UNSETTLED, ST_BEGIN, ST_RUN,
+    ST_RESTORE, ST_FROZEN, ST_GONE, ST_ABSENT, ST_SUSPENDED, ST_STOPPED,
+    ST_ASLEEP, ST_UNSETTLED_OPEN, ST_COUNT
+};
+enum { EN_QUERY, EN_OPEN, EN_CLOSE, EN_PIPE_CLOSE, EN_COUNT };
+
+static const char *const CellState[ST_COUNT] = {
+    "closed", "open", "a close failed", "interface unsettled", "reset Begin",
+    "reset running", "reset Restore", "frozen", "gone", "told absent",
+    "suspended", "controller gone", "controller suspended",
+    "interface unsettled, streams open"
+};
+
+/* The answers of the record's table. */
+static const RDCU_STATUS Cell[ST_COUNT][EN_COUNT] = {
+    /* query           open            close           pipe close */
+    { RDCU_OK,         RDCU_OK,        RDCU_E_PARAM,   RDCU_OK },
+    { RDCU_OK,         RDCU_E_PARAM,   RDCU_OK,        RDCU_OK },
+    { RDCU_OK,         RDCU_E_IO,      RDCU_OK,        RDCU_OK },
+    { RDCU_OK,         RDCU_E_IO,      RDCU_E_PARAM,   RDCU_OK },
+    { RDCU_E_BUSY,     RDCU_E_BUSY,    RDCU_OK,        RDCU_OK },
+    { RDCU_E_PARAM,    RDCU_E_PARAM,   RDCU_E_PARAM,   RDCU_E_BUSY },
+    { RDCU_OK,         RDCU_OK,        RDCU_E_BUSY,    RDCU_E_BUSY },
+    { RDCU_E_GONE,     RDCU_E_GONE,    RDCU_E_GONE,    RDCU_OK },
+    { RDCU_E_GONE,     RDCU_E_GONE,    RDCU_E_GONE,    RDCU_OK },
+    { RDCU_E_GONE,     RDCU_E_GONE,    RDCU_E_GONE,    RDCU_OK },
+    { RDCU_OK,         RDCU_E_BUSY,    RDCU_E_BUSY,    RDCU_E_BUSY },
+    { RDCU_E_GONE,     RDCU_E_GONE,    RDCU_E_GONE,    RDCU_OK },
+    { RDCU_E_BUSY,     RDCU_E_BUSY,    RDCU_E_BUSY,    RDCU_E_BUSY },
+    { RDCU_OK,         RDCU_E_IO,      RDCU_OK,        RDCU_OK },
+};
+
+/* The states are set in the records by hand, not reached: a reset's run
+   takes the pipe's open mark with it, as here; a cycle or a failed reset
+   does too, and those are not walked. */
+
+static void testStreamCells(void)
+{
+    static char name[96];
+    RDCU_PIPE *p;
+    RDCU_PIPE *s[2];
+    RDCU_U32 count;
+    RDCU_U32 ack;
+    RDCU_STATUS got;
+    int state;
+    int entry;
+    int closes;
+
+    for (state = 0; state < ST_COUNT; state++) {
+        for (entry = 0; entry < EN_COUNT; entry++) {
+            /* a pipe with no streams has nothing a suspend or a restore
+               holds back at its own close: those cells are the streams' */
+            int streams = entry >= EN_CLOSE && state != ST_CLOSED &&
+                          state != ST_UNSETTLED;
+
+            sprintf(name, "streams cell: %s, entry %d", CellState[state], entry);
+            caseStart(name);
+            CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &p) == RDCU_OK, "set up");
+            if (state == ST_OPEN || state == ST_CLOSE_FAILED || streams) {
+                CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_OK, "opened");
+            }
+            if (state == ST_CLOSE_FAILED) {
+                StreamsAnswer = RDCU_STREAMS_FAILED;
+                CHECK(RdcuPipeStreamsClose(p) == RDCU_E_IO, "the close that fails");
+                StreamsAnswer = RDCU_STREAMS_SUCCESS;
+            }
+            switch (state) {
+            case ST_UNSETTLED:
+            case ST_UNSETTLED_OPEN: Dev->Host->UnsettledIf |= 1UL; break;
+            case ST_BEGIN: Dev->Host->Gate = XHCI_ADAPT_GATE_BEGIN; break;
+            case ST_RUN:
+                Dev->Host->Gate = XHCI_ADAPT_GATE_CORE;
+                Dev->Pipes[3]->Host->Opened = 0;
+                break;
+            case ST_RESTORE: Dev->Host->Gate = XHCI_ADAPT_GATE_RESTORE; break;
+            case ST_FROZEN: Dev->FailedAlone = 1; break;
+            case ST_GONE: Dev->Gone = 1; break;
+            case ST_ABSENT: Dev->Host->Absent = 1; break;
+            case ST_SUSPENDED: Dev->Susp.State = XHCI_SUSP_ACTIVE + 1; break;
+            case ST_STOPPED: Obj.Gone = 1; break;
+            case ST_ASLEEP: Obj.Suspended = 1; break;
+            }
+            closes = StreamsCloses;
+            switch (entry) {
+            case EN_QUERY: got = RdcuPipeStreamsQuery(p, &count, &ack); break;
+            case EN_OPEN: got = RdcuPipeStreamsOpen(p, 2, 0, s, &ack); break;
+            case EN_CLOSE: got = RdcuPipeStreamsClose(p); break;
+            default: got = RdcuPipeClose(p); break;
+            }
+            CHECK(got == Cell[state][entry], "the table's answer");
+            if (got != RDCU_OK || state == ST_FROZEN || state == ST_GONE ||
+                state == ST_ABSENT || state == ST_STOPPED) {
+                CHECK(StreamsCloses == closes, "no close reaches the controller");
+            }
+            Dev->Host->Gate = XHCI_ADAPT_GATE_OPEN;
+            Dev->Host->Absent = 0;
+            Dev->Host->UnsettledIf = 0;
+            Dev->FailedAlone = 0;
+            Dev->Gone = 0;
+            Dev->Susp.State = XHCI_SUSP_ACTIVE;
+            Obj.Gone = 0;
+            Obj.Suspended = 0;
+            Dev->Pipes[3]->Streams = NULL;
+            caseEnd();
+        }
+        /* a pipe with no streams: its close is PARAM whatever the device is */
+        sprintf(name, "streams cell: %s, close with none", CellState[state]);
+        caseStart(name);
+        CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &p) == RDCU_OK, "set up");
+        Dev->FailedAlone = (state == ST_FROZEN);
+        Dev->Gone = (state == ST_GONE);
+        Obj.Suspended = (state == ST_ASLEEP);
+        CHECK(RdcuPipeStreamsClose(p) == RDCU_E_PARAM && StreamsCloses == 0,
+              "no streams to close");
+        Dev->FailedAlone = 0;
+        Dev->Gone = 0;
+        Obj.Suspended = 0;
+        caseEnd();
+    }
+
+    /* a setting rolled back keeps the pipe's record, its streams attached:
+       opened again it is fenced, and only a close lets it take a transfer */
+    caseStart("streams: a rolled-back alternate setting");
+    CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &p) == RDCU_OK &&
+              RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_OK, "set up");
+    IfMode = IF_ROLLBACK;
+    IfUsbd = XHCI_USBD_STATUS_STALL_PID;
+    CHECK(RdcuDevSelectAlt(handle(), 0, 0) == RDCU_E_IO, "rolled back");
+    IfMode = IF_MODEL;
+    Dev->Pipes[3]->Host->Fenced = 0;
+    CHECK(openAt(OffEp81, &p) == RDCU_OK && Dev->Pipes[3]->Streams != NULL &&
+              Dev->Pipes[3]->Host->Fenced == 1UL, "opened again, fenced");
+    Dev->Host->UnsettledIf = 0;
+    CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_E_PARAM, "open already");
+    Dev->Pipes[3]->Host->Fenced = 0;
+    CHECK(RdcuPipeStreamsClose(p) == RDCU_OK && StreamsCloseFenced == 1UL &&
+              Dev->Pipes[3]->Host->Fenced == 0UL, "a close fences before it begins");
+    caseEnd();
+
+    caseStart("streams: an open with a transfer of the pipe outstanding");
+    CHECK(selectAll() == RDCU_OK && openAt(OffEp81, &p) == RDCU_OK, "set up");
+    {
+        LIST_ENTRY own;
+
+        InsertTailList(&Dev->Pipes[3]->Host->Outstanding, &own);
+        CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_E_BUSY && StreamsOpens == 0 &&
+                  Dev->Pipes[3]->Host->Fenced == 0, "busy, nothing done");
+        RemoveEntryList(&own);
+        Dev->Pipes[3]->Host->Gate = 1;
+        CHECK(RdcuPipeStreamsOpen(p, 2, 0, s, &ack) == RDCU_E_BUSY && StreamsOpens == 0,
+              "a cancel owed: busy");
+        Dev->Pipes[3]->Host->Gate = 0;
+    }
+    caseEnd();
+}
+
 /* ---- The presentation ------------------------------------------------- */
 
 static void testPresent(void)
@@ -1503,6 +1866,9 @@ int main(void)
     TestCore.PipeReset = XhciAdaptPipeReset;
     TestCore.DevReset = XhciAdaptDevReset;
     TestCore.DevSelectConfig = XhciAdaptDevSelectConfig;
+    TestCore.StreamsQuery = XhciAdaptStreamsQuery;
+    TestCore.StreamsOpen = XhciAdaptStreamsOpen;
+    TestCore.StreamsClose = XhciAdaptStreamsClose;
     Core = (PXHCI_CORE)calloc(1, sizeof(XHCI_CORE));
     if (Core == NULL) {
         printf("FAIL: no memory\n");
@@ -1515,6 +1881,8 @@ int main(void)
     testSelectAlt();
     testPipeReset();
     testPortReset();
+    testStreams();
+    testStreamCells();
     testPresent();
     testClassAdapter();
     free(Core);

@@ -141,6 +141,16 @@ struct RdcuCore {
     /* Optional DMA sizing query (record 0116). The front gives the class
        worst case when the table leaves this member out. */
     RDCU_STATUS (*CtlDmaNeed)(RDCU_CTL *ctl, RDCU_DMA_NEED *need);
+
+    /* Bulk streams (0.49; record 0123): RDCU_NULL in a core without them,
+       the front then answering RDCU_E_NOT_SUPPLIED with nothing done (a
+       table written before these members has them so). */
+    RDCU_STATUS (*StreamsQuery)(RDCU_PIPE *pipe, RDCU_U32 *count,
+                                RDCU_U32 *answer);
+    RDCU_STATUS (*StreamsOpen)(RDCU_PIPE *pipe, RDCU_U32 count,
+                               RDCU_U32 declaration, RDCU_PIPE **streams,
+                               RDCU_U32 *answer);
+    RDCU_STATUS (*StreamsClose)(RDCU_PIPE *pipe);
 };
 
 /* One controller's ask and answer of the export (design record 0060,

@@ -320,10 +320,57 @@ HS_INLINE int HsWaitBoundSpent(HS_WAIT_BOUND *bound, RDCU_U32 sample,
     return HS_WAIT_SPENT;
 }
 
+/* The time a waiter saw pass (design record 0125): each look adds the
+   clock's time since the look before. Up to 17 ms, above the coarsest
+   clock's step (16), counts whole; more counts for at most a quarter of
+   the limit, from 1 to 50 ms. A machine that stood still, or a clock that
+   jumped, forward or back, so uses up a quarter of a wait, and does not
+   end it: a millisecond is left for a look after it, once. limit is the
+   first value of Spent at which the caller ends its wait. Any context; the caller serializes. */
+#define HS_SEEN_STEP_MS     50UL
+#define HS_SEEN_LEAST_MS    17UL
+typedef struct _HS_SEEN {
+    RDCU_U32    Last;       /* the clock at the latest look */
+    RDCU_U32    Spent;      /* the time seen since the start */
+    RDCU_U32    Held;       /* the look after a long gap was given */
+} HS_SEEN;
+
+HS_INLINE void HsSeenStart(HS_SEEN *seen, RDCU_U32 now)
+{
+    seen->Last = now;
+    seen->Spent = 0;
+    seen->Held = 0;
+}
+
+HS_INLINE RDCU_U32 HsSeenMs(HS_SEEN *seen, RDCU_U32 now, RDCU_U32 limit)
+{
+    RDCU_U32 step = limit / 4;
+    RDCU_U32 gone = (RDCU_U32)(now - seen->Last);
+
+    if (step > HS_SEEN_STEP_MS)
+        step = HS_SEEN_STEP_MS;
+    if (step == 0)
+        step = 1;
+    seen->Last = now;
+    if (gone <= HS_SEEN_LEAST_MS) {
+        seen->Spent += gone;
+        return seen->Spent;
+    }
+    if (gone < step)
+        step = gone;
+    if (!seen->Held && limit != 0 && seen->Spent + step >= limit) {
+        seen->Held = 1;
+        seen->Spent = limit - 1;
+    } else {
+        seen->Spent += step;
+    }
+    return seen->Spent;
+}
+
 /* Work context, no lock. The reader performs one register read, with no
    wait. Test once even at a zero timeout, and once after the last wake:
-   a sleep may resume after the deadline. Unsigned elapsed time handles
-   a wrap of the host's millisecond clock. The initial spin uses only
+   a sleep may resume after the deadline. The time is the time seen
+   (HsSeenMs), so a standstill of the machine does not end the wait. The initial spin uses only
    the budget granted for this start. A stopped-clock probe has its own
    stall bound. */
 HS_INLINE RDCU_STATUS HsPollRegOn(RDCU_HOST *host, HS_POLL_READ read, void *context,
@@ -332,18 +379,20 @@ HS_INLINE RDCU_STATUS HsPollRegOn(RDCU_HOST *host, HS_POLL_READ read, void *cont
 {
     RDCU_U32 start = OsTimeMs();
     HS_WAIT_BOUND bound;
+    HS_SEEN seen;
     RDCU_U32 now;
     RDCU_U32 probe_stalls = stall_us == 0 ? 2 : 1;
     int count;
 
     HsWaitBoundInit(&bound, timeout_ms, 1, start);
+    HsSeenStart(&seen, start);
     for (;;) {
         if (RdcuSvcWaitCancelled(host) != RDCU_CANCEL_NONE)
             return HsAbandonOn(host);
         if ((read(context, reg) & mask) == value)
             return RDCU_OK;
         now = OsTimeMs();
-        if ((RDCU_U32)(now - start) >= timeout_ms)
+        if (HsSeenMs(&seen, now, timeout_ms) >= timeout_ms)
             return RDCU_E_TIMEOUT;
         count = HsWaitBoundSpent(&bound, now, probe_stalls, "start.reg.poll.cap");
         if (count == HS_WAIT_SPENT)

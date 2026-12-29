@@ -1834,9 +1834,13 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
 {
     PXHCI_EXTENSION ext;
     PXHCI_COMMAND_TIMEOUT timeout;
+    const XHCI_TIMER *timer;
     XHCI_COMMAND_TIMEOUT armed;
     XHCI_LOCK_WORD oldIrql;
     ULONG action;
+    ULONG armMs;
+    ULONG due;
+    ULONG held;
     ULONG crcr;
     XHCI_COMMAND_KEY key;
     XHCI_COMMAND_RESET claim;
@@ -1860,6 +1864,7 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
     }
 
     action = XHCI_CMD_ACTION_NONE;
+    armMs = XHCI_COMMAND_ABORT_MS;
     crcr = 0;
     armed.Epoch = 0;
     armed.Generation = 0;
@@ -1899,12 +1904,25 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
     ext->CommandTimeoutArrivals++;
     XHCI_COMMAND_TURN_BEGIN(ext);
 
+    /* The deadline this arm was claimed at: it can be served before its
+     * caller published the rung. The word is written at a claim alone, and
+     * none comes while this one fires. */
+    timer = &XhciCoreFromExt(ext)->Timers.Timer[XHCI_TIMER_WATCHDOG];
+    due = timer->Firing ? timer->ClaimedDue : RdcuSvcClockMs();
+
     if (ext->ControllerFailed) {
         /* The ladder ended. Nothing may write CRCR or ask for a second reset. */
         ext->CommandsAfterFailure++;
     } else if (!XhciCommandRecoveryOpenLocked(ext) ||
                !XhciCommandKeyMatchesLocked(ext, &key)) {
         ext->CommandStaleCallbacks++;
+    } else if ((timeout->Phase == XHCI_CMD_PHASE_COMMAND) ==
+                   (ext->CommandState == XHCI_CMD_STATE_PENDING) &&
+               (held = XhciCommandHeldLocked(ext, &key, due)) != 0) {
+        armed = *timeout;
+        armMs = held;
+        action = XHCI_CMD_ACTION_ARM;
+        XhciLogNoteLocked(ext, "cmd.timer.held", timeout->Phase);
     } else if (timeout->Phase == XHCI_CMD_PHASE_COMMAND &&
                xhciCommandAbortRungLocked(ext, &key, XHCI_ABORT_WATCHDOG)) {
         ext->CommandsTimedOut++;
@@ -1980,8 +1998,7 @@ static VOID xhciCommandTimeout(PVOID miniPortExtension, PVOID context)
 
     if (action == XHCI_CMD_ACTION_ARM) {
         /* Rearm with the controller and timer locks released. */
-        xhciArmCommandTimer(ext, XHCI_ARM_DEFER, XHCI_COMMAND_ABORT_MS,
-                            &armed);
+        xhciArmCommandTimer(ext, XHCI_ARM_DEFER, armMs, &armed);
     } else if (action == XHCI_CMD_ACTION_RESET) {
         XHCI_DBG_VALUE_CHANGED("command: ring will not stop - requesting "
                                "controller reset, CRCR", crcr);

@@ -132,12 +132,27 @@ VOID XhciWaitArm(PXHCI_DEADLINE d, ULONG limitMs, ULONG stepMs)
 
     XhciDeadlineInit(d);
     d->Refused = 0;
+    d->Held = 0;
     (VOID)XhciDeadlineArm(d, limitMs);
     polls = limitMs / stepMs + (limitMs % stepMs != 0);
     d->PollLimit = (polls > (0xFFFFFFFFUL - 64UL) / 4UL) ?
                     0xFFFFFFFFUL : polls * 4UL + 64UL;
     d->PollsLeft = d->PollLimit;
     d->PollSample = d->Due - limitMs;
+}
+
+/* Context: any, caller serializes this wait. A due deadline read
+ * XHCI_WAIT_LATE_MS or more after its time slept through a standstill of
+ * the machine: once, armed again for the shorter of limitMs and
+ * XHCI_WAIT_MORE_MS, 1 (design record 0125). */
+ULONG XhciWaitHeld(PXHCI_DEADLINE d, ULONG limitMs)
+{
+    if (!d->Fired || d->Held ||
+        (LONG)(RdcuSvcClockMs() - d->Due) < (LONG)XHCI_WAIT_LATE_MS) {
+        return 0;
+    }
+    d->Held = 1;
+    return XhciDeadlineArm(d, limitMs < XHCI_WAIT_MORE_MS ? limitMs : XHCI_WAIT_MORE_MS);
 }
 
 /* RdcuSvcClockMs can hold a healthy sample for up to 16 ms. */

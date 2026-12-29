@@ -176,6 +176,30 @@ ULONG hcdCfgStreamsClose(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe)
     return 0;
 }
 
+ULONG hcdCfgStreamsCount(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe,
+                         ULONG speedClass)
+{
+    (void)hc; (void)dev; (void)pipe; (void)speedClass;
+    StrayCalls++;
+    return 0;
+}
+
+ULONG hcdCfgStreamsOpen(PXHCI_CORE hc, PHCD_USB_DEVICE dev, PHCD_PIPE pipe,
+                        ULONG speedClass, PRDCU_STREAMS_REQUEST rq,
+                        ULONG exact)
+{
+    (void)hc; (void)dev; (void)pipe; (void)speedClass; (void)rq; (void)exact;
+    StrayCalls++;
+    return 0;
+}
+
+RDCU_PIPE *RdcuXhciPipeHandle(struct _HCD_PIPE *pipe)
+{
+    (void)pipe;
+    StrayCalls++;
+    return RDCU_NULL;
+}
+
 VOID HcdCfgCycle(PXHCI_CORE hc, PHCD_USB_DEVICE dev)
 {
     (void)hc; (void)dev;

@@ -220,6 +220,7 @@ RDCU_STATUS RdcuPciHpCreate(RDCU_HOST *host, const RDCU_PCIHP_GRANT *grant,
         *refused = which;
         return st;
     }
+    h->State.OldHost = ((grant->Version & 0xFFFFUL) < 50UL) ? 1UL : 0UL;
     *hp = h;
     return RDCU_OK;
 }
@@ -294,6 +295,16 @@ RDCU_STATUS RdcuPciHpStopped(RDCU_PCIHP *hp, RDCU_U32 location,
                              RDCU_U32 generation)
 {
     if (!TbtPciHpStopped(&hp->State, location, generation)) {
+        return RDCU_E_PARAM;
+    }
+    RdcuSvcWakeWork(hp->Host);
+    return RDCU_OK;
+}
+
+RDCU_STATUS RdcuPciHpStopRefused(RDCU_PCIHP *hp, RDCU_U32 location,
+                                 RDCU_U32 generation, RDCU_U32 reason)
+{
+    if (!TbtPciHpStopRefused(&hp->State, location, generation, reason)) {
         return RDCU_E_PARAM;
     }
     RdcuSvcWakeWork(hp->Host);

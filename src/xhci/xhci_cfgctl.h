@@ -190,6 +190,9 @@ LONG hcdCfgSelectOnce(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                       PXHCI_CFG_SELECT sel);
 ULONG hcdCfgStreamsClose(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                          PHCD_PIPE pipe);
+/* The streams an open of `pipe` may be asked for, 0 where none. */
+ULONG hcdCfgStreamsCount(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
+                         PHCD_PIPE pipe, ULONG speedClass);
 ULONG hcdCfgStreamsOpen(PXHCI_CORE hc, PHCD_USB_DEVICE dev,
                         PHCD_PIPE pipe, ULONG speedClass,
                         PRDCU_STREAMS_REQUEST rq, ULONG exact);

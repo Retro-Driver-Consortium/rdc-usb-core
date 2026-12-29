@@ -246,6 +246,8 @@ extern const char *RestStrayLast;
 
 static void step2Reset(void);
 
+extern int DevrestCycleAlones;    /* xadapt_devrest.c */
+
 static void caseStart(const char *name)
 {
     Case = name;
@@ -673,6 +675,17 @@ static void testWay1(void)
               HostA.Absents == 0,
           "step 5: nothing presented, so not told absent");
     HostA.PresentAnswer = RDCU_OK;
+    /* Record 0123: a device a streams open marked inside the upcall is
+       cycled once it is published; an unmarked one is not. */
+    DevrestCycleAlones = 0;
+    dev->AbortVerdict = XHCI_TRB_TYPE_CONFIGURE_EP;
+    CHECK(HcdDevicePdoCreate((struct _HCD_CONTROLLER *)(PVOID)&HostA, dev) == 0 &&
+              DevrestCycleAlones == 1, "record 0123: a marked device is cycled");
+    dev->AbortVerdict = 0;
+    HostA.AbsentTicket = 3;
+    (void)HcdDevicePdoGone((struct _HCD_CONTROLLER *)(PVOID)&HostA, dev);
+    HostA.Presents = 2;
+    HostA.Absents = 0;
     dev->Host->Absent = 1;
     CHECK(HcdDevicePdoCreate((struct _HCD_CONTROLLER *)(PVOID)&HostA, dev) == 0,
           "a presentation's success not negative");
@@ -1590,6 +1603,16 @@ static void testTransfers(void)
     Bulk->Closed = 1;
     CHECK(submit(&a) == RDCU_E_GONE, "the pipe closed: refused");
     Bulk->Closed = 0;
+    /* Record 0123: the pipe itself takes nothing while its streams are
+       open or being opened. */
+    ((PHCD_PIPE_HOST)(PVOID)BulkH)->Fenced = 1;
+    CHECK(submit(&a) == RDCU_E_REFUSED,
+          "record 0123: a pipe with streams, or between: refused");
+    ((PHCD_PIPE_HOST)(PVOID)BulkH)->Fenced = 0;
+    /* streams kept through a port reset, the pipe given anew in Restore */
+    Bulk->Streams = (struct _HCD_STREAMS *)&a;
+    CHECK(submit(&a) == RDCU_E_REFUSED, "record 0123: streams attached: refused");
+    Bulk->Streams = NULL;
     /* Design record 0071, section 3.5: the absence a reset or a cycle
        told, and a port reset's gate, each read in the admission's hold. */
     Dev->Host->Absent = 1;
@@ -2322,6 +2345,35 @@ static void testCancel(void)
         XhciControllerLockRelease(&Core->Hc, w);
     }
     unrig();
+    caseEnd();
+
+    /* record 0123: a callback's cancel during a streams close owes the work
+       entry nothing on a pipe closed or a device gone: the close is the work
+       entry, and waits for that part inside its own drain */
+    caseStart("record 0123: a request cancel on a closed pipe owes no part");
+    {
+        ULONG gone;
+
+        for (gone = 0; gone < 2; gone++) {
+            rig();
+            ownInit(&a, BulkH, 512);
+            CHECK(submit(&a) == RDCU_OK, "accepted");
+            if (gone) {
+                Dev->Gone = 1;
+            } else {
+                Bulk->Closed = 1;
+            }
+            CHECK(RdcuXferCancelRequest(BulkH) == 1, "marked");
+            CHECK(!Bulk->Host->OwedLinked && Bulk->Host->Gate == 0 &&
+                      Bulk->Host->HwCount == 0 && IsListEmpty(&Obj->HwOwed),
+                  "no part owed, no gate kept");
+            HcdIoDrainPipe(Core, Bulk, HCD_USBD_CANCELED);
+            deferred();
+            CHECK(a.Calls == 1 && a.Status == RDCU_E_CANCELLED, "drained once");
+            Dev->Gone = 0;
+            unrig();
+        }
+    }
     caseEnd();
 
     caseStart("step 2: a pipe's last drain with a request-form cancel owed");
@@ -4315,7 +4367,7 @@ static void testLife(void)
     LStart.SettingsVersion = RDCU_SET_TABLE_VERSION;
     LStart.Version = 44;
     CHECK(RdcuCtlStart(ctl, &LStart, &LStarted) == RDCU_E_PARAM &&
-              strstr(FhLogLast, "contract 0000002c/00000030") != NULL,
+              strstr(FhLogLast, "contract 0000002c/00000032") != NULL,
           "contract 0.44 refused and logged");
     LStart.Version = RDCU_CONTRACT_VERSION;
     saved = LSettings[3];

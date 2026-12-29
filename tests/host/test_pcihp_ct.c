@@ -483,6 +483,91 @@ static VOID testFlow(VOID)
 /* A host that refuses every read of a function told other than its
    identity: a look again still finds what arrived beside it, on the
    port's bus and behind a dock, and places it; nothing refused. */
+/* The stop refused through the entries (record 0124): the kept event with
+   its reason, the work woken, the slot's power left. */
+static VOID testRefused(VOID)
+{
+    RDCU_PCIHP *h;
+    RDCU_PCIHP_NEEDS needs;
+    RDCU_U32 refused;
+    ULONG port;
+    ULONG x;
+    ULONG w;
+    RDCU_U32 bdf;
+    RDCU_U32 gen;
+    const TBT_PCIHP_EVENT *e;
+
+    hreset();
+    port = mport(1, 1);
+    x = madd(port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+    mbar(x, 0, 0x10000UL, 0);
+    m.N[port].CardIn = 1;
+    CHECK_EQ(RdcuPciHpCreate(&host, &grant, &h, &needs, &refused), RDCU_OK,
+             "refused: created");
+    hrun(h, 5000);
+    m.N[port].SlotSta |= 0x1UL;
+    hrun(h, m.Now + TBT_PCIHP_WINDOW_MS + 2000);
+    e = find(TBT_PCIHP_EV_STOP, XHCI_TBT_NO_BDF);
+    CHECK(e != NULL, "refused: the stop asked");
+    bdf = e != NULL ? e->Bdf : 0;
+    gen = e != NULL ? e->Generation : 0;
+    w = host.Wakes;
+    CHECK_EQ(RdcuPciHpStopRefused(h, bdf, gen, 0), RDCU_E_PARAM,
+             "refused: no reason");
+    CHECK_EQ(RdcuPciHpStopRefused(h, bdf, gen + 1,
+                                  RDCU_PCIHP_STOP_UNWRITTEN),
+             RDCU_E_PARAM, "refused: another generation");
+    CHECK_EQ(host.Wakes, w, "refused: nothing woken");
+    CHECK_EQ(RdcuPciHpStopRefused(h, bdf, gen, RDCU_PCIHP_STOP_UNWRITTEN),
+             RDCU_OK, "refused: taken");
+    CHECK_EQ(host.Wakes, w + 1, "refused: the work woken");
+    hrun(h, m.Now + 3000);
+    e = find(RDCU_PCIHP_EV_KEPT, XHCI_TBT_NO_BDF);
+    CHECK(e != NULL && e->Why == RDCU_PCIHP_STOP_UNWRITTEN &&
+          e->Generation != gen && e->Generation != 0 && e->Bdf == bdf,
+          "refused: kept told with a new generation");
+    CHECK_EQ(m.N[port].SlotCtl & 0x0700UL, 0x0100UL,
+             "refused: powered, the indicator on");
+    CHECK_EQ(badLines, 0, "refused: every line pcihp: and printable");
+    CHECK_EQ(RdcuPciHpDestroy(h), RDCU_OK, "refused: destroyed");
+}
+
+/* A grant of an earlier minor: the stop answered as ever. */
+static VOID testEarlierGrant(VOID)
+{
+    RDCU_PCIHP *h;
+    RDCU_PCIHP_NEEDS needs;
+    RDCU_U32 refused;
+    ULONG port;
+    ULONG x;
+    const TBT_PCIHP_EVENT *e;
+
+    hreset();
+    port = mport(1, 1);
+    x = madd(port, 0, 0, 0x15B51022UL, CLS_XHCI, 0);
+    mbar(x, 0, 0x10000UL, 0);
+    m.N[port].CardIn = 1;
+    grant.Version = (RDCU_CONTRACT_MAJOR << 16) | 49UL;
+    CHECK_EQ(RdcuPciHpCreate(&host, &grant, &h, &needs, &refused), RDCU_OK,
+             "earlier: served");
+    hrun(h, 5000);
+    m.N[port].SlotSta |= 0x1UL;
+    hrun(h, m.Now + TBT_PCIHP_WINDOW_MS + 2000);
+    e = find(TBT_PCIHP_EV_STOP, XHCI_TBT_NO_BDF);
+    CHECK(e != NULL, "earlier: the stop asked");
+    if (e != NULL) {
+        CHECK_EQ(RdcuPciHpStopRefused(h, e->Bdf, e->Generation,
+                                      RDCU_PCIHP_STOP_OTHER), RDCU_E_PARAM,
+                 "earlier: no refusal");
+        CHECK_EQ(RdcuPciHpStopped(h, e->Bdf, e->Generation), RDCU_OK,
+                 "earlier: the answer");
+    }
+    hrun(h, m.Now + 3000);
+    CHECK_EQ(m.N[port].SlotCtl & 0x0400UL, 0x0400UL, "earlier: powered off");
+    CHECK_EQ(count(RDCU_PCIHP_EV_KEPT), 0, "earlier: no kept");
+    CHECK_EQ(RdcuPciHpDestroy(h), RDCU_OK, "earlier: destroyed");
+}
+
 static VOID testOwned(VOID)
 {
     RDCU_PCIHP *h;
@@ -611,6 +696,8 @@ int main(void)
     testCreate();
     testSetting();
     testFlow();
+    testRefused();
+    testEarlierGrant();
     testOwned();
     testTunnelHal(0);
     testTunnelHal(1);

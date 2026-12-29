@@ -121,8 +121,50 @@ static void RunningReset(int low)
     NoViolation();
 }
 
+/* A control transfer over a standstill of the machine: the clock runs
+   10 s on in the wait's first step, the model answers nothing until the
+   wait is over its limit, then runs. Dead: it never answers again. */
+static ULONG HeldSteps, HeldUntil;
+static void HeldHook(RDCU_HOST *h, void *c)
+{
+    if (++HeldSteps == 1) FhSetClock(RdcuSvcClockMs() + 10000UL);
+    if (HeldSteps >= HeldUntil) Hook(h, c);
+    else if (HeldSteps > 200) UsbCtlDeferred(Hc);   /* the cancel's pass */
+}
+static void HeldControl(ULONG until, int want, RDCU_BOOL byClock)
+{
+    USB_DEV *d;
+    UCHAR desc[8];
+    ULONG got = 0;
+    int r;
+
+    Fresh("control transfer over a standstill");
+    CHECK(DoStart() == RDCU_OK, "started");
+    d = Attach();
+    CHECK(d != NULL && d->Ready, "attached before the standstill");
+    if (d != NULL && d->Ready) {
+        HeldSteps = 0;
+        HeldUntil = until;
+        Host.WaitHook = HeldHook;
+        Host.EventByClock = byClock;        /* the first wait ends at its first wake */
+        r = UsbControl(d, USB_RT_IN | USB_RT_STD | USB_RT_DEVICE, USB_REQ_GET_DESCRIPTOR,
+                       USB_DT_DEVICE << 8, 0, 8, desc, 100, &got);
+        Host.WaitHook = Hook;
+        Host.EventByClock = RDCU_FALSE;
+        CHECK(r == want, "the transfer has its time after the standstill, once");
+        CHECK(want == USB_OK ? HeldSteps == until : HeldSteps > 200 && HeldSteps < 210,
+              "one further wait");
+    }
+    CHECK(DoStop(RDCU_FALSE), "stopped");
+    Finish();
+    NoViolation();
+}
+
 int main(void)
 {
+    HeldControl(103, USB_OK, RDCU_FALSE);
+    HeldControl(4, USB_OK, RDCU_TRUE);
+    HeldControl(0xFFFFFFFFUL, USB_ERR_TIMEOUT, RDCU_FALSE);
     FrameWatchCases();
     RunningReset(0);
     RunningReset(1);
