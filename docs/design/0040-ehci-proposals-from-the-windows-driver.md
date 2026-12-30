@@ -88,6 +88,18 @@ rdc-usb-windows' design record 0015 designs `rdcuehci.sys`, a WDM driver for Win
 
 **Tests.** In `test_ehci_stop.c` or a test of its own: N_CC 2 and nothing else in `UsbHcs`, a low-speed and a full-speed connect handed over (the reset's order), the port then reported as another's and not enumerated, no configuration access but the EHCI's own, the stop's `CONFIGFLAG` 0.
 
+### 5.1 The start beside another driver's companions
+
+**What was read** (rdc-usb-windows, Windows 98 SE in an emulator, Windows' own driver on the UHCI companions, a keyboard and a mouse already set up by it when the EHCI starts). The emulator's HCRESET makes a connect change on the companions' ports. Windows' hub driver starts a port reset 15 to 27 ms later. Where `CONFIGFLAG` was written after that, the port was taken away during or shortly after that reset, and in four of those six starts one or both devices were never set up again: the hub driver retried for some 20 s and gave up. Where `CONFIGFLAG` came first, every start was good. In nine traced starts the time between the two writes was 4 to 259 ms, 7 ms or less in the three where `CONFIGFLAG` came first: memory for the schedules, waits that give the processor away, other threads. Moving `CONFIGFLAG` directly behind the reset, or the memory before it, made the failures fewer and did not end them.
+
+By the text of EHCI 1.0 (section 2.3.8) the reset of a controller whose `CONFIGFLAG` is 0 already changes no routing, so a real controller should show this only where the flag was 1 before, as after a firmware that used the controller, for a device the flag's return to 0 gives to a companion.
+
+**The start now.** The schedules' memory is made first, with the controller halted and its bus mastering off. A start cancelled meanwhile, or a controller gone or running again, ends there with no reset. Bus mastering goes on, directly before the reset and off again when the controller runs or the reset does not end. Then one hold of the controller lock holds a last look that the controller is there and halted, HCRESET, its end (up to 50 stalls of 10 us, none on a host with bounded segments; a slower one is waited for outside the lock, as before), the list bases, Run/Stop and `CONFIGFLAG`. The run is waited for and the host's step asked after that. `CONFIGFLAG` thus comes after Run/Stop, as section 4.1 has it, but before HCHalted is seen clear.
+
+**A start that fails after it took the ports** gives them back: also one that was cancelled, since no stop follows a failed start, and one whose halt is not seen, whose memory is kept as before. Not a controller that is gone.
+
+**Not covered.** The ports are still taken from devices another driver has set up, and each comes back later (0.4 to 1.8 s in nine traced starts) and is set up a second time. A hub driver that is resetting a port at the very moment of the start is still disturbed; the core cannot see it. A reset that takes longer than those stalls is waited for with the lock given up, and the ports are then taken late, as before. The lock keeps other threads away on one processor only, which Windows 95, 98 and ME have.
+
 ## 6. P3: suspend and resume of an EHCI controller (design; question 155)
 
 **Today.** `HCD_OPS` has no suspend or resume; `USB_HC.Sleeping` and `USB_DEV.Sleeping` exist in the shared layer (`UsbPortPoll` passes over a sleeping controller and the companions of a sleeping EHCI), but no core sets them. A host answers a sleep state with the stop and a wake with a start: every device is enumerated again (rdc-usb-windows' question 170, its interim answer).

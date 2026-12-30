@@ -54,8 +54,8 @@ MUTATIONS = (
       "eight endpoints of 8 microframes, four of 4")),
     # a queue head linked again under its own node
     (CORE, SCHED,
-     "        /* after its node of the tree (record 0021) */",
-     "        if (q->Pipe->Opened) {\n            q->Node = 0;\n        }",
+     "        ULONG *link = e->Tree[q->Node];\n        EQH **pp = &e->TreeFirst[q->Node];\n        while (*pp != NULL && QhOrder",
+     "        ULONG *link = e->Tree[q->Pipe->Opened ? (q->Node = 0) : q->Node];\n        EQH **pp = &e->TreeFirst[q->Node];\n        while (*pp != NULL && QhOrder",
      "a cancel, a reset and closes"),
     # the QHs after a closed one kept in the chain
     (CORE, SCHED,
@@ -129,8 +129,8 @@ MUTATIONS = (
      "                tt->Hub = Pipe->Dev->TtHub;\n",
      "a translator per port"),
     (CORE, SCHED,
-     "            tt->Hub = Pipe->Dev->TtHub;\n            tt->Port = TtKey(Pipe->Dev);\n        }\n        r = (tt == NULL) ? USB_ERR_NOMEM : UsbSchedPlaceSplit(e->Load, tt->Time, tt->Bytes, 0,",
-     "            tt->Hub = Pipe->Dev->TtHub;\n        }\n        r = (tt == NULL) ? USB_ERR_NOMEM : UsbSchedPlaceSplit(e->Load, tt->Time, tt->Bytes, 0,",
+     "            tt->Hub = Pipe->Dev->TtHub;\n            tt->Port = TtKey(Pipe->Dev);\n        }\n        r = (tt",
+     "            tt->Hub = Pipe->Dev->TtHub;\n        }\n        r = (tt",
      "a translator per port: a split isochronous stream"),
     # the budgets of a hub freed no longer found for its slot
     (CORE, SCHED,
@@ -151,7 +151,7 @@ MUTATIONS = (
      ("a hub's device freed", "a translator per port: a close")),
     # a split isochronous endpoint charged to its translator
     (CORE, SCHED,
-     "UsbSchedPlaceSplit(e->Load, tt->Time, tt->Bytes, 0, FALSE, &iso->Sp);",
+     "TtPlace(e, tt, 0, Pipe->DirIn, FALSE, &iso->Sp, NULL);",
      "USB_OK;",
      "a split isochronous stream"),
     # its complete-splits from its budget, not its payload
@@ -161,9 +161,109 @@ MUTATIONS = (
      "a split isochronous IN's complete-splits"),
     # the siTD's the same
     (CORE, SCHED,
-     "                mask = 0x01 | ((ULONG)IsoInCmask(p) << 8);",
-     "                mask = 0x01 | (0x1CUL << (sc + 7));",
+     "                mask = iso->Sp.Smask | ((ULONG)iso->Sp.Cmask << 8);",
+     "                mask = iso->Sp.Smask | (0x1CUL << (sc + 7));",
      "a split isochronous IN's complete-splits"),
+    # an OUT's start-splits where it was placed (record 0126)
+    (CORE, SCHED,
+     "                mask = (ULONG)sm[sc - 1] << iso->Sp.Start;",
+     "                mask = (ULONG)sm[sc - 1];",
+     "split isochronous pipes side by side: a headset beside keyboards"),
+    # a frame's siTDs in the order of their first start-splits
+    (CORE, SCHED,
+     "            if (SW_SLOT(p) >= SLOT_SPLIT && SW_SLOT(p) < SW_SLOT(t)) {",
+     "            if (SW_SLOT(p) > 0xFF) {",
+     "split isochronous pipes side by side: the order in a frame"),
+    # a long stream shares a microframe with isochronous pipes alone
+    (CORE, SCHED,
+     "        if (T->IntAt[u] == 0) {\n            share |= 1UL << u;",
+     "        if (T->IntAt[u] != 0xFFFF) {\n            share |= 1UL << u;",
+     "split pipes opened and closed in many orders"),
+    # nothing starts there after it
+    (CORE, SCHED,
+     "            shared |= 1UL << u;",
+     "            shared |= 0UL << u;",
+     "split pipes opened and closed in many orders"),
+    # and is sent after those there
+    (CORE, SCHED,
+     "                    iso->Rank = other->Rank + 1;",
+     "                    iso->Rank = other->Rank;",
+     ("split pipes opened and closed in many orders",
+      "split isochronous pipes side by side: a stream and its feedback")),
+    # an isochronous IN and an interrupt pipe kept in order
+    (CORE, SCHED,
+     "            avoid |= 6UL << u;",
+     "            avoid |= 0UL << u;",
+     "split isochronous pipes side by side: the order of complete-splits"),
+    (CORE, SCHED,
+     "            avoid |= (3UL << u) >> 2;",
+     "            avoid |= 0UL << u;",
+     "split isochronous pipes side by side: a hub's status endpoint"),
+    # an IN after an interrupt pipe that has surely ended (record 0129): the
+    # interrupt before the IN
+    (CORE, SCHED,
+     "(iso.In[v] || (n.Time[v] != 0",
+     "((iso.In[v] && v > 8) || (n.Time[v] != 0",
+     ("a microphone beside interrupt pipes behind one hub", "split pipes opened and closed in many orders")),
+    # and before another of a longer period
+    (CORE, SCHED,
+     "n.Short[u] < n.Long[v])",
+     "n.Short[u] < n.Long[v] && v > 8)",
+     ("a microphone beside interrupt pipes behind one hub", "split pipes opened and closed in many orders")),
+    # and in time
+    (CORE, SCHED,
+     "            if (end > (u + 3) * TT_UFRAME_NS) {",
+     "            if (end > (u + 30) * TT_UFRAME_NS) {",
+     ("split pipes opened and closed in many orders", "the limits of an order by times")),
+    # the IN before its last complete-split
+    (CORE, SCHED,
+     "            if (iso.Last[u] != 0 && end > ((ULONG)iso.Last[u] - 1) * TT_UFRAME_NS) {",
+     "            if (iso.Last[u] != 0 && end > ((ULONG)iso.Last[u] + 9) * TT_UFRAME_NS) {",
+     "the limits of an order by times"),
+    # with a control transaction in front
+    (CORE, SCHED,
+     "                end = u * TT_UFRAME_NS + other;",
+     "                end = u * TT_UFRAME_NS;",
+     ("a microphone beside interrupt pipes behind one hub", "split pipes opened and closed in many orders")),
+    # every interrupt pipe of the translator looked at
+    (CORE, SCHED,
+     "                tt->Ints = q;",
+     "                tt->Ints = NULL;",
+     ("a microphone beside interrupt pipes behind one hub", "split pipes opened and closed in many orders")),
+    # every pipe opened beside one ordered so
+    (CORE, SCHED,
+     "        T->Timed = Add ? T->Timed + 1 : T->Timed - 1;",
+     "        T->Timed = 0;",
+     ("a microphone beside interrupt pipes behind one hub", "split pipes opened and closed in many orders")),
+    # before an interrupt pipe where there is no other place
+    (CORE, SCHED,
+     "            S->Share = 0xFF;",
+     "            S->Share = TtShare(T);",
+     "a microphone beside interrupt pipes behind one hub"),
+    # and only with the setting on
+    (CORE, SCHED,
+     'HsGetConfig(e->Hc, RDCU_SET_ISO_BEFORE_INTERRUPT, "RdcUsbIsoBeforeInterrupt", 1)) {',
+     'HsGetConfig(e->Hc, RDCU_SET_ISO_BEFORE_INTERRUPT, "RdcUsbIsoBeforeInterrupt", 1) < 2) {',
+     "a microphone before an interrupt pipe, off"),
+    # what failed meanwhile counted
+    (CORE, SCHED,
+     "            q->Tt->Errors += errors;",
+     "            q->Tt->Errors += 0;",
+     "a microphone before an interrupt pipe, on"),
+    (CORE, SCHED,
+     "iso->Tt->Errors + TtOpenErrors(iso->Tt);",
+     "iso->Tt->Errors + 0 * TtOpenErrors(iso->Tt);",
+     "a microphone before an interrupt pipe, on"),
+    # a node's queue heads in the order of their start-splits
+    (CORE, SCHED,
+     "QhOrder(*pp) < QhOrder(q)",
+     "QhOrder(*pp) < QhOrder(q) && e == NULL",
+     "interrupt pipes with no isochronous IN placed as before"),
+    # the newest first in one microframe
+    (CORE, SCHED,
+     "QhOrder(*pp) < QhOrder(q)",
+     "QhOrder(*pp) <= QhOrder(q)",
+     "interrupt pipes with no isochronous IN placed as before"),
 
     # ---- the controller running the schedules ----
     # both schedules handed over
@@ -221,6 +321,24 @@ MUTATIONS = (
      "            if ((LONG)((((e->UfExt >> 3) - (lastFrame + 2)) & 0x1FFFFFFFUL) << 3) < 0) {",
      "            if ((e->UfExt >> 3) < lastFrame + 2) {",
      "an isochronous stream whose frames straddle the microframe count's lap"),
+    # a refused submit takes back its own descriptors alone
+    (CORE, SCHED,
+     "    for (i = 0; i < ndesc; i++) {\n        IsoUnlink(",
+     "    for (i = 0; i <= ndesc; i++) {\n        IsoUnlink(",
+     "an isochronous submit refused on a full ring"),
+    (CORE, SCHED,
+     "                iso->Lapped = TRUE;",
+     "                iso->Lapped = FALSE;",
+     "an isochronous pipe closed after a poll a lap late"),
+    # a cancel waits only for what it took off the schedule (record 0128)
+    (CORE, SCHED,
+     "    if (any) {\n        HsSleepWhole(e->Hc, 2);",
+     "    if (any || iso != NULL) {\n        HsSleepWhole(e->Hc, 2);",
+     "an isochronous pipe closed with nothing on the schedule"),
+    (CORE, SCHED,
+     ("    any = (BOOLEAN)(iso->Used != 0 || iso->Lapped);", "    any |= IsoUnlinkAll(e, iso);"),
+     ("    any = iso->Lapped;", "    (void)IsoUnlinkAll(e, iso);"),
+     "an isochronous pipe closed with a request on the schedule"),
 
     # ---- the open out of memory ----
     (CORE, SCHED,

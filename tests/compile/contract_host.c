@@ -72,7 +72,7 @@ RDCU_C_ASSERT(LostApart, RDCU_E_LOST != RDCU_E_KEPT && RDCU_E_LOST != RDCU_E_NOB
               RDCU_E_LOST != RDCU_E_FAILED);
 
 /* The version, checked by every change of the contract. */
-RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 50UL);
+RDCU_C_ASSERT(ContractMinor, RDCU_CONTRACT_MINOR == 51UL);
 RDCU_C_ASSERT(CapDmaZeroed, RDCU_CAP_DMA_ZEROED == 0x00000040UL);
 RDCU_C_ASSERT(StartSegStall, RDCU_START_SEG_STALL_US == 100UL);
 RDCU_C_ASSERT(ZeroPiece, RDCU_ZERO_PIECE_PAGES == 4UL);
@@ -86,7 +86,9 @@ RDCU_C_ASSERT(PswGone, RDCU_XHCI_PSW_GONE == 3UL);
    it, and no padding on either layout. */
 RDCU_C_ASSERT(DevInfoHubMtt, RDCU_OFFSET(RDCU_DEV_INFO, HubMtt) == LAYOUT(76, 88));
 RDCU_C_ASSERT(DevInfoTtPort, RDCU_OFFSET(RDCU_DEV_INFO, TtPort) == LAYOUT(80, 92));
-RDCU_C_ASSERT(DevInfoSizeTt, sizeof(RDCU_DEV_INFO) == LAYOUT(84, 96));
+/* 0.51 (record 0127): the address after them; amd64 pads the end. */
+RDCU_C_ASSERT(DevInfoAddress, RDCU_OFFSET(RDCU_DEV_INFO, Address) == LAYOUT(84, 96));
+RDCU_C_ASSERT(DevInfoSize, sizeof(RDCU_DEV_INFO) == LAYOUT(88, 104));
 
 /* 0.20 (record 0067): the host's statement that a pass may run at once,
    a capability of its own beside the two before it. */
@@ -199,9 +201,9 @@ RDCU_C_ASSERT(LogMagic, RDCU_LOG_MAGIC == 0x584C4452UL);
 RDCU_C_ASSERT(LogSizes, RDCU_LOG_HEADER_BYTES == 64UL && RDCU_LOG_ENTRY_BYTES == 48UL && RDCU_LOGC_WORDS == 7);
 RDCU_C_ASSERT(LogHeaderWords, RDCU_LOGH_MODE == 12 && RDCU_LOGE_UNITS == 10);
 
-/* The table of settings, version 6 (record 0121): each index
+/* The table of settings, version 7 (records 0121 and 0129): each index
    once, in order, never renumbered, and the count one past the last. */
-RDCU_C_ASSERT(SetTableVersion, RDCU_SET_TABLE_VERSION == 6UL);
+RDCU_C_ASSERT(SetTableVersion, RDCU_SET_TABLE_VERSION == 7UL);
 RDCU_C_ASSERT(SetXhciTimeout, RDCU_SET_XHCI_COMMAND_TIMEOUT_MS == 0UL);
 RDCU_C_ASSERT(SetOhciOut, RDCU_SET_OHCI_OUT_PACKETS == 1UL);
 RDCU_C_ASSERT(SetDebugLevel, RDCU_SET_DEBUG_LEVEL == 2UL);
@@ -217,7 +219,9 @@ RDCU_C_ASSERT(SetXhciPacketAlign, RDCU_SET_XHCI_PACKET_ALIGN == 10UL);
 RDCU_C_ASSERT(SetXhciPacketAlignDefault, RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT == 1UL);
 RDCU_C_ASSERT(SetXhciDoorbellReadback, RDCU_SET_XHCI_DOORBELL_READBACK == 11UL);
 RDCU_C_ASSERT(SetXhciDoorbellReadbackDefault, RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT == 1UL);
-RDCU_C_ASSERT(SetCount, RDCU_SET_COUNT == 12UL);
+RDCU_C_ASSERT(SetIsoBeforeInterrupt, RDCU_SET_ISO_BEFORE_INTERRUPT == 12UL);
+RDCU_C_ASSERT(SetIsoBeforeInterruptDefault, RDCU_SET_ISO_BEFORE_INTERRUPT_DEFAULT == 1UL);
+RDCU_C_ASSERT(SetCount, RDCU_SET_COUNT == 13UL);
 
 /* The hand-back's outcomes (record 0057, step 4b): usbnt.h's USB_BIOS_*
    values, one each, so that a core's outcome crosses unmapped. */

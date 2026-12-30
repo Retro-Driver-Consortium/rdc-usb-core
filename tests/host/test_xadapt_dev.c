@@ -10,7 +10,9 @@
  *   hub, a hub whose device has left giving no parent; the limits; the
  *   transaction translators (contract 0.19, design record 0066): TtPort
  *   the record's TT port, HubMtt only for a hub object whose slot was
- *   marked with its multi-TT interface enabled; the
+ *   marked with its multi-TT interface enabled; the address the
+ *   controller gave, from the slot's output context (contract 0.51,
+ *   design record 0127); the
  *   whole answer written, its reserved bytes zero; RDCU_E_GONE once the
  *   absence notice has begun and RDCU_OK again after a presentation;
  *   RDCU_E_PARAM for no answer's storage;
@@ -62,6 +64,23 @@ static const char *Case = "";
     do { if (!(cond)) { printf("FAIL %s: %s (line %d)\n", Case, what, __LINE__); Fails++; } } while (0)
 
 static RDCU_HOST HostA;
+
+/* The slot contexts the address is read from (0.51), one for each slot. */
+static ULONG FakeSlots[XHCI_MAX_SLOTS + 1][8];
+
+ULONG XhciSlotContextOffset(const XHCI_HC_LAYOUT *layout, ULONG slotId,
+                            ULONG *offset)
+{
+    (void)layout;
+    *offset = slotId * (ULONG)sizeof(FakeSlots[0]);
+    return slotId == 5 ? XHCI_LAYOUT_OK + 1 : XHCI_LAYOUT_OK;
+}
+
+volatile ULONG *XhciCommonAt(PXHCI_EXTENSION ext, ULONG offset)
+{
+    (void)ext;
+    return (volatile ULONG *)((UCHAR *)FakeSlots + offset);
+}
 
 /* ---- The core's calls, faked --------------------------------------- */
 
@@ -453,6 +472,29 @@ static void testInfo(void)
               info.Parent == RDCU_NULL && info.Port == 4,
           "a hub whose device left: no parent");
     free(hub);
+    caseEnd();
+
+    caseStart("info: the address");
+    FakeSlots[3][3] = 0x18000000UL | 77;        /* Configured, address 77 */
+    FakeSlots[4][3] = 0x10000000UL | 78;
+    FakeSlots[5][3] = 0x10000000UL | 79;
+    dev->SlotId = 0;
+    memset(&info, 0xAA, sizeof(info));
+    CHECK(RdcuDevInfo(handle(dev), &info) == RDCU_OK && info.Address == 0,
+          "no slot: not known");
+    dev->SlotId = 3;
+    CHECK(RdcuDevInfo(handle(dev), &info) == RDCU_OK && info.Address == 77,
+          "the one in its own slot's context");
+    FakeSlots[3][3] = 0x10000000UL | 77;
+    CHECK(RdcuDevInfo(handle(dev), &info) == RDCU_OK && info.Address == 77,
+          "a slot in Addressed state");
+    FakeSlots[3][3] = 0x08000000UL | 77;
+    CHECK(RdcuDevInfo(handle(dev), &info) == RDCU_OK && info.Address == 0,
+          "a slot in Default state: not known yet");
+    dev->SlotId = 5;
+    CHECK(RdcuDevInfo(handle(dev), &info) == RDCU_OK && info.Address == 0,
+          "a slot with no context: not known");
+    dev->SlotId = 0;
     caseEnd();
 
     caseStart("info: the transaction translators");

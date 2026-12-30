@@ -236,6 +236,7 @@ FH_MEM_HOOK FhMemHook;
 void *FhMemHookContext;
 int FhDmaLive;
 int FhDmaFailAt;
+void (*FhDmaHook)(int Live);
 RDCU_SIZE FhDmaSizeLimit;
 FH_DMA_ASK FhDmaAsk[FH_DMA_ASKS];
 int FhDmaAskCount;
@@ -464,6 +465,7 @@ void FhReset(void)
     memset(DmaBlocks, 0, sizeof(DmaBlocks));
     FhDmaLive = 0;
     FhDmaFailAt = 0;
+    FhDmaHook = NULL;
     FhDmaSizeLimit = 0;
     FhDmaForceNext = 0;
     FhDmaNext = 0x00100000UL;
@@ -659,6 +661,8 @@ void *RdcuSvcDmaAlloc(RDCU_HOST *host, RDCU_SIZE size, RDCU_SIZE align,
     }
     if (size > boundary)
         return RDCU_NULL;
+    if (FhDmaHook != NULL)
+        FhDmaHook(FhDmaLive);
     if ((FhDmaSizeLimit && size > FhDmaSizeLimit) ||
         (FhDmaFailAt > 0 && --FhDmaFailAt == 0))
         return RDCU_NULL;
@@ -1566,6 +1570,7 @@ void FhSettingsAbsent(RDCU_SETTING settings[RDCU_SET_COUNT])
     }
     settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
     settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
+    settings[RDCU_SET_ISO_BEFORE_INTERRUPT].Value = RDCU_SET_ISO_BEFORE_INTERRUPT_DEFAULT;
 }
 
 /* ---- Log --------------------------------------------------------------- */

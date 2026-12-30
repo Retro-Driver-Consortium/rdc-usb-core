@@ -1186,6 +1186,18 @@ typedef struct _USB_SPLIT {
     UCHAR           Cmask;          /* its complete-splits' microframes */
     UCHAR           Node;           /* its node of the tree */
     UCHAR           Start;          /* the bus microframe its budget starts in */
+    UCHAR           Avoid;          /* microframes its first start-split keeps out of (record 0126) */
+    UCHAR           Share;          /* microframes a long isochronous one may start in after others (record 0126) */
+    USHORT          First;          /* its bytes in the first of its microframes, 0: 188 or all */
+    UCHAR           Timed;          /* ordered by its times where Avoid would have kept it out (record 0129) */
+    UCHAR           Before;         /* an isochronous IN sent before an interrupt endpoint of its microframe (record 0129) */
+    UCHAR           Low;            /* a low-speed endpoint */
+    UCHAR           Pad;
+    /* NULL, or asked for each place before it is taken, with the place in S;
+       FALSE keeps S out of it (record 0129). The placing caller's lock is
+       held. */
+    BOOLEAN       (*Clear)(const struct _USB_SPLIT *S, void *Context);
+    void           *ClearContext;
 } USB_SPLIT;
 ULONG   UsbSchedBusTime(UCHAR Speed, BOOLEAN Iso, BOOLEAN DirIn, ULONG Bytes, ULONG HostDelay, BOOLEAN Stuff);
 ULONG   UsbSchedSplitTime(BOOLEAN Iso, ULONG Bytes, ULONG HostDelay);

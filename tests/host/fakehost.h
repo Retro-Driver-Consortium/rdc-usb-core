@@ -434,6 +434,7 @@ extern int FhMemHold;
 void FhMemDrop(void);
 extern int FhDmaLive;
 extern int FhDmaFailAt;
+extern void (*FhDmaHook)(int Live);     /* called at each request, with the blocks held before it */
 extern RDCU_SIZE FhDmaSizeLimit;
 /* What RdcuSvcDmaAlloc was asked, refused requests too: the first
    FH_DMA_ASKS since a test set FhDmaAskCount to 0. */

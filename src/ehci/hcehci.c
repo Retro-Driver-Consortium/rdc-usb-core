@@ -153,6 +153,7 @@ typedef struct _EQH {
     struct _EQH *NodeNext;      /* periodic: the next QH under the same node */
     ULONG       Weight;         /* periodic: what its placement charged */
     struct _ETT *Tt;            /* split periodic: its translator's budget (record 0022) */
+    struct _EQH *TtNext;        /* split periodic: the next of its translator's (record 0129) */
     USB_SPLIT   Split;          /* split periodic: its charges and place */
 } EQH;
 
@@ -175,6 +176,7 @@ typedef struct _EHC {
     ULONG       IrqEnable;      /* causes enabled at ON or last valid OFF read (record 0109) */
     volatile RDCU_U32 IrqAdvance; /* IAA acknowledged by the ISR */
     BOOLEAN     HasCompanions;
+    BOOLEAN     PortsTaken;     /* this start wrote CONFIGFLAG 1 */
     volatile UCHAR Fatal;       /* host system error acknowledged by the handler, for the poll to log */
     ULONG     **IsoFirst;       /* first isochronous descriptor of every frame list slot */
     ULONG       UfExt;          /* microframes on the frame axis (record 0063, section 5) */
@@ -244,7 +246,9 @@ typedef struct _EHC {
 #define SW_FRAME(t)     ((t)[25])
 #define SW_FIRST(t)     ((t)[26])       /* first packet */
 #define SW_COUNT(t)     ((t)[27])       /* packets */
-#define SW_SLOT(t)      ((t)[28])       /* microframe of the first packet (iTD) */
+#define SW_SLOT(t)      ((t)[28])       /* iTD: microframe of the first packet, 0 to 7; siTD: SLOT_SPLIT and
+                                           its place on its translator (IsoSlot) */
+#define SLOT_SPLIT      8UL
 #define SW_LINKED(t)    ((t)[29])
 
 typedef struct _EISO {
@@ -252,6 +256,7 @@ typedef struct _EISO {
     BOOLEAN     Split;
     BOOLEAN     Started;
     USHORT      Count;
+    BOOLEAN     Lapped;         /* a poll took a descriptor off in its slot's next lap (record 0128) */
     ULONG       Head;
     ULONG       Used;
     /* the pipe's next position, the frame on the axis and its microframe
@@ -263,6 +268,7 @@ typedef struct _EISO {
     struct _EISO *Next;
     struct _ETT *Tt;            /* split: its translator's budget (record 0022) */
     USB_SPLIT   Sp;             /* split: its charges */
+    ULONG       Rank;           /* split: its order among those of its translator that start with it (record 0126) */
     ULONG       Weight;         /* high speed: the bus time charged */
     UCHAR       Node;           /* high speed: where it is charged */
     UCHAR       Smask;
@@ -309,6 +315,13 @@ typedef struct _ETT {
     ULONG       Pipes;          /* split pipes charged to it */
     UCHAR       Port;           /* the hub's port of its TT, 0 for a single TT */
     UCHAR       Pad[3];
+    USHORT      IntAt[8];       /* interrupt pipes whose start-split is in each microframe */
+    USHORT      IsoInAt[8];     /* isochronous INs, the same */
+    USHORT      SharedAt[8];    /* isochronous pipes that took what was left of their first microframe */
+    EQH        *Ints;           /* its interrupt pipes, by TtNext, linked in the schedule or not (record 0129) */
+    ULONG       Timed;          /* pipes ordered by their times (record 0129) */
+    ULONG       Before;         /* isochronous INs sent before an interrupt pipe of their microframe (record 0129) */
+    ULONG       Errors;         /* interrupt transactions the controller saw fail while one was open */
     struct _ETT *Next;
     ULONG       Time[USB_SCHED_FRAMES];         /* full-speed ns of each frame slot */
     USHORT      Bytes[USB_SCHED_FRAMES * 8];    /* best-case bytes of each bus microframe */
@@ -630,6 +643,13 @@ static BOOLEAN AsyncWaitAdvance(EHC *e)
     return (BOOLEAN)(answered || (sts & STS_HALTED) != 0);
 }
 
+/* where a periodic queue head stands among those of its node: a split
+   pipe by the microframe of its start-split, a high-speed one as in 0 */
+static ULONG QhOrder(const EQH *q)
+{
+    return q->Tt != NULL ? q->Split.Start : 0;
+}
+
 static void QhLink(EHC *e, EQH *q)
 {
     EQH *head = q->Periodic ? &e->IntHead : &e->AsyncHead;
@@ -640,11 +660,19 @@ static void QhLink(EHC *e, EQH *q)
     }
     irql = HsLock(e->Hc);
     if (q->Periodic) {
-        /* after its node of the tree (record 0021) */
-        q->Qh[0] = e->Tree[q->Node][0];
-        q->NodeNext = e->TreeFirst[q->Node];
-        e->Tree[q->Node][0] = q->QhPhys | LINK_QH;
-        e->TreeFirst[q->Node] = q;
+        /* after its node of the tree (record 0021), behind those there whose
+           start-split comes earlier in the frame, so that their
+           complete-splits come first too (record 0130) */
+        ULONG *link = e->Tree[q->Node];
+        EQH **pp = &e->TreeFirst[q->Node];
+        while (*pp != NULL && QhOrder(*pp) < QhOrder(q)) {
+            link = (*pp)->Qh;
+            pp = &(*pp)->NodeNext;
+        }
+        q->Qh[0] = link[0];
+        q->NodeNext = *pp;
+        link[0] = q->QhPhys | LINK_QH;
+        *pp = q;
     } else {
         q->Qh[0] = head->Qh[0];
         head->Qh[0] = q->QhPhys | LINK_QH;
@@ -1260,8 +1288,8 @@ static RDCU_STATUS EhciWriteCommandLow(USB_HC *Hc, ULONG Value, ULONG Mask)
  * Bus 2.x) turned on or off by a read-modify-write of that register; one
  * that reads all ones (the function gone) is not written. The start turns
  * it off once the core owns the controller (after any firmware hand-off,
- * whose schedule needs it until then) and on only after the halt and
- * reset; a start that fails after that turns it off again (design record
+ * whose schedule needs it until then) and on only after the halt, before
+ * the reset; a start that fails after that turns it off again (design record
  * 0018, section 8). Work context, no lock held.
  */
 static void EhciBusMaster(USB_HC *Hc, BOOLEAN On)
@@ -1307,6 +1335,7 @@ static void EhciStartReset(EHC *e)
     e->IrqResumed = FALSE;
     (void)RdcuSvcAtomicXchg(&e->IrqAdvance, 0);
     e->HasCompanions = FALSE;
+    e->PortsTaken = FALSE;
     e->Fatal = 0;
     UsbMemSet(e->IsoFirst, 0, 1024 * sizeof(ULONG *));
     e->UfExt = 0;
@@ -1330,6 +1359,7 @@ static void EhciStartReset(EHC *e)
 }
 
 #define EHCI_START_RESET_MS   250
+#define EHCI_START_RESET_STALLS 50      /* of 10 us, with the lock held */
 #define EHCI_START_RUN_MS     100
 #define EHCI_CONFIG_SETTLE_MS   5
 #define EHCI_PORT_POWER_MS     20
@@ -1341,6 +1371,7 @@ static int EhciStartUp(USB_HC *Hc)
     ULONG i;
     ULONG ports;
     BOOLEAN gone;
+    OS_IRQL irql;
     int r;
 
     /* each start reports afresh; what is owed stays (design record 0043,
@@ -1354,7 +1385,7 @@ static int EhciStartUp(USB_HC *Hc)
        (design record 0056, sections 5.6 and 5.7; question 1184) */
     e = (EHC *)Hc->Priv;
     {
-        OS_IRQL irql = HsLock(Hc);
+        irql = HsLock(Hc);
         EhciStartReset(e);
         e->Started = 1;
         HsUnlock(Hc, irql);
@@ -1429,17 +1460,8 @@ static int EhciStartUp(USB_HC *Hc)
     if (e->StepFail != RDCU_OK) {
         return USB_ERR_IO;
     }
-    OpWr(e, EOP_USBCMD, CMD_HCRESET);
-    r = WaitOpSleep(e, EOP_USBCMD, CMD_HCRESET, 0, EHCI_START_RESET_MS);
-    if (r != USB_OK) {
-        UsbLog(LOG_ERR, "ehci: reset failed\n");
-        return r == RDCU_E_TIMEOUT ? USB_ERR_IO : r;
-    }
-    /* bus mastering on only now, the controller halted and reset
-       (EhciBusMaster) */
-    EhciBusMaster(Hc, TRUE);
-    e->BmeOn = 1;
-
+    /* the schedules' memory first, so that nothing slow is left for after
+       the reset */
     e->StopTd = (ULONG *)HsDmaAlloc(Hc, TD_SIZE, &e->StopTdPhys);
     if (e->StopTd == NULL) {
         return USB_ERR_NOMEM;
@@ -1482,6 +1504,56 @@ static int EhciStartUp(USB_HC *Hc)
         e->Frames[i] = e->TreePhys[UsbSchedLeaf(i)] | LINK_QH;
     }
 
+    /* that took a while: nothing more of a start cancelled meanwhile, nor of
+       a controller gone */
+    i = OpRd(e, EOP_USBSTS);
+    if (i == 0xFFFFFFFF || !(i & STS_HALTED)) {
+        UsbLog(LOG_ERR, "ehci: gone or running before the reset (status %08x)\n", i);
+        return i == 0xFFFFFFFF ? USB_ERR_NODEV : USB_ERR_IO;
+    }
+    /* bus mastering on only now, the controller seen halted since before it
+       went off (EhciBusMaster): it reaches nothing of an earlier schedule */
+    EhciBusMaster(Hc, TRUE);
+    e->BmeOn = 1;
+    if (RdcuSvcWaitCancelled(Hc->Host) != RDCU_CANCEL_NONE) {
+        return HsAbandon(Hc);
+    }
+
+    /* The reset routes every port to the companions, CONFIGFLAG takes them
+       (EHCI 1.0, sections 2.3.8 and 4.2). Another driver that runs the
+       companions can see a connect change at the reset, and its hub driver
+       then starts to reset the port. Ports taken in the middle of that can
+       leave a device not set up, and no wait here is short enough to rely
+       on: so the reset, the lists, the run and the ports are one hold of
+       the lock, in which no other thread runs. A reset that takes longer
+       than the bound is waited for outside it, as before. */
+    irql = HsLock(Hc);
+    i = OpRd(e, EOP_USBSTS);
+    if (i == 0xFFFFFFFF || !(i & STS_HALTED)) {
+        HsUnlock(Hc, irql);
+        UsbLog(LOG_ERR, "ehci: not halted or gone at the reset (status %08x)\n", i);
+        if (i == 0xFFFFFFFF) {
+            return USB_ERR_NODEV;
+        }
+        /* it runs what it was given before: its bus mastering off again */
+        EhciBusMaster(Hc, FALSE);
+        return USB_ERR_IO;
+    }
+    OpWr(e, EOP_USBCMD, CMD_HCRESET);
+    for (i = 0; i < EHCI_START_RESET_STALLS && i < Hc->StartPollStallUs / 10 && (OpRd(e, EOP_USBCMD) & CMD_HCRESET); i++) {
+        OsStallUs(10);
+    }
+    if (OpRd(e, EOP_USBCMD) & CMD_HCRESET) {
+        HsUnlock(Hc, irql);
+        r = WaitOpSleep(e, EOP_USBCMD, CMD_HCRESET, 0, EHCI_START_RESET_MS);
+        if (r != USB_OK) {
+            UsbLog(LOG_ERR, "ehci: reset failed\n");
+            /* it may not end halted: its bus mastering off again here */
+            EhciBusMaster(Hc, FALSE);
+            return r == RDCU_E_TIMEOUT ? USB_ERR_IO : r;
+        }
+        irql = HsLock(Hc);
+    }
     if (e->HccParams & 1) {
         OpWr(e, EOP_CTRLDSSEGMENT, 0);
     }
@@ -1490,6 +1562,10 @@ static int EhciStartUp(USB_HC *Hc)
     OpWr(e, EOP_USBSTS, STS_ACK_MASK);
     OpWr(e, EOP_USBINTR, 0);
     OpWr(e, EOP_USBCMD, CMD_RS | CMD_PSE | CMD_ASE | CMD_ITC_1UF);
+    e->PortsTaken = TRUE;
+    OpWr(e, EOP_CONFIGFLAG, 1);
+    HsUnlock(Hc, irql);
+
     r = WaitOpSleep(e, EOP_USBSTS, STS_HALTED, 0, EHCI_START_RUN_MS);
     if (r != USB_OK) {
         UsbLog(LOG_ERR, "ehci: controller did not start\n");
@@ -1501,7 +1577,6 @@ static int EhciStartUp(USB_HC *Hc)
     if (e->StepFail != RDCU_OK) {
         return USB_ERR_IO;
     }
-    OpWr(e, EOP_CONFIGFLAG, 1);
     HsSleepB(Hc, EHCI_CONFIG_SETTLE_MS, return HsAbandon(Hc));
 
     ports = e->HcsParams & 0xF;
@@ -1529,7 +1604,8 @@ static int EhciStartUp(USB_HC *Hc)
     return USB_OK;
 }
 
-/* Work context, no lock. A cancelled start owes only its quiesce. */
+/* Work context, no lock. Route: the ports go back to the companions once the
+   halt is seen. */
 static void EhciStopCore(USB_HC *Hc, BOOLEAN route)
 {
     EHC *e = EHCP(Hc);
@@ -1715,18 +1791,48 @@ static void UframeUpdate(EHC *e)
     e->UfExt = uf == USB_NO_UFRAME ? frame * 8 : frame * 8 + uf;
 }
 
-/* Schedule lock held. */
+/* a siTD's SW_SLOT: by the microframe of its first start-split, then in the
+   order its translator admitted them. Lock held. */
+static ULONG IsoSlot(const EISO *iso)
+{
+    return SLOT_SPLIT + ((ULONG)iso->Sp.Start << 28) + iso->Rank;
+}
+
+/* Schedule lock held; the descriptor's SW_SLOT set. The frame's siTDs stand
+   in the order of their first start-splits, those of one microframe in the
+   order they were admitted: in a microframe that holds the
+   last start-split of one OUT and the first of another pipe, the controller
+   then sends the last one first. A translator takes the start-splits of an
+   isochronous OUT from its beginning to its end with no other OUT's between
+   them (USB 2.0, section 11.21.2, Figure 11-87; record 0126). */
 static void IsoLink(EHC *e, EISO *iso, ULONG k, ULONG Frame)
 {
     ULONG *t = IsoTd(iso)[k];
     ULONG fi = Frame & 1023;
+    ULONG phys = IsoPhys(iso)[k] | (iso->Split ? LINK_SITD : 0);
+    ULONG *after = NULL;
+    ULONG *p;
 
+    if (iso->Split) {
+        for (p = e->IsoFirst[fi]; p != NULL; p = SW_NEXT(p)) {
+            if (SW_SLOT(p) >= SLOT_SPLIT && SW_SLOT(p) < SW_SLOT(t)) {
+                after = p;
+            }
+        }
+    }
     SW_FRAME(t) = Frame;
-    SW_NEXT(t) = e->IsoFirst[fi];
     SW_LINKED(t) = 1;
+    if (after != NULL) {
+        SW_NEXT(t) = SW_NEXT(after);
+        t[0] = after[0];
+        SW_NEXT(after) = t;
+        after[0] = phys;
+        return;
+    }
+    SW_NEXT(t) = e->IsoFirst[fi];
     t[0] = e->Frames[fi];
     e->IsoFirst[fi] = t;
-    e->Frames[fi] = IsoPhys(iso)[k] | (iso->Split ? LINK_SITD : 0);
+    e->Frames[fi] = phys;
 }
 
 static void IsoUnlink(EHC *e, ULONG *t)
@@ -1805,6 +1911,299 @@ static void TtTake(EHC *e, ETT *T, ETT **Spare)
     T->Pipes++;
 }
 
+/* One pipe placed by S more (Add) or fewer in T's order: an interrupt pipe
+   or an isochronous IN by its complete-splits, which an isochronous OUT has
+   not, and one that shares its first microframe. Lock held. */
+static void TtOrder(ETT *T, const USB_SPLIT *S, BOOLEAN Iso, BOOLEAN Add)
+{
+    USHORT *n = Iso ? &T->IsoInAt[S->Start & 7] : &T->IntAt[S->Start & 7];
+
+    if (S->Cmask != 0) {
+        *n = (USHORT)(Add ? *n + 1 : *n - 1);
+    }
+    if (S->First != 0) {
+        n = &T->SharedAt[S->Start & 7];
+        *n = (USHORT)(Add ? *n + 1 : *n - 1);
+    }
+    if (S->Timed) {
+        T->Timed = Add ? T->Timed + 1 : T->Timed - 1;
+    }
+    if (S->Before) {
+        T->Before = Add ? T->Before + 1 : T->Before - 1;
+    }
+}
+
+/* The microframes in which a pipe that shares its first one starts: what
+   starts there later is sent after it and would wait for all of it, also
+   once a close has given room there (record 0126). Lock held. */
+static UCHAR TtShared(const ETT *T)
+{
+    ULONG shared = 0;
+    ULONG u;
+
+    for (u = 0; u < 8; u++) {
+        if (T->SharedAt[u] != 0) {
+            shared |= 1UL << u;
+        }
+    }
+    return (UCHAR)shared;
+}
+
+/*
+ * The microframes a pipe's start-split keeps out of on T (record 0126). A
+ * translator is to get the complete-splits of a microframe in the order of
+ * their start-splits (USB 2.0, section 11.18.8), and the controller runs a
+ * frame's siTDs before its queue heads. So an isochronous IN does not start
+ * one or two microframes after an interrupt pipe, whose last complete-split
+ * is four after its start-split and the IN's first two after its own, nor
+ * an interrupt pipe one or two before an isochronous IN. Whatever the
+ * frames of the interrupt pipe. Lock held.
+ */
+static UCHAR TtAvoid(const ETT *T, BOOLEAN Iso)
+{
+    ULONG avoid = 0;
+    ULONG u;
+
+    for (u = 0; u < 8; u++) {
+        if (Iso && T->IntAt[u] != 0) {
+            avoid |= 6UL << u;
+        }
+        if (!Iso && T->IsoInAt[u] != 0) {
+            avoid |= (3UL << u) >> 2;
+        }
+    }
+    return (UCHAR)(avoid & 0xFF);
+}
+
+/* The microframes a long isochronous pipe may start in after what is there
+   (record 0126): those in which no interrupt pipe starts. Isochronous pipes
+   there are sent before it (IsoLink), an interrupt pipe after it, and it
+   would hold that one back. Lock held. */
+static UCHAR TtShare(const ETT *T)
+{
+    ULONG share = 0;
+    ULONG u;
+
+    for (u = 0; u < 8; u++) {
+        if (T->IntAt[u] == 0) {
+            share |= 1UL << u;
+        }
+    }
+    return (UCHAR)share;
+}
+
+#define TT_UFRAME_NS    125000UL
+#define TT_SOF_NS       4000UL      /* the start of frame and its jitter, 38 full-speed bits, rounded up */
+#define TT_LOW_NS       2000UL      /* a low-speed transaction behind a full-speed hub: 24 full-speed bits more
+                                       than UsbSchedBusTime's least for the hubs' low-speed setup */
+
+/* what TtClear is to look at beside the place it is given */
+typedef struct _TT_CHECK {
+    EHC        *Ehci;
+    ETT        *Tt;
+    BOOLEAN     Iso;            /* the pipe to place is isochronous */
+    BOOLEAN     In;             /* and an IN */
+} TT_CHECK;
+
+/* what the isochronous pipes of a translator do in every frame */
+typedef struct _TT_ISO {
+    ULONG       Time[8];        /* the times of those that start in each microframe */
+    UCHAR       In[8];          /* an IN among them */
+    UCHAR       Last[8];        /* the last complete-split of one ordered by its times, the earliest; 0: none */
+} TT_ISO;
+
+static void TtIsoAdd(TT_ISO *I, const USB_SPLIT *S, BOOLEAN In, BOOLEAN Timed)
+{
+    ULONG u = S->Start & 7;
+    UCHAR last = 7;
+
+    I->Time[u] += S->FsTime;
+    if (!In) {
+        return;
+    }
+    I->In[u] = 1;
+    while (last > 0 && (S->Cmask & (1U << last)) == 0) {
+        last--;
+    }
+    if (Timed && (I->Last[u] == 0 || last < I->Last[u])) {
+        I->Last[u] = last;
+    }
+}
+
+/* an interrupt pipe of period P frames in microframe u of a slot */
+typedef struct _TT_INT {
+    ULONG       Time[8];
+    UCHAR       Short[8];       /* the shortest and longest period of those that start in each */
+    UCHAR       Long[8];
+} TT_INT;
+
+static ULONG SplitPeriod(const USB_SPLIT *S)
+{
+    ULONG p = 1;
+
+    while (p * 2 <= (ULONG)S->Node + 1) {
+        p *= 2;
+    }
+    return p;
+}
+
+static void TtIntAdd(TT_INT *N, const USB_SPLIT *S, ULONG Slot)
+{
+    ULONG p = SplitPeriod(S);
+    ULONG u = S->Start & 7;
+
+    if ((Slot & (p - 1)) != (ULONG)S->Node + 1 - p) {
+        return;
+    }
+    if (N->Time[u] == 0 || p < N->Short[u]) {
+        N->Short[u] = (UCHAR)p;
+    }
+    if (p > N->Long[u]) {
+        N->Long[u] = (UCHAR)p;
+    }
+    N->Time[u] += S->FsTime + (S->Low ? TT_LOW_NS : 0);
+}
+
+/*
+ * TRUE when, with a pipe placed as S says, no result of an interrupt pipe on
+ * the translator can stand in one microframe with one whose complete-split
+ * the controller sends first although its start-split came later: the
+ * translator would drop the interrupt's, which the device has already seen
+ * acknowledged (USB 2.0, section 11.18.8, case 3; record 0129). In each
+ * frame slot S reaches, the latest end of what starts in each bus
+ * microframe is taken: after all that started before it, or after one bulk
+ * or control transaction the translator began just before the microframe,
+ * at most a low-speed one of 8 bytes, whatever is attached now, and none
+ * before the frame's first; then the isochronous pipes that start there,
+ * then all its interrupt pipes. An interrupt pipe has to end by the
+ * beginning of a microframe one or two later in which an isochronous IN
+ * starts, whose siTD the controller runs first, or another interrupt pipe
+ * of a longer period: the controller goes from the longer periods to the
+ * shorter, and within one in the order of the start-splits (QhLink).
+ * Further apart
+ * their complete-splits do not meet. Every interrupt pipe has to end
+ * within three microframes from the beginning of its own, when the
+ * translator gives it up (section 11.18.6), and an isochronous IN ordered
+ * so before the microframe of its last complete-split begins. The clear
+ * routine of UsbSchedPlaceSplit. Lock held.
+ */
+static BOOLEAN TtClear(const USB_SPLIT *S, void *Context)
+{
+    const TT_CHECK *c = (const TT_CHECK *)Context;
+    ULONG think = ((ULONG)c->Tt->Hub->HubTtt + 1) * 669;
+    ULONG other = UsbSchedBusTime(USB_SPEED_LOW, FALSE, TRUE, 8, think, TRUE) + TT_LOW_NS;
+    ULONG p = SplitPeriod(S);
+    ULONG slot;
+    TT_ISO iso;
+    EISO *i;
+
+    UsbMemSet(&iso, 0, sizeof(iso));
+    for (i = c->Ehci->IsoList; i != NULL; i = i->Next) {
+        if (i->Tt == c->Tt) {
+            TtIsoAdd(&iso, &i->Sp, (BOOLEAN)(i->Sp.Cmask != 0), i->Sp.Timed);
+        }
+    }
+    if (c->Iso) {
+        TtIsoAdd(&iso, S, c->In, TRUE);
+    }
+    for (slot = (ULONG)S->Node + 1 - p; slot < USB_SCHED_FRAMES; slot += p) {
+        ULONG end = TT_SOF_NS;
+        ULONG u, v;
+        TT_INT n;
+        EQH *q;
+
+        UsbMemSet(&n, 0, sizeof(n));
+        for (q = c->Tt->Ints; q != NULL; q = q->TtNext) {
+            TtIntAdd(&n, &q->Split, slot);
+        }
+        if (!c->Iso) {
+            TtIntAdd(&n, S, slot);
+        }
+        for (u = 0; u < 8; u++) {
+            if (u != 0 && end < u * TT_UFRAME_NS + other) {
+                end = u * TT_UFRAME_NS + other;
+            }
+            end += iso.Time[u];
+            if (iso.Last[u] != 0 && end > ((ULONG)iso.Last[u] - 1) * TT_UFRAME_NS) {
+                return FALSE;
+            }
+            if (n.Time[u] == 0) {
+                continue;
+            }
+            end += n.Time[u];
+            if (end > (u + 3) * TT_UFRAME_NS) {
+                return FALSE;
+            }
+            for (v = u + 1; v <= u + 2 && v < 8; v++) {
+                if (end > v * TT_UFRAME_NS && (iso.In[v] || (n.Time[v] != 0 && n.Short[u] < n.Long[v]))) {
+                    return FALSE;
+                }
+            }
+        }
+    }
+    return TRUE;
+}
+
+/*
+ * A split pipe placed on T and charged, Period as UsbSchedPlaceSplit takes
+ * it: kept out of the microframes TtAvoid gives (record 0126); an
+ * isochronous IN that finds none there, and every pipe while one is open
+ * that stands in such a microframe, where TtClear holds (record 0129). An
+ * IN of more than a microframe starts with an interrupt pipe, and before
+ * it, only when there is no other place and RdcUsbIsoBeforeInterrupt lets
+ * it. A
+ * hub's status pipe is placed over the budget when it is refused, *Forced
+ * set: where TtClear holds when it holds anywhere, else as before that
+ * record. Lock held.
+ */
+static int TtPlace(EHC *e, ETT *T, ULONG Period, BOOLEAN In, BOOLEAN Hub, USB_SPLIT *S, BOOLEAN *Forced)
+{
+    BOOLEAN iso = (BOOLEAN)(Period == 0);
+    UCHAR order = (UCHAR)((iso && !In) ? 0 : TtAvoid(T, iso));
+    TT_CHECK check;
+    int r;
+
+    S->Avoid = (UCHAR)(order | TtShared(T));
+    S->Share = iso ? TtShare(T) : 0;
+    if (T->Timed == 0) {
+        r = UsbSchedPlaceSplit(e->Load, T->Time, T->Bytes, Period, FALSE, S);
+        if (r != USB_ERR_NOBW || (!Hub && !(iso && In))) {
+            return r;
+        }
+    }
+    if (T->Timed != 0 || iso) {
+        check.Ehci = e;
+        check.Tt = T;
+        check.Iso = iso;
+        check.In = In;
+        S->Clear = TtClear;
+        S->ClearContext = &check;
+        S->Avoid = TtShared(T);
+        r = UsbSchedPlaceSplit(e->Load, T->Time, T->Bytes, Period, FALSE, S);
+        if (r == USB_ERR_NOBW && iso && In &&
+            HsGetConfig(e->Hc, RDCU_SET_ISO_BEFORE_INTERRUPT, "RdcUsbIsoBeforeInterrupt", 1)) {
+            S->Share = 0xFF;
+            r = UsbSchedPlaceSplit(e->Load, T->Time, T->Bytes, Period, FALSE, S);
+        }
+        if (r == USB_ERR_NOBW && Hub) {
+            *Forced = TRUE;
+            S->Avoid = 0;
+            r = UsbSchedPlaceSplit(e->Load, T->Time, T->Bytes, Period, TRUE, S);
+        }
+        S->Clear = NULL;
+        S->ClearContext = NULL;
+        if (r != USB_ERR_NOBW || !Hub) {
+            /* before an interrupt pipe of its own microframe counts too */
+            S->Before = (UCHAR)(r == USB_OK && iso && S->First != 0 && T->IntAt[S->Start] != 0);
+            S->Timed = (UCHAR)(r == USB_OK && (S->Before || ((order >> S->Start) & 1) != 0));
+            return r;
+        }
+    }
+    *Forced = TRUE;
+    S->Avoid = order;
+    return UsbSchedPlaceSplit(e->Load, T->Time, T->Bytes, Period, TRUE, S);
+}
+
 /* one split pipe fewer on T: when it was the last, T unlinked and
    answered, for the caller to free once the lock is released; lock held */
 static ETT *TtDrop(EHC *e, ETT *T)
@@ -1841,8 +2240,10 @@ static ULONG SplitBytes(USB_PIPE *p, BOOLEAN Iso)
 }
 
 /*
- * The C-mask of a split isochronous IN, for its siTDs and its charge, from
- * one rule (record 0022, section 9; USB 2.0, section 11.18.4, rule 3c): its
+ * The C-mask of a split isochronous IN placed in the frame's first
+ * microframe; UsbSchedPlaceSplit shifts it with the start-split when it
+ * places the pipe later (record 0126). From one rule (record 0022,
+ * section 9; USB 2.0, section 11.18.4, rule 3c): its
  * budget starts in bus microframe 0 (its start-split in microframe 0 of the
  * schedule's frame, EHCI 1.0, section 4.5) and takes n bus microframes, n
  * its best-case bytes over 188, overhead included; a complete-split in each
@@ -1876,13 +2277,14 @@ static UCHAR IsoInCmask(USB_PIPE *p)
  * the hub's TT think time the delay (8 to 32 full-speed bit times by
  * wHubCharacteristics bits 6:5, section 11.23.2.1; 669 ns each 8); on the
  * high-speed bus, each start-split and complete-split with the data it
- * carries, at most 188 bytes. An isochronous endpoint's masks are those
- * IsoSubmit gives its siTDs for its largest packet: an OUT's start-splits
- * in microframes 0 to its split count less one, an IN's start-split in 0
- * and complete-splits by IsoInCmask, its budget from bus
- * microframe 0 (EHCI 1.0, section 4.5: microframe 1 of the schedule's
- * frame); an interrupt endpoint's masks are UsbSchedPlaceSplit's. Any
- * context.
+ * carries, at most 188 bytes. An isochronous endpoint's masks are given
+ * for the frame's first microframe and its largest packet, and placed from
+ * there by UsbSchedPlaceSplit (record 0126); IsoSubmit gives its siTDs the
+ * placed ones. As given: an OUT's start-splits in microframes 0 to its
+ * split count less one, an IN's start-split in 0 and complete-splits by
+ * IsoInCmask, its budget from bus microframe 0 (EHCI 1.0, section 4.5:
+ * microframe 1 of the schedule's frame). An interrupt endpoint's masks are
+ * UsbSchedPlaceSplit's. Any context.
  */
 static void SplitTimes(USB_PIPE *p, BOOLEAN Iso, USB_SPLIT *S)
 {
@@ -1895,7 +2297,15 @@ static void SplitTimes(USB_PIPE *p, BOOLEAN Iso, USB_SPLIT *S)
     S->SsTime = UsbSchedSplitTime(Iso, p->DirIn ? 0 : chunk, EHCI_HOST_DELAY_NS);
     S->CsTime = UsbSchedSplitTime(Iso, p->DirIn ? chunk : 0, EHCI_HOST_DELAY_NS);
     S->Start = 0;
+    S->Avoid = 0;
+    S->Share = 0;
+    S->First = 0;
     S->Node = 0;
+    S->Timed = 0;
+    S->Before = 0;
+    S->Low = (UCHAR)(d->Speed == USB_SPEED_LOW);
+    S->Clear = NULL;
+    S->ClearContext = NULL;
     if (Iso) {
         ULONG sc = SplitCount(mp);
         if (p->DirIn) {
@@ -1987,6 +2397,7 @@ static EISO *IsoAlloc(USB_HC *hc, ULONG count)
 static int IsoOpen(EHC *e, USB_PIPE *Pipe)
 {
     EISO *iso;
+    EISO *other;
     OS_IRQL irql;
     ETT *spare = NULL;
     ULONG per = Pipe->IsoSlots ? Pipe->IsoSlots : 8;
@@ -2015,8 +2426,9 @@ static int IsoOpen(EHC *e, USB_PIPE *Pipe)
     /* charged where IsoSubmit puts it, never moved: high speed in
        microframes 0, IsoSlots, ... of every frame, or 0 of every frame at a
        period of a frame or more; a split one in every frame slot, its
-       translator's too; refused when it does not fit (record 0022,
-       sections 2.5 and 3.4, question 1) */
+       translator's too, in the first microframe from which it fits (record
+       0126); refused when it does not fit (record 0022, sections 2.5 and
+       3.4, question 1) */
     if (iso->Split) {
         SplitTimes(Pipe, TRUE, &iso->Sp);
         spare = (ETT *)OsAlloc(sizeof(ETT));
@@ -2037,9 +2449,15 @@ static int IsoOpen(EHC *e, USB_PIPE *Pipe)
             tt->Hub = Pipe->Dev->TtHub;
             tt->Port = TtKey(Pipe->Dev);
         }
-        r = (tt == NULL) ? USB_ERR_NOMEM : UsbSchedPlaceSplit(e->Load, tt->Time, tt->Bytes, 0, FALSE, &iso->Sp);
+        r = (tt == NULL) ? USB_ERR_NOMEM : TtPlace(e, tt, 0, Pipe->DirIn, FALSE, &iso->Sp, NULL);
         if (r == USB_OK) {
             TtTake(e, tt, &spare);
+            TtOrder(tt, &iso->Sp, TRUE, TRUE);
+            for (other = e->IsoList; other != NULL; other = other->Next) {
+                if (other->Tt == tt && other->Sp.Start == iso->Sp.Start && other->Rank >= iso->Rank) {
+                    iso->Rank = other->Rank + 1;
+                }
+            }
             iso->Tt = tt;
         }
     } else {
@@ -2062,6 +2480,10 @@ static int IsoOpen(EHC *e, USB_PIPE *Pipe)
         IsoFree(e->Hc, iso);
         return r;
     }
+    if (iso->Split && iso->Sp.Before) {
+        UsbLog(LOG_ERR, "%s: device %u endpoint %02x: sent before an interrupt endpoint of its microframe "
+               "(RdcUsbIsoBeforeInterrupt)\n", Pipe->Dev->Hc->Ops->Name, Pipe->Dev->Index, Pipe->Endpoint | 0x80);
+    }
     Pipe->HcPriv = iso;
     return USB_OK;
 }
@@ -2069,13 +2491,15 @@ static int IsoOpen(EHC *e, USB_PIPE *Pipe)
 /* an isochronous pipe's descriptors made inactive and unlinked in memory,
    touching no register; the suspend calls it in its own hold (design record
    0042, section 5.1). Lock held. */
-static void IsoUnlinkAll(EHC *e, EISO *iso)
+static BOOLEAN IsoUnlinkAll(EHC *e, EISO *iso)
 {
+    BOOLEAN any = FALSE;
     ULONG i;
 
     for (i = 0; i < iso->Count; i++) {
         ULONG *t = IsoTd(iso)[i];
         if (SW_LINKED(t)) {
+            any = TRUE;
             if (iso->Split) {
                 t[3] &= ~SITD_ACTIVE;
             } else {
@@ -2089,6 +2513,7 @@ static void IsoUnlinkAll(EHC *e, EISO *iso)
     }
     iso->Used = 0;
     iso->Started = FALSE;
+    return any;
 }
 
 /* The pipe's transfers taken off the hardware by a cancel, marked in the
@@ -2105,23 +2530,66 @@ static void CancelOff(USB_PIPE *p)
 
 static void IsoPoll(EHC *e);
 
-/* Work context, schedule lock not held on entry. May wait. */
+/* Work context, schedule lock not held on entry. Waits two frames when it
+   took a descriptor off the schedule, for the controller to be done with
+   it. With none there the pipe's last ones were taken off by an earlier
+   poll, two frames after their own, and nothing is waited for: Windows XP's
+   usbaudio.sys resets its pipes after every request (record 0128). A poll
+   so late that the frame list had come round to them again (Lapped) counts
+   as a descriptor taken off now. */
 static void IsoCancel(EHC *e, EISO *iso)
 {
+    BOOLEAN any;
     OS_IRQL irql;
 
     if (iso == NULL) {
         return;
     }
     irql = HsLock(e->Hc);
+    any = (BOOLEAN)(iso->Used != 0 || iso->Lapped);
+    iso->Lapped = FALSE;
     /* what ended before this keeps its own status and count */
     if (!e->Hc->Removed && !e->Hc->Failed) {
         IsoPoll(e);
     }
     CancelOff(iso->Pipe);
-    IsoUnlinkAll(e, iso);
+    any |= IsoUnlinkAll(e, iso);
     HsUnlock(e->Hc, irql);
-    HsSleepWhole(e->Hc, 2);
+    if (any) {
+        HsSleepWhole(e->Hc, 2);
+    }
+}
+
+static BOOLEAN DummyToken(ULONG tok);
+
+/* The failed transactions of T's interrupt requests that have not ended,
+   in what the controller is done with of each; CheckQueue counts them when
+   they end. A figure for the log alone, not exact: one for each descriptor,
+   and a request cancelled meanwhile is not in it. Lock held (record 0129). */
+static ULONG TtOpenErrors(const ETT *T)
+{
+    const EQH *q;
+    ULONG n = 0;
+
+    for (q = T->Ints; q != NULL; q = q->TtNext) {
+        const USB_XFER *x = q->Pipe->Cur;
+        ULONG i, slot;
+        if (q->Depth == 0 || x == NULL || x->HwOff) {
+            continue;
+        }
+        slot = x->Hc[2];
+        for (i = 0; i < x->Hc[0]; i++) {
+            ULONG tok = ((volatile ULONG *)q->Td[slot])[2];
+            if ((tok & TOK_ACTIVE) || DummyToken(tok)) {
+                break;
+            }
+            if (tok & (TOK_XACT | TOK_MMF)) {
+                n++;
+            }
+            slot = q->SlotNext[slot];
+        }
+    }
+    return n;
 }
 
 /* Work context, schedule lock not held on entry. May wait. */
@@ -2131,6 +2599,7 @@ static void IsoClose(EHC *e, USB_PIPE *Pipe)
     EISO **pp;
     OS_IRQL irql;
     ETT *gone = NULL;
+    ULONG errors = 0;
 
     IsoCancel(e, iso);
     irql = HsLock(e->Hc);
@@ -2142,11 +2611,22 @@ static void IsoClose(EHC *e, USB_PIPE *Pipe)
     }
     if (iso->Tt != NULL) {
         UsbSchedFreeSplit(e->Load, iso->Tt->Time, iso->Tt->Bytes, &iso->Sp);
+        TtOrder(iso->Tt, &iso->Sp, TRUE, FALSE);
+        if (iso->Sp.Before) {
+            errors = iso->Tt->Errors + TtOpenErrors(iso->Tt);
+            if (iso->Tt->Before == 0) {
+                iso->Tt->Errors = 0;
+            }
+        }
         gone = TtDrop(e, iso->Tt);
     } else {
         UsbSchedFree(e->Load, 8, iso->Node, iso->Smask, iso->Weight);
     }
     HsUnlock(e->Hc, irql);
+    if (iso->Split && iso->Sp.Before) {
+        UsbLog(LOG_ERR, "%s: device %u endpoint %02x: closed; %u interrupt transaction(s) failed on its hub's "
+               "translator meanwhile\n", Pipe->Dev->Hc->Ops->Name, Pipe->Dev->Index, Pipe->Endpoint | 0x80, errors);
+    }
     if (gone != NULL) {
         OsFree(gone);
     }
@@ -2289,12 +2769,12 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
             ULONG sc = SplitCount(p->DirIn ? p->MaxPacket : len);
             ULONG mask;
             if (p->DirIn) {
-                /* the complete-splits of its budget, as its charge has them
-                   (record 0022, section 9) */
-                mask = 0x01 | ((ULONG)IsoInCmask(p) << 8);
+                /* the splits its charge has (record 0022, section 9), where
+                   it was placed (record 0126) */
+                mask = iso->Sp.Smask | ((ULONG)iso->Sp.Cmask << 8);
             } else {
                 static const UCHAR sm[6] = { 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F };
-                mask = sm[sc - 1];
+                mask = (ULONG)sm[sc - 1] << iso->Sp.Start;
             }
             t[1] = ep;
             t[2] = mask;
@@ -2306,6 +2786,7 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
             t[8] = 0;
             SW_FIRST(t) = i;
             SW_COUNT(t) = 1;
+            SW_SLOT(t) = IsoSlot(iso);
             pk->Actual = 0;
             pk->Status = USB_ERR_BUSY;
             IsoLink(e, iso, k, e->IsoQueueMs ? plan.Frame + ((plan.Uf + i * per) >> 3) :
@@ -2383,8 +2864,9 @@ static int IsoSubmit(EHC *e, USB_XFER *X)
 
 bad:
 busy:
-    /* take back the iTDs linked so far */
-    for (i = 0; i <= ndesc && i < iso->Count; i++) {
+    /* take back the iTDs linked so far, those before Head + ndesc: on a
+       full ring that one is the oldest still on the wire */
+    for (i = 0; i < ndesc; i++) {
         IsoUnlink(e, IsoTd(iso)[(iso->Head + i) % iso->Count]);
     }
     return USB_ERR_BUSY;
@@ -2413,6 +2895,10 @@ static void IsoPoll(EHC *e)
                taken as passed as soon as its first frame is queued */
             if ((LONG)((((e->UfExt >> 3) - (lastFrame + 2)) & 0x1FFFFFFFUL) << 3) < 0) {
                 break;
+            }
+            /* the first one's slot comes up again 1,024 frames after it */
+            if ((((e->UfExt - X->Hc[0]) >> 3) & 0x1FFFFFFFUL) >= 1022) {
+                iso->Lapped = TRUE;
             }
             for (d = 0; d < ndesc; d++) {
                 ULONG *t = IsoTd(iso)[(X->Hc[1] + d) % iso->Count];
@@ -2536,13 +3022,12 @@ static int EhciPipeOpen(USB_PIPE *Pipe)
                 tt->Hub = Pipe->Dev->TtHub;
                 tt->Port = TtKey(Pipe->Dev);
             }
-            r = (tt == NULL) ? USB_ERR_NOMEM : UsbSchedPlaceSplit(e->Load, tt->Time, tt->Bytes, per, FALSE, &q->Split);
-            if (r == USB_ERR_NOBW && hub) {
-                forced = TRUE;
-                r = UsbSchedPlaceSplit(e->Load, tt->Time, tt->Bytes, per, TRUE, &q->Split);
-            }
+            r = (tt == NULL) ? USB_ERR_NOMEM : TtPlace(e, tt, per, FALSE, hub, &q->Split, &forced);
             if (r == USB_OK) {
                 TtTake(e, tt, &spare);
+                TtOrder(tt, &q->Split, FALSE, TRUE);
+                q->TtNext = tt->Ints;
+                tt->Ints = q;
                 q->Tt = tt;
                 q->Node = q->Split.Node;
                 q->Smask = q->Split.Smask;
@@ -2587,8 +3072,16 @@ static void EhciPipeClose(USB_PIPE *Pipe)
     }
     if (q->Periodic) {
         OS_IRQL irql = HsLock(Pipe->Dev->Hc);
+        EQH **pp;
         if (q->Tt != NULL) {
             UsbSchedFreeSplit(e->Load, q->Tt->Time, q->Tt->Bytes, &q->Split);
+            TtOrder(q->Tt, &q->Split, FALSE, FALSE);
+            for (pp = &q->Tt->Ints; *pp != NULL; pp = &(*pp)->TtNext) {
+                if (*pp == q) {
+                    *pp = q->TtNext;
+                    break;
+                }
+            }
             gone = TtDrop(e, q->Tt);
         } else {
             UsbSchedFree(e->Load, 8, q->Node, q->Smask, q->Weight);
@@ -2870,6 +3363,7 @@ static void CheckQueue(EQH *q)
     while (q->Depth && !q->Stopped && (x = q->Pipe->Cur) != NULL && x->Hc[0] && !x->HwOff) {
         ULONG i, slot = x->Hc[2];
         ULONG actual = 0;
+        ULONG errors = 0;
         int status = USB_OK;
 
         for (i = 0; i < x->Hc[0]; ++i) {
@@ -2878,6 +3372,12 @@ static void CheckQueue(EQH *q)
 
             if ((tok & TOK_ACTIVE) || DummyToken(tok)) {
                 return;
+            }
+            /* kept in the token when a later try went through (EHCI 1.0,
+               section 3.5.3): what a hub that does not run an interrupt
+               transaction late would show (record 0129) */
+            if (tok & (TOK_XACT | TOK_MMF)) {
+                errors++;
             }
             actual += q->TdLen[slot] - left;
             if (tok & TOK_HALTED) {
@@ -2888,6 +3388,10 @@ static void CheckQueue(EQH *q)
                 break;
             }
             slot = q->SlotNext[slot];
+        }
+        /* once, with the request that ends */
+        if (q->Tt != NULL && q->Tt->Before != 0) {
+            q->Tt->Errors += errors;
         }
         QueueFree(q, x);
         UsbXferDone(x, status, actual);
@@ -4773,6 +5277,7 @@ static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
 {
     USB_HC *hc = CTL_HC(ctl);
     EHC *e = (EHC *)hc->Priv;
+    RDCU_U32 cancel;
     UCHAR was;
     int r;
 
@@ -4805,8 +5310,17 @@ static RDCU_STATUS EhciCtlStart(RDCU_CTL *ctl, const RDCU_START *start, RDCU_STA
             if (!hc->Removed && (hc->Irq.Armed || hc->Irq.Live)) {
                 (void)UsbIrqQuiesce(hc);
             }
-            EhciStopCore(hc, (BOOLEAN)(RdcuSvcWaitCancelled(hc->Host) ==
-                                       RDCU_CANCEL_NONE));
+            /* No stop follows a failed start (rdcuhost.h): one cancelled
+               after it took the ports gives them back here too. */
+            cancel = RdcuSvcWaitCancelled(hc->Host);
+            EhciStopCore(hc, (BOOLEAN)(cancel == RDCU_CANCEL_NONE ||
+                                       (e->PortsTaken && cancel != RDCU_CANCEL_GONE)));
+            /* one whose halt is not seen gives them back all the same: its
+               memory is kept, and the companions serve them without it */
+            if (hc->DmaKept && !hc->Removed && e->PortsTaken && e->HasCompanions &&
+                cancel != RDCU_CANCEL_GONE && OpRd(e, EOP_USBSTS) != 0xFFFFFFFF) {
+                OpWr(e, EOP_CONFIGFLAG, 0);
+            }
         }
         /* EhciStopCore stalled for the halt or kept the DMA. Cutting
            bus mastering while the schedules run can raise a system

@@ -336,8 +336,9 @@ static const USHORT TtCap[8] = { 188, 188, 188, 188, 188, 188, 29, 0 };
    added there (Add 1) or taken back (Add -1): the high-speed time of each
    start-split and complete-split in the microframes of their masks, the
    translator's frame time, and its bytes from bus microframe Start on, at
-   most 188 a microframe, in as many microframes as they need (record
-   0022, sections 2.3, 2.4 and 3.3) */
+   most 188 a microframe (First in the first, when it is not 0), in as many
+   microframes as they need (record 0022, sections 2.3, 2.4 and 3.3; record
+   0126) */
 static BOOLEAN SplitSlot(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, const USB_SPLIT *S, ULONG Slot,
                          int Add)
 {
@@ -366,7 +367,8 @@ static BOOLEAN SplitSlot(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, const USB_
         return FALSE;
     }
     for (u = S->Start; rem > 0 && u < 8; u++) {
-        ULONG c = (rem > 188) ? 188 : rem;
+        ULONG room = (u == S->Start && S->First != 0) ? S->First : 188;
+        ULONG c = (rem > room) ? room : rem;
         USHORT *b = &TtBytes[Slot * 8 + u];
         if (Add > 0) {
             *b = (USHORT)(*b + c);
@@ -378,6 +380,45 @@ static BOOLEAN SplitSlot(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, const USB_
         rem -= c;
     }
     return (BOOLEAN)(rem == 0 || Add != 0);
+}
+
+/*
+ * The bytes a long isochronous endpoint at S's Start may put in that
+ * microframe beside those already there (record 0126): First is set when
+ * S's Share allows the microframe, and the C-mask grows by a microframe when
+ * the shorter first piece makes one piece more. FALSE when it may not or
+ * cannot. An endpoint that needs no more than there is, or finds the
+ * microframe empty, is left as it is. Any context.
+ */
+static BOOLEAN ShareFirst(const USHORT *TtBytes, USB_SPLIT *S)
+{
+    ULONG u = S->Start;
+    ULONG room = 188;
+    ULONG want = (S->FsBytes > 188) ? 188 : S->FsBytes;
+    ULONG s;
+
+    S->First = 0;
+    for (s = 0; s < USB_SCHED_FRAMES; s++) {
+        ULONG used = TtBytes[s * 8 + u];
+        ULONG left = (used < TtCap[u]) ? TtCap[u] - used : 0;
+        if (left < room) {
+            room = left;
+        }
+    }
+    if (room >= want || TtCap[u] < 188 || S->FsBytes <= 188) {
+        return TRUE;
+    }
+    if (room == 0 || (S->Share & (1UL << u)) == 0) {
+        return FALSE;
+    }
+    S->First = (USHORT)room;
+    if (S->Cmask != 0 && (S->FsBytes - room + 187) / 188 + 1 > (S->FsBytes + 187) / 188) {
+        if (S->Cmask & 0x80) {
+            return FALSE;
+        }
+        S->Cmask = (UCHAR)(S->Cmask | (S->Cmask << 1));
+    }
+    return TRUE;
 }
 
 /*
@@ -404,9 +445,32 @@ static BOOLEAN SplitSlot(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, const USB_
  * bytes left in its first budgeted microframe; the lowest phase, then the
  * lowest Y, on a tie (record 0022, section 3.3).
  *
- * Period 0 charges an isochronous endpoint as its submissions place it,
- * S's masks and Start as given, in every frame slot (record 0022, section
- * 2.5 and question 3): it is never moved.
+ * Period 0 places an isochronous endpoint, in every frame slot (record
+ * 0022, question 3). S gives its masks and Start for the frame's first
+ * microframe and receives those of a later one, all shifted together, in
+ * which every charge fits (record 0126): the first such for an IN; for an
+ * OUT, which alone can go late in the frame, the last from which its bytes
+ * end by bus microframe Y5, then any other. There is no start-split past
+ * microframe 6 of the schedule's frame (none in bus microframe Y6: USB
+ * 2.0, section 11.18.4, rule 1) and no complete-split past microframe 7
+ * (the next frame's would need the siTD's back pointer: EHCI 1.0, section
+ * 4.12.3.3.2). Its submissions use the masks chosen; it is not moved
+ * after.
+ *
+ * An isochronous endpoint of more than 188 bytes otherwise needs its first
+ * microframe empty, so as to delay nothing there. In the microframes S's
+ * Share names, whose other endpoints are all sent before it, it takes what
+ * is left (First).
+ *
+ * S's Avoid names microframes the first start-split is not put in, an
+ * interrupt endpoint's with Force neither (an isochronous one forced stays
+ * where it was given): those in which its complete-splits would be out of order
+ * with another endpoint's (record 0126), and those of a stream that shares
+ * its first microframe. With Force the caller leaves microframe 3 out of
+ * it, so that a place is always found, unless Clear refuses each.
+ *
+ * S's Clear, when given, is asked before a place is taken, and one it
+ * answers FALSE for is passed over (record 0129), with Force too.
  *
  * Force places the endpoint where most bytes are left even when nothing
  * fits (a hub's status endpoint, record 0022, section 4).
@@ -432,8 +496,36 @@ int UsbSchedPlaceSplit(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, ULONG Period
         return USB_ERR_PARAM;
     }
     if (Period == 0) {
-        for (s = 0; s < USB_SCHED_FRAMES; s++) {
-            if (!SplitSlot(Load, TtTime, TtBytes, S, s, 0) && !Force) {
+        USB_SPLIT given = *S;
+        /* the last start of a stream whose bytes then end in Y5 */
+        ULONG late = (given.FsBytes < 6 * 188) ? 6 - (given.FsBytes + 187) / 188 : 0;
+        ULONG n;
+        given.First = 0;
+        for (n = 0; n < 8 && !fits; n++) {
+            y = (given.Cmask == 0 && n <= late) ? late - n : n;
+            if (y != 0 && (((ULONG)given.Smask << y) > 0x7F || ((ULONG)given.Cmask << y) > 0xFF)) {
+                continue;
+            }
+            S->Smask = (UCHAR)(given.Smask << y);
+            S->Cmask = (UCHAR)(given.Cmask << y);
+            S->Start = (UCHAR)(given.Start + y);
+            if (S->Avoid & (1UL << y)) {
+                continue;
+            }
+            if (!ShareFirst(TtBytes, S)) {
+                continue;
+            }
+            for (s = 0; s < USB_SCHED_FRAMES; s++) {
+                if (!SplitSlot(Load, TtTime, TtBytes, S, s, 0)) {
+                    break;
+                }
+            }
+            S->Node = 0;
+            fits = (BOOLEAN)(s == USB_SCHED_FRAMES && (S->Clear == NULL || S->Clear(S, S->ClearContext)));
+        }
+        if (!fits) {
+            *S = given;
+            if (!Force || S->Clear != NULL) {
                 return USB_ERR_NOBW;
             }
         }
@@ -443,6 +535,7 @@ int UsbSchedPlaceSplit(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, ULONG Period
         S->Node = 0;
         return USB_OK;
     }
+    S->First = 0;
     p = Period / 8;
     if (p > USB_SCHED_FRAMES) {
         p = USB_SCHED_FRAMES;
@@ -454,6 +547,9 @@ int UsbSchedPlaceSplit(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, ULONG Period
         for (y = 0; y < 4; y++) {
             BOOLEAN ok = TRUE;
             LONG room = 188;
+            if (S->Avoid & (1UL << y)) {
+                continue;
+            }
             S->Smask = (UCHAR)(1U << y);
             S->Cmask = (UCHAR)(0x1CU << y);
             S->Start = (UCHAR)y;
@@ -469,6 +565,10 @@ int UsbSchedPlaceSplit(ULONG *Load, ULONG *TtTime, USHORT *TtBytes, ULONG Period
             /* one that fits before any that does not; among those, the
                most room */
             if ((ok && (!fits || room > best)) || (!ok && !fits && Force && (!found || room > best))) {
+                S->Node = (UCHAR)(p - 1 + k);
+                if (S->Clear != NULL && !S->Clear(S, S->ClearContext)) {
+                    continue;
+                }
                 found = TRUE;
                 fits = ok;
                 best = room;

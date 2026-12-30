@@ -1022,7 +1022,8 @@ static const struct {
     /* Entry 9 also sizes high-speed EHCI queues. Keep the baseline by default. */
     { "RdcUsbIsoQueueMs", RDCU_SET_ISO_QUEUE_MS_DEFAULT },
     { "RdcUsbXhciPacketAlign", RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT },
-    { "RdcUsbXhciDoorbellReadback", RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT }
+    { "RdcUsbXhciDoorbellReadback", RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT },
+    { "RdcUsbIsoBeforeInterrupt", RDCU_SET_ISO_BEFORE_INTERRUPT_DEFAULT }
 };
 
 static RDCU_SETTING Settings[RDCU_SET_COUNT];

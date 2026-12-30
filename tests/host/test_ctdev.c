@@ -1261,6 +1261,7 @@ static void TestPresent(void)
           !info.QueueOk && info.MaxControl == 65535, "the generation and the limits");
     CHECK(UsbDlDevPipe0(RDev) == (RDCU_PIPE *)(void *)&Dev->Ep0, "the default pipe");
     CHECK(info.HubMtt == RDCU_FALSE && info.TtPort == 0, "no hub and no TT: HubMtt and TtPort 0 (0.19)");
+    CHECK(Dev->Address != 0 && info.Address == Dev->Address, "its address on the bus (0.51)");
     Case = "the transaction translators (0.19, record 0066)";
     Dev->HubMtt = 1;
     memset(&info, 0xAA, sizeof(info));

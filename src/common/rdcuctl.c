@@ -189,6 +189,11 @@ int UsbCtlStart(USB_HC *Hc, const RDCU_START *Start)
     Hc->Set[RDCU_SET_XHCI_DOORBELL_READBACK] =
         RdcuStartXhciSetting(Start, RDCU_SET_XHCI_DOORBELL_READBACK,
                              RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT);
+    /* off by a found 0 alone (record 0129) */
+    Hc->Set[RDCU_SET_ISO_BEFORE_INTERRUPT] =
+        (RdcuStartHasIsoSetting(Start) &&
+         Start->Settings[RDCU_SET_ISO_BEFORE_INTERRUPT].State == RDCU_SET_FOUND &&
+         Start->Settings[RDCU_SET_ISO_BEFORE_INTERRUPT].Value == 0) ? 0 : RDCU_SET_ISO_BEFORE_INTERRUPT_DEFAULT;
     /* one word of the image, the last start's setting (section 5.1) */
     UsbDebugLevel = Hc->Set[RDCU_SET_DEBUG_LEVEL];
     /* a firmware record taken keeps its PCI Command value over every

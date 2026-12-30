@@ -610,8 +610,8 @@ MUTATIONS = (
       "an AMD 1002:4396, the host answering the SMBus revision")),
     # mode: the stop writing no CONFIGFLAG
     (CORE, CHIP,
-     "            OpWr(e, EOP_CONFIGFLAG, 0);\n",
-     "            (void)e;\n",
+     "        if (route && e->HasCompanions) {\n            OpWr(e, EOP_CONFIGFLAG, 0);\n",
+     "        if (route && e->HasCompanions) {\n            (void)e;\n",
      "an EHCI with companions another driver serves"),
     # doorbell: its result ignored
     (CORE, IRQ,
@@ -633,8 +633,22 @@ MUTATIONS = (
     (CORE, IRQ,
      "            r = EhciHalt(e, TRUE);\n            if (r != USB_OK) {",
      "            r = EhciHalt(e, TRUE);\n            if (e == NULL) {",
-     ("a controller found running that never halts",
-      "a controller found running that goes during the halt's wait")),
+     "a controller found running that never halts"),
+    # start: the lock given up between the reset and the ports
+    (CORE, CONTRACT,
+     "    e->PortsTaken = TRUE;\n    OpWr(e, EOP_CONFIGFLAG, 1);",
+     "    HsUnlock(Hc, irql);\n    irql = HsLock(Hc);\n    e->PortsTaken = TRUE;\n    OpWr(e, EOP_CONFIGFLAG, 1);",
+     "life"),
+    # start: a controller whose halt is not seen keeps the ports
+    (CORE, CONTRACT,
+     "            if (hc->DmaKept && !hc->Removed && e->PortsTaken && e->HasCompanions &&",
+     "            if (!hc->DmaKept && !hc->Removed && e->PortsTaken && e->HasCompanions &&",
+     "start, the halt never seen"),
+    # start: a cancelled one keeps the ports
+    (CORE, CONTRACT,
+     "(e->PortsTaken && cancel != RDCU_CANCEL_GONE)));",
+     "(!e->PortsTaken && cancel != RDCU_CANCEL_GONE)));",
+     "start register cancellation"),
     # fence: none asked
     (CORE, IRQ,
      "    if (hc->Removed && e->Fence == 0) {",

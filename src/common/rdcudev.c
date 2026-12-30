@@ -1449,6 +1449,7 @@ RDCU_STATUS UsbDlDevInfo(RDCU_DEV *Dev, RDCU_DEV_INFO *Info)
        low-speed device behind it. */
     Info->HubMtt = d->HubMtt ? RDCU_TRUE : RDCU_FALSE;
     Info->TtPort = d->TtHub != NULL ? (RDCU_U32)d->TtPort : 0;
+    Info->Address = d->Address;     /* 0.51, record 0127 */
     return RDCU_OK;
 }
 

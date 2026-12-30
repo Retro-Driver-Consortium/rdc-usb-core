@@ -333,6 +333,7 @@ RDCU_STATUS XhciAdaptDevInfo(RDCU_DEV *dev, RDCU_DEV_INFO *info)
     UCHAR *b;
     ULONG i;
     ULONG length;
+    ULONG offset;
 
     if (dev == RDCU_NULL || info == RDCU_NULL) {
         return RDCU_E_PARAM;
@@ -380,6 +381,16 @@ RDCU_STATUS XhciAdaptDevInfo(RDCU_DEV *dev, RDCU_DEV_INFO *info)
                        ? RDCU_TRUE
                        : RDCU_FALSE;
     info->TtPort = (RDCU_U32)d->TtPort;
+    /* 0.51 (record 0127): the controller chose the address, and says it in
+     * the Slot Context of the output context (xHCI 1.2, section 6.2.2) */
+    if (d->SlotId != 0 && d->SlotId <= XHCI_MAX_SLOTS &&
+        XhciSlotContextOffset(&core->Hc.Layout, d->SlotId, &offset) ==
+            XHCI_LAYOUT_OK) {
+        i = XhciCommonAt(&core->Hc, offset)[3];
+        if (XHCI_SLOT_GET_STATE(i) >= XHCI_SLOT_STATE_ADDRESSED) {
+            info->Address = XHCI_SLOT_GET_ADDRESS(i);
+        }
+    }
     return RDCU_OK;
 }
 

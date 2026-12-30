@@ -1208,7 +1208,7 @@ static void TestStart(void)
     Start.SettingsVersion = RDCU_SET_TABLE_VERSION;
     Start.Version = 44;
     CHECK(DoStart() == RDCU_E_PARAM &&
-              strstr(FhLogLast, "contract 0000002c/00000032") != NULL,
+              strstr(FhLogLast, "contract 0000002c/00000033") != NULL,
           "contract 0.44 refused and logged");
     Start.Version = RDCU_CONTRACT_VERSION;
     CHECK(U.IoOps == ops && Host.StepCount == 0 && PciWord(4) == 0x0005,

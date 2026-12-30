@@ -833,7 +833,24 @@ static void BudgetSplit(void)
  * siTD IsoSubmit writes. 175 bytes is the largest in one microframe (188
  * best-case bytes), 176 the smallest in two.
  */
-static ULONG SitdWord(USB_PIPE *P, ULONG Dw)
+/* P's state, or an empty one for a pipe that did not open: the checks then
+   fail and the program goes on */
+static const EISO *IsoOf(const USB_PIPE *P)
+{
+    static const EISO none;
+
+    return P->HcPriv != NULL ? (const EISO *)P->HcPriv : &none;
+}
+
+/* the first translator's budget, or an empty one */
+static const ETT *TtOf(void)
+{
+    static const ETT none;
+
+    return E->Tts != NULL ? E->Tts : &none;
+}
+
+static ULONG SitdLen(USB_PIPE *P, ULONG Dw, ULONG Len)
 {
     static USB_XFER x;
     static USB_ISO_PACKET pk;
@@ -841,9 +858,13 @@ static ULONG SitdWord(USB_PIPE *P, ULONG Dw)
     OS_IRQL irql;
     int r;
 
+    if (iso == NULL) {
+        CHECK(0, "a pipe to submit to");
+        return 0;
+    }
     memset(&x, 0, sizeof(x));
     memset(&pk, 0, sizeof(pk));
-    pk.Length = P->MaxPacket;
+    pk.Length = (USHORT)Len;
     x.Pipe = P;
     x.Phys = 0x100000;
     x.Iso = &pk;
@@ -855,8 +876,13 @@ static ULONG SitdWord(USB_PIPE *P, ULONG Dw)
     if (r != USB_OK) {
         return 0;
     }
-    /* the pipe's first descriptor, its first submission */
-    return IsoTd(iso)[0][Dw];
+    /* the descriptor this submission took */
+    return IsoTd(iso)[(iso->Head + iso->Count - 1) % iso->Count][Dw];
+}
+
+static ULONG SitdWord(USB_PIPE *P, ULONG Dw)
+{
+    return SitdLen(P, Dw, P->MaxPacket);
 }
 
 static UCHAR SitdCmask(USB_PIPE *P)
@@ -886,6 +912,848 @@ static void IsoInCmasks(void)
         }
     }
     CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+    Down();
+}
+
+/*
+ * Isochronous split pipes side by side on one translator (design record
+ * 0126): each takes the first microframe from which its start-splits, its
+ * complete-splits and its bytes fit, and its siTDs carry those masks. The
+ * bus's own rules are read from the masks: no start-split in bus microframe
+ * Y6, microframe 7 of the schedule's frame (USB 2.0, section 11.18.4, rule
+ * 1), the complete-splits of an IN from two microframes after its
+ * start-split (rule 3), and none past the frame.
+ */
+static ULONG IsoMasks(USB_PIPE *P)
+{
+    return P->HcPriv != NULL ? ((EISO *)P->HcPriv)->Sp.Smask | ((ULONG)((EISO *)P->HcPriv)->Sp.Cmask << 8) : 0;
+}
+
+static void CloseIf(USB_PIPE *P)
+{
+    if (P->HcPriv != NULL) {
+        EhciPipeClose(P);
+    }
+}
+
+/* the pipes' descriptors linked into one frame in the order given: the
+   frame's siTDs stand in the order of their first start-splits, and the
+   controller's links end where the frame's did */
+static void LinkOrder(USB_PIPE *A, USB_PIPE *B, USB_PIPE *C)
+{
+    static const ULONG frame = 700;
+    USB_PIPE *in[3];
+    ULONG *t, *last[3];
+    ULONG first = E->Frames[frame];
+    ULONG at = 0, i, link;
+    OS_IRQL irql;
+
+    in[0] = A;
+    in[1] = B;
+    in[2] = C;
+    irql = HsLock(Hc);
+    for (i = 0; i < 3; i++) {
+        EISO *iso = (EISO *)in[i]->HcPriv;
+        last[i] = IsoTd(iso)[iso->Count - 1];
+        SW_SLOT(last[i]) = IsoSlot(iso);
+        IsoLink(E, iso, iso->Count - 1, frame);
+    }
+    link = E->Frames[frame];
+    for (i = 0, t = E->IsoFirst[frame]; t != NULL && i < 3; t = SW_NEXT(t), i++) {
+        CHECK(SW_SLOT(t) >= at, "in the order of their first start-splits");
+        CHECK((link & 0x1F) == LINK_SITD, "a siTD's link");
+        at = SW_SLOT(t);
+        link = t[0];
+    }
+    CHECK(i == 3 && t == NULL && link == first, "all three, then what the frame held");
+    for (i = 0; i < 3; i++) {
+        IsoUnlink(E, last[i]);
+    }
+    CHECK(E->Frames[frame] == first && E->IsoFirst[frame] == NULL, "unlinked");
+    HsUnlock(Hc, irql);
+}
+
+static void IsoBeside(void)
+{
+    static USB_PIPE out, fb, mic, key[2], big;
+    USB_DEV *kbd;
+    int r, i;
+
+    Up("split isochronous pipes side by side: a stream and its feedback");
+    Low->Speed = USB_SPEED_FULL;
+    r = TryOpen(&out, Low, USB_EP_ISOCH, 1, 0, 1, 392, 1);
+    CHECK(r == USB_OK && IsoMasks(&out) == 0x0038,
+          "an OUT of 392 bytes alone: start-splits in microframes 3 to 5, its bytes to the end of Y5");
+    r = TryOpen(&fb, Low, USB_EP_ISOCH, 1, 1, 1, 3, 1);
+    CHECK(r == USB_OK, "its feedback endpoint of 3 bytes admitted beside it");
+    CHECK(IsoMasks(&fb) == 0x1C01, "in microframe 0, the first with room: complete-splits in 2 to 4");
+    if (r == USB_OK) {
+        CHECK((SitdWord(&fb, 2) & 0xFFFF) == 0x1C01, "its siTDs carry the same masks");
+    }
+    CHECK((SitdWord(&out, 2) & 0xFFFF) == 0x0038, "the OUT's siTDs as placed");
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 392, 1);
+    CHECK(r == USB_OK && IsoMasks(&mic) == 0x7C01 && IsoOf(&mic)->Sp.First == 172,
+          "an IN of 392 bytes after the feedback endpoint, both in 0: 172 bytes there, 188, and the rest");
+    CHECK(TtOf()->Bytes[0] == 188 && TtOf()->Bytes[1] == 188 && TtOf()->Bytes[2] == IsoOf(&mic)->Sp.FsBytes - 360,
+          "charged so");
+    CHECK(IsoOf(&mic)->Rank > IsoOf(&fb)->Rank, "sent after it");
+    CloseIf(&mic);
+    CHECK(TtOf()->Bytes[0] == 16 && TtOf()->Bytes[1] == 0 && TtOf()->Bytes[2] == 0, "given back so");
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 355, 1);
+    CHECK(r == USB_OK && IsoOf(&mic)->Sp.FsBytes <= 376 && IsoMasks(&mic) == 0x7C01,
+          "355 bytes, two microframes when alone, are three here: one complete-split more");
+    CloseIf(&mic);
+    CloseIf(&fb);
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 392, 1);
+    CHECK(r == USB_OK && IsoMasks(&mic) == 0x7C01, "without it, 392 bytes each way");
+    r = TryOpen(&fb, Low, USB_EP_ISOCH, 1, 1, 1, 3, 1);
+    CHECK(r == USB_OK && IsoMasks(&fb) == 0x7004, "and then the feedback endpoint in 2, where the IN ends");
+    CloseIf(&mic);
+    CHECK(Tts() == 1 && TtOf()->Pipes == 2, "one translator, two pipes");
+    CloseIf(&fb);
+    CloseIf(&out);
+    CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+
+    Case = "split isochronous pipes side by side: a headset beside keyboards";
+    kbd = MkDev(3, USB_SPEED_FULL, 8, Hub, 4);
+    for (i = 0; i < 2; i++) {
+        r = TryOpen(&key[i], kbd, USB_EP_INTERRUPT, (UCHAR)(i + 1), 1, 1, 8, 1);
+        CHECK(r == USB_OK && (Caps(&key[i]) & 0xFF) == (1UL << i), "an interrupt endpoint in microframes 0 and 1");
+    }
+    r = TryOpen(&out, Low, USB_EP_ISOCH, 1, 0, 1, 200, 1);
+    CHECK(r == USB_OK && IsoMasks(&out) == 0x0030, "an OUT of 200 bytes: start-splits in microframes 4 and 5");
+    if (r == USB_OK) {
+        CHECK((SitdWord(&out, 2) & 0xFFFF) == 0x0030, "its siTDs too");
+        CHECK((SitdWord(&out, 5) & 0x1F) == 0x0A, "TP begin, T-count 2, as in microframe 0 (EHCI 1.0, section 3.4.4)");
+    }
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 100, 1);
+    CHECK(r == USB_OK && IsoMasks(&mic) == 0x1C01, "a microphone of 100 bytes in microframe 0, beside the interrupt");
+    r = TryOpen(&fb, Low, USB_EP_ISOCH, 3, 1, 1, 3, 1);
+    CHECK(r == USB_OK, "and a feedback endpoint");
+    CheckWhole();
+    CloseIf(&fb);
+    CloseIf(&mic);
+    CloseIf(&out);
+    CloseIf(&key[0]);
+    CloseIf(&key[1]);
+    CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+
+    Case = "split isochronous pipes side by side: a short packet of a moved OUT";
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 176, 1);
+    CHECK(r == USB_OK && IsoMasks(&mic) == 0x3C01, "an IN of two microframes in 0");
+    r = TryOpen(&out, Low, USB_EP_ISOCH, 1, 0, 1, 200, 1);
+    CHECK(r == USB_OK && IsoMasks(&out) == 0x0030, "the OUT after it, in 4 and 5");
+    if (r == USB_OK) {
+        CHECK((SitdLen(&out, 2, 100) & 0xFFFF) == 0x0010, "a packet of 100 bytes: one start-split, in microframe 4");
+    }
+    CloseIf(&out);
+    CloseIf(&mic);
+
+    Case = "split isochronous pipes side by side: the order in a frame";
+    r = TryOpen(&out, Low, USB_EP_ISOCH, 1, 0, 1, 392, 1);
+    CHECK(r == USB_OK && IsoMasks(&out) == 0x0038, "an OUT of 392 bytes in microframes 3 to 5");
+    r = TryOpen(&big, Low, USB_EP_ISOCH, 3, 0, 1, 100, 1);
+    CHECK(r == USB_OK && IsoMasks(&big) == 0x0020, "an OUT of 100 bytes in microframe 5, where the first one ends");
+    r = TryOpen(&fb, Low, USB_EP_ISOCH, 4, 0, 1, 100, 1);
+    CHECK(r == USB_OK && IsoMasks(&fb) == 0x0004, "a third in microframe 2");
+    LinkOrder(&out, &big, &fb);
+    LinkOrder(&fb, &big, &out);
+    LinkOrder(&big, &out, &fb);
+    CloseIf(&fb);
+    CloseIf(&big);
+    CloseIf(&out);
+    CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+
+    /* a translator gets the complete-splits of a microframe in the order of
+       their start-splits (USB 2.0, section 11.18.8); a frame's siTDs run
+       before its queue heads */
+    Case = "split isochronous pipes side by side: the order of complete-splits";
+    r = TryOpen(&key[0], kbd, USB_EP_INTERRUPT, 1, 1, 1, 64, 1);
+    CHECK(r == USB_OK && (Caps(&key[0]) & 0xFF) == 0x01, "an interrupt endpoint of 64 bytes in microframe 0");
+    r = TryOpen(&out, Low, USB_EP_ISOCH, 1, 0, 1, 130, 1);
+    CHECK(r == USB_OK && IsoMasks(&out) == 0x0020, "an OUT of 130 bytes in 5");
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 176, 1);
+    CHECK(r == USB_OK && IsoMasks(&mic) == 0x7802 && IsoOf(&mic)->Sp.Timed,
+          "an IN of 176 bytes in 1, the interrupt endpoint having surely ended (record 0129)");
+    CloseIf(&mic);
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 100, 1);
+    CHECK(r == USB_OK && !IsoOf(&mic)->Sp.Timed && IsoMasks(&mic) == 0xE008, "an IN of 100 bytes in 3, its complete-splits after all of them");
+    CloseIf(&key[0]);
+    CloseIf(&mic);
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 175, 1);
+    CHECK(r == USB_OK && IsoMasks(&mic) == 0x1C01, "with the interrupt endpoint closed, 175 bytes in 0, all of it");
+    r = TryOpen(&fb, Low, USB_EP_ISOCH, 3, 1, 1, 176, 1);
+    CHECK(r == USB_OK && IsoMasks(&fb) == 0x7802, "and 176 bytes in 1");
+    r = TryOpen(&key[0], kbd, USB_EP_INTERRUPT, 1, 1, 1, 8, 1);
+    CHECK(r == USB_OK && (Caps(&key[0]) & 0xFF) == 0x08, "an interrupt endpoint after it: in 3, not in 0");
+    r = TryOpen(&key[1], kbd, USB_EP_INTERRUPT, 2, 1, 1, 64, 1);
+    CHECK(r == USB_OK && (Caps(&key[1]) & 0xFF) != 0x01, "nor the next one");
+    CheckWhole();
+    CloseIf(&key[1]);
+    CloseIf(&key[0]);
+    CloseIf(&fb);
+    CloseIf(&mic);
+    CloseIf(&out);
+    CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+
+    Case = "split isochronous pipes side by side: a hub's status endpoint";
+    r = TryOpen(&out, Low, USB_EP_ISOCH, 1, 1, 1, 175, 1);
+    CHECK(r == USB_OK && IsoMasks(&out) == 0x1C01, "an IN of 175 bytes in microframe 0");
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 550, 1);
+    CHECK(r == USB_OK && IsoMasks(&mic) == 0xF802, "an IN of 550 bytes from 1, its complete-splits in 3 to 7");
+    kbd->IsHub = 1;
+    r = TryOpen(&key[0], kbd, USB_EP_INTERRUPT, 1, 1, 1, 1, 1);
+    kbd->IsHub = 0;
+    CHECK(r == USB_OK && (Caps(&key[0]) & 0x0E) != 0,
+          "a full-speed hub's status endpoint over the budget with the IN or after it, not in 0 before it");
+    CloseIf(&key[0]);
+    CloseIf(&mic);
+    CloseIf(&out);
+    CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+
+    Case = "split isochronous pipes side by side: what does not fit";
+    r = TryOpen(&big, Low, USB_EP_ISOCH, 1, 1, 1, 700, 1);
+    CHECK(r == USB_OK && IsoMasks(&big) == 0xFC01, "an IN of 700 bytes in microframes 0 to 3");
+    r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 100, 1);
+    CHECK(r == USB_ERR_NOBW, "an IN of 100 bytes refused: its complete-splits would cross the frame after 3");
+    r = TryOpen(&out, Low, USB_EP_ISOCH, 3, 0, 1, 200, 1);
+    CHECK(r == USB_OK && IsoMasks(&out) == 0x0030, "an OUT of 200 bytes admitted in 4 and 5");
+    r = TryOpen(&fb, Low, USB_EP_ISOCH, 4, 0, 1, 200, 1);
+    CHECK(r == USB_ERR_NOBW, "another refused");
+    CheckWhole();
+    CloseIf(&out);
+    CloseIf(&big);
+    CHECK(Tts() == 0 && LoadSum() == 0, "the tables empty after the last close");
+    Down();
+}
+
+/*
+ * A translator's periodic side in one frame slot, written from USB 2.0,
+ * sections 11.18.2 to 11.18.8, for record 0129 and not from the core's own
+ * check. The start-splits of the open pipes arrive in the controller's
+ * order; each transaction runs on the bus behind the one before, not before
+ * the microframe after its start-split's, as long as its worst case or
+ * shorter, and with Bulk a low-speed control transaction may begin whenever
+ * the bus is free but in the frame's first microframe. An entry with what
+ * a transaction gave in a microframe, one also where a translator would
+ * still answer NYET, which is the stricter, is kept for the next one, in the order
+ * they came. The complete-splits of that microframe look for theirs in the
+ * controller's order and free the ones before it. Counts the results
+ * freed so, the pipes whose last complete-split came too soon and the
+ * parts of an isochronous IN not fetched.
+ * Seed varies the lengths; 0: all as long as they can be. Order gives the
+ * queue heads of one node and one microframe in either order.
+ */
+typedef struct _SIMT {
+    const USB_SPLIT *S;
+    BOOLEAN Iso, In;
+    ULONG   Rank, Period;
+    ULONG   From, To;           /* its time on the bus, ns */
+    ULONG   Got;                /* microframes of its data fetched */
+    BOOLEAN Done;
+} SIMT;
+
+static ULONG SimRand(ULONG *Seed)
+{
+    *Seed = *Seed * 1103515245UL + 12345UL;
+    return (*Seed >> 16) & 0x7FFF;
+}
+
+static BOOLEAN SimBefore(const SIMT *A, const SIMT *B, BOOLEAN Order)
+{
+    if (A->Iso != B->Iso) {
+        return A->Iso;
+    }
+    if (A->Iso) {
+        return (BOOLEAN)(A->S->Start != B->S->Start ? A->S->Start < B->S->Start : A->Rank < B->Rank);
+    }
+    if (A->Period != B->Period) {
+        return (BOOLEAN)(A->Period > B->Period);
+    }
+    if (A->S->Start != B->S->Start) {
+        return (BOOLEAN)(A->S->Start < B->S->Start);
+    }
+    return (BOOLEAN)(Order ? A->Rank > B->Rank : A->Rank < B->Rank);
+}
+
+static ULONG SimSlot(USB_PIPE *P, ULONG Pipes, ULONG Slot, BOOLEAN Bulk, BOOLEAN Order, ULONG Seed)
+{
+    static SIMT t[16];
+    ULONG n = 0, i, j, u, now = 4000, bad = 0;
+    ULONG control = UsbSchedBusTime(USB_SPEED_LOW, FALSE, TRUE, 8, 4 * 669, TRUE);
+
+    for (i = 0; i < Pipes; i++) {
+        SIMT x;
+        if (P[i].HcPriv == NULL) {
+            continue;
+        }
+        memset(&x, 0, sizeof(x));
+        x.Iso = (BOOLEAN)(P[i].Type == USB_EP_ISOCH);
+        x.In = (BOOLEAN)(P[i].DirIn != 0);
+        x.S = x.Iso ? &((EISO *)P[i].HcPriv)->Sp : &((EQH *)P[i].HcPriv)->Split;
+        x.Rank = x.Iso ? ((EISO *)P[i].HcPriv)->Rank : i;
+        for (x.Period = 1; !x.Iso && x.Period * 2 <= (ULONG)x.S->Node + 1; x.Period *= 2) {
+        }
+        if (!x.Iso && Slot % x.Period != x.S->Node + 1 - x.Period) {
+            continue;
+        }
+        for (j = n++; j > 0 && SimBefore(&x, &t[j - 1], Order); j--) {
+            t[j] = t[j - 1];
+        }
+        t[j] = x;
+    }
+    /* the start-splits: microframe by microframe, the controller's order in each */
+    for (u = 0; u < 8; u++) {
+        for (i = 0; i < n; i++) {
+            ULONG len = t[i].S->FsTime;
+            if (t[i].S->Start != u) {
+                continue;
+            }
+            if (now < u * 125000UL) {
+                now = u * 125000UL + ((Bulk && (Seed == 0 || (SimRand(&Seed) & 1))) ? control - 1 : 0);
+            }
+            if (Seed != 0 && (SimRand(&Seed) & 1)) {
+                len = 6000 + SimRand(&Seed) % (len - 5999);
+            }
+            t[i].From = now;
+            now += len;
+            t[i].To = now;
+        }
+    }
+    /* the complete-splits in microframe u of the schedule's frame look at
+       what stands since bus microframe u - 2 */
+    for (u = 2; u < 8; u++) {
+        ULONG from = (u - 2) * 125000UL, to = from + 125000UL, gone = 0;
+        for (i = 0; i < n; i++) {
+            if (t[i].Done || !(t[i].S->Cmask & (1U << u))) {
+                continue;
+            }
+            /* its entry, if there is one: a part, or the end */
+            if (t[i].From < to && t[i].To > from) {
+                BOOLEAN end = (BOOLEAN)(t[i].To <= to);
+                if (t[i].From < gone) {
+                    bad++;                  /* freed by a later one */
+                    t[i].Done = TRUE;
+                    continue;
+                }
+                gone = t[i].From;
+                t[i].Got++;
+                t[i].Done = end;
+            }
+        }
+    }
+    for (i = 0; i < n; i++) {
+        if (!t[i].Done && (!t[i].Iso || (t[i].In && t[i].S->Timed))) {
+            bad++;
+        }
+        /* every part of an IN, one for each microframe it ran in */
+        if (t[i].Done && t[i].Iso && t[i].In) {
+            bad += t[i].Got != (t[i].To - 1) / 125000UL - t[i].From / 125000UL + 1;
+        }
+    }
+    return bad;
+}
+
+/* every slot, long and in Tries random lengths, bulk or not, both orders */
+static ULONG SimAll(USB_PIPE *P, ULONG Pipes, ULONG Tries, ULONG Seed)
+{
+    ULONG s, i, bad = 0;
+
+    for (s = 0; s < USB_SCHED_FRAMES; s++) {
+        for (i = 0; i < 4 * (Tries + 1); i++) {
+            bad += SimSlot(P, Pipes, s, (BOOLEAN)(i & 1), (BOOLEAN)((i >> 1) & 1), i < 4 ? 0 : Seed + s * 977 + i * 31 + 1);
+        }
+    }
+    return bad;
+}
+
+/*
+ * Split pipes opened and closed in many orders on one translator: after
+ * each step the translator's bytes are those of its open pipes and within
+ * its budget, no complete-split passes the frame, no isochronous IN starts
+ * one or two microframes after an interrupt pipe, and a long isochronous
+ * pipe that shares its first microframe is sent after all that start there.
+ */
+#define MIX 10
+#ifndef MIX_SEED
+#define MIX_SEED 12345
+#endif
+static void IsoMixed(void)
+{
+    static USB_PIPE p[MIX];
+    static const UCHAR every[] = { 1, 1, 2, 4, 8, 8, 10, 32 };
+    USB_DEV *slow, *hub;
+    ULONG timed = 0, steps = 0, lost = 0, refused = 0;
+    static const USHORT sizes[] = { 3, 40, 100, 175, 200, 392, 588, 900 };
+    static const USHORT cap[8] = { 188, 188, 188, 188, 188, 188, 29, 0 };
+    ULONG seed = MIX_SEED, step, i, j, u, bad = 0, opened = 0, shared = 0;
+
+    Up("split pipes opened and closed in many orders");
+    Low->Speed = USB_SPEED_FULL;
+    slow = MkDev(3, USB_SPEED_LOW, 8, Hub, 4);
+    hub = MkDev(4, USB_SPEED_FULL, 8, Hub, 5);
+    hub->IsHub = 1;
+    for (step = 0; step < 4000 && bad == 0; step++) {
+        static ULONG all[USB_SCHED_FRAMES * 8];
+        ULONG kind;
+        NEndpoint = 0;      /* CheckWhole's list, not used here */
+        seed = seed * 1103515245UL + 12345UL;
+        i = (seed >> 16) % MIX;
+        kind = (seed >> 24) & 3;
+        if (p[i].HcPriv != NULL) {
+            EhciPipeClose(&p[i]);
+            p[i].HcPriv = NULL;
+        } else if (kind == 0) {
+            BOOLEAN marked = (BOOLEAN)(E->Tts != NULL && TtOf()->Timed != 0);
+            int r = i == 0 ? TryOpen(&p[i], hub, USB_EP_INTERRUPT, 1, 1, 255, 1, 1) :
+                    TryOpen(&p[i], (i & 1) ? slow : Low, USB_EP_INTERRUPT, (UCHAR)(i + 1), 1,
+                            every[(seed >> 20) & 7], 8, 1);
+            opened += r == USB_OK;
+            refused += marked && r != USB_OK;
+        } else {
+            opened += TryOpen(&p[i], Low, USB_EP_ISOCH, (UCHAR)(i + 1), (UCHAR)(kind == 1), 1,
+                              sizes[(seed >> 20) & 7], 1) == USB_OK;
+        }
+        memset(all, 0, sizeof(all));
+        for (i = 0; i < MIX; i++) {
+            BOOLEAN iso = (BOOLEAN)(p[i].Type == USB_EP_ISOCH);
+            const USB_SPLIT *s;
+            ULONG rem, per, slot;
+            if (p[i].HcPriv == NULL) {
+                continue;
+            }
+            s = iso ? &((EISO *)p[i].HcPriv)->Sp : &((EQH *)p[i].HcPriv)->Split;
+            for (per = 1; !iso && per * 2 <= (ULONG)s->Node + 1; per *= 2) {
+            }
+            for (u = s->Start, rem = s->FsBytes; rem != 0 && u < 8; u++) {
+                ULONG c = (u == s->Start && s->First != 0) ? s->First : 188;
+                c = rem < c ? rem : c;
+                for (slot = iso ? 0 : s->Node + 1 - per; slot < USB_SCHED_FRAMES; slot += per) {
+                    all[slot * 8 + u] += c;
+                }
+                rem -= c;
+            }
+            bad += rem != 0;
+            timed += s->Timed;
+            if (iso && p[i].DirIn && s->Cmask != 0xFC) {
+                /* complete-splits to two microframes after the last byte's first one */
+                bad += (s->Cmask >> (u + 4)) != 0 || (s->Cmask & (1U << (u + 3))) == 0;
+            }
+            bad += iso && !p[i].DirIn && (s->Smask & 0x80) != 0;
+            shared += s->First != 0;
+            for (j = 0; j < MIX; j++) {
+                const USB_SPLIT *o;
+                BOOLEAN oiso = (BOOLEAN)(p[j].Type == USB_EP_ISOCH);
+                if (j == i || p[j].HcPriv == NULL) {
+                    continue;
+                }
+                o = oiso ? &((EISO *)p[j].HcPriv)->Sp : &((EQH *)p[j].HcPriv)->Split;
+                if (!iso && oiso && p[j].DirIn && TtOf()->Timed == 0) {
+                    bad += o->Start == s->Start + 1 || o->Start == s->Start + 2;
+                }
+                /* but a hub's status pipe forced over the budget */
+                if (iso && s->First != 0 && o->Start == s->Start && j != 0) {
+                    bad += oiso ? ((EISO *)p[j].HcPriv)->Rank >= ((EISO *)p[i].HcPriv)->Rank : !s->Timed;
+                }
+            }
+        }
+        for (u = 0; u < USB_SCHED_FRAMES * 8; u++) {
+            bad += E->Tts != NULL ? TtOf()->Bytes[u] != all[u] : all[u] != 0;
+            bad += all[u] > cap[u & 7] && p[0].HcPriv == NULL;
+        }
+        if (E->Tts != NULL && TtOf()->Timed != 0) {
+            steps++;
+            lost += SimAll(p, MIX, 3, seed);
+        }
+    }
+    CHECK(bad == 0, "every step within the budget and in order");
+    CHECK(timed > 50 && steps > 50, "many ordered by their times");
+    CHECK(lost == 0, "and no result lost by the model of a translator");
+    printf("ordered by times: %lu steps, %lu interrupt pipes refused then\n", (unsigned long)steps,
+           (unsigned long)refused);
+    CHECK(opened > 500 && shared > 50, "many opened, some sharing their first microframe");
+    for (i = 0; i < MIX; i++) {
+        CloseIf(&p[i]);
+    }
+    CHECK(Tts() == 0 && LoadSum() == 0, "all given back");
+    Down();
+}
+
+/*
+ * Record 0128: a microphone beside interrupt pipes behind one hub. Each row
+ * is a set of interrupt pipes, opened first as Windows does, and what a
+ * stereo microphone at 48 kHz gets.
+ */
+typedef struct _KEYROW {
+    const char *Name;
+    UCHAR   Slow[4], Every[4], Size[4];     /* Size 0: no such pipe; 1: a hub's status pipe */
+    ULONG   Masks;                          /* the microphone's with playback of 192 bytes, 0: refused */
+    ULONG   Fed;                            /* the same with a feedback endpoint open before it */
+    ULONG   Short;                          /* the orders of opening in which not all three open, a bit each */
+} KEYROW;
+
+static const KEYROW KeyRows[] = {
+    { "a full-speed keyboard, 1 ms", { 0 }, { 1 }, { 8 }, 0x7802, 0x7802, 0 },
+    { "a full-speed keyboard, 2 ms", { 0 }, { 2 }, { 8 }, 0x7802, 0x7802, 0 },
+    { "a full-speed keyboard, 8 ms", { 0 }, { 10 }, { 8 }, 0x7802, 0x7802, 0 },
+    { "a full-speed keyboard, 32 ms", { 0 }, { 32 }, { 64 }, 0x7802, 0x7802, 0 },
+    { "a low-speed keyboard, 8 ms", { 1 }, { 10 }, { 8 }, 0x7802, 0xF004, 0 },
+    { "a low-speed keyboard and mouse, 8 ms", { 1, 1 }, { 10, 10 }, { 8, 4 }, 0x7802, 0, 0xFE },
+    { "a full-speed keyboard and mouse, 8 ms", { 0, 0 }, { 10, 10 }, { 8, 4 }, 0x3C01, 0x3C01, 0 },
+    { "a keyboard of 8 ms, a mouse of 1", { 0, 0 }, { 10, 1 }, { 8, 8 }, 0x3C01, 0x3C01, 0 },
+    { "a mouse of 1 ms, a keyboard of 8", { 0, 0 }, { 1, 10 }, { 8, 8 }, 0x7802, 0x7802, 0 },
+    { "two pipes of 1 ms", { 0, 0 }, { 1, 1 }, { 8, 8 }, 0x3C01, 0x3C01, 0 },
+    { "a receiver of 8, 2 and 2 ms", { 0, 0, 0 }, { 8, 2, 2 }, { 8, 8, 32 }, 0x3C01, 0x3C01, 0xC8 },
+    { "a hub, a keyboard and a mouse", { 0, 0, 0 }, { 255, 10, 10 }, { 1, 8, 4 }, 0x3C01, 0x3C01, 0xC8 },
+    { "a hub, low-speed keyboard and mouse, a pad", { 0, 1, 1, 0 }, { 255, 10, 10, 8 }, { 1, 8, 4, 16 }, 0, 0, 0xFE },
+    { "three pipes of 1 ms", { 0, 0, 0 }, { 1, 1, 1 }, { 8, 8, 8 }, 0x3C01, 0x3C01, 0xC8 }
+};
+
+static int KeyOpen(USB_PIPE *K, const KEYROW *R, ULONG I, USB_DEV **Dev)
+{
+    USB_DEV *d = R->Size[I] == 1 ? Dev[2] : Dev[R->Slow[I]];
+
+    return TryOpen(K, d, USB_EP_INTERRUPT, (UCHAR)(I + 1), 1, R->Every[I], R->Size[I], 1);
+}
+
+static void IsoAfterKeys(void)
+{
+    static USB_PIPE k[4], s[3], all[7];
+    static const UCHAR order[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+    USB_DEV *dev[3];
+    ULONG row, o, i, n, got = 0, tried = 0;
+    char what[160];
+
+    Up("a microphone beside interrupt pipes behind one hub");
+    Low->Speed = USB_SPEED_FULL;
+    dev[0] = Low;
+    dev[1] = MkDev(3, USB_SPEED_LOW, 8, Hub, 4);
+    dev[2] = MkDev(4, USB_SPEED_FULL, 8, Hub, 5);
+    dev[2]->IsHub = 1;
+    for (row = 0; row < sizeof(KeyRows) / sizeof(KeyRows[0]); row++) {
+        const KEYROW *w = &KeyRows[row];
+        for (o = 0; o < 14; o++) {
+            /* 0 and 1: playback, and with 1 its feedback, then the
+               microphone; 2 to 7: the three in each order; 8 to 13: the same
+               and the interrupt pipes after them */
+            BOOLEAN first = (BOOLEAN)(o < 8);
+            ULONG capt[4], next[4], node[4];
+            int r = USB_OK;
+
+            memset(k, 0, sizeof(k));
+            memset(s, 0, sizeof(s));
+            for (n = 0; first && n < 4 && w->Size[n] != 0; n++) {
+                CHECK(KeyOpen(&k[n], w, n, dev) == USB_OK, w->Name);
+                capt[n] = Caps(&k[n]);
+            }
+            for (i = 0; i < n; i++) {
+                next[i] = ((EQH *)k[i].HcPriv)->Qh[0];
+                node[i] = ((EQH *)k[i].HcPriv)->Node;
+            }
+            for (i = 0; i < 3; i++) {
+                ULONG x = o < 2 ? i : order[(o - 2) % 6][i];
+                if (x == 1 && o == 0) {
+                    continue;
+                }
+                r = x == 0 ? TryOpen(&s[0], Low, USB_EP_ISOCH, 1, 0, 1, 192, 1) :
+                    x == 1 ? TryOpen(&s[1], Low, USB_EP_ISOCH, 1, 1, 1, 3, 1) :
+                             TryOpen(&s[2], Low, USB_EP_ISOCH, 2, 1, 1, 192, 1);
+                if (x == 2 && o < 2) {
+                    ULONG want = o == 0 ? w->Masks : w->Fed;
+                    sprintf(what, "%s%s: masks %04lX", w->Name, o ? ", with feedback" : "", (unsigned long)IsoMasks(&s[2]));
+                    CHECK(want == 0 ? r == USB_ERR_NOBW : r == USB_OK && IsoMasks(&s[2]) == want, what);
+                    if (r == USB_OK) {
+                        CHECK((SitdWord(&s[2], 2) & 0xFFFF) == want, "its siTDs too");
+                        CHECK(TtOf()->Timed != 0, "marked");
+                    }
+                }
+            }
+            for (i = 0; i < n; i++) {
+                CHECK(Caps(&k[i]) == capt[i] && ((EQH *)k[i].HcPriv)->Qh[0] == next[i] &&
+                      ((EQH *)k[i].HcPriv)->Node == node[i], "an interrupt pipe untouched");
+            }
+            for (n = 0; !first && n < 4 && w->Size[n] != 0; n++) {
+                r = KeyOpen(&k[n], w, n, dev);
+                sprintf(what, "%s after the streams, order %lu, pipe %lu", w->Name, (unsigned long)o, (unsigned long)n);
+                CHECK(r == USB_OK, what);
+            }
+            tried++;
+            i = s[0].HcPriv != NULL && s[1].HcPriv != NULL && s[2].HcPriv != NULL;
+            got += i;
+            sprintf(what, "%s, order %lu: %s", w->Name, (unsigned long)o, i ? "all open" : "not all open");
+            CHECK(o == 0 || (i != 0) == (((w->Short >> o) & 1) == 0), what);
+            if (E->Tts != NULL && TtOf()->Timed != 0) {
+                memcpy(all, k, sizeof(k));
+                memcpy(all + 4, s, sizeof(s));
+                sprintf(what, "%s, order %lu: no result lost", w->Name, (unsigned long)o);
+                CHECK(SimAll(all, 7, 20, row * 100 + o) == 0, what);
+            }
+            NEndpoint = 0;
+            for (i = 0; i < 3; i++) {
+                CloseIf(&s[(i + o) % 3]);
+            }
+            for (i = 0; i < 4; i++) {
+                CloseIf(&k[(i + o) % 4]);
+            }
+            CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+        }
+    }
+    printf("streams beside interrupt pipes: all three open in %lu of %lu\n", (unsigned long)got, (unsigned long)tried);
+    Down();
+}
+
+/* RdcUsbIsoBeforeInterrupt 0: a microphone starts after interrupt pipes and
+   before none; at 1 the driver's log says when it does, and at its close how
+   many interrupt transactions failed meanwhile */
+static void BeforeSwitch(void)
+{
+    static USB_PIPE k[4], out, mic;
+    static USB_XFER x[4];
+    static BOOLEAN was[sizeof(KeyRows) / sizeof(KeyRows[0])];
+    USB_DEV *dev[3];
+    ULONG row, n, pass, on, slot;
+    OS_IRQL irql;
+    int r;
+    char what[160];
+
+    for (pass = 0; pass < 2; pass++) {
+        on = !pass;
+        Up(on ? "a microphone before an interrupt pipe, on" : "a microphone before an interrupt pipe, off");
+        Hc->Set[RDCU_SET_ISO_BEFORE_INTERRUPT] = on;
+        Low->Speed = USB_SPEED_FULL;
+        dev[0] = Low;
+        dev[1] = MkDev(3, USB_SPEED_LOW, 8, Hub, 4);
+        dev[2] = MkDev(4, USB_SPEED_FULL, 8, Hub, 5);
+        dev[2]->IsHub = 1;
+        for (row = 0; row < sizeof(KeyRows) / sizeof(KeyRows[0]); row++) {
+            const KEYROW *w = &KeyRows[row];
+            BOOLEAN before;
+            memset(k, 0, sizeof(k));
+            for (n = 0; n < 4 && w->Size[n] != 0; n++) {
+                CHECK(KeyOpen(&k[n], w, n, dev) == USB_OK, w->Name);
+            }
+            CHECK(TryOpen(&out, Low, USB_EP_ISOCH, 1, 0, 1, 192, 1) == USB_OK, "playback");
+            NLines = 0;
+            r = TryOpen(&mic, Low, USB_EP_ISOCH, 2, 1, 1, 192, 1);
+            before = (BOOLEAN)(r == USB_OK && ((EISO *)mic.HcPriv)->Sp.Before);
+            if (on) {
+                was[row] = before;
+            }
+            CHECK(!before || on, "never before one when off");
+            before = was[row];
+            sprintf(what, "%s: %s", w->Name, r == USB_OK ? "open" : "refused");
+            CHECK((r == USB_OK) == (w->Masks != 0 && (on || !before)), what);
+            CHECK(Logged("sent before an interrupt endpoint") == (r == USB_OK && before), "the log says so when it is");
+            if (r == USB_OK && before && row == 6) {
+                /* a report that came after a failed try, one at the first,
+                   one that never came */
+                static const ULONG tok[] = { TOK_XACT | TOK_CERR3, TOK_CERR3, TOK_HALTED | TOK_XACT };
+                EQH *q = (EQH *)k[0].HcPriv;
+                ULONG i;
+                for (i = 0; i < 3; i++) {
+                    memset(&x[i], 0, sizeof(x[i]));
+                    x[i].Pipe = &k[0];
+                    x[i].Buf = Mem;
+                    x[i].Phys = 0x100000;
+                    x[i].Length = 8;
+                    r = UsbSubmit(&x[i]);
+                    CHECK(r == USB_OK, "an interrupt transfer");
+                    if (r != USB_OK) {
+                        break;
+                    }
+                    irql = HsLock(Hc);
+                    slot = x[i].Hc[2];
+                    q->Td[slot][2] = tok[i];
+                    CheckQueue(q);
+                    HsUnlock(Hc, irql);
+                }
+                CHECK(E->Tts->Errors == 2, "two counted");
+                /* and one of a request whose second qTD is still to come */
+                q = (EQH *)k[1].HcPriv;
+                memset(&x[3], 0, sizeof(x[3]));
+                x[3].Pipe = &k[1];
+                x[3].Buf = Mem;
+                x[3].Phys = 0x100000;
+                x[3].Length = 20480 + 8;
+                CHECK(UsbSubmit(&x[3]) == USB_OK && x[3].Hc[0] == 2, "a request of two qTDs");
+                irql = HsLock(Hc);
+                q->Td[x[3].Hc[2]][2] = TOK_XACT | TOK_CERR3;
+                CheckQueue(q);
+                CheckQueue(q);
+                HsUnlock(Hc, irql);
+                CHECK(E->Tts->Errors == 2, "not counted before its end");
+            }
+            NLines = 0;
+            CloseIf(&mic);
+            CHECK(Logged("closed; ") == (on && before), "and at its close");
+            if (on && row == 6) {
+                CHECK(Logged("closed; 3 interrupt transaction(s) failed"), "with the count");
+            }
+            NEndpoint = 0;
+            CloseIf(&out);
+            for (n = 0; n < 4; n++) {
+                CloseIf(&k[n]);
+            }
+        }
+        CHECK(Tts() == 0 && LoadSum() == 0, "given back");
+        Down();
+    }
+}
+
+/* TtClear on both sides of each of its limits: to the nanosecond in time,
+   and one later */
+static void ClearLimits(void)
+{
+    static USB_PIPE key[1], out;
+    ULONG other = UsbSchedBusTime(USB_SPEED_LOW, FALSE, TRUE, 8, 669, TRUE) + 2000UL;
+    ULONG first;
+    TT_CHECK c;
+    USB_SPLIT s;
+
+    Up("the limits of an order by times");
+    Low->Speed = USB_SPEED_FULL;
+    CHECK(TryOpen(&key[0], Low, USB_EP_INTERRUPT, 1, 1, 1, 8, 1) == USB_OK, "an interrupt pipe in microframe 0");
+    CHECK(TryOpen(&out, Low, USB_EP_ISOCH, 2, 0, 1, 8, 1) == USB_OK, "a stream late in the frame");
+    c.Ehci = E;
+    c.Tt = E->Tts;
+    c.Iso = TRUE;
+    c.In = TRUE;
+    first = ((EQH *)key[0].HcPriv)->Split.FsTime;
+
+    /* an isochronous IN in microframe 1, its last complete-split in 4: bus
+       microframe Y3, which begins at 375 us */
+    memset(&s, 0, sizeof(s));
+    s.Start = 1;
+    s.Cmask = 0x18;
+    s.FsTime = 375000UL - 125000UL - other;
+    CHECK(TtClear(&s, &c), "an IN that ends as the microframe of its last complete-split begins");
+    s.FsTime++;
+    CHECK(!TtClear(&s, &c), "and not one later");
+
+    /* the interrupt pipe before an IN in microframe 1: by 125 us */
+    s.FsTime = 1000;
+    s.Cmask = 0xF8;
+    ((EQH *)key[0].HcPriv)->Split.FsTime = 125000UL - 4000UL;
+    CHECK(TtClear(&s, &c), "an interrupt pipe that ends as the IN's microframe begins");
+    ((EQH *)key[0].HcPriv)->Split.FsTime++;
+    CHECK(!TtClear(&s, &c), "and not one later");
+    s.Start = 3;
+    s.Cmask = 0xE0;
+    CHECK(TtClear(&s, &c), "three microframes apart they do not meet");
+
+    /* an interrupt pipe in microframe 0 after an IN there: by 375 us */
+    ((EQH *)key[0].HcPriv)->Split.FsTime = first;
+    s.Start = 0;
+    s.Cmask = 0xFC;
+    s.FsTime = 375000UL - 4000UL - first;
+    CHECK(TtClear(&s, &c), "an interrupt pipe that ends as the translator gives it up");
+    s.FsTime++;
+    CHECK(!TtClear(&s, &c), "and not one later");
+
+    /* another in microframe 1 of the same frames: of one period in the
+       order of their start-splits; of a longer one first in the list */
+    s.FsTime = 1000;
+    s.Start = 1;
+    s.Cmask = 0x38;
+    c.Iso = FALSE;
+    ((EQH *)key[0].HcPriv)->Split.FsTime = 125000UL - 4000UL + 1;
+    s.Node = 0;
+    CHECK(TtClear(&s, &c), "one of the same period");
+    s.Node = 1;
+    CHECK(!TtClear(&s, &c), "not one of a longer period");
+    ((EQH *)key[0].HcPriv)->Split.FsTime--;
+    CHECK(TtClear(&s, &c), "but when the first has ended");
+    ((EQH *)key[0].HcPriv)->Split.FsTime = first;
+    CloseIf(&out);
+    CloseIf(&key[0]);
+    Down();
+}
+
+/* With no isochronous IN on the translator an interrupt pipe takes the
+   place the search gives with no order kept and nothing asked: what every
+   release before record 0126 gave it. */
+static void InterruptsAsBefore(void)
+{
+    static USB_PIPE p[12];
+    static ULONG load[USB_SCHED_FRAMES * 8], time[USB_SCHED_FRAMES];
+    static USHORT bytes[USB_SCHED_FRAMES * 8];
+    static USB_SPLIT was[12];
+    static const UCHAR every[] = { 1, 1, 1, 2, 4, 10, 32, 255 };
+    static const UCHAR sizes[] = { 4, 8, 16, 64 };
+    USB_DEV *dev[3];
+    ULONG seed = 777, step, i, n, bad = 0, opened = 0, forced = 0;
+    ULONG age[12];
+
+    Up("interrupt pipes with no isochronous IN placed as before");
+    memset(load, 0, sizeof(load));
+    memset(time, 0, sizeof(time));
+    memset(bytes, 0, sizeof(bytes));
+    Low->Speed = USB_SPEED_FULL;
+    dev[0] = Low;
+    dev[1] = MkDev(3, USB_SPEED_LOW, 8, Hub, 4);
+    dev[2] = MkDev(4, USB_SPEED_FULL, 8, Hub, 5);
+    dev[2]->IsHub = 1;
+    for (step = 0; step < 8000 && bad == 0; step++) {
+        i = SimRand(&seed) % 12;
+        NEndpoint = 0;
+        if (p[i].HcPriv != NULL && (SimRand(&seed) & 3) != 0) {
+            continue;       /* mostly open, so that the budget runs out */
+        } else if (p[i].HcPriv != NULL) {
+            EhciPipeClose(&p[i]);
+            p[i].HcPriv = NULL;
+            UsbSchedFreeSplit(load, time, bytes, &was[i]);
+        } else {
+            USB_DEV *d = dev[i % 3 == 0 ? 2 : i & 1];
+            ULONG x = SimRand(&seed);
+            UCHAR iv = d->IsHub ? 1 : every[x & 7];
+            int r = TryOpen(&p[i], d, USB_EP_INTERRUPT, (UCHAR)(i + 1), (UCHAR)((x >> 3) & 1), iv,
+                            (USHORT)(d == dev[1] ? 8 : sizes[(x >> 4) & 3]), 1);
+            int q;
+            SplitTimes(&p[i], FALSE, &was[i]);
+            q = UsbSchedPlaceSplit(load, time, bytes, UsbSchedPeriod(d->Speed, iv), FALSE, &was[i]);
+            if (q == USB_ERR_NOBW && d->IsHub) {
+                forced++;
+                q = UsbSchedPlaceSplit(load, time, bytes, UsbSchedPeriod(d->Speed, iv), TRUE, &was[i]);
+            }
+            bad += q != r;
+            if (r == USB_OK && q == USB_OK) {
+                age[i] = step;
+                opened++;
+                bad += ((EQH *)p[i].HcPriv)->Split.Node != was[i].Node || (Caps(&p[i]) & 0xFFFF) !=
+                       (ULONG)(was[i].Smask | (was[i].Cmask << 8));
+            }
+        }
+        /* the controller's order in each node: that of the start-splits, the
+           newest first in one microframe, every link word whole and the
+           last one on to the next node */
+        for (n = 0; n < USB_SCHED_NODES; n++) {
+            const EQH *h = E->TreeFirst[n];
+            ULONG word = E->Tree[n][0];
+            ULONG on = n == 0 ? LINK_T : E->TreePhys[UsbSchedParent(n)] | LINK_QH;
+            for (; h != NULL; h = h->NodeNext) {
+                const EQH *next = h->NodeNext;
+                bad += word != (h->QhPhys | LINK_QH);
+                word = h->Qh[0];
+                if (next != NULL) {
+                    bad += next->Split.Start < h->Split.Start ||
+                           (next->Split.Start == h->Split.Start &&
+                            age[next->Pipe - p] > age[h->Pipe - p]);
+                }
+            }
+            bad += (n == 0 && (word & LINK_T)) ? 0 : word != on;
+        }
+        bad += memcmp(load, E->Load, sizeof(load)) != 0;
+        if (E->Tts != NULL) {
+            bad += memcmp(time, E->Tts->Time, sizeof(time)) != 0 || memcmp(bytes, E->Tts->Bytes, sizeof(bytes)) != 0;
+        }
+    }
+    CHECK(bad == 0, "every node, mask and charge the same, a node's in the order of their start-splits");
+    printf("interrupt pipes as before: %lu opened, %lu hubs over the budget\n", (unsigned long)opened, (unsigned long)forced);
+    CHECK(opened > 500 && forced > 10, "many opened, some hubs over the budget");
+    for (i = 0; i < 12; i++) {
+        CloseIf(&p[i]);
+    }
+    CHECK(Tts() == 0 && LoadSum() == 0, "all given back");
     Down();
 }
 
@@ -1933,6 +2801,100 @@ static void SIsoch(void)
     Down();
 }
 
+static void IsoSend(USB_PIPE *P, USB_XFER *X, USB_ISO_PACKET *Pk, ULONG N, UCHAR *Buf)
+{
+    ULONG i;
+
+    memset(Pk, 0, N * sizeof(*Pk));
+    for (i = 0; i < N; i++) {
+        Pk[i].Offset = i * 1024;
+        Pk[i].Length = 1024;
+    }
+    Xfer(X, P, Buf, N * 1024, 1);
+    X->Iso = Pk;
+    X->IsoCount = N;
+}
+
+/*
+ * A submit refused for want of descriptors leaves those of the requests
+ * before it on the schedule, the oldest on a full ring too.
+ */
+static void IsoFullRing(void)
+{
+    static USB_PIPE out;
+    static USB_XFER x, y;
+    static USB_ISO_PACKET pk[127], pk2[4];
+    UCHAR *b = Big();
+    ULONG i;
+
+    UpRun("an isochronous submit refused on a full ring");
+    CHECK(TryOpen(&out, Dev, USB_EP_ISOCH, 5, 0, 4, 1024, 1) == USB_OK, "opened");
+    IsoSend(&out, &x, pk, 127, b);
+    x.DirIn = 0;
+    CHECK(UsbSubmit(&x) == USB_OK && ((EISO *)out.HcPriv)->Used == 127, "127 packets, one a frame");
+    IsoSend(&out, &y, pk2, 4, b);
+    y.DirIn = 0;
+    CHECK(UsbSubmit(&y) == USB_ERR_BUSY && ((EISO *)out.HcPriv)->Used == 127, "four more refused");
+    CHECK(RunUntil(&x), "the first completed");
+    for (i = 0; i < 127 && pk[i].Status == USB_OK; i++) {
+    }
+    CHECK(i == 127 && IsoOutN == 127 && x.Actual == 127 * 1024UL, "every one of its packets sent");
+    EhciPipeClose(&out);
+    CHECK(LoadSum() == 0, "given back");
+    Down();
+}
+
+/*
+ * A cancel or a close waits for the controller only when it took a
+ * descriptor off the schedule (design record 0128): Windows XP's
+ * usbaudio.sys resets a pipe after every request. FRINDEX goes with the
+ * core's waits.
+ */
+static void IsoCancelWaits(void)
+{
+    static USB_PIPE out;
+    static USB_XFER x;
+    static USB_ISO_PACKET pk[4];
+    UCHAR *b = Big();
+    ULONG at;
+
+    UpRun("an isochronous pipe closed with nothing on the schedule");
+    CHECK(TryOpen(&out, Dev, USB_EP_ISOCH, 5, 0, 4, 1024, 1) == USB_OK, "opened");
+    IsoSend(&out, &x, pk, 4, b);
+    x.DirIn = 0;
+    CHECK(UsbSubmit(&x) == USB_OK && RunUntil(&x) && x.Status == USB_OK, "a request ended");
+    at = Frx;
+    UsbCancelPipe(&out);
+    CHECK(Frx == at, "a cancel with nothing on the schedule waits for nothing");
+    EhciPipeClose(&out);
+    CHECK(Frx == at, "nor does the close");
+    CHECK(LoadSum() == 0, "given back");
+
+    Case = "an isochronous pipe closed with a request on the schedule";
+    CHECK(TryOpen(&out, Dev, USB_EP_ISOCH, 5, 0, 4, 1024, 1) == USB_OK, "opened again");
+    IsoSend(&out, &x, pk, 4, b);
+    x.DirIn = 0;
+    CHECK(UsbSubmit(&x) == USB_OK, "a request on the schedule");
+    at = Frx;
+    UsbCancelPipe(&out);
+    CHECK(((Frx - at) & 0x3FFF) >= 16, "the cancel waits two frames at least");
+    Tick(0);
+    CHECK(!x.Busy && x.Status == USB_ERR_ABORTED, "the request ended as aborted");
+
+    Case = "an isochronous pipe closed after a poll a lap late";
+    IsoSend(&out, &x, pk, 4, b);
+    x.DirIn = 0;
+    CHECK(UsbSubmit(&x) == USB_OK, "a request");
+    Run(8 * 1040);
+    Tick(0);
+    CHECK(!x.Busy && x.Status == USB_OK, "ended by a poll 1,040 frames later");
+    at = Frx;
+    EhciPipeClose(&out);
+    CHECK(((Frx - at) & 0x3FFF) >= 16, "the close waits: the frame list had come round to its descriptors");
+    CHECK(LoadSum() == 0, "given back");
+    Down();
+}
+
 /* the axis to Frame on its next readings: a reading first where its clock
    is not yet kept, then the clock's elapsed time each step (rule 5, below
    its 2^30 ms cap) with the counter's low bits at the step's frame */
@@ -1957,20 +2919,6 @@ static void AxisTo(ULONG Frame)
 }
 
 /* an isochronous IN of N packets a frame apart on P, its buffer Buf */
-static void IsoSend(USB_PIPE *P, USB_XFER *X, USB_ISO_PACKET *Pk, ULONG N, UCHAR *Buf)
-{
-    ULONG i;
-
-    memset(Pk, 0, N * sizeof(*Pk));
-    for (i = 0; i < N; i++) {
-        Pk[i].Offset = i * 1024;
-        Pk[i].Length = 1024;
-    }
-    Xfer(X, P, Buf, N * 1024, 1);
-    X->Iso = Pk;
-    X->IsoCount = N;
-}
-
 /*
  * A stream queued across the 32-bit microframe count's lap and the frame
  * axis's wrap (design record 0063, section 4.4): the pipe's next position
@@ -2449,12 +3397,20 @@ int main(void)
     BudgetSplit();
     BudgetMultiTt();
     IsoInCmasks();
+    IsoBeside();
+    IsoMixed();
+    IsoAfterKeys();
+    BeforeSwitch();
+    ClearLimits();
+    InterruptsAsBefore();
     StartRunning();
     SControl();
     SBulk();
     SBabble();
     SInterrupt();
     SIsoch();
+    IsoFullRing();
+    IsoCancelWaits();
     IsoBoundary();
     SCancelPart();
     Sizes();

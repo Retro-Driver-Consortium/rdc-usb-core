@@ -644,8 +644,8 @@ static void Splits(void)
 
     /* an isochronous stream charged where its siTDs go, every frame: a
        full-speed OUT of 400 bytes, 412 best-case bytes, 188, 188 and 36 in
-       bus microframes 0 to 2 (start-splits in 0 to 2); interrupt endpoints
-       placed after it avoid the microframes it fills */
+       bus microframes 3 to 5 (start-splits in 3 to 5; record 0126); interrupt
+       endpoints placed after it avoid the microframes it fills */
     Case = "a split isochronous stream";
     memset(&iso, 0, sizeof(iso));
     iso.FsTime = UsbSchedBusTime(USB_SPEED_FULL, TRUE, FALSE, 400, 669, TRUE);
@@ -655,14 +655,14 @@ static void Splits(void)
     CHECK(iso.FsBytes == 412, "412 bytes: 274,513 * 3 / 2,000 rounded up");
     r = UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &iso);
     CHECK(r == USB_OK && iso.Node == 0, "charged in every frame");
-    CHECK(TtBytes[0] == 188 && TtBytes[1] == 188 && TtBytes[2] == 36 && TtBytes[3] == 0 &&
-          TtBytes[31 * 8 + 2] == 36, "188, 188, 36 in every frame slot");
+    CHECK(iso.Start == 3 && iso.Smask == 0x38 && TtBytes[2] == 0 && TtBytes[3] == 188 && TtBytes[4] == 188 &&
+          TtBytes[5] == 36 && TtBytes[31 * 8 + 5] == 36, "188, 188, 36 in every frame slot");
     for (i = 0; i < 6; i++) {
         Interrupt(&s[i], USB_SPEED_FULL, 8);
         r = UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 8, FALSE, &s[i]);
-        CHECK(r == USB_OK && s[i].Start >= 2, "an interrupt endpoint after it: not in microframes 0 or 1");
+        CHECK(r == USB_OK && s[i].Start <= 2, "an interrupt endpoint after it: not in microframe 3");
     }
-    CHECK(s[0].Start == 3, "the first where most is left");
+    CHECK(s[0].Start == 0, "the first where most is left");
     for (i = 0; i < 6; i++) {
         UsbSchedFreeSplit(Load8, TtTime, TtBytes, &s[i]);
     }
@@ -672,6 +672,7 @@ static void Splits(void)
        to 4 and 97 in 5, within the 1,157 of a frame; a second refused */
     iso.FsBytes = 1037;
     iso.Smask = 0x3F;
+    iso.Start = 0;
     r = UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &iso);
     CHECK(r == USB_OK && TtBytes[4] == 188 && TtBytes[5] == 97 && TtBytes[6] == 0, "1,037 bytes from microframe 0");
     s[0] = iso;
@@ -681,6 +682,44 @@ static void Splits(void)
     CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 8, FALSE, &s[1]) == USB_ERR_NOBW,
           "and an interrupt endpoint: microframes 0 to 3 full");
     UsbSchedFreeSplit(Load8, TtTime, TtBytes, &iso);
+    /* record 0126: an IN takes the first microframe from which it fits, an
+       OUT the last from which its bytes end by Y5; masks and start shifted
+       together, all of it given back */
+    Case = "split isochronous streams side by side";
+    memset(&iso, 0, sizeof(iso));
+    iso.FsBytes = 213;
+    iso.SsTime = 1000;
+    iso.Smask = 0x03;
+    memset(&s[0], 0, sizeof(s[0]));
+    s[0].FsBytes = 213;
+    s[0].CsTime = 1000;
+    s[0].Smask = 0x01;
+    s[0].Cmask = 0x3C;
+    s[1] = s[2] = s[0];
+    s[3] = s[4] = iso;
+    s[3].FsBytes = 20;
+    CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &iso) == USB_OK && iso.Start == 4 && iso.Smask == 0x30,
+          "213 bytes OUT in 4 and 5");
+    CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &s[0]) == USB_OK && s[0].Start == 0 &&
+          s[0].Smask == 0x01 && s[0].Cmask == 0x3C, "213 bytes IN in 0 and 1");
+    CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &s[1]) == USB_OK && s[1].Start == 2 &&
+          s[1].Smask == 0x04 && s[1].Cmask == 0xF0, "the same again in 2 and 3, complete-splits in 4 to 7");
+    CHECK(TtBytes[1] == 25 && TtBytes[2] == 188 && TtBytes[3] == 25 && Load8[7] == 1000, "charged there");
+    CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &s[2]) == USB_ERR_NOBW && s[2].Start == 0 &&
+          s[2].Smask == 0x01 && s[2].Cmask == 0x3C, "a third refused, its masks as given");
+    CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &s[3]) == USB_OK && s[3].Start == 5,
+          "a small OUT in what is left of 5");
+    CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &s[4]) == USB_ERR_NOBW, "a full one refused");
+    CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, TRUE, &s[4]) == USB_OK && s[4].Start == 0 &&
+          s[4].Smask == 0x03, "forced: where it was given");
+    for (i = 0; i < 5; i++) {
+        if (i != 2) {
+            UsbSchedFreeSplit(Load8, TtTime, TtBytes, &s[i]);
+        }
+    }
+    UsbSchedFreeSplit(Load8, TtTime, TtBytes, &iso);
+    CHECK(Sum(Load8, USB_SCHED_FRAMES * 8) == 0 && SumBytes() == 0, "all given back");
+    memset(&iso, 0, sizeof(iso));
     /* more than a frame's 1,157 bytes never fits, even on an empty one */
     iso.FsBytes = 1158;
     CHECK(UsbSchedPlaceSplit(Load8, TtTime, TtBytes, 0, FALSE, &iso) == USB_ERR_NOBW, "1,158 bytes refused");

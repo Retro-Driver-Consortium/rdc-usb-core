@@ -1197,7 +1197,7 @@ static void NotStarted(void)
     StartRunHeld = 1;
     CHECK(StartIt() == RDCU_E_IO && !Hc->Running, "the start fails");
     CHECK(CiCount("did not start") == 1, "logged");
-    CHECK(CiBmeAtReset == 0 && CiBmeAtRun == 1 && !(Host.Pci[4] & 4), "bus mastering on for the run, off again after the failure");
+    CHECK(CiBmeAtReset == 1 && CiBmeAtRun == 1 && !(Host.Pci[4] & 4), "bus mastering on for the run, off again after the failure");
     CHECK(!(Cmd & CMD_RS), "Run/Stop cleared before the failure");
     CHECK(!Hc->DmaKept, "halted: not kept");
     StartRunHeld = 0;
@@ -1229,7 +1229,7 @@ static void ConfigFlagAtStop(void)
     CiFresh("CONFIGFLAG at the stop, no companion controller", 0);
     CiNoCompanion = 1;
     CHECK(StartIt() == RDCU_OK && !E->HasCompanions, "started, no companion named");
-    CHECK(CfgFlag == 1 && CfgFlagWrites == 1, "the start set CONFIGFLAG");
+    CHECK(CfgFlag == 1 && CfgFlagWrites == 1 && CfgFlagRs == 1, "the start set CONFIGFLAG, once it ran");
     w = CfgFlagWrites;
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE && !Hc->DmaKept, "halted: the stop proven");
     CHECK(CfgFlag == 1 && CfgFlagWrites == w, "CONFIGFLAG not written, still 1");
@@ -1282,15 +1282,29 @@ static void CiFoundRunning(const char *Name)
     Sts = 0;
 }
 
+/* Bus mastering seen on at a DMA allocation of the start (FhDmaHook) */
+static int CiBmeAtDma;
+
+static void CiDmaBme(int Live)
+{
+    (void)Live;
+    if (Host.Pci[4] & 4) {
+        CiBmeAtDma = 1;
+    }
+}
+
 static void StartHalt(void)
 {
     unsigned f0;
 
     CiFoundRunning("a controller found running that halts");
+    CiBmeAtDma = 0;
+    FhDmaHook = CiDmaBme;
     CHECK(StartIt() == RDCU_OK && Hc->Running && !Hc->DmaKept, "started, not kept");
     CHECK(ResetWrites == 1, "reset once, after the halt");
-    CHECK(CiBmeAtReset == 0 && CiBmeAtRun == 1 && (Host.Pci[4] & 4), "bus mastering turned on after the reset, before Run/Stop");
+    CHECK(CiBmeAtReset == 1 && CiBmeAtRun == 1 && (Host.Pci[4] & 4), "bus mastering turned on after the halt, before the reset");
     CHECK(CiBmeAtHaltWrite == 1, "bus mastering still on at the halt's write, cut only after the halt");
+    CHECK(CiBmeAtDma == 0, "bus mastering off while the schedules' memory is made");
     CHECK(CiCount("running as found") == 1 && CiCount("), halted\n") == 1, "logged");
     CHECK(StopIt(RDCU_FALSE) == RDCU_TRUE, "stopped");
     CiEnd();

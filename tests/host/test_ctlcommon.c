@@ -602,6 +602,7 @@ static void TestStartChecks(void)
     CHECK(Hc->Set[RDCU_SET_XHCI_PACKET_ALIGN] == RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT &&
           Hc->Set[RDCU_SET_XHCI_DOORBELL_READBACK] == RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT,
           "version 5 supplies neither xHCI setting");
+    CHECK(Hc->Set[RDCU_SET_ISO_BEFORE_INTERRUPT] == 1, "nor the isochronous one: on");
     CHECK(Hc->Running && !Hc->Shut, "running, admission open");
     CHECK(Hc->Set[RDCU_SET_VENDOR_CONFIG] == 0 && Hc->Set[RDCU_SET_DEBUG_LEVEL] == 3, "the settings latched");
     CHECK(Hc->Set[RDCU_SET_AMD_SMBUS_REV] == 0xFFFFFFFFUL, "every setting latched");
@@ -646,6 +647,30 @@ static void TestStartChecks(void)
     CHECK(UsbCtlStop(Hc, FALSE), "stopped after the rules 1 and invalid");
     Finish();
     NoViolation();
+
+    {
+        /* RdcUsbIsoBeforeInterrupt (record 0129): off by a 0 found in a
+           table of version 7 alone */
+        static const struct {
+            RDCU_U32 Version, Count, State, Value, Want;
+        } t[] = {
+            { 6, 12, RDCU_SET_FOUND, 0, 1 }, { 7, 12, RDCU_SET_FOUND, 0, 1 }, { 6, 13, RDCU_SET_FOUND, 0, 1 },
+            { 7, 13, RDCU_SET_FOUND, 0, 0 }, { 7, 13, RDCU_SET_ABSENT, 0, 1 }, { 7, 13, RDCU_SET_FOUND, 5, 1 }
+        };
+        ULONG k;
+        for (k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
+            Fresh("start: RdcUsbIsoBeforeInterrupt");
+            Start.SettingsVersion = t[k].Version;
+            Start.SettingCount = t[k].Count;
+            Settings[RDCU_SET_ISO_BEFORE_INTERRUPT].State = t[k].State;
+            Settings[RDCU_SET_ISO_BEFORE_INTERRUPT].Value = t[k].Value;
+            CHECK(UsbCtlStart(Hc, &Start) == USB_OK, "started");
+            CHECK(Hc->Set[RDCU_SET_ISO_BEFORE_INTERRUPT] == t[k].Want, "on, or off by a found 0");
+            CHECK(UsbCtlStop(Hc, FALSE), "stopped");
+            Finish();
+            NoViolation();
+        }
+    }
 
     Fresh("start: refused when kept or removed");
     Hc->DmaKept = 1;

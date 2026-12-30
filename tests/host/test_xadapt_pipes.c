@@ -77,6 +77,23 @@
 #include "../../src/xhci/xhci_adapt_dev.c"
 #endif
 
+/* The address of a device's information (0.51): test_xadapt_dev.c's. */
+ULONG XhciSlotContextOffset(const XHCI_HC_LAYOUT *layout, ULONG slotId,
+                            ULONG *offset)
+{
+    (void)layout;
+    (void)slotId;
+    *offset = 0;
+    return XHCI_LAYOUT_OK + 1;
+}
+
+volatile ULONG *XhciCommonAt(PXHCI_EXTENSION ext, ULONG offset)
+{
+    (void)ext;
+    (void)offset;
+    return NULL;
+}
+
 static RDCU_CORE TestCore;
 const RDCU_CORE *const RdcuCoreList[] = { &TestCore, RDCU_NULL };
 

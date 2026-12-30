@@ -351,6 +351,8 @@ static RDCU_U32 TClockMs(void)
     return now;
 }
 static int CmdWrites, ResetWrites, IaadWrites, RsSets, PortWrites, CfgFlagWrites;
+static int CfgFlagRs, ResetDma;     /* the runs begun at the last write of CONFIGFLAG 1, the DMA blocks held at the last HCRESET */
+static int UnlockedAfterReset, CfgInOneHold;    /* the lock given up since the HCRESET; not at CONFIGFLAG 1 */
 static EQH *CountUnlinkQh;
 static int CountedUnlinks;
 static int Halting;             /* the host's halt is running, on either thread */
@@ -367,6 +369,13 @@ static int SettleWait, SettleSleeps, WaitSleeps[3];
 static int WatchStartCancel, StartCancelWrites;
 static int HaltLag;             /* reads of USBSTS that still show the controller running once halted */
 static int HaltYield;           /* the halt on the second thread gives the processor back at its first register access */
+
+static void AfterReset(RDCU_HOST *HostArg, void *Context)
+{
+    (void)HostArg;
+    (void)Context;
+    UnlockedAfterReset = 1;
+}
 
 static void SchedFollow(void)
 {
@@ -496,6 +505,7 @@ static void ModelWrite(volatile void *Base, RDCU_U32 Offset, int Width, RDCU_U32
     }
     if (WatchStartCancel && E->Hc->Host->Cancel != RDCU_CANCEL_NONE &&
         !((off == OPB + EOP_USBINTR && Value == 0) ||
+          (off == OPB + EOP_CONFIGFLAG && Value == 0 && E->Hc->Host->Cancel != RDCU_CANCEL_GONE) ||
           (off == OPB + EOP_USBCMD &&
            !(Value & (CMD_RS | CMD_PSE | CMD_ASE | CMD_HCRESET))))) {
         StartCancelWrites++;
@@ -513,6 +523,9 @@ static void ModelWrite(volatile void *Base, RDCU_U32 Offset, int Width, RDCU_U32
         CmdWrites++;
         if (Value & CMD_HCRESET) {
             ResetWrites++;
+            ResetDma = FhDmaLive;
+            UnlockedAfterReset = 0;
+            FhCtlUnlockHook = AfterReset;
             Cmd = StartResetHeld ? CMD_HCRESET : 0;
             Sts = STS_HALTED;
             Intr = 0;
@@ -578,6 +591,10 @@ static void ModelWrite(volatile void *Base, RDCU_U32 Offset, int Width, RDCU_U32
     case OPB + EOP_CONFIGFLAG:
         CfgFlagWrites++;
         CfgFlag = Value;
+        if (Value & 1) {
+            CfgFlagRs = RsSets;
+            CfgInOneHold = !UnlockedAfterReset;
+        }
         return;
     case OPB + 0x44:
     case OPB + 0x48:
@@ -851,6 +868,8 @@ static void FillStart(RDCU_U32 Vendor, RDCU_U32 Device)
     Settings[RDCU_SET_XHCI_PACKET_ALIGN].Value = RDCU_SET_XHCI_PACKET_ALIGN_DEFAULT;
     Settings[RDCU_SET_XHCI_DOORBELL_READBACK].State = RDCU_SET_ABSENT;
     Settings[RDCU_SET_XHCI_DOORBELL_READBACK].Value = RDCU_SET_XHCI_DOORBELL_READBACK_DEFAULT;
+    Settings[RDCU_SET_ISO_BEFORE_INTERRUPT].State = RDCU_SET_ABSENT;
+    Settings[RDCU_SET_ISO_BEFORE_INTERRUPT].Value = RDCU_SET_ISO_BEFORE_INTERRUPT_DEFAULT;
     Settings[RDCU_SET_XHCI_COMMAND_TIMEOUT_MS].Value = 5000;
     Settings[RDCU_SET_DEBUG_LEVEL].Value = 1;
     Settings[RDCU_SET_USB3_HUBS].Value = 1;
@@ -1268,6 +1287,10 @@ static void CaseLife(void)
     CHECK((Cmd & CMD_RS) && (Cmd & CMD_SCHED) == CMD_SCHED && !(Sts & STS_HALTED), "the model runs");
     CHECK(Intr == 0 && !E->IrqEnable && !E->IrqBuilt, "polled: nothing enabled, IrqBuilt clear");
     CHECK(CfgFlag == 1 && Hc->NumPorts == NPORTS, "CONFIGFLAG 1, two ports");
+    CHECK(CfgFlagWrites == 1 && CfgFlagRs == 1, "the ports are taken once the controller runs");
+    CHECK(ResetWrites == 1 && ResetDma != 0 && ResetDma == FhDmaLive,
+          "no memory is made between the reset and the ports");
+    CHECK(CfgInOneHold && UnlockedAfterReset, "the reset and the ports in one hold of the lock");
     /* the snapshot (design record 0072, section 2) */
     {
         static unsigned char img[2048];
@@ -1490,6 +1513,7 @@ static void CaseSteps(void)
     CHECK(StartIt() == RDCU_E_IO, "refused");
     CHECK(Hc->DmaKept && Host.DmaKept >= 1 && (Host.Pci[4] & 4),
           "unproved EHCI halt keeps DMA and leaves BME alone");
+    CHECK(CfgFlagWrites == 2 && CfgFlag == 0, "its ports back with the companions all the same");
     RdcuCoreEhci.CtlClose(Ctl);
     RdcuCoreEhci.CtlRelease(Ctl);
     CHECK(FhDmaLive > 0, "nothing given back");
@@ -2541,10 +2565,66 @@ static void CaseStartSleep(int Which, RDCU_U32 Reason)
         CHECK(Host.StepCount == 2 && RsSets == 1 && CfgFlagWrites >= 1, "run, both steps, CONFIGFLAG written before it");
         CHECK(PortWrites == (Which == SS_POWER ? NPORTS : 0), "port power written before it, nothing after");
         CHECK(!(Cmd & CMD_RS) && (Sts & STS_HALTED), "halted by the failed start");
+        CHECK(CfgFlag == (RDCU_U32)gone, "its ports given back, unless the controller is gone");
     }
     CHECK(!Hc->Running && Host.DmaKept == 0, "not running, nothing kept");
     EndIt();
     CHECK(FhMemLive == 0 && FhDmaLive == 0, "all freed");
+    NoViolation();
+}
+
+static void DmaCancel(int Live)
+{
+    if (Live == 1) {
+        Host.Cancel = RDCU_CANCEL_STOPPING;
+    }
+}
+
+static void DmaRuns(int Live)
+{
+    if (Live == 1) {
+        Sts &= ~STS_HALTED;
+    }
+}
+
+static void DmaGone(int Live)
+{
+    if (Live == 1) {
+        Gone = 1;
+    }
+}
+
+/* No memory for the schedules, or the start cancelled or the controller gone
+   while it is made: neither reset nor run */
+static void CaseStartNoMemory(void)
+{
+    Fresh("a start without memory for its schedules", 0x8086, 0x293A);
+    FhDmaFailAt = 1;
+    CHECK(StartIt() == RDCU_E_NOMEM, "refused for want of memory");
+    CHECK(ResetWrites == 0 && RsSets == 0 && CfgFlag == 0, "never reset, never run, its ports with the companions");
+    FhDmaFailAt = 0;
+    CHECK(!Hc->Running && Host.DmaKept == 0, "not running, nothing kept");
+    EndIt();
+    Fresh("a start cancelled while its memory is made", 0x8086, 0x293A);
+    FhDmaHook = DmaCancel;
+    CHECK(StartIt() == RDCU_E_CANCELLED, "abandoned, the cancel word's answer");
+    CHECK(ResetWrites == 0 && RsSets == 0 && CfgFlagWrites == 0, "neither reset nor run, no port taken");
+    EndIt();
+    CHECK(FhMemLive == 0 && FhDmaLive == 0, "all freed");
+    NoViolation();
+    Fresh("a controller that runs again while its memory is made", 0x8086, 0x293A);
+    FhDmaHook = DmaRuns;
+    CHECK(StartIt() == RDCU_E_IO, "refused");
+    CHECK(ResetWrites == 0 && RsSets == 0 && CfgFlagWrites <= 1 && CfgFlag == 0, "not reset while it runs, no port taken");
+    CHECK(!(Host.Pci[4] & 4), "bus mastering not left on");
+    EndIt();
+    NoViolation();
+    Fresh("a controller gone while its memory is made", 0x8086, 0x293A);
+    FhDmaHook = DmaGone;
+    CHECK(StartIt() == RDCU_E_GONE, "found gone");
+    CHECK(ResetWrites == 0 && RsSets == 0 && CfgFlagWrites == 0, "neither reset nor run, no port taken");
+    CHECK(Host.DmaKept == 1, "its halt cannot be read: its memory kept");
+    EndIt();
     NoViolation();
 }
 
@@ -4170,10 +4250,15 @@ static void CaseIsoCancelFull(void)
     KeepAt = 0;
     for (round = 0; round < 2; round++) {
         CHECK(OpenEp(d, &p, 0x85, USB_EP_ISOCH, 64, 2) == USB_OK && FhDmaLive == dma + 13, "opened again");
+        /* a descriptor on the schedule, the only thing the core's close waits
+           for (design record 0128); UsbClosePipe would take it off first */
+        IsoTd((EISO *)p.HcPriv)[0][0] = LINK_T;
+        IsoLink(E, (EISO *)p.HcPriv, 0, 9);
         KeepWaits = 0;
         Host.WaitHook = IsoWaitKeep;
-        UsbClosePipe(&p);
+        EhciPipeClose(&p);
         Host.WaitHook = Hook;
+        d->Pipes = p.DevNext;       /* as UsbClosePipe takes it off */
         CHECK(E->IsoList == NULL && Hc->DmaKept == (round != 0) &&
               FhDmaLive == dma + (round != 0 ? 13 : 0),
               "a ring's pages are kept with the controller's memory");
@@ -5990,7 +6075,7 @@ static void CasePartialStallBudget(void)
 
 static void CaseWindowsStart(RDCU_U32 us, RDCU_U32 step, int dos)
 {
-    RDCU_U32 expected, total, expectedTotal;
+    RDCU_U32 expected, total, expectedTotal, locked;
     int i, polls, waitsMatch = 1;
 
     Fresh("EHCI healthy start register timing", 0x8086, 0x293A);
@@ -6016,17 +6101,19 @@ static void CaseWindowsStart(RDCU_U32 us, RDCU_U32 step, int dos)
     total = FhWallUs();
     WindowsSettleUs = SettleWait = 0;
     polls = dos ? (int)(us / 1000) : (us > 1000);
+    /* the reset's stalls with the lock held, before its ordinary wait */
+    locked = !dos && us > 1000 ? 10UL * EHCI_START_RESET_STALLS : 0;
     expected = dos ? us : (us > 1000 ? 32000UL : us);
     expectedTotal = dos ? 28000UL : (us > 1000 ? 176000UL : 50000UL);
     printf("EHCI step %lu settle %lu: %lu/%d %lu/%d %lu/%d, total %lu/%d\n",
            step, us, SettleElapsed[0], WaitSleeps[0], SettleElapsed[1],
            WaitSleeps[1], SettleElapsed[2], WaitSleeps[2], total, Host.Sleeps);
     for (i = 0; i < 3; i++)
-        waitsMatch = waitsMatch && SettleElapsed[i] == expected && WaitSleeps[i] == polls;
+        waitsMatch = waitsMatch && SettleElapsed[i] == expected + (i == 1 ? locked : 0) && WaitSleeps[i] == polls;
     CHECK(waitsMatch, dos ? "EHCI qualified register wait still parks" :
           (us == 1000 ? "EHCI fast Windows start avoids parking" :
                         "EHCI slow Windows start parks after the stall budget"));
-    CHECK(total == expectedTotal && Host.Sleeps == 2 + 3 * polls,
+    CHECK(total == expectedTotal + locked && Host.Sleeps == 2 + 3 * polls,
           "EHCI start accounts for every sleep");
     if (dos)
         CHECK(FhStartPeak.StallUs <= RDCU_START_SEG_STALL_US,
@@ -6049,7 +6136,10 @@ static void CaseStartPollCancel(int wait, RDCU_U32 reason)
           wait == START_RESET && reason == RDCU_CANCEL_STOPPING ?
           "start poll returns the cancel word" : "start wait propagates cancellation");
     CHECK(Host.Sleeps == 1 && !Host.Parks, "cancelled wait does not park");
-    CHECK(!StartCancelWrites && !CfgFlagWrites && !PortWrites && RsSets == (wait == START_RUN) &&
+    CHECK(CfgFlagWrites == (wait != START_RUN ? 0 : reason == RDCU_CANCEL_GONE ? 1 : 2) &&
+          CfgFlag == (RDCU_U32)(wait == START_RUN && reason == RDCU_CANCEL_GONE),
+          "a cancelled start leaves the ports with the companions");
+    CHECK(!StartCancelWrites && !PortWrites && RsSets == (wait == START_RUN) &&
           ResetWrites == (wait == START_RESET || wait == START_RUN) && Intr == 0,
           "only failed start obligations after cancellation");
     CHECK(Host.DmaKept == (wait == START_HALT), "failed halt keeps the owner");
@@ -7424,6 +7514,7 @@ int main(void)
     CaseTwoStarts();
     CaseResetUnderLock();
     CaseSteps();
+    CaseStartNoMemory();
     CaseStartPower();
     CaseStartSleep(SS_HANDOFF, RDCU_CANCEL_STOPPING);
     CaseStartSleep(SS_HANDOFF, RDCU_CANCEL_GONE);

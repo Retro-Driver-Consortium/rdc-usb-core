@@ -11,8 +11,15 @@
    version 6 entry because an older host can pass a shorter array. */
 static RDCU_BOOL RdcuStartHasXhciSettings(const RDCU_START *start)
 {
-    return start->SettingsVersion >= RDCU_SET_TABLE_VERSION &&
-           start->SettingCount >= RDCU_SET_COUNT;
+    return start->SettingsVersion >= 6UL &&
+           start->SettingCount > RDCU_SET_XHCI_DOORBELL_READBACK;
+}
+
+/* The same for the version 7 entry (record 0129). */
+static RDCU_BOOL RdcuStartHasIsoSetting(const RDCU_START *start)
+{
+    return start->SettingsVersion >= 7UL &&
+           start->SettingCount > RDCU_SET_ISO_BEFORE_INTERRUPT;
 }
 
 /* The values of RdcUsbXhciPacketAlign and RdcUsbXhciDoorbellReadback
@@ -81,8 +88,9 @@ static RDCU_BOOL RdcuStartSettingsValid(const RDCU_START *start)
     if (start->Settings == RDCU_NULL) {
         return RDCU_FALSE;
     }
-    count = RdcuStartHasXhciSettings(start) ? RDCU_SET_COUNT
-                                           : RDCU_START_MIN_SETTING_COUNT;
+    count = RdcuStartHasIsoSetting(start) ? RDCU_SET_COUNT :
+            RdcuStartHasXhciSettings(start) ? RDCU_SET_ISO_BEFORE_INTERRUPT
+                                            : RDCU_START_MIN_SETTING_COUNT;
     for (i = 0; i < count; i++) {
         if (start->Settings[i].Id != i) {
             return RDCU_FALSE;
